@@ -432,3 +432,33 @@ class TestCameraRecordingCleanup(unittest.TestCase):
             ]
 
         self.assertEqual(remaining, other)
+
+
+class TestCameraFileCleanup(unittest.TestCase):
+    def test_delete_keeps_media_of_camera_sharing_name_prefix(self):
+        own = [
+            "front-1700000000.123456-abc123.jpg",
+            "front-1700000000.123456-abc123-clean.webp",
+            "review/thumb-front-1700000000.5-abc123.webp",
+        ]
+        other = [
+            "front-door-1700000000.123456-def456.jpg",
+            "front-door-1700000000.123456-def456-clean.webp",
+            "review/thumb-front-door-1700000000.5-def456.webp",
+        ]
+
+        with tempfile.TemporaryDirectory() as clips:
+            os.makedirs(os.path.join(clips, "review"))
+            for name in own + other:
+                open(os.path.join(clips, name), "w").close()
+
+            with patch.multiple(
+                camera_cleanup, CLIPS_DIR=clips, RECORD_DIR=clips, THUMB_DIR=clips
+            ):
+                camera_cleanup.cleanup_camera_files("front")
+
+            remaining = [
+                n for n in own + other if os.path.exists(os.path.join(clips, n))
+            ]
+
+        self.assertEqual(remaining, other)
