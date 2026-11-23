@@ -9,10 +9,9 @@ class MediaRecordingsSummaryQueryParams(BaseModel):
 
 class MediaRecordingsAvailabilityQueryParams(BaseModel):
     cameras: str = "all"
-    before: float | SkipJsonSchema[None] = None
-    after: float | SkipJsonSchema[None] = None
-    # seconds per checked segment; 0 or less never advances the scan
-    scale: int = Field(30, ge=1)
+    before: float | SkipJsonSchema[None] = Field(default=None, allow_inf_nan=False)
+    after: float | SkipJsonSchema[None] = Field(default=None, allow_inf_nan=False)
+    scale: int = Field(default=30, ge=1)
 
 
 class RecordingsDeleteQueryParams(BaseModel):
