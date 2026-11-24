@@ -3,9 +3,16 @@
 import glob
 import logging
 import os
+import re
 import shutil
 
-from frigate.const import CLIPS_DIR, RECORD_DIR, THUMB_DIR
+from frigate.const import (
+    CLIPS_DIR,
+    RECORD_DIR,
+    REGEX_CAMERA_NAME,
+    SUB_CACHE_TAG,
+    THUMB_DIR,
+)
 from frigate.models import (
     Event,
     Export,
@@ -117,12 +124,26 @@ def cleanup_camera_files(
         camera_name: The camera name to clean up
         export_paths: Optional list of export file paths to remove
     """
+    if not re.fullmatch(REGEX_CAMERA_NAME, camera_name):
+        raise ValueError("Invalid camera name")
+
     dirs_to_clean = [
-        os.path.join(RECORD_DIR, camera_name),
-        os.path.join(CLIPS_DIR, camera_name),
         os.path.join(THUMB_DIR, camera_name),
         os.path.join(CLIPS_DIR, "previews", camera_name),
+        os.path.join(CLIPS_DIR, "lpr", camera_name),
+        os.path.join(CLIPS_DIR, "triggers", camera_name),
     ]
+
+    # recordings live at RECORD_DIR/<date>/<hour>/<camera>
+    date_pattern = "[0-9]" * 4 + "-" + "[0-9]" * 2 + "-" + "[0-9]" * 2
+    for day in glob.iglob(os.path.join(glob.escape(RECORD_DIR), date_pattern)):
+        if os.path.islink(day):
+            continue
+        for hour in glob.iglob(os.path.join(glob.escape(day), "[0-2][0-9]")):
+            if os.path.islink(hour) or os.path.basename(hour) > "23":
+                continue
+            for name in (camera_name, f"{camera_name}{SUB_CACHE_TAG}"):
+                dirs_to_clean.append(os.path.join(hour, name))
 
     for dir_path in dirs_to_clean:
         if os.path.exists(dir_path):
