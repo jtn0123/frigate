@@ -127,6 +127,9 @@ class TestHttpApp(BaseTestHttp):
             )
             assert response.status_code == 200
             config = response.json()
+            assert (
+                config["cameras"]["front_door"]["detect_resolution_source"] == "config"
+            )
             assert config["notifications"]["email"] == REDACTED_CREDENTIAL_SENTINEL
             assert (
                 config["cameras"]["front_door"]["notifications"]["email"]
