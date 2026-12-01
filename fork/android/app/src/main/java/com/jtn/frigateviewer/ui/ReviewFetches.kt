@@ -11,11 +11,9 @@ import com.jtn.frigateviewer.data.map
 import com.jtn.frigateviewer.data.reviewDay
 import com.jtn.frigateviewer.data.reviewPage
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 /**
  * Fetching a [ReviewStore]'s list, read with [held] and replaced with [show].
@@ -48,6 +46,9 @@ internal class ReviewFetches(
 ) {
     val status = RefreshStatus(clock)
     var capped by mutableStateOf(false)
+        private set
+
+    var pageLimitReached by mutableStateOf(false)
         private set
 
     // A wall-clock correction cannot change elapsed time or advance yesterday's items into expiry.
@@ -105,6 +106,7 @@ internal class ReviewFetches(
         clockGeneration++
         epochAtBoot = null
         capped = false
+        pageLimitReached = false
         status.reset()
         refreshing = false
     }
@@ -190,36 +192,39 @@ internal class ReviewFetches(
         try {
             val at = elapsed()
             lastFetchAt = at
-            val cached = (held() as? Remote.Ready)?.value.orEmpty()
+            val hadCompleteDay = held() is Remote.Ready && !capped
             val result = read {
                 api.reviewDay(limit) { page ->
-                    val visible = if (cached.isEmpty()) {
-                        page.items
-                    } else {
-                        withContext(Dispatchers.Default) {
-                            (page.items + cached).distinctBy { it.id }.sortedByDescending { it.startTime }
-                        }
-                    }
                     if (generation == started) {
-                        capped = true
+                        if (!hadCompleteDay) capped = true
                         val previous = held()
-                        val next = Remote.Ready(visible)
+                        val next = Remote.Ready(page.withCached((previous as? Remote.Ready)?.value.orEmpty()))
                         // Older cached rows keep their last successful timestamp until the refresh finishes.
                         show(if (previous is Remote.Ready) next else status.finish(previous, next), false)
                     }
                 }
             }
             if (started != generation) return
-            if (result is Remote.Ready) {
+            val previous = held()
+            val rows = result.map { page ->
                 lastFullAt = at
-                capped = result.value.partial
+                capped = page.unreadBefore.isNotEmpty()
+                pageLimitReached = page.pageLimitReached
+                val older = (previous as? Remote.Ready)?.value.orEmpty().filter {
+                    it.startTime < (page.unreadBefore[it.severity] ?: Double.NEGATIVE_INFINITY)
+                }
+                page.withCached(older)
             }
-            show(status.finish(held(), result.map { it.items }), true)
+            show(status.finish(previous, rows), true)
         } finally {
             if (started == generation) refreshing = false
         }
     }
 }
+
+/** Keep the current view in the same publication as the page, so deletes cannot race the merge. */
+private fun ReviewPage.withCached(cached: List<ReviewItem>) =
+    if (cached.isEmpty()) items else (items + cached).distinctBy { it.id }.sortedByDescending { it.startTime }
 
 /** Fetches closer together than this are folded into one. */
 internal const val MIN_GAP_MS = 30_000L
