@@ -49,8 +49,10 @@ internal suspend fun FrigateApi.reviewPage(
 ): ReviewPage = readReviewPage(reviewUrl(severity, camera, after, labels = labels), limit)
 
 /** Publish each page as it arrives. The mixed endpoint fills alerts before detections. */
-internal suspend fun FrigateApi.reviewDay(limit: Int, onPartial: suspend (ReviewPage) -> Unit): ReviewPage {
-    val url = reviewUrl()
+internal suspend fun FrigateApi.reviewDay(limit: Int, window: DayWindow? = null, onPartial: suspend (ReviewPage) -> Unit): ReviewPage {
+    val url = reviewUrl(after = window?.after).newBuilder().apply {
+        window?.let { addQueryParameter("before", it.before.toString()) }
+    }.build()
     val first = readReviewPage(url, limit)
     if (first.items.size < limit) return first
     val byId = first.items.associateByTo(mutableMapOf()) { it.id }

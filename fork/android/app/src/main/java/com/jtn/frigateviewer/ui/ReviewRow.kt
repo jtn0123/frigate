@@ -1,8 +1,11 @@
 package com.jtn.frigateviewer.ui
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,15 +21,22 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DoneAll
+import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -43,10 +53,12 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import com.jtn.frigateviewer.R
@@ -130,6 +142,16 @@ private fun ReviewRowContent(
 ) {
     // Without review tracking every item looks the same, as if none were reviewed.
     val reviewed = trackReviews && item.reviewed
+    val peek = LocalReviewPeek.current
+    val owner = remember(item.id) { Any() }
+    val interactions = remember(item.id) { MutableInteractionSource() }
+    DisposableEffect(peek, owner) { onDispose { peek.close(owner) } }
+    LaunchedEffect(interactions) {
+        interactions.interactions.collect {
+            if (it is PressInteraction.Release || it is PressInteraction.Cancel) peek.release(owner)
+        }
+    }
+    val title = item.title(LocalObjectAttributes.current)
     val where = whereLine(item, cameraLabel, showCamera).resolve()
     val res = LocalResources.current
     Row(
@@ -138,16 +160,16 @@ private fun ReviewRowContent(
             .padding(horizontal = 8.dp, vertical = 2.dp)
             .clip(RoundedCornerShape(20.dp))
             .background(MaterialTheme.colorScheme.background)
-            .clickable(onClick = onClick)
             .clearAndSetSemantics {
                 role = Role.Button
                 contentDescription = buildString {
                     val severity = res.getString(if (item.isAlert) R.string.rev_row_alert else R.string.rev_row_detection)
-                    append(res.getString(R.string.rev_row_title, item.title, severity))
+                    append(res.getString(R.string.rev_row_title, title, severity))
                     // The severity is already said; the line only names it when nothing else is known.
                     if (where.isNotEmpty() && !where.equals(severity, ignoreCase = true)) {
                         append(res.getString(R.string.list_part, where))
                     }
+                    item.data.summary?.let { append(res.getString(R.string.list_part, it)) }
                     append(res.getString(R.string.list_part, formatTime(item.startTime)))
                     val length = if (item.isOngoing) {
                         uiText(R.string.event_in_progress)
@@ -164,6 +186,10 @@ private fun ReviewRowContent(
                     onClick()
                     true
                 }
+                onLongClick(res.getString(R.string.review_quick_peek)) {
+                    peek.open(owner, held = false)
+                    true
+                }
                 // The swipe, for those who cannot swipe.
                 if (swipeAction != null) {
                     customActions = listOf(
@@ -174,6 +200,12 @@ private fun ReviewRowContent(
                     )
                 }
             }
+            .combinedClickable(
+                interactionSource = interactions,
+                indication = LocalIndication.current,
+                onLongClick = { peek.open(owner, held = true) },
+                onClick = onClick,
+            )
             .padding(8.dp)
             // Large text makes the row taller rather than cutting it off.
             .heightIn(min = THUMB_HEIGHT),
@@ -193,6 +225,9 @@ private fun ReviewRowContent(
                     .clip(RoundedCornerShape(12.dp))
                     .background(Palette.Surface),
             )
+            if (peek.owner === owner) {
+                ReviewPeekPopup(session, item.id, peek.held) { peek.close(owner) }
+            }
             SeverityDot(
                 item.isAlert,
                 Modifier.align(Alignment.TopStart).padding(6.dp).border(1.5.dp, Color(0x99000000), CircleShape),
@@ -206,7 +241,7 @@ private fun ReviewRowContent(
         Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    item.title,
+                    title,
                     style = MaterialTheme.typography.bodyLarge,
                     color = if (reviewed) Palette.TextSecondary else Palette.TextPrimary,
                     fontWeight = FontWeight.Medium,
@@ -221,6 +256,9 @@ private fun ReviewRowContent(
                     modifier = Modifier.padding(start = 8.dp),
                 )
             }
+            item.data.summary?.let {
+                Text(it, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
             if (where.isNotEmpty()) {
                 Text(
                     where,
@@ -230,6 +268,9 @@ private fun ReviewRowContent(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        IconButton(onClick = { peek.open(owner, held = false) }) {
+            Icon(Icons.Outlined.PlayCircleOutline, stringResource(R.string.review_quick_peek), tint = Palette.TextSecondary)
         }
     }
 }
@@ -247,7 +288,7 @@ internal fun whereLine(item: ReviewItem, cameraLabel: String, showCamera: Boolea
     if (parts.isNotEmpty()) return UiText.Plain(parts.joinToString(" · "))
     // The title is the server's severity word when nothing was labeled, so it is compared with that.
     val severity = if (item.isAlert) "alert" else "detection"
-    if (item.title.equals(severity, ignoreCase = true)) return UiText.Plain("")
+    if (item.title().equals(severity, ignoreCase = true)) return UiText.Plain("")
     return uiText(if (item.isAlert) R.string.rev_alert else R.string.rev_detection)
 }
 

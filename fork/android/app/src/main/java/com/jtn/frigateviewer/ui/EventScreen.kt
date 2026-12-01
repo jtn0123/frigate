@@ -75,6 +75,9 @@ import com.jtn.frigateviewer.data.vodUrl
 /** A review item's recording, with what happened and previous/next navigation. */
 @Composable
 fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem, imageLoader: ImageLoader) {
+    val found = if (Overlay.Search in vm.nav.overlays) vm.search.objectFor(item.id) else null
+    val title = item.title(vm.reviewStore.objectAttributes)
+    val details = eventObjects(session.api, item, found)
     val camera = vm.cameraByName(item.camera)
     // Navigate within whatever list the user came from: the camera's activity
     // when opened from a camera, otherwise the current review filter.
@@ -125,11 +128,14 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem, imageLoade
         steps = Steps(older = older?.let { item -> { vm.showEvent(item) } }, newer = newer?.let { item -> { vm.showEvent(item) } }),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(item.title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+            Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
             if (vm.trackReviews && item.reviewed) {
                 Pill(stringResource(R.string.rev_reviewed), Palette.TextSecondary)
             }
         }
+        details.filter { it.subLabels.isNotEmpty() || it.plates.isNotEmpty() }.map { it.title(vm.reviewStore.objectAttributes) }
+            .distinct().filter { it != title }.forEach { Text(it) }
+        (listOfNotNull(item.data.summary) + details.mapNotNull { it.description }).distinct().forEach { Text(it) }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Pill(
                 stringResource(if (item.isAlert) R.string.rev_alert else R.string.rev_detection),

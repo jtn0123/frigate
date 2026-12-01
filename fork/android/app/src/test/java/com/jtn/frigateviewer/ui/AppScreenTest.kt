@@ -48,8 +48,9 @@ class AppScreenTest {
 
     private val storeScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
+    private val start = java.time.LocalDate.now().atStartOfDay(java.time.ZoneId.systemDefault()).toEpochSecond()
     private val review = """
-        [{"id": "r1", "camera": "driveway", "start_time": 1700000000.0, "end_time": 1700000010.0,
+        [{"id": "r1", "camera": "driveway", "start_time": $start, "end_time": ${start + 10},
           "has_been_reviewed": false, "severity": "alert", "thumb_path": "/media/frigate/clips/review/r1.webp",
           "data": {"objects": ["person"], "zones": [], "audio": []}}]
     """.trimIndent()

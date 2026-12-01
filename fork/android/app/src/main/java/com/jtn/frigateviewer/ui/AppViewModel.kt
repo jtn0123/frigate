@@ -619,6 +619,7 @@ class AppViewModel(
             if (config is Remote.Ready) {
                 checks.refreshWindow(config.value.refreshSeconds, foreground)
                 liveStreams = config.value.liveStreams
+                reviewStore.objectAttributes = config.value.objectAttributes
                 semanticSearch = config.value.semanticSearch
             }
             val result = config.map { it.cameras.filter { camera -> allowed == null || camera.name in allowed } }
@@ -691,6 +692,7 @@ class AppViewModel(
 
     /** Leaves any open screens for the Review tab, filtered to one camera and severity. */
     fun showReviews(camera: String, severity: Severity) {
+        reviewStore.calendar.reset()
         nav.clear()
         cameraFilter = camera
         this.severity = severity

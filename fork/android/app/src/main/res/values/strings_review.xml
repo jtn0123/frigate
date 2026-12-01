@@ -27,10 +27,10 @@
     <!-- The Review tab (ui/ReviewScreen.kt). -->
     <!-- %1$d is how many items are left to review. -->
     <plurals name="rev_subtitle_to_review">
-        <item quantity="one">%1$d to review · last 24 hours</item>
-        <item quantity="other">%1$d to review · last 24 hours</item>
+        <item quantity="one">%1$d to review</item>
+        <item quantity="other">%1$d to review</item>
     </plurals>
-    <string name="rev_subtitle_caught_up">All caught up · last 24 hours</string>
+    <string name="rev_subtitle_caught_up">All caught up</string>
     <string name="rev_partial_day">Partial day</string>
     <plurals name="rev_subtitle_capped">
         <item quantity="one">Partial day (up to %1$d page per refresh)</item>
@@ -65,7 +65,7 @@
     <string name="rev_empty_all">Nothing to review</string>
     <!-- %1$s is what is missing, such as "No alerts", and %2$s the camera: "No alerts on Driveway". -->
     <string name="rev_empty_on_camera">%1$s on %2$s</string>
-    <string name="rev_empty_detail">Nothing in the last 24 hours.</string>
+    <string name="rev_empty_detail">Nothing here for this day.</string>
     <string name="rev_show_all_cameras">Show all cameras</string>
     <string name="rev_show_everything">Show everything</string>
 
@@ -99,12 +99,6 @@
     <string name="rev_search_days">Days to search</string>
     <string name="rev_search_nothing">Nothing found</string>
     <string name="rev_search_nothing_detail">Try a longer time span or fewer filters.</string>
-    <!-- %1$d is the most results the server returns. -->
-    <string name="rev_search_capped_reviews">Showing the newest %1$d. Narrow the search to reach further back.</string>
-    <plurals name="rev_search_capped_objects">
-        <item quantity="one">Showing the closest %1$d match.</item>
-        <item quantity="other">Showing the closest %1$d matches.</item>
-    </plurals>
 
     <!-- The timeline (ui/TimelineScreen.kt). -->
     <string name="rev_motion_unavailable">Motion unavailable</string>

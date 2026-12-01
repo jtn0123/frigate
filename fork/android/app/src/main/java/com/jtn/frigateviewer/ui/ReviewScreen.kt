@@ -71,6 +71,9 @@ import java.time.ZoneId
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
+    val store = vm.reviewStore
+    val source = store.listFetches
+    val refresh: () -> Unit = { source.refresh(session.api) }
     val items = vm.filteredReviews
     // Counted once per change of the list or filters, not each minute as the times move on.
     val counts = vm.reviewCounts
@@ -80,29 +83,11 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
     var collapsedDays by rememberSaveable { mutableStateOf(emptyList<Long>()) }
 
     Column(Modifier.fillMaxSize()) {
-        ScreenHeader(
-            title = stringResource(R.string.rev_tab_review),
-            subtitle = vm.reviewStore.activityNotice?.resolve() ?: vm.reviewStore.qualifyCounts(
-                when {
-                    !vm.trackReviews || (vm.reviewStore.capped && unreviewed == 0) -> stringResource(R.string.rev_last_24_hours)
-                    unreviewed > 0 -> uiPlural(R.plurals.rev_subtitle_to_review, unreviewed).resolve()
-                    else -> stringResource(R.string.rev_subtitle_caught_up)
-                },
-            ),
-        ) {
-            IconButton(onClick = { vm.nav.push(Overlay.Search) }) {
-                Icon(Icons.Outlined.Search, contentDescription = stringResource(R.string.rev_search_older))
-            }
-            if (vm.trackReviews) {
-                IconButton(onClick = { confirmMarkAll = true }, enabled = unreviewed > 0) {
-                    Icon(Icons.Outlined.DoneAll, contentDescription = stringResource(R.string.rev_mark_all))
-                }
-            }
-        }
+        ReviewHeader(vm, session, unreviewed) { confirmMarkAll = true }
 
         val haptics = LocalHapticFeedback.current
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-            val options = if (vm.reviewStore.activityNotice != null) {
+            val options = if (store.listNotice != null) {
                 listOf(
                     Severity.ALERT to stringResource(R.string.cam_stat_alerts),
                     Severity.DETECTION to stringResource(R.string.cam_stat_detections),
@@ -111,14 +96,14 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
             } else {
                 listOf(
                     Severity.ALERT to
-                        pluralStringResource(R.plurals.rev_filter_alerts, counts.alerts, vm.reviewStore.countLabel(counts.alerts)),
+                        pluralStringResource(R.plurals.rev_filter_alerts, counts.alerts, source.countLabel(counts.alerts)),
                     Severity.DETECTION to
                         pluralStringResource(
                             R.plurals.rev_filter_detections,
                             counts.detections,
-                            vm.reviewStore.countLabel(counts.detections),
+                            source.countLabel(counts.detections),
                         ),
-                    Severity.ALL to pluralStringResource(R.plurals.rev_filter_all, counts.all, vm.reviewStore.countLabel(counts.all)),
+                    Severity.ALL to pluralStringResource(R.plurals.rev_filter_all, counts.all, source.countLabel(counts.all)),
                 )
             }
             options.forEachIndexed { index, (severity, label) ->
@@ -176,11 +161,14 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
         }
 
         TabSheet(Modifier.padding(top = 4.dp)) {
-            if (vm.reviews is Remote.Ready) ActivityNotice(vm)
-            RemoteContent(vm.reviews, onRetry = vm::refreshReviews, placeholder = { ReviewListSkeleton() }) {
-                PullToRefreshBox(isRefreshing = vm.refreshingReviews, onRefresh = vm::refreshReviews) {
+            if (store.listReviews is Remote.Ready) {
+                val cachedAt = source.status.cachedAt
+                if (cachedAt != null) CachedUpdateLine(R.string.status_activity_cached, cachedAt, refresh)
+            }
+            RemoteContent(store.listReviews, onRetry = refresh, placeholder = { ReviewListSkeleton() }) {
+                PullToRefreshBox(isRefreshing = source.refreshing, onRefresh = refresh) {
                     if (items.isEmpty()) {
-                        if (vm.reviewStore.activityNotice == null) ReviewEmpty(vm)
+                        if (store.listNotice == null) ReviewEmpty(vm)
                     } else {
                         val byDay = remember(items) { items.groupBy { localDate(it.startTime) } }
                         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
@@ -189,9 +177,8 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
                                 val folded = day in collapsedDays
                                 stickyHeader(key = "day-$day") {
                                     // Read here, so the minute's tick draws the day labels again, not the whole tab.
-                                    val today = Instant.ofEpochMilli(LocalNow.current).atZone(ZoneId.systemDefault()).toLocalDate()
                                     DayHeader(
-                                        dayLabel(date, today).resolve(),
+                                        dayLabel(date, store.today(LocalNow.current)).resolve(),
                                         dayItems.size,
                                         collapsed = folded,
                                         onToggle = { collapsedDays = if (folded) collapsedDays - day else collapsedDays + day },
@@ -234,6 +221,42 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
         )
     }
 }
+
+@Composable
+private fun ReviewHeader(vm: AppViewModel, session: Session, unreviewed: Int, requestMarkAll: () -> Unit) {
+    val store = vm.reviewStore
+    val source = store.listFetches
+    val zone = ZoneId.systemDefault()
+    val today = store.today(LocalNow.current, zone)
+    val selectedDay = store.calendar.pickedDay?.let { dayLabel(it, today).resolve() } ?: stringResource(R.string.rev_last_24_hours)
+    ScreenHeader(
+        title = stringResource(R.string.rev_tab_review),
+        subtitle = store.listNotice?.resolve() ?: store.qualifyDayCounts(
+            when {
+                !vm.trackReviews || (source.capped && unreviewed == 0) -> selectedDay
+                unreviewed > 0 -> stringResource(
+                    R.string.review_day_status,
+                    selectedDay,
+                    uiPlural(R.plurals.rev_subtitle_to_review, unreviewed).resolve(),
+                )
+                else -> stringResource(R.string.review_day_status, selectedDay, stringResource(R.string.rev_subtitle_caught_up))
+            },
+        ),
+    ) {
+        ReviewDayPicker(store, session.api, today, zone)
+        IconButton(onClick = { vm.nav.push(Overlay.Search) }) {
+            Icon(Icons.Outlined.Search, contentDescription = stringResource(R.string.rev_search_older))
+        }
+        if (vm.trackReviews) {
+            IconButton(onClick = { requestMarkAll() }, enabled = unreviewed > 0) {
+                Icon(Icons.Outlined.DoneAll, contentDescription = stringResource(R.string.rev_mark_all))
+            }
+        }
+    }
+}
+
+internal fun ReviewStore.today(now: Long, zone: ZoneId = ZoneId.systemDefault()) =
+    Instant.ofEpochMilli(fetches.serverNow(fallback = now)).atZone(zone).toLocalDate()
 
 /** The selected filter takes the accent's tint, which stands out on the header band. */
 @Composable
@@ -291,6 +314,7 @@ private fun DayHeader(day: String, count: Int, collapsed: Boolean, onToggle: () 
 /** An empty list, offering to widen the filters that emptied it. */
 @Composable
 private fun ReviewEmpty(vm: AppViewModel) {
+    val source = vm.reviewStore.listFetches
     val what = when (vm.severity) {
         Severity.ALERT -> stringResource(R.string.rev_empty_alerts)
         Severity.DETECTION -> stringResource(R.string.rev_empty_detections)
@@ -299,14 +323,14 @@ private fun ReviewEmpty(vm: AppViewModel) {
     val camera = vm.cameraFilter?.let(vm::cameraLabel)
     EmptyState(
         Icons.Outlined.TaskAlt,
-        if (vm.reviewStore.capped) {
+        if (source.capped) {
             stringResource(R.string.status_no_matches)
         } else if (camera != null) {
             stringResource(R.string.rev_empty_on_camera, what, camera)
         } else {
             what
         },
-        detail = vm.reviewStore.pageLimitNotice?.resolve() ?: stringResource(R.string.rev_empty_detail),
+        detail = source.limitNotice?.resolve() ?: stringResource(R.string.rev_empty_detail),
         tint = Palette.Ok,
         action = when {
             camera != null -> EmptyAction(stringResource(R.string.rev_show_all_cameras)) { vm.cameraFilter = null }
@@ -318,7 +342,17 @@ private fun ReviewEmpty(vm: AppViewModel) {
 
 @Composable
 internal fun ReviewStore.qualifyCounts(label: String): String =
-    pageLimitNotice?.takeIf { activityNotice == null }?.let { stringResource(R.string.status_partial_counts, label, it.resolve()) } ?: label
+    pageLimitNotice?.takeIf { activityNotice == null }?.let {
+        stringResource(R.string.status_partial_counts, label, it.resolve())
+    } ?: label
 
 @Composable
 internal fun ReviewStore.countLabel(count: Int) = if (capped) stringResource(R.string.rev_badge_more, count) else count.toString()
+
+@Composable
+private fun ReviewStore.qualifyDayCounts(label: String): String =
+    listFetches.limitNotice?.takeIf { listNotice == null }?.let { stringResource(R.string.status_partial_counts, label, it.resolve()) }
+        ?: label
+
+@Composable
+private fun ReviewFetches.countLabel(count: Int) = if (capped) stringResource(R.string.rev_badge_more, count) else count.toString()

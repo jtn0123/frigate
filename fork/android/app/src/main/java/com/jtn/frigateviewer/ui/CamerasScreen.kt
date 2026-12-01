@@ -154,7 +154,11 @@ internal fun CameraTile(
     val nowMillis = LocalNow.current
     val res = LocalResources.current
     val activity = summary.latest?.let { latest ->
-        stringResource(R.string.camera_tile_activity, latest.title, timeAgo(latest.startTime, nowMillis).resolve())
+        stringResource(
+            R.string.camera_tile_activity,
+            latest.title(LocalObjectAttributes.current),
+            timeAgo(latest.startTime, nowMillis).resolve(),
+        )
     }
         ?: activityNotice?.resolve() ?: stringResource(if (capped) R.string.status_no_matches else R.string.camera_tile_no_activity)
     // Its picture is out of date, so a screen reader says so as well as the tag on it. Derived,

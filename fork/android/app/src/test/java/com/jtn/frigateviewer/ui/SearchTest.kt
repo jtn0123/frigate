@@ -9,8 +9,10 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import com.jtn.frigateviewer.data.SearchFilter
 import java.time.Instant
@@ -85,7 +87,7 @@ class SearchTest {
         """{"id": "r1", "camera": "front", "start_time": 1790000000, "end_time": 1790000030, "severity": "alert", "thumb_path": "t.webp", "data": {"objects": ["person"]}}"""
 
     private val foundVan =
-        """{"id": "o1", "camera": "yard", "label": "car", "start_time": 1790000000, "data": {"description": "A white van parks"}}"""
+        """{"id": "o1", "camera": "yard", "label": "car", "start_time": 1790000000, "sub_label":"Delivery van","data": {"recognized_license_plate":"ABC123","description": "A white van parks"}}"""
 
     private fun show(semantic: Boolean = false, lookup: () -> Unit = {}): AppViewModel =
         compose.showApp(serverRule.server, temp.root, scope) { request ->
@@ -183,5 +185,31 @@ class SearchTest {
 
         compose.onNode(row("A white van parks")).performClick()
         compose.awaitMain { vm.nav.overlays.last() == Overlay.Event("r1") }
+        compose.onNodeWithText("Car: Delivery van, ABC123").assertExists()
+        compose.onNodeWithText("A white van parks").assertExists()
+    }
+
+    @Test
+    fun showMoreAppendsToTheReviewListOnScreen() {
+        val rows = (0..200).map { index ->
+            oldReview.replace("r1", "r$index").replace("1790000000", (1790000000 - index).toString())
+        }
+        val vm = compose.showApp(serverRule.server, temp.root, scope) { request ->
+            val url = request.url
+            when {
+                url.encodedPath == "/api/labels" -> json("[]")
+                url.encodedPath != "/api/review" || url.queryParameter("before") == null -> null
+                url.queryParameter("severity") == "detection" -> json("[]")
+                url.queryParameter("limit") == "200" -> json(rows.take(200).joinToString(",", "[", "]"))
+                else -> json(rows.takeLast(2).joinToString(",", "[", "]"))
+            }
+        }
+        compose.runOnIdle { vm.nav.push(Overlay.Search) }
+        awaitRow("Person")
+        val results = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+        results.performScrollToNode(hasText("Show more"))
+        compose.onNodeWithText("Show more").performClick()
+        compose.awaitMain { (vm.search.results as? com.jtn.frigateviewer.data.Remote.Ready)?.value?.reviews?.size == 201 }
+        compose.onNodeWithText("Show more").assertDoesNotExist()
     }
 }

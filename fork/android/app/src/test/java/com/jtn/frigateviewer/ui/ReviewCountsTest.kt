@@ -93,12 +93,22 @@ class ReviewCountsTest {
         compose.onNodeWithText("Today · 3").assertExists()
         val counts = compose.runOnIdle { vm.reviewCounts }
 
+        clock += 60_000
+        compose.mainClock.advanceTimeBy(60_000)
+        compose.runOnIdle { assertSame(counts, vm.reviewCounts) }
+
         clock += THREE_MINUTES_MS
         compose.mainClock.advanceTimeBy(THREE_MINUTES_MS)
 
         compose.onNodeWithText("Yesterday · 3").assertExists()
-        compose.runOnIdle { assertSame(counts, vm.reviewCounts) }
-        compose.onNodeWithText("Alerts 3").assertExists()
+        compose.onNodeWithText("Last 24 hours · 2 to review").assertExists()
+        compose.runOnIdle {
+            val unread = vm.filteredReviews.filterNot { it.reviewed }
+            assertEquals(unread.size, vm.unreviewedAlerts)
+            listOf("front", "back").forEach { camera ->
+                assertEquals(unread.count { it.camera == camera }, vm.reviewSummary(camera).unreviewedAlerts)
+            }
+        }
     }
 
     private companion object {

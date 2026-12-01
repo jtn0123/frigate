@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="review_day_status">%1$s · %2$s</string>
+    <string name="review_pick_day">Choose day</string>
+    <string name="review_other_day">Choose another date</string>
+    <string name="review_day_summary_failed">Counts unavailable</string>
+    <string name="search_show_more">Show more</string>
+    <string name="review_quick_peek">Preview</string>
+    <string name="review_preview_failed">Preview unavailable</string>
+</resources>

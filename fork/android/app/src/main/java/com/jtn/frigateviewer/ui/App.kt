@@ -140,12 +140,14 @@ private fun SignedIn(vm: AppViewModel, session: Session) {
     // Keep counts and badges current while the app is on screen: the live feed
     // pushes changes as they happen, and polling stands in while it is down.
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val clock = LocalClock.current
     // Also restarted when the tunnel goes up or down, since the open feed is on the old route.
     LaunchedEffect(session.client, vm.remoteAccess?.routeChanges) {
         // The feed is closed while the app is away, so on each return after the first start
         // it also fetches what changed meanwhile; the first start has just loaded everything.
         var started = false
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            vm.reviewStore.calendar.onForeground(vm.reviewStore.today(clock()))
             val returning = started
             started = true
             if (returning) vm.reviewStore.expire()
@@ -198,7 +200,12 @@ private fun SignedIn(vm: AppViewModel, session: Session) {
 
     Box(Modifier.fillMaxSize()) {
         val sessionLost = remember(vm, session) { { vm.sessionRefused(session) } }
-        CompositionLocalProvider(LocalSnapshots provides vm.snapshots, LocalSessionLost provides sessionLost) {
+        CompositionLocalProvider(
+            LocalSnapshots provides vm.snapshots,
+            LocalSessionLost provides sessionLost,
+            LocalObjectAttributes provides vm.reviewStore.objectAttributes,
+            LocalReviewPeek provides remember(session) { ReviewPeek() },
+        ) {
             ProvideTickingNow { Screens(vm, session, imageLoader) }
         }
         AppSnackbarHost(

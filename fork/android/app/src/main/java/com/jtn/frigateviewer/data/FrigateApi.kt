@@ -7,10 +7,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -133,32 +130,25 @@ class FrigateApi(private val client: OkHttpClient, baseUrl: String) {
      */
     internal suspend fun <T> call(request: Request, read: (Response) -> T): T = withContext(Dispatchers.IO) {
         val call = client.newCall(request)
-        val cancelOnCancel = launch {
-            try {
-                awaitCancellation()
-            } finally {
-                call.cancel()
-            }
-        }
-        try {
-            call.execute().use { response ->
-                when {
-                    response.code == HTTP_UNAUTHORIZED -> throw AuthException("Not authorized (HTTP ${response.code})")
-                    response.code == HTTP_FORBIDDEN -> throw HttpException(response.code, NOT_ALLOWED)
-                    !response.isSuccessful -> throw HttpException(
-                        response.code,
-                        "HTTP ${response.code} for ${request.url.encodedPath}",
-                        request.url.encodedPath,
-                    )
-                    else -> read(response)
-                }
-            }
-        } catch (e: IOException) {
-            // Cancelled with its caller: say so, rather than fail as if the network had.
-            ensureActive()
-            throw e
-        } finally {
-            cancelOnCancel.cancel()
+        suspendCancellableCoroutine { pending ->
+            // Register before the blocking read starts, even when the IO dispatcher is busy.
+            pending.invokeOnCancellation { call.cancel() }
+            pending.resumeWith(
+                runCatching {
+                    call.execute().use { response ->
+                        when {
+                            response.code == HTTP_UNAUTHORIZED -> throw AuthException("Not authorized (HTTP ${response.code})")
+                            response.code == HTTP_FORBIDDEN -> throw HttpException(response.code, NOT_ALLOWED)
+                            !response.isSuccessful -> throw HttpException(
+                                response.code,
+                                "HTTP ${response.code} for ${request.url.encodedPath}",
+                                request.url.encodedPath,
+                            )
+                            else -> read(response)
+                        }
+                    }
+                },
+            )
         }
     }
 
@@ -198,10 +188,18 @@ class FrigateApi(private val client: OkHttpClient, baseUrl: String) {
             val root = Json.parseToJsonElement(configJson).jsonObject
             return ServerConfig(
                 cameras = parseCameras(root),
+                objectAttributes = parseObjectAttributes(root),
                 refreshSeconds = root.obj("auth")?.get("refresh_time").primitive()?.intOrNull,
                 liveStreams = root.obj("go2rtc")?.obj("streams")?.keys,
                 semanticSearch = root.obj("semantic_search")?.get("enabled").primitive()?.booleanOrNull ?: false,
             )
+        }
+
+        private fun parseObjectAttributes(root: JsonObject): Set<String> {
+            val models = (root["models"] as? kotlinx.serialization.json.JsonArray).orEmpty() + listOfNotNull(root.obj("model"))
+            return models.filterIsInstance<JsonObject>().flatMap { model ->
+                model["all_attributes"].names() + model.obj("attributes_map")?.values.orEmpty().flatMap { it.names() }
+            }.toSet()
         }
 
         /** Each camera read on its own: one oddly shaped is skipped, or its odd fields defaulted, not the whole list. */
