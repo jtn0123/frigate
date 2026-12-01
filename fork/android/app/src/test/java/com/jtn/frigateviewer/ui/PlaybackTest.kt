@@ -8,12 +8,23 @@ import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import androidx.annotation.OptIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
+import androidx.compose.ui.unit.dp
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -112,6 +123,67 @@ class PlaybackTest {
         compose.runOnIdle { player.playing = false }
         idleMain()
         compose.runOnIdle { assertEquals(false, playing) }
+    }
+
+    @Test
+    fun pinchingAndPanningOnlyTransformTheRecordedPictureAndDoubleTapResetsIt() {
+        val player = ExoPlayer.Builder(ApplicationProvider.getApplicationContext()).build()
+        val playback = VodPlayback(player)
+        lateinit var root: View
+        compose.setContent {
+            root = LocalView.current
+            VodVideo(playback, Modifier.size(360.dp, 203.dp).testTag("recording"))
+        }
+        val view = compose.runOnIdle { root.find<PlayerView>()!!.also { it.hideController() } }
+        val video = compose.onNodeWithTag("recording")
+        video.performTouchInput {
+            val delta = Offset(width / 8f, 0f)
+            down(0, center - delta)
+            down(1, center + delta)
+            updatePointerTo(0, center - delta * 2f)
+            updatePointerTo(1, center + delta * 2f)
+            move()
+            up(1)
+            up(0)
+        }
+        compose.runOnIdle {
+            assertTrue("Video zooms", view.videoSurfaceView!!.scaleX > 1f)
+            assertEquals("Controls keep their size", 1f, view.scaleX)
+        }
+        video.performTouchInput { swipe(center, center + Offset(width / 4f, 0f)) }
+        compose.runOnIdle { assertTrue(view.videoSurfaceView!!.translationX > 0f) }
+        video.performTouchInput { doubleClick(center) }
+        compose.runOnIdle {
+            assertEquals(1f, view.videoSurfaceView!!.scaleX)
+            assertEquals(0f, view.videoSurfaceView!!.translationX)
+            player.release()
+        }
+    }
+
+    @Test
+    fun savingAPausedFrameUsesThePositionAtTheTapAndPublishesToPictures() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = org.robolectric.Robolectric.setupContentProvider(
+            com.jtn.frigateviewer.data.FakeMediaStore::class.java,
+            android.provider.MediaStore.AUTHORITY,
+        )
+        val url = serverRule.server.url("/vod/porch/start/100/end/105/index.m3u8").toString()
+        val api = session().api
+        val player = FakePlayer(url)
+        val view = PlayerView(context)
+        serverRule.server.enqueue(json("""{"timelines":{"auto":[{"start_time":100,"end_time":105,"duration":5000}]}}"""))
+        val frame = byteArrayOf(-1, -40, 1, 2, -1, -39)
+        serverRule.server.enqueue(MockResponse.Builder().body(okio.Buffer().write(frame)).build())
+        compose.setContent { SavePausedFrame(api, view, player) }
+        compose.onNodeWithText("Save this frame").performClick()
+        compose.awaitMain { org.robolectric.shadows.ShadowToast.getTextOfLatestToast() == "Frame saved to Pictures/Frigate" }
+        org.junit.Assert.assertArrayEquals(frame, store.file.readBytes())
+        assertTrue(serverRule.server.takeRequest().url.encodedPath.endsWith("/coverage"))
+        assertEquals("/api/porch/recordings/101.25/snapshot.jpg", serverRule.server.takeRequest().url.encodedPath)
+        assertEquals("Pictures/Frigate", store.values.getAsString(android.provider.MediaStore.MediaColumns.RELATIVE_PATH))
+        compose.runOnIdle { player.playing = true }
+        idleMain()
+        compose.onNodeWithText("Save this frame").assertDoesNotExist()
     }
 
     @Test
@@ -297,7 +369,7 @@ class PlaybackTest {
     )
 
     /** A player that plays when told, with nothing to load. */
-    private class FakePlayer : SimpleBasePlayer(Looper.getMainLooper()) {
+    private class FakePlayer(private val url: String? = null) : SimpleBasePlayer(Looper.getMainLooper()) {
         var playing = false
             set(value) {
                 field = value
@@ -306,9 +378,17 @@ class PlaybackTest {
 
         override fun getState(): State = State.Builder()
             .setAvailableCommands(Player.Commands.Builder().addAllCommands().build())
-            .setPlaylist(listOf(MediaItemData.Builder("clip").setMediaItem(MediaItem.EMPTY).build()))
+            .setPlaylist(
+                listOf(
+                    MediaItemData.Builder(
+                        "clip",
+                    ).setDurationUs(5_000_000L).setMediaItem(url?.let(MediaItem::fromUri) ?: MediaItem.EMPTY).build(),
+                ),
+            )
+            .setContentPositionMs(1250)
+            .setVideoSize(androidx.media3.common.VideoSize(320, 180))
             .setPlayWhenReady(playing, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
-            .setPlaybackState(if (playing) Player.STATE_READY else Player.STATE_IDLE)
+            .setPlaybackState(if (playing || url != null) Player.STATE_READY else Player.STATE_IDLE)
             .build()
     }
 

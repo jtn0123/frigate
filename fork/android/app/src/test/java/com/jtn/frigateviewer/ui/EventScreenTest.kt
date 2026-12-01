@@ -111,6 +111,24 @@ class EventScreenTest {
     }
 
     @Test
+    fun camerasAtTheEventSecondOpenAndBackReturnsToTheSameEvent() {
+        val vm = show()
+        val item = vm.item("middle")
+        compose.runOnIdle { vm.openEvent(item) }
+        compose.onNodeWithContentDescription("Cameras at this moment").performClick()
+        val grid = Overlay.Moment(item.startTime.toLong())
+        compose.runOnIdle { assertEquals(grid, vm.nav.overlays.last()) }
+        compose.onNodeWithText("Driveway").performClick()
+        compose.runOnIdle {
+            assertEquals(grid.copy(camera = "driveway"), vm.nav.overlays.last())
+            assertEquals(vm.nav.overlays.toList(), decodeOverlays(encodeOverlays(vm.nav.overlays)))
+            vm.nav.back()
+            vm.nav.back()
+            assertEquals("middle", vm.openEventId())
+        }
+    }
+
+    @Test
     fun anItemOpenedFromReviewOffersTheCameraLive() {
         val vm = show()
         compose.runOnIdle { vm.openEvent(vm.item("middle")) }

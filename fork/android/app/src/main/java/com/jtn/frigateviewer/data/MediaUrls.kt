@@ -56,7 +56,7 @@ suspend fun FrigateApi.snapshot(camera: String, height: Int, includePlaceholder:
     }
 }
 
-private fun ResponseBody.snapshotBytes(): ByteArray {
+internal fun ResponseBody.snapshotBytes(): ByteArray {
     val source = source()
     if (source.request(MAX_SNAPSHOT_BYTES + 1)) throw SnapshotTooLargeException()
     val bytes = source.readByteArray()

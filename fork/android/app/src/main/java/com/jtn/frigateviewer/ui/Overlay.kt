@@ -29,6 +29,11 @@ sealed interface Overlay {
     @SerialName("timeline")
     data class Timeline(val camera: String, val start: Long) : Overlay
 
+    /** All cameras at an event second, or one of those cameras opened from the grid. */
+    @Serializable
+    @SerialName("moment")
+    data class Moment(val at: Long, val camera: String? = null) : Overlay
+
     /** Several cameras live at once; empty means the first four. */
     @Serializable
     @SerialName("live_grid")

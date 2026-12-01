@@ -47,6 +47,15 @@ internal class TimelineClock(val from: Long, val to: Long, spans: List<Recording
         }
     }
 
+    /** Only a known recorded frame has a server timestamp. A snapped keyframe lead-in
+     * or the end of playback is captured directly from the paused video surface.
+     */
+    fun frameTimeAt(positionMs: Long): Double? {
+        if (positionMs !in 0 until totalMs) return null
+        val clip = clips[lastIndex { it.offsetMs <= positionMs }]
+        return wallAt(positionMs).takeIf { positionMs - clip.offsetMs >= clip.leadInMs }
+    }
+
     /**
      * Where [wall] is in the playlist, in milliseconds. A time with no
      * recording is where the next recording starts, as the playlist goes

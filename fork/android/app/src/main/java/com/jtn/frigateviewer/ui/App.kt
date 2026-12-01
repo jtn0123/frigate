@@ -271,7 +271,7 @@ private fun OverlayScreen(vm: AppViewModel, session: Session, imageLoader: Image
             ?.let { CameraDetailScreen(vm, session, it, imageLoader) }
             ?: Unavailable(vm, vm.cameras, onRetry = vm::refreshCameras)
         is Overlay.Event -> vm.reviewById(overlay.reviewId)
-            ?.let { EventScreen(vm, session, it) }
+            ?.let { EventScreen(vm, session, it, imageLoader) }
             // An event open before a restart may still be on its way back from the server.
             ?: Unavailable(
                 vm,
@@ -284,6 +284,7 @@ private fun OverlayScreen(vm: AppViewModel, session: Session, imageLoader: Image
         is Overlay.Timeline -> vm.cameraByName(overlay.camera)
             ?.let { TimelineScreen(vm, session, it, overlay.start) }
             ?: Unavailable(vm, vm.cameras, onRetry = vm::refreshCameras)
+        is Overlay.Moment -> MomentScreen(vm, session, overlay, imageLoader)
         is Overlay.LiveGrid -> LiveGridScreen(vm, session, overlay.cameras, covered)
         Overlay.Health -> HealthScreen(
             stats = vm.health.value,
