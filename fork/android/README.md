@@ -55,9 +55,9 @@ auth:
 
 Once a login is a day old, using the app or web UI renews that session for
 another 90 days. An unused session expires 90 days after sign-in or its last
-renewal. A copied login cookie can also stay valid that long. In this fork,
-signing out while connected, changing the password, or ending the session in
-Settings revokes it immediately (E26).
+renewal. Someone using a copied cookie can keep renewing it until it is revoked.
+In this fork, signing out while connected, changing the password, or ending the
+session in Settings revokes it immediately (E26).
 
 ### Away from home: the built-in WireGuard tunnel
 

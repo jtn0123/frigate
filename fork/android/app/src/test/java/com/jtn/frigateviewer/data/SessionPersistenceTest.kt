@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import com.jtn.frigateviewer.ui.testSessionMarker
 import java.io.File
 import java.io.IOException
+import java.security.ProviderException
 import javax.crypto.KeyGenerator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -85,6 +86,30 @@ class SessionPersistenceTest {
             assertEquals("home", tunnel.name)
             assertFalse(tunnel.enabled)
         }
+    }
+
+    @Test
+    fun aTemporaryTunnelReadDuringKeyReplacementLeavesItsCiphertextAndSettingsIntact() = runTest {
+        val primary = db(backgroundScope)
+        val marker = testSessionMarker(temp.root, backgroundScope)
+        val original = SettingsStore(primary, cipher, marker)
+        original.save(login)
+        original.saveTunnel(TunnelSettings("working-config", "home", false))
+        val before = primary.data.first()
+        var locked = true
+        var rotations = 0
+        val intermittent = TokenCipher { if (locked) throw ProviderException("locked") else key }
+        val replacement = TokenCipher(deleteKey = { rotations++ }) { KeyGenerator.getInstance("AES").generateKey() }
+        val store = SettingsStore(primary, intermittent, marker, recoveryCipher = replacement)
+        val failure = runCatching { store.replaceSessionKey() }.exceptionOrNull() as StorageFailure
+        assertEquals(StorageState.TEMPORARY, failure.state)
+        assertEquals(0, rotations)
+        assertEquals(before, primary.data.first())
+        locked = false
+        val tunnel = checkNotNull(store.tunnel.first())
+        assertEquals("working-config", tunnel.config)
+        assertEquals("home", tunnel.name)
+        assertFalse(tunnel.enabled)
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)

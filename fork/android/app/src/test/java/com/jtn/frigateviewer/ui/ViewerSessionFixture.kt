@@ -6,6 +6,7 @@ import com.jtn.frigateviewer.data.MediaFiles
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.SettingsStore
+import com.jtn.frigateviewer.tunnel.RemoteAccess
 import com.jtn.frigateviewer.waitUntil
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -104,11 +105,18 @@ abstract class ViewerSessionFixture {
 
     protected fun url() = server.url("/").toString()
 
-    protected fun viewModel(saved: SavedStateHandle = SavedStateHandle(), media: MediaFiles? = null) = AppViewModel(
+    protected val elapsed = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) }
+
+    protected fun viewModel(
+        saved: SavedStateHandle = SavedStateHandle(),
+        media: MediaFiles? = null,
+        remoteAccess: RemoteAccess? = null,
+    ) = AppViewModel(
         saved,
         store,
         media = media,
-        elapsed = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) },
+        remoteAccess = remoteAccess,
+        elapsed = elapsed,
     ).also { vm ->
         viewModels += vm
         await("settings load") { vm.loaded }

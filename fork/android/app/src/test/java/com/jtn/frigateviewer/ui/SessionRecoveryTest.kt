@@ -11,7 +11,6 @@ import com.jtn.frigateviewer.data.TokenCipher
 import com.jtn.frigateviewer.data.TunnelSettings
 import java.io.File
 import java.io.IOException
-import java.security.ProviderException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -32,7 +31,7 @@ class SessionRecoveryTest : ViewerSessionFixture() {
     fun untrustedHttpRefusalOffersAnotherSignInOrRetry() {
         runBlocking { store.save(ServerSettings(baseUrl = url(), username = "admin", token = "valid")) }
         failing["/api/profile"] = 401
-        val vm = AppViewModel(SavedStateHandle(), store, trustedRoute = { _, _ -> false }).also { viewModels += it }
+        val vm = AppViewModel(SavedStateHandle(), store, trustedRoute = { _, _ -> false }, elapsed = elapsed).also { viewModels += it }
         await("ask before clearing") { vm.authState == AuthState.REFUSED }
         assertEquals("valid", runBlocking { store.settings.first().token })
         failing.remove("/api/profile")
@@ -90,8 +89,9 @@ class SessionRecoveryTest : ViewerSessionFixture() {
         }
         val resets = AtomicInteger()
         val replacement = TokenCipher(deleteKey = { resets.incrementAndGet() }) { aes.generateKey() }
-        val broken = SettingsStore(db, TokenCipher { throw ProviderException("invalid") }, marker, recoveryCipher = replacement)
-        val vm = AppViewModel(SavedStateHandle(), broken).also { viewModels += it }
+        val wrongKey = aes.generateKey()
+        val broken = SettingsStore(db, TokenCipher { wrongKey }, marker, recoveryCipher = replacement)
+        val vm = AppViewModel(SavedStateHandle(), broken, elapsed = elapsed).also { viewModels += it }
         await("first failure") { vm.authState == AuthState.STORAGE_RETRY }
         repeat(2) {
             runOnMain { vm.retryAuth() }

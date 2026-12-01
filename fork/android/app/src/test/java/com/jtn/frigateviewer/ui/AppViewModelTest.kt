@@ -282,7 +282,7 @@ class AppViewModelTest : ViewerSessionFixture() {
         val payload = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString("""{"exp":1}""".toByteArray())
         runBlocking { store.save(ServerSettings(baseUrl = url(), username = "admin", token = "header.$payload.signature")) }
         failing["/api/profile"] = 401
-        val vm = AppViewModel(SavedStateHandle(), store, trustedRoute = { _, _ -> false }).also { viewModels += it }
+        val vm = AppViewModel(SavedStateHandle(), store, trustedRoute = { _, _ -> false }, elapsed = elapsed).also { viewModels += it }
         await("expiry confirmed") { vm.loginError == uiText(R.string.failure_session_expired) && vm.session == null }
         assertEquals(uiText(R.string.failure_session_expired), viewModel().loginError)
     }
@@ -431,8 +431,15 @@ class AppViewModelTest : ViewerSessionFixture() {
         }
         val locked = AtomicBoolean(true)
         val cipher = TokenCipher { if (locked.get()) throw ProviderException("locked") else key }
-        val vm = AppViewModel(SavedStateHandle(), SettingsStore(db, cipher, marker)).also { viewModels += it }
+        val vm = AppViewModel(SavedStateHandle(), SettingsStore(db, cipher, marker), elapsed = elapsed).also { viewModels += it }
         await("retry instead of login") { vm.authState == AuthState.STORAGE_RETRY }
+        assertFalse(runOnMain { vm.loaded })
+        repeat(4) {
+            runOnMain { vm.retryAuth() }
+            await("temporary failure") { vm.authState == AuthState.STORAGE_RETRY }
+            assertFalse(runOnMain { vm.canReplaceKey })
+        }
+        runOnMain { vm.replaceSavedSession() }
         assertFalse(runOnMain { vm.loaded })
         locked.set(false)
         runOnMain { vm.foreground(true) }
@@ -443,7 +450,8 @@ class AppViewModelTest : ViewerSessionFixture() {
     @Test
     fun anUnsavedLoginReportsTheSaveFailure() {
         val db = PreferenceDataStoreFactory.create(scope = storeScope) { File(temp.root, "locked.preferences_pb") }
-        val vm = AppViewModel(SavedStateHandle(), SettingsStore(db, TokenCipher { throw ProviderException("locked") }, marker)).also {
+        val locked = SettingsStore(db, TokenCipher { throw ProviderException("locked") }, marker)
+        val vm = AppViewModel(SavedStateHandle(), locked, elapsed = elapsed).also {
             viewModels += it
         }
         await("login form") { vm.loaded }
@@ -490,8 +498,7 @@ class AppViewModelTest : ViewerSessionFixture() {
         val backend = FakeBackend().apply { answers = false }
         val route = FakeRoute(Reach.NOT_DIRECT)
         val remote = RemoteAccess(storeScope, store, backend, route, "test")
-        val vm = AppViewModel(SavedStateHandle(), store, remoteAccess = remote).also { viewModels += it }
-        await("settings ready") { vm.loaded }
+        val vm = viewModel(remoteAccess = remote)
         signIn(vm)
         await("initial reads") { vm.cameras is Remote.Ready }
         runBlocking { store.saveTunnel(TunnelSettings(tunnelFile(), "test", true)) }

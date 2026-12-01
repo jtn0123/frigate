@@ -191,7 +191,12 @@ class SettingsStore(
         blockSavedLogin()
         val saved = dataStore.edit { p ->
             val previousTunnel = p[Keys.tunnelConfig]
-            val config = previousTunnel?.let(tunnelCipher(p)::decrypt)
+            val config = try {
+                previousTunnel?.let(tunnelCipher(p)::readToken)
+            } catch (failure: StorageFailure) {
+                if (failure.state != StorageState.UNREADABLE) throw failure
+                null
+            }
             val useSpare = sessionCipher(p) === recoveryCipher
             val replacement = if (useSpare) spareCipher else recoveryCipher
             replacement.regenerate()

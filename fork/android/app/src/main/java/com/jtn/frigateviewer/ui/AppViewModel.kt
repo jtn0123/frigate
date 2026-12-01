@@ -50,6 +50,7 @@ import kotlin.coroutines.CoroutineContext
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -138,6 +139,7 @@ class AppViewModel(
 
     val cameraStatus = RefreshStatus()
     private var cameraRead = 0
+    private var cameraRefreshPending = false
     var cameras by mutableStateOf<Remote<List<Camera>>>(Remote.Loading)
         private set
 
@@ -260,7 +262,7 @@ class AppViewModel(
         savedSettings = settings
         authEvent("READ_${settings.storage.name}")
         if (settings.storage != StorageState.READY) {
-            storageFailures = if (settings.storage == StorageState.UNREADABLE) STORAGE_RECOVERY_ATTEMPTS else storageFailures + 1
+            storageFailures = if (settings.storage == StorageState.UNREADABLE) storageFailures + 1 else 0
             authState = AuthState.STORAGE_RETRY
             return
         }
@@ -584,17 +586,18 @@ class AppViewModel(
     fun refreshCameras(): Job? {
         val api = session?.api ?: return null
         val path = route()
-        if (!path.settled) return null
         val read = ++cameraRead
         cameraStatus.begin()
+        if (cameras !is Remote.Ready) cameras = Remote.Loading
+        cameraRefreshPending = path.transitioning || authState != AuthState.READY
+        if (cameraRefreshPending) return null
         return sessionScope.launch {
-            if (cameras !is Remote.Ready) cameras = Remote.Loading
             val config = remote(api::config)
             // A role limited to some cameras would only get 403s from the others.
             val allowed = if (config is Remote.Ready) (profile(api).await() as? Remote.Ready)?.value?.allowedCameras else null
             if (read != cameraRead) return@launch
             if (path != route()) {
-                cameraStatus.end()
+                refreshCameras()
                 return@launch
             }
             if (config is Remote.Failed && config.failure.endsSession) sessionLost(config.failure.signInReason)
@@ -776,6 +779,7 @@ class AppViewModel(
                 authState = AuthState.READY
                 retryDelay = INITIAL_RETRY_MS
                 renewal?.retry()
+                if (cameraRefreshPending) refreshCameras()
             }
             ProbeResult.CERT_CHANGED -> endSession(SignOutReason.CERTIFICATE_CHANGED)
             ProbeResult.CERT_UNTRUSTED -> endSession(SignOutReason.CERTIFICATE_UNTRUSTED)
@@ -791,20 +795,20 @@ class AppViewModel(
 
     init {
         authEvent("COLD_START")
-        reader.start()
         remoteAccess?.let {
-            viewModelScope.launch {
+            viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
                 // Connections made before the tunnel went up or down will not work on the new route.
                 snapshotFlow { route() }.drop(1).collect { path ->
                     session?.client?.connectionPool?.evictAll()
                     if (foreground && path.settled && authState == AuthState.RECONNECT) retryAuth("ROUTE")
+                    refreshCameras()
                     if (!path.settled || authState != AuthState.READY) return@collect
                     if (serverVersion is Remote.Failed) loadVersion()
-                    refreshCameras()
                     refreshRecentReviews()
                 }
             }
         }
+        reader.start()
     }
 }
 
@@ -834,7 +838,12 @@ private fun authHistoryLog() = TunnelLog(capacity = 40, echo = { entry ->
 
 private data class PendingEnd(val reason: SignOutReason, val expected: ServerSettings, val route: VerificationRoute?)
 
-private data class VerificationRoute(val generation: Int, val state: String, val settled: Boolean)
+private data class VerificationRoute(val generation: Int, val status: TunnelStatus, val settled: Boolean) {
+    val state get() = status.routeName()
+
+    // A terminal tunnel failure can report a camera error even though it cannot confirm a login refusal.
+    val transitioning get() = status == TunnelStatus.Checking || status == TunnelStatus.Connecting
+}
 private enum class ProbeResult {
     VALID,
     REFUSED,
@@ -907,9 +916,9 @@ private fun onNetworkThread(block: suspend () -> Boolean): Boolean = try {
 
 /** AN23 supplies the validated managed-route generation here once the tunnel branches join. */
 private fun RemoteAccess?.authRoute(): VerificationRoute {
-    if (this == null) return VerificationRoute(0, "DIRECT", true)
+    if (this == null) return VerificationRoute(0, TunnelStatus.NotSetUp, true)
     val status = status
-    return VerificationRoute(routeChanges, status.routeName(), status in SETTLED_ROUTES)
+    return VerificationRoute(routeChanges, status, status in SETTLED_ROUTES)
 }
 
 private fun TunnelStatus.routeName() = when (this) {
