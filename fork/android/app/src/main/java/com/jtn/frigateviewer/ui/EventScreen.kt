@@ -75,7 +75,7 @@ import com.jtn.frigateviewer.data.vodUrl
 @Composable
 fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem) {
     val found = if (Overlay.Search in vm.nav.overlays) vm.search.objectFor(item.id) else null
-    val title = item.title(vm.objectAttributes)
+    val title = item.title(vm.reviewStore.objectAttributes)
     val details = eventObjects(session.api, item, found)
     val camera = vm.cameraByName(item.camera)
     // Navigate within whatever list the user came from: the camera's activity
@@ -126,7 +126,7 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem) {
                 Pill(stringResource(R.string.rev_reviewed), Palette.TextSecondary)
             }
         }
-        details.filter { it.subLabels.isNotEmpty() || it.plates.isNotEmpty() }.map { it.title(vm.objectAttributes) }
+        details.filter { it.subLabels.isNotEmpty() || it.plates.isNotEmpty() }.map { it.title(vm.reviewStore.objectAttributes) }
             .distinct().filter { it != title }.forEach { Text(it) }
         (listOfNotNull(item.data.summary) + details.mapNotNull { it.description }).distinct().forEach { Text(it) }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {

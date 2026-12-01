@@ -173,9 +173,6 @@ class AppViewModel(
     val clips get() = if (unsavedSession) inMemoryClips else savedClips
 
     /** The server can find tracked objects from a description. */
-    var objectAttributes by mutableStateOf(emptySet<String>())
-        private set
-
     var semanticSearch by mutableStateOf(false)
         private set
 
@@ -622,7 +619,7 @@ class AppViewModel(
             if (config is Remote.Ready) {
                 checks.refreshWindow(config.value.refreshSeconds, foreground)
                 liveStreams = config.value.liveStreams
-                objectAttributes = config.value.objectAttributes
+                reviewStore.objectAttributes = config.value.objectAttributes
                 semanticSearch = config.value.semanticSearch
             }
             val result = config.map { it.cameras.filter { camera -> allowed == null || camera.name in allowed } }
@@ -726,7 +723,6 @@ class AppViewModel(
         authEvent("SIGNED_IN")
         cameraStatus.reset()
         historicalEvents.clear()
-        objectAttributes = emptySet()
         cameras = startup.begin(settings, cached, cameraStatus, ownScope)
         reviewStore.reset()
         profiles.reset()

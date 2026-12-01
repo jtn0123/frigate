@@ -203,7 +203,7 @@ private fun SignedIn(vm: AppViewModel, session: Session) {
         CompositionLocalProvider(
             LocalSnapshots provides vm.snapshots,
             LocalSessionLost provides sessionLost,
-            LocalObjectAttributes provides vm.objectAttributes,
+            LocalObjectAttributes provides vm.reviewStore.objectAttributes,
             LocalReviewPeek provides remember(session) { ReviewPeek() },
         ) {
             ProvideTickingNow { Screens(vm, session, imageLoader) }

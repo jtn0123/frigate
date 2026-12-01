@@ -238,7 +238,7 @@ private fun SearchResults(vm: AppViewModel, session: Session, imageLoader: Image
             }
         }
         items(hits.objects, key = { it.id }) { found ->
-            ObjectRow(found, found.title(vm.objectAttributes), vm.cameraLabel(found.camera), session, imageLoader) {
+            ObjectRow(found, found.title(vm.reviewStore.objectAttributes), vm.cameraLabel(found.camera), session, imageLoader) {
                 vm.search.openObject(session.api, found) { item ->
                     if (vm.nav.overlays.lastOrNull() == Overlay.Search) vm.openEvent(item)
                 }

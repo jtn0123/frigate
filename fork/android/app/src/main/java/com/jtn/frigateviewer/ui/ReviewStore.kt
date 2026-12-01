@@ -39,6 +39,7 @@ class ReviewStore(
 ) {
     var reviews by mutableStateOf<Remote<List<ReviewItem>>>(Remote.Loading)
         private set
+    internal var objectAttributes by mutableStateOf(emptySet<String>())
     var severity by mutableStateOf(Severity.ALERT)
     var cameraFilter by mutableStateOf<String?>(null)
 
@@ -165,6 +166,7 @@ class ReviewStore(
         pushedDuringRefresh.clear()
         reviews = Remote.Loading
         // Another server may not have the camera, and a new sign-in starts from the defaults.
+        objectAttributes = emptySet()
         severity = Severity.ALERT
         cameraFilter = null
     }
