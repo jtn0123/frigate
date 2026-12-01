@@ -23,7 +23,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 /**
- * Review items from the last 24 hours. Everything is fetched at once and the
+ * Review items from the last 24 hours. A full refresh pages through the day and the
  * filters apply locally, so switching them is instant. It holds no Android
  * types, so it is unit tested on the JVM.
  * [refresh] fetches the whole list and [refreshRecent] only what changed
@@ -58,7 +58,7 @@ class ReviewStore(
 
     val unreviewedAlerts by derivedStateOf { all.count { it.isAlert && !it.reviewed } }
 
-    /** The server had at least as many items as were asked for, so older ones may be missing. */
+    /** The server did not honor a paging filter, so counts are lower bounds. */
     val capped get() = fetches.capped
 
     /** Each camera's items, newest first, worked out once per change of the list rather than once per reader. */

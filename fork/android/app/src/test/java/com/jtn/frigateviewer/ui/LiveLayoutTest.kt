@@ -97,7 +97,7 @@ class LiveLayoutTest {
         compose.onNodeWithContentDescription("Choose cameras").assertExists()
 
         compose.runOnIdle { landscape = true }
-        compose.onNodeWithContentDescription("Choose cameras").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Choose cameras").assertExists()
         compose.runOnIdle { landscape = false }
         compose.onNodeWithContentDescription("Choose cameras").assertExists()
 

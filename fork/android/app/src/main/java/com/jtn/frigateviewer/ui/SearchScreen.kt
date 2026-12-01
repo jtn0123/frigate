@@ -37,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDateRangePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -74,6 +75,7 @@ import java.time.ZoneOffset
 @Composable
 fun SearchScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
     val search = vm.search
+    DisposableEffect(search) { onDispose(search::cancelOpening) }
     val inputs = search.inputs
     LaunchedEffect(inputs) { search.run(session.api) }
     LaunchedEffect(Unit) { search.loadLabels(session.api) }
@@ -253,7 +255,9 @@ private fun SearchResults(vm: AppViewModel, session: Session, imageLoader: Image
         }
         items(hits.objects, key = { it.id }) { found ->
             ObjectRow(found, vm.cameraLabel(found.camera), session, imageLoader) {
-                vm.search.openObject(session.api, found, vm::openEvent)
+                vm.search.openObject(session.api, found) { item ->
+                    if (vm.nav.overlays.lastOrNull() == Overlay.Search) vm.openEvent(item)
+                }
             }
         }
     }

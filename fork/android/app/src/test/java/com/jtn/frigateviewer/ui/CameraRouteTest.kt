@@ -56,6 +56,37 @@ class CameraRouteTest : ViewerSessionFixture() {
     }
 
     @Test
+    fun aRouteChangeDuringSignInReadsFreshConfigBeforeShowingCameras() {
+        val remote = tunnel(FakeBackend(), FakeRoute(Reach.DIRECT))
+        await("first settled route") { remote.routeDecision.value.routeReady }
+        runBlocking { store.clearSession() }
+        val vm = viewModel(remoteAccess = remote)
+        val verified = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        val first = AtomicBoolean(true)
+        hooks["/api/config"] = {
+            if (first.getAndSet(false)) {
+                verified.countDown()
+                check(finish.await(5, TimeUnit.SECONDS))
+                json("""{"cameras":{"prior":{}}}""")
+            } else {
+                json("""{"cameras":{"current":{}}}""")
+            }
+        }
+        val original = remote.routeDecision.value
+        try {
+            runOnMain { vm.login(url(), "admin", "secret", selfSignedCert = false) }
+            assertTrue(verified.await(5, TimeUnit.SECONDS))
+            runOnMain { remote.check() }
+            await("new settled route") { remote.routeDecision.value.settledGeneration > original.settledGeneration }
+        } finally {
+            finish.countDown()
+        }
+        await("config for the new route") { vm.cameraByName("current") != null }
+        assertEquals(null, runOnMain { vm.cameraByName("prior") })
+    }
+
+    @Test
     fun cameraReadWaitsForANewDecisionEvenWhileStatusStillShowsHome() {
         val prior = FakeRoute(Reach.DIRECT)
         val release = CompletableDeferred<Unit>()

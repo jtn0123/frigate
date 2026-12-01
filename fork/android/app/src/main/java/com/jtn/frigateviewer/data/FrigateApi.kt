@@ -163,7 +163,7 @@ class FrigateApi(private val client: OkHttpClient, baseUrl: String) {
     }
 
     companion object {
-        /** The most review items fetched at once; more in 24 hours are left out. */
+        /** Initial page size for the daily review list. */
         const val REVIEW_LIMIT = 1000
 
         /** Signing out does not wait longer than this for the server. */

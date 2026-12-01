@@ -29,16 +29,13 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -168,8 +165,7 @@ internal fun CameraTile(
     }
     val detection = now.takeIf { camera.enabled && !offlinePreview }
     // Ask Frigate for frames the size the tile shows, not one size for every layout.
-    var tileHeight by remember { mutableIntStateOf(0) }
-    Box(
+    BoxWithConstraints(
         Modifier
             .fillMaxWidth()
             // Two columns crop every camera to the same shape so the grid lines up;
@@ -177,7 +173,6 @@ internal fun CameraTile(
             .aspectRatio(if (compact) 16f / 9f else camera.aspectRatio)
             .clip(RoundedCornerShape(14.dp))
             .background(Color.Black)
-            .onSizeChanged { tileHeight = it.height }
             .clickable(onClick = onClick)
             .clearAndSetSemantics {
                 role = Role.Button
@@ -203,8 +198,7 @@ internal fun CameraTile(
                 api = api,
                 camera = camera.name,
                 intervalMs = 5_000,
-                height = snapshotHeight(tileHeight),
-                active = tileHeight > 0,
+                height = snapshotHeight(constraints.maxHeight),
                 modifier = Modifier.fillMaxSize(),
                 contentScale = if (compact) ContentScale.Crop else ContentScale.Fit,
             )
