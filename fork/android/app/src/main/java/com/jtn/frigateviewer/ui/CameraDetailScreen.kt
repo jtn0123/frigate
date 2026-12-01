@@ -128,7 +128,12 @@ fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, image
             } else {
                 Modifier.clickable(interactionSource = null, indication = null, onClickLabel = showLarger) { expanded = true }
             }
-            val liveView = stringResource(if (canFloat) R.string.cam_live_view else R.string.status_camera_preview, camera.label)
+            val viewLabel = when {
+                canFloat -> R.string.cam_live_view
+                hasLive && liveState == LiveState.BUFFERING -> R.string.status_camera_buffering
+                else -> R.string.status_camera_preview
+            }
+            val liveView = stringResource(viewLabel, camera.label)
             Box(Modifier.fillMaxSize().then(media).semantics { contentDescription = liveView }) {
                 if (hasLive) {
                     LiveVideo(
@@ -272,6 +277,7 @@ fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, image
 @Composable
 private fun CameraActivity(vm: AppViewModel, session: Session, camera: Camera, imageLoader: ImageLoader) {
     val events = vm.reviewsFor(camera.name)
+    val pageLimit = vm.reviewStore.pageLimitNotice
     val now = LocalNow.current
     LazyColumn(Modifier.fillMaxSize(), contentPadding = WindowInsets.navigationBars.asPaddingValues()) {
         if (vm.reviewStore.activityNotice == null) {
@@ -279,14 +285,14 @@ private fun CameraActivity(vm: AppViewModel, session: Session, camera: Camera, i
                 StatRow(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 6.dp)) {
                     Stat(
                         stringResource(R.string.cam_stat_alerts),
-                        events.count { it.isAlert }.toString(),
+                        vm.reviewStore.countLabel(events.count { it.isAlert }),
                         Palette.Alert,
                     ) {
                         vm.showReviews(camera.name, Severity.ALERT)
                     }
                     Stat(
                         stringResource(R.string.cam_stat_detections),
-                        events.count { !it.isAlert }.toString(),
+                        vm.reviewStore.countLabel(events.count { !it.isAlert }),
                         Palette.Detection,
                     ) {
                         vm.showReviews(camera.name, Severity.DETECTION)
@@ -294,7 +300,8 @@ private fun CameraActivity(vm: AppViewModel, session: Session, camera: Camera, i
                     Stat(
                         stringResource(R.string.cam_stat_last_activity),
                         // "12m", "3h" or "now": a full "12m ago" does not fit a third of the width.
-                        events.maxOfOrNull { it.startTime }?.let { timeSince(it, now).resolve() } ?: stringResource(R.string.cam_stat_none),
+                        events.maxOfOrNull { it.startTime }?.let { timeSince(it, now).resolve() }
+                            ?: stringResource(if (pageLimit == null) R.string.cam_stat_none else R.string.status_unknown),
                         Palette.TextPrimary,
                     )
                 }
@@ -333,6 +340,8 @@ private fun CameraActivity(vm: AppViewModel, session: Session, camera: Camera, i
         }
         if (vm.reviewStore.activityNotice != null) {
             item { ActivityNotice(vm) }
+        } else if (pageLimit != null) {
+            item { Text(pageLimit.resolve(), Modifier.padding(horizontal = 20.dp)) }
         } else if (events.isEmpty()) {
             item {
                 EmptyState(
@@ -413,7 +422,7 @@ private val STAT_GAP = 10.dp
 
 /** The status of live video that gave up, as a button that tries it again. */
 @Composable
-internal fun RetryLivePill(label: String, modifier: Modifier, onRetry: () -> Unit) {
+internal fun RetryLivePill(label: String, modifier: Modifier, singleLine: Boolean = false, onRetry: () -> Unit) {
     Row(
         modifier
             .clip(RoundedCornerShape(8.dp))
@@ -422,7 +431,7 @@ internal fun RetryLivePill(label: String, modifier: Modifier, onRetry: () -> Uni
             .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        LivePill(label = label, live = false, announce = true)
+        LivePill(label, live = false, Modifier.weight(1f, fill = false), announce = true, singleLine = singleLine)
         Icon(
             Icons.Filled.Refresh,
             contentDescription = null,

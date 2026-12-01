@@ -115,7 +115,7 @@ private fun SignedIn(vm: AppViewModel, session: Session) {
             while (true) {
                 delay(60_000)
                 vm.reviewStore.expire()
-                if (!vm.feed.connected || vm.reviewStore.activityNotice != null) vm.refreshRecentReviews()
+                if (vm.reviewStore.needsPoll(vm.feed.connected)) vm.refreshRecentReviews()
             }
         }
     }

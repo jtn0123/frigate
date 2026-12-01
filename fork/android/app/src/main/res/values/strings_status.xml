@@ -13,4 +13,10 @@
     <string name="status_activity_cached">Activity update failed · Last updated %1$s</string>
     <string name="status_cameras_cached">Camera list update failed · Last updated %1$s</string>
     <string name="status_health_cached">Health update failed · Last updated %1$s</string>
+    <string name="status_camera_buffering">Buffering video from %1$s</string>
+    <string name="status_stream_buffering">Buffering</string>
+    <string name="status_partial_counts">%1$s · %2$s</string>
+    <string name="status_unknown">Unknown</string>
+    <string name="status_no_matches">No activity in these results</string>
+    <string name="status_at_least">At least %1$s</string>
 </resources>

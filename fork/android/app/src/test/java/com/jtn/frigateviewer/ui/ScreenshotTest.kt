@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.ui
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -31,16 +32,20 @@ import com.github.takahirom.roborazzi.RoborazziOptions
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.Camera
+import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.ReviewData
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.Session
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Rule
 import org.junit.Test
@@ -96,12 +101,31 @@ class ScreenshotTest {
         Chrome { EmptyState(Icons.Outlined.NightsStay, "All quiet", detail = "Nothing happened in the last 24 hours.") }
     }
 
-    /** The driveway example shipped with the fork's documentation. */
-    private val driveway get() = File("../../../docs/static/img/ground-plane.jpg").readBytes()
+    /** Flat sky, lawn and pavement keep the snapshot and its high-contrast overlay deterministic. */
+    private val driveway: ByteArray by lazy {
+        val frame = Bitmap.createBitmap(96, 54, Bitmap.Config.ARGB_8888)
+        for (y in 0 until frame.height) {
+            for (x in 0 until frame.width) {
+                val color = when {
+                    y < 19 -> 0xffc7dce6
+                    y < 29 - (x / 12 % 3) -> 0xff658078
+                    x in (48 - y / 2)..(49 + y / 2) -> 0xffb4b1a8
+                    else -> 0xff81946e
+                }
+                frame.setPixel(x, y, color.toInt())
+            }
+        }
+        ByteArrayOutputStream().use { sink ->
+            frame.compress(Bitmap.CompressFormat.PNG, 100, sink)
+            sink.toByteArray()
+        }
+    }
 
     @Test
     fun offlineCamera() {
-        val session = Session(ServerSettings(baseUrl = "http://localhost/"))
+        // The tile holds an offline preview while this fake transport rejects every refresh.
+        val client = OkHttpClient.Builder().addInterceptor { throw IOException("offline") }.build()
+        val api = FrigateApi(client, "http://camera.invalid/")
         val snapshots = Snapshots()
         runBlocking { snapshots.refresh("driveway", 5_000) { PreviewFrame(driveway, offline = true) } }
         capture {
@@ -109,7 +133,7 @@ class ScreenshotTest {
                 Chrome {
                     Column(Modifier.padding(12.dp)) {
                         CameraTile(
-                            session,
+                            api,
                             Camera("driveway", "Driveway", 0, true, emptyMap(), 16, 9),
                             CameraSummary.NONE,
                             null,
@@ -143,6 +167,21 @@ class ScreenshotTest {
                 RetryLivePill(stringResource(LiveState.STALLED.label), Modifier.align(Alignment.TopStart).padding(4.dp)) {}
             }
         }
+    }
+
+    @Test
+    fun narrowGridFallback() {
+        val image = checkNotNull(runBlocking { decodeFrame(driveway) })
+        capture {
+            Column(Modifier.padding(8.dp)) {
+                Box(Modifier.fillMaxWidth(0.45f).aspectRatio(16f / 9f)) {
+                    Image(image, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+                    OverlayTag("Driveway", Modifier.align(Alignment.TopStart).padding(6.dp))
+                    GridPlaybackStatus(false, LiveState.CONNECTING, Modifier.align(Alignment.BottomStart)) {}
+                }
+            }
+        }
+        compose.onNode(hasContentDescription("Snapshot · No live stream configured")).assertExists()
     }
 
     /** A recording that failed, over a bright picture so the scrim's contrast shows. */

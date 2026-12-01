@@ -11,6 +11,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import com.jtn.frigateviewer.data.Remote
+import com.jtn.frigateviewer.data.Severity
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -100,7 +101,11 @@ class CameraStatusTest {
             compose.onNode(hasScrollAction()).performTouchInput { swipeDown() }
             compose.awaitMain { configs.get() == 2 && !vm.cameraStatus.refreshing && vm.refreshingReviews }
             compose.onNode(hasContentDescription("Front", substring = true)).assertExists()
-            compose.onNodeWithText("Checking activity…").assertExists()
+            compose.onNodeWithText("Checking activity…").assertDoesNotExist()
+            compose.onNode(hasContentDescription("Front", substring = true)).performClick()
+            compose.onNodeWithText("Last activity").assertExists()
+            compose.onNodeWithText("Checking activity…").assertDoesNotExist()
+            compose.onNode(hasContentDescription("Back")).performClick()
         } finally {
             release.countDown()
         }
@@ -108,6 +113,38 @@ class CameraStatusTest {
         compose.onNode(hasContentDescription("Front", substring = true)).assertExists()
         compose.onNodeWithText("Retry").performClick()
         compose.awaitMain { reviews.get() == 3 && vm.reviewStore.activityNotice == null }
+    }
+
+    @Test
+    fun aCappedDayKeepsCameraAndReviewCountsWithoutOfferingRetry() {
+        val epoch = System.currentTimeMillis() / 1000
+        val page = (1..1000).joinToString(",", "[", "]") { id ->
+            val severity = if (id == 1) "alert" else "detection"
+            """{"id":"$id","camera":"front","start_time":$epoch,"severity":"$severity","thumb_path":"/$id.webp"}"""
+        }
+        val vm = compose.showApp(server.server, temp.root, scope) { request ->
+            when (request.url.encodedPath) {
+                "/api/config" -> json(config)
+                "/api/review" -> json(page)
+                else -> null
+            }
+        }
+        compose.onNodeWithText("1 camera · 1 alert to review · Partial day (1,000-result limit)").assertExists()
+        compose.onNodeWithText("Retry").assertDoesNotExist()
+        compose.onNode(hasContentDescription("At least 1 alert to review", substring = true)).performClick()
+        compose.onNodeWithText("1+").assertExists()
+        compose.onNodeWithText("999+").assertExists()
+        compose.onNodeWithText("Retry").assertDoesNotExist()
+        compose.runOnIdle { vm.showReviews("front", Severity.ALL) }
+        compose.onNodeWithText("1000 to review · last 24 hours · Partial day (1,000-result limit)").assertExists()
+        compose.onNodeWithText("Alerts 1+").assertExists()
+        compose.onNodeWithText("Detections 999+").assertExists()
+        compose.onNodeWithText("All 1000+").assertExists()
+        compose.runOnIdle { vm.cameraFilter = "other" }
+        compose.onNodeWithText("No activity in these results").assertExists()
+        compose.onNodeWithText("All 0+").assertExists()
+        compose.onNodeWithText("All caught up", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Retry").assertDoesNotExist()
     }
 
     @Test

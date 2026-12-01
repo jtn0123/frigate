@@ -132,7 +132,6 @@ class AppViewModel(
     val filteredReviews get() = reviewStore.filtered
     val reviewCounts get() = reviewStore.counts
     val unreviewedAlerts get() = reviewStore.unreviewedAlerts
-    val reviewsCapped get() = reviewStore.capped
     val reviewMessage get() = reviewStore.message
 
     /** Each camera's unreviewed count and latest item, worked out once per change of the list. */

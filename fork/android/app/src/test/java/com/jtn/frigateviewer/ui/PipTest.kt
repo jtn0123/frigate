@@ -1,6 +1,7 @@
 package com.jtn.frigateviewer.ui
 
 import android.content.pm.PackageManager
+import android.view.TextureView
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsActions
@@ -119,14 +120,24 @@ class PipTest {
         }
         assertTrue(mayFloat())
         compose.runOnIdle { second.state(Player.STATE_BUFFERING) }
-        assertFalse(mayFloat())
+        compose.waitForIdle()
+        assertTrue(mayFloat())
         compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("LIVE").assertExists()
+        assertEquals(1f, compose.runOnIdle { second.surface!!.alpha })
         compose.runOnIdle { second.state(Player.STATE_READY) }
         assertEquals(2, compose.runOnIdle { players.size })
         assertTrue(mayFloat())
         compose.runOnIdle { second.state(Player.STATE_BUFFERING) }
-        compose.onNodeWithText("CONNECTING").assertExists()
-        compose.mainClock.advanceTimeBy(LiveRetry.STALL_TIMEOUT_MS + 50)
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(LiveRetry.REFILL_GRACE_MS + 50)
+        compose.onNodeWithText("Buffering").assertExists()
+        compose.onNodeWithContentDescription("Buffering video from Driveway").assertExists()
+        compose.onNodeWithContentDescription("Snapshot of Driveway").assertDoesNotExist()
+        compose.onNodeWithText("LIVE").assertDoesNotExist()
+        assertFalse(mayFloat())
+        assertEquals(1f, compose.runOnIdle { second.surface!!.alpha })
+        compose.mainClock.advanceTimeBy(LiveRetry.STALL_TIMEOUT_MS - LiveRetry.REFILL_GRACE_MS + 50)
         compose.waitForIdle()
         compose.mainClock.advanceTimeBy(LiveRetry.RETRY_DELAY_MS + 50)
         assertEquals(3, compose.runOnIdle { players.size })
@@ -144,8 +155,77 @@ class PipTest {
         assertTrue(mayFloat())
     }
 
+    @Test
+    fun aShortRefillKeepsTheRenderedSurfaceAndHomeOfferWithoutRequestingASnapshot() {
+        val (vm, pip) = show()
+        val player = compose.runOnIdle { players.single().also { it.frame() } }
+        compose.onNodeWithText("LIVE").assertExists()
+        val snapshot = compose.runOnIdle { vm.snapshots["driveway"] }
+        compose.runOnIdle { player.state(Player.STATE_BUFFERING) }
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(LiveRetry.REFILL_GRACE_MS / 2)
+        assertTrue(compose.runOnIdle { pip.params().isAutoEnterEnabled })
+        assertEquals(1f, compose.runOnIdle { player.surface!!.alpha })
+        compose.onNodeWithText("Buffering").assertDoesNotExist()
+        compose.onNodeWithText("Last available image").assertDoesNotExist()
+        compose.runOnIdle { player.state(Player.STATE_READY) }
+        compose.mainClock.advanceTimeBy(LiveRetry.STALL_TIMEOUT_MS + 50)
+        compose.onNodeWithText("LIVE").assertExists()
+        assertEquals(snapshot, compose.runOnIdle { vm.snapshots["driveway"] })
+        assertEquals(1, compose.runOnIdle { players.size })
+    }
+
+    @Test
+    fun repeatedlyEndedStreamsReachEndedFallback() = exhaustRetries(Player.STATE_ENDED, "Snapshot · Stream ended")
+
+    @Test
+    fun repeatedlyStalledStreamsReachStalledFallback() = exhaustRetries(Player.STATE_BUFFERING, "Snapshot · Stream stalled")
+
+    private fun exhaustRetries(stop: Int, label: String) {
+        val (_, pip) = show()
+        repeat(LiveRetry.MAX_RETRIES + 1) { index ->
+            val player = compose.runOnIdle { players[index].also { it.frame() } }
+            compose.onNodeWithText("LIVE").assertExists()
+            compose.runOnIdle { player.state(stop) }
+            compose.waitForIdle()
+            if (stop == Player.STATE_BUFFERING) compose.mainClock.advanceTimeBy(LiveRetry.STALL_TIMEOUT_MS + 50)
+            compose.waitForIdle()
+            compose.mainClock.advanceTimeBy(LiveRetry.RETRY_DELAY_MS + 50)
+        }
+        compose.onNodeWithText(label).assertExists()
+        compose.onNodeWithText("LIVE").assertDoesNotExist()
+        assertFalse(compose.runOnIdle { pip.params().isAutoEnterEnabled })
+        compose.mainClock.advanceTimeBy(LiveRetry.STALL_TIMEOUT_MS)
+        assertEquals(LiveRetry.MAX_RETRIES + 1, compose.runOnIdle { players.size })
+        compose.onNodeWithText(label).performClick()
+        compose.awaitMain { players.size == LiveRetry.MAX_RETRIES + 2 }
+        compose.runOnIdle { players.last().frame() }
+        assertTrue(compose.runOnIdle { pip.params().isAutoEnterEnabled })
+    }
+
+    @Test
+    fun reconnectsThatNeverRenderAfterAStallReachFallback() {
+        val (_, pip) = show()
+        compose.runOnIdle { players.single().frame() }
+        compose.onNodeWithText("LIVE").assertExists()
+        compose.runOnIdle { players.single().state(Player.STATE_BUFFERING) }
+        repeat(LiveRetry.MAX_RETRIES + 1) {
+            compose.waitForIdle()
+            compose.mainClock.advanceTimeBy(LiveRetry.STALL_TIMEOUT_MS + 50)
+            compose.waitForIdle()
+            compose.mainClock.advanceTimeBy(LiveRetry.RETRY_DELAY_MS + 50)
+        }
+        compose.onNodeWithText("Snapshot · Stream stalled").assertExists()
+        assertEquals(LiveRetry.MAX_RETRIES + 1, compose.runOnIdle { players.size })
+        assertFalse(compose.runOnIdle { pip.params().isAutoEnterEnabled })
+    }
+
     /** Delivers Media3 callbacks in order without relying on a host codec or a remote stream. */
     private class StreamPlayer(player: ExoPlayer) : ExoPlayer by player {
+        var surface: TextureView? = null
+        override fun setVideoTextureView(textureView: TextureView?) {
+            surface = textureView
+        }
         private val listeners = mutableSetOf<Player.Listener>()
         private var playback = Player.STATE_BUFFERING
         override fun prepare() = Unit

@@ -14,7 +14,6 @@ import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.Severity
 import com.jtn.frigateviewer.data.map
 import com.jtn.frigateviewer.data.markReviewed
-import com.jtn.frigateviewer.data.reviews
 import kotlin.math.ceil
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -99,19 +98,22 @@ class ReviewStore(
         onSessionLost = onSessionLost,
         held = { reviews },
         show = { result ->
-            reviews = result.map { list -> list.withPushes(pushedDuringRefresh, clock()).withMarks(marking) }
+            reviews = result.map { list -> list.withPushes(pushedDuringRefresh, serverNow).withMarks(marking) }
             pushedDuringRefresh.clear()
         },
     )
+
+    private val serverNow: Long get() = fetches.serverNow()
+
+    val pageLimitNotice get() = if (capped) uiText(R.string.rev_subtitle_capped, limit) else null
 
     val cachedAt get() = fetches.status.cachedAt
 
     /** Only a complete, current list can confirm an empty camera. */
     val activityNotice: UiText?
         get() = when {
-            reviews is Remote.Loading || refreshing -> uiText(R.string.status_activity_loading)
+            reviews is Remote.Loading || (refreshing && reviews !is Remote.Ready) -> uiText(R.string.status_activity_loading)
             reviews is Remote.Failed || cachedAt != null -> uiText(R.string.status_activity_failed)
-            capped -> uiText(R.string.rev_subtitle_capped)
             else -> null
         }
 
@@ -119,13 +121,13 @@ class ReviewStore(
         get() {
             val now = clock()
             return all.asSequence().mapNotNull { it.endTime }
-                .map { ceil((it + REVIEW_DAY_SECONDS) * 1000).toLong() }
+                .map { ceil((it + REVIEW_DAY_SECONDS) * 1000).toLong() - fetches.serverOffsetMs }
                 .filter { it > now }.minOrNull()
         }
 
     /** Frigate includes ongoing items and those whose end is inside the window. */
     fun expire() {
-        val cutoff = clock() / 1000.0 - REVIEW_DAY_SECONDS
+        val cutoff = serverNow / 1000.0 - REVIEW_DAY_SECONDS
         reviews = reviews.map { items -> items.filter { it.endTime == null || it.endTime > cutoff } }
     }
 
@@ -157,7 +159,7 @@ class ReviewStore(
         if (refreshing) pushedDuringRefresh[item.id] = item
         reviews = reviews.map { list ->
             val old = list.firstOrNull { it.id == item.id }
-            if (item.endTime != null && item.endTime <= clock() / 1000.0 - REVIEW_DAY_SECONDS) {
+            if (item.endTime != null && item.endTime <= serverNow / 1000.0 - REVIEW_DAY_SECONDS) {
                 list.filterNot { it.id == item.id }
             } else if (old == null) {
                 (listOf(item) + list).sortedByDescending { it.startTime }
@@ -205,6 +207,8 @@ class ReviewStore(
         message = null
     }
 }
+
+internal fun ReviewStore.needsPoll(feedConnected: Boolean) = !feedConnected || activityNotice != null
 
 /** While visible, wake at the exact next event expiry, including when a push changes its end time. */
 internal suspend fun ReviewStore.followExpiry() {

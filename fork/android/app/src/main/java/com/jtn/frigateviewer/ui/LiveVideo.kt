@@ -139,22 +139,32 @@ fun LiveVideo(
     var stalled by remember(player) { mutableStateOf(false) }
     LaunchedEffect(player, stalled, covered) {
         if (stalled && !covered) {
-            delay(LiveRetry.STALL_TIMEOUT_MS)
+            delay(LiveRetry.REFILL_GRACE_MS)
+            retry.buffering()
+            delay(LiveRetry.STALL_TIMEOUT_MS - LiveRetry.REFILL_GRACE_MS)
             if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) retry.failed(LiveState.STALLED)
+        }
+    }
+
+    // A reconnect that delivers just one frame must not buy an unlimited retry budget.
+    LaunchedEffect(player, state, stalled, covered) {
+        if (state == LiveState.PLAYING && !stalled && !covered) {
+            delay(LiveRetry.STEADY_PLAYBACK_MS)
+            retry.playedSteadily()
         }
     }
 
     DisposableEffect(player) {
         var rendered = false
         fun updatePlayback() {
-            stalled = rendered && (
-                player.playbackState == Player.STATE_BUFFERING ||
-                    (player.playbackState == Player.STATE_READY && !player.isPlaying)
-                )
+            val waitingForData = player.playbackState == Player.STATE_BUFFERING ||
+                (player.playbackState == Player.STATE_READY && !player.isPlaying)
+            // A reconnect may never produce its first frame after a stalled stream.
+            stalled = (rendered || retry.attempt > 0) && waitingForData
             when {
                 player.playbackState == Player.STATE_ENDED -> retry.failed(LiveState.ENDED)
                 rendered && player.isPlaying -> retry.played()
-                else -> retry.waiting()
+                !stalled -> retry.waiting()
             }
         }
         val listener = object : Player.Listener {
@@ -223,15 +233,16 @@ fun LiveVideo(
     }
 
     Box(modifier, contentAlignment = Alignment.Center) {
-        // Snapshots only while the video is not showing; the last one stays
-        // underneath so a reconnect never flashes black.
-        FittedLiveFrame(
-            api = session.api,
-            camera = camera,
-            intervalMs = if (state.fallback) FAILED_SNAPSHOT_MS else CONNECTING_SNAPSHOT_MS,
-            modifier = Modifier.fillMaxSize(),
-            active = state != LiveState.PLAYING && !covered,
-        )
+        // The same player keeps its last rendered frame during a refill.
+        if (!state.showsVideo) {
+            FittedLiveFrame(
+                api = session.api,
+                camera = camera,
+                intervalMs = if (state.fallback) FAILED_SNAPSHOT_MS else CONNECTING_SNAPSHOT_MS,
+                modifier = Modifier.fillMaxSize(),
+                active = !covered,
+            )
+        }
         // One surface for the player's whole life, hidden until the first frame
         // renders so the snapshot shows through instead of a black rectangle.
         val playing = state == LiveState.PLAYING
@@ -241,7 +252,7 @@ fun LiveVideo(
             AndroidView(
                 factory = { ctx -> TextureView(ctx).also { surface = it } },
                 update = { view ->
-                    view.alpha = if (playing) 1f else 0f
+                    view.alpha = if (state.showsVideo) 1f else 0f
                     // Not while it reconnects, stalls, has given up or is covered.
                     view.keepScreenOn = playing && moving && !covered
                 },

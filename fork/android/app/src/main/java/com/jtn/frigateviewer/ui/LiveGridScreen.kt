@@ -180,15 +180,21 @@ private fun LiveTile(vm: AppViewModel, session: Session, camera: Camera, covered
         Row(Modifier.align(Alignment.TopStart).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             OverlayTag(camera.label)
         }
-        if (hasLive && state.fallback) {
-            RetryLivePill(stringResource(state.label), Modifier.align(Alignment.BottomStart)) { retries++ }
-        } else if (!hasLive || state != LiveState.PLAYING) {
-            LivePill(
-                stringResource(if (hasLive) state.label else R.string.status_stream_missing),
-                live = false,
-                Modifier.align(Alignment.BottomStart).padding(6.dp),
-            )
-        }
+        GridPlaybackStatus(hasLive, state, Modifier.align(Alignment.BottomStart)) { retries++ }
+    }
+}
+
+@Composable
+internal fun GridPlaybackStatus(hasLive: Boolean, state: LiveState, modifier: Modifier, onRetry: () -> Unit) {
+    if (hasLive && state.fallback) {
+        RetryLivePill(stringResource(state.label), modifier, singleLine = true, onRetry = onRetry)
+    } else if (!hasLive || state != LiveState.PLAYING) {
+        LivePill(
+            stringResource(if (hasLive) state.label else R.string.status_stream_missing),
+            live = false,
+            modifier.padding(6.dp),
+            singleLine = true,
+        )
     }
 }
 

@@ -4,6 +4,9 @@ import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.buildHttpClient
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -253,6 +256,71 @@ class ReviewRefreshTest {
         assertEquals(1, store.summaries["front"]?.unreviewedAlerts)
         assertEquals(1, server.requestCount)
         ticker.cancel()
+    }
+
+    @Test
+    fun aSkewedPhoneExpiresAtServerMidnightForTheItem() = runTest {
+        for (skew in listOf(-3_600L, 3_600L)) {
+            val localStart = BASE + testScheduler.currentTime / 1000
+            val serverStart = localStart + skew
+            val store = newStore()
+            val datedApi = apiAtLocalTime { BASE * 1000 + testScheduler.currentTime }
+            val end = serverStart - DAY + 10
+            val body = list(review("ending", "front", "alert", start = end - 60, end = end))
+            server.enqueue(MockResponse.Builder().addHeader("Date", httpDate(serverStart)).body(body).build())
+            store.refresh(datedApi)!!.join()
+            assertNull("The server selects the full day", server.takeRequest().param("after"))
+            val item = store.byId("ending")!!
+            store.upsert(item.copy(id = "pushed"))
+            val ticker = backgroundScope.launch { store.followExpiry() }
+            delay(9_999)
+            assertEquals(2, store.unreviewedAlerts)
+            delay(1)
+            runCurrent()
+            store.upsert(item)
+            assertEquals(0, store.unreviewedAlerts)
+            ticker.cancel()
+        }
+    }
+
+    @Test
+    fun recentReadsUpdateTheClockAndUnusableDatesKeepTheLastObservationUntilReset() = runTest {
+        val store = newStore()
+        val datedApi = apiAtLocalTime { BASE * 1000 + testScheduler.currentTime }
+        val end = BASE - DAY + 100
+        val body = list(review("edge", "front", "alert", start = end - 60, end = end))
+        reply(body)
+        store.refresh(datedApi)!!.join()
+        assertEquals((BASE + 100) * 1000, store.nextExpiryAt)
+        delay(MIN_GAP_MS)
+        server.enqueue(MockResponse.Builder().addHeader("Date", httpDate(BASE + 150)).body("[]").build())
+        store.refreshRecent(datedApi)!!.join()
+        assertEquals("The server has already passed the boundary", 0, store.unreviewedAlerts)
+
+        for (badDate in listOf(null, "yesterday", httpDate(BASE + 30 * DAY))) {
+            val response = MockResponse.Builder().body(body)
+            badDate?.let { response.addHeader("Date", it) }
+            server.enqueue(response.build())
+            store.refresh(datedApi)!!.join()
+            store.expire()
+            assertEquals(0, store.unreviewedAlerts)
+        }
+        store.reset()
+        reply(body)
+        store.refresh(datedApi)!!.join()
+        store.expire()
+        assertEquals(1, store.unreviewedAlerts)
+    }
+
+    private fun httpDate(epoch: Long): String = DateTimeFormatter.RFC_1123_DATE_TIME.format(
+        Instant.ofEpochSecond(epoch).atZone(ZoneOffset.UTC),
+    )
+
+    private fun apiAtLocalTime(clock: () -> Long): FrigateApi {
+        val client = buildHttpClient(null, pin = null).newBuilder().addInterceptor {
+            it.proceed(it.request()).newBuilder().receivedResponseAtMillis(clock()).build()
+        }.build()
+        return FrigateApi(client, server.url("/").toString())
     }
 
     @Test

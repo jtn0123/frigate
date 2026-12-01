@@ -50,6 +50,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -81,11 +82,13 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(
             title = stringResource(R.string.rev_tab_review),
-            subtitle = vm.reviewStore.activityNotice?.resolve() ?: when {
-                !vm.trackReviews -> stringResource(R.string.rev_last_24_hours)
-                unreviewed > 0 -> uiPlural(R.plurals.rev_subtitle_to_review, unreviewed).resolve()
-                else -> stringResource(R.string.rev_subtitle_caught_up)
-            },
+            subtitle = vm.reviewStore.activityNotice?.resolve() ?: vm.reviewStore.qualifyCounts(
+                when {
+                    !vm.trackReviews || (vm.reviewStore.capped && unreviewed == 0) -> stringResource(R.string.rev_last_24_hours)
+                    unreviewed > 0 -> uiPlural(R.plurals.rev_subtitle_to_review, unreviewed).resolve()
+                    else -> stringResource(R.string.rev_subtitle_caught_up)
+                },
+            ),
         ) {
             IconButton(onClick = { vm.nav.push(Overlay.Search) }) {
                 Icon(Icons.Outlined.Search, contentDescription = stringResource(R.string.rev_search_older))
@@ -107,9 +110,15 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
                 )
             } else {
                 listOf(
-                    Severity.ALERT to uiPlural(R.plurals.rev_filter_alerts, counts.alerts).resolve(),
-                    Severity.DETECTION to uiPlural(R.plurals.rev_filter_detections, counts.detections).resolve(),
-                    Severity.ALL to uiPlural(R.plurals.rev_filter_all, counts.all).resolve(),
+                    Severity.ALERT to
+                        pluralStringResource(R.plurals.rev_filter_alerts, counts.alerts, vm.reviewStore.countLabel(counts.alerts)),
+                    Severity.DETECTION to
+                        pluralStringResource(
+                            R.plurals.rev_filter_detections,
+                            counts.detections,
+                            vm.reviewStore.countLabel(counts.detections),
+                        ),
+                    Severity.ALL to pluralStringResource(R.plurals.rev_filter_all, counts.all, vm.reviewStore.countLabel(counts.all)),
                 )
             }
             options.forEachIndexed { index, (severity, label) ->
@@ -290,8 +299,14 @@ private fun ReviewEmpty(vm: AppViewModel) {
     val camera = vm.cameraFilter?.let(vm::cameraLabel)
     EmptyState(
         Icons.Outlined.TaskAlt,
-        if (camera != null) stringResource(R.string.rev_empty_on_camera, what, camera) else what,
-        detail = stringResource(R.string.rev_empty_detail),
+        if (vm.reviewStore.capped) {
+            stringResource(R.string.status_no_matches)
+        } else if (camera != null) {
+            stringResource(R.string.rev_empty_on_camera, what, camera)
+        } else {
+            what
+        },
+        detail = vm.reviewStore.pageLimitNotice?.resolve() ?: stringResource(R.string.rev_empty_detail),
         tint = Palette.Ok,
         action = when {
             camera != null -> EmptyAction(stringResource(R.string.rev_show_all_cameras)) { vm.cameraFilter = null }
@@ -300,3 +315,10 @@ private fun ReviewEmpty(vm: AppViewModel) {
         },
     )
 }
+
+@Composable
+internal fun ReviewStore.qualifyCounts(label: String): String =
+    pageLimitNotice?.takeIf { activityNotice == null }?.let { stringResource(R.string.status_partial_counts, label, it.resolve()) } ?: label
+
+@Composable
+internal fun ReviewStore.countLabel(count: Int) = if (capped) stringResource(R.string.rev_badge_more, count) else count.toString()

@@ -13,6 +13,7 @@ import java.net.HttpURLConnection.HTTP_FORBIDDEN
 enum class LiveState(val label: Int) {
     CONNECTING(R.string.cam_status_connecting),
     PLAYING(R.string.cam_status_live),
+    BUFFERING(R.string.status_stream_buffering),
     FAILED(R.string.cam_status_snapshot),
     ENDED(R.string.status_stream_ended),
     STALLED(R.string.status_stream_stalled),
@@ -20,7 +21,8 @@ enum class LiveState(val label: Int) {
     UNSUPPORTED(R.string.status_stream_unsupported),
     ;
 
-    val fallback get() = this != PLAYING && this != CONNECTING
+    val showsVideo get() = this == PLAYING || this == BUFFERING
+    val fallback get() = !showsVideo && this != CONNECTING
 }
 
 internal fun liveFailure(error: PlaybackException): LiveState = when {
@@ -36,7 +38,7 @@ internal fun liveFailure(error: PlaybackException): LiveState = when {
 /**
  * When the live video reconnects and when it gives up. Each attempt gets a
  * new player, keyed on [attempt] and [restarts]. Only failures since video
- * last played count, so blips during a long viewing session do not use up
+ * last played steadily count, so blips during a long viewing session do not use up
  * the retries.
  */
 class LiveRetry(private val maxRetries: Int = MAX_RETRIES) {
@@ -60,11 +62,18 @@ class LiveRetry(private val maxRetries: Int = MAX_RETRIES) {
     fun played() {
         if (pendingRetry || state.fallback) return
         state = LiveState.PLAYING
-        failures = 0
+    }
+
+    fun playedSteadily() {
+        if (state == LiveState.PLAYING) failures = 0
+    }
+
+    fun buffering() {
+        if (state == LiveState.PLAYING) state = LiveState.BUFFERING
     }
 
     fun waiting() {
-        if (state == LiveState.PLAYING) state = LiveState.CONNECTING
+        if (state.showsVideo) state = LiveState.CONNECTING
     }
 
     fun failed(reason: LiveState = LiveState.FAILED) {
@@ -94,6 +103,8 @@ class LiveRetry(private val maxRetries: Int = MAX_RETRIES) {
     }
 
     companion object {
+        const val REFILL_GRACE_MS = 1_000L
+        const val STEADY_PLAYBACK_MS = 10_000L
         const val STALL_TIMEOUT_MS = 8_000L
         const val MAX_RETRIES = 2
         const val RETRY_DELAY_MS = 1_500L

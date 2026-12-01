@@ -32,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.Camera
 import com.jtn.frigateviewer.data.CameraActivity
+import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.Session
@@ -64,7 +66,7 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
             title = stringResource(R.string.cameras_title),
             subtitle = cameras?.let { list ->
                 val toReview = if (vm.trackReviews && vm.reviewStore.activityNotice == null) vm.unreviewedAlerts else 0
-                camerasSubtitle(list.size, toReview).resolve()
+                vm.reviewStore.qualifyCounts(camerasSubtitle(list.size, toReview).resolve())
             },
         ) {
             if (cameras.orEmpty().size > 1) {
@@ -114,7 +116,8 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
                             ) {
                                 items(list, key = { it.name }) { camera ->
                                     CameraTile(
-                                        session = session,
+                                        api = session.api,
+                                        capped = vm.reviewStore.capped,
                                         camera = camera,
                                         summary = vm.reviewSummary(camera.name),
                                         activityNotice = vm.reviewStore.activityNotice,
@@ -135,7 +138,7 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
 
 @Composable
 internal fun CameraTile(
-    session: Session,
+    api: FrigateApi,
     camera: Camera,
     summary: CameraSummary,
     activityNotice: UiText?,
@@ -143,6 +146,7 @@ internal fun CameraTile(
     now: String?,
     compact: Boolean,
     trackReviews: Boolean,
+    capped: Boolean = false,
     onClick: () -> Unit,
 ) {
     val toReview = if (trackReviews && activityNotice == null) summary.unreviewedAlerts else 0
@@ -151,14 +155,17 @@ internal fun CameraTile(
     val activity = summary.latest?.let { latest ->
         stringResource(R.string.camera_tile_activity, latest.title, timeAgo(latest.startTime, nowMillis).resolve())
     }
-        ?: activityNotice?.resolve() ?: stringResource(R.string.camera_tile_no_activity)
+        ?: activityNotice?.resolve() ?: stringResource(if (capped) R.string.status_no_matches else R.string.camera_tile_no_activity)
     // Its picture is out of date, so a screen reader says so as well as the tag on it. Derived,
     // so each new picture does not compose the tile again, only a change of what is said.
     val snapshots = LocalSnapshots.current
     val offline by remember(snapshots, camera.name, camera.enabled) {
         derivedStateOf { snapshots?.get(camera.name)?.label?.takeIf { camera.enabled }?.resolve(res) }
     }
-    val detection = now.takeIf { camera.enabled && snapshots?.get(camera.name)?.offlinePreview != true }
+    val offlinePreview by remember(snapshots, camera.name) {
+        derivedStateOf(structuralEqualityPolicy()) { snapshots?.get(camera.name)?.offlinePreview == true }
+    }
+    val detection = now.takeIf { camera.enabled && !offlinePreview }
     // Ask Frigate for frames the size the tile shows, not one size for every layout.
     var tileHeight by remember { mutableIntStateOf(0) }
     Box(
@@ -179,7 +186,8 @@ internal fun CameraTile(
                     offline?.let { append(res.getString(R.string.camera_tile_offline_part, it.lowercase())) }
                     if (detection != null) append(res.getString(R.string.camera_tile_now_part, detection))
                     if (toReview > 0) {
-                        append(res.getString(R.string.list_part, res.getQuantityString(R.plurals.alerts_to_review, toReview, toReview)))
+                        val alerts = res.getQuantityString(R.plurals.alerts_to_review, toReview, toReview)
+                        append(res.getString(R.string.list_part, if (capped) res.getString(R.string.status_at_least, alerts) else alerts))
                     }
                     append(res.getString(R.string.list_part, activity))
                 }
@@ -191,7 +199,7 @@ internal fun CameraTile(
     ) {
         if (camera.enabled) {
             LiveFrame(
-                api = session.api,
+                api = api,
                 camera = camera.name,
                 intervalMs = 5_000,
                 height = snapshotHeight(tileHeight),
@@ -212,7 +220,7 @@ internal fun CameraTile(
             )
         }
         if (toReview > 0) {
-            CountBadge(toReview, Palette.Alert, Modifier.align(Alignment.TopEnd).padding(inset))
+            CountBadge(toReview, Palette.Alert, Modifier.align(Alignment.TopEnd).padding(inset), lowerBound = capped)
         }
         Column(
             Modifier
