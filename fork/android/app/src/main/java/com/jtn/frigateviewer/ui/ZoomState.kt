@@ -67,25 +67,35 @@ class ZoomState(private val maxScale: Float = MAX_SCALE) {
 }
 
 /** Pinch to zoom, drag to move and double tap to zoom in or out, kept within the frame. */
-fun Modifier.zoomable(state: ZoomState): Modifier = this
-    .pointerInput(state) {
-        detectTransformGestures { centroid, pan, zoom, _ ->
-            val frame = size.toSize()
-            state.transform(centroid - frame.center(), pan, zoom, frame)
-        }
-    }
-    .pointerInput(state) {
-        detectTapGestures(onDoubleTap = { at ->
-            val frame = size.toSize()
-            state.toggle(at - frame.center(), frame)
-        })
-    }
+fun Modifier.zoomable(state: ZoomState): Modifier = zoomGestures(state)
     .clipToBounds()
     .graphicsLayer {
         scaleX = state.scale
         scaleY = state.scale
         translationX = state.offset.x
         translationY = state.offset.y
+    }
+
+/** Detect gestures on the unscaled picture while its controls stay at their usual size. */
+internal fun Modifier.zoomGestures(state: ZoomState, onTap: (() -> Unit)? = null): Modifier = this
+    .pointerInput(state) {
+        detectTransformGestures { centroid, pan, zoom, _ ->
+            val frame = size.toSize()
+            state.transform(centroid - frame.center(), pan, zoom, frame)
+        }
+    }
+    .pointerInput(state, onTap, onTap == null || state.zoomed) {
+        detectTapGestures(
+            onTap = onTap?.let { { _ -> it() } },
+            onDoubleTap = if (onTap == null || state.zoomed) {
+                { at ->
+                    val frame = size.toSize()
+                    state.toggle(at - frame.center(), frame)
+                }
+            } else {
+                null
+            },
+        )
     }
 
 private fun Size.center() = Offset(width / 2, height / 2)

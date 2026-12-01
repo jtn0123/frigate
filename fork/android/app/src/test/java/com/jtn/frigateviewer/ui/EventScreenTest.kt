@@ -69,6 +69,11 @@ class EventScreenTest {
 
     /** Saving and sharing are offered only with somewhere to put the files. */
     private val media = object : MediaFiles {
+        override suspend fun savePicture(
+            name: String,
+            write: suspend (OutputStream) -> Unit,
+        ): String = error("Unexpected picture save")
+
         override suspend fun saveVideo(name: String, write: suspend (OutputStream) -> Unit) = "content://media/video/1"
 
         override suspend fun shareable(name: String, bytes: ByteArray) = "content://files/shared/$name"
@@ -111,6 +116,24 @@ class EventScreenTest {
         compose.onNodeWithText("Older").assertIsEnabled()
 
         compose.runOnIdle { assertEquals("Stepping replaces the screen", 1, vm.nav.overlays.size) }
+    }
+
+    @Test
+    fun camerasAtTheEventSecondOpenAndBackReturnsToTheSameEvent() {
+        val vm = show()
+        val item = vm.item("middle")
+        compose.runOnIdle { vm.openEvent(item) }
+        compose.onNodeWithContentDescription("Cameras at this moment").performClick()
+        val grid = Overlay.Moment(item.startTime.toLong())
+        compose.runOnIdle { assertEquals(grid, vm.nav.overlays.last()) }
+        compose.onNodeWithText("Driveway").performClick()
+        compose.runOnIdle {
+            assertEquals(grid.copy(camera = "driveway"), vm.nav.overlays.last())
+            assertEquals(vm.nav.overlays.toList(), decodeOverlays(encodeOverlays(vm.nav.overlays)))
+            vm.nav.back()
+            vm.nav.back()
+            assertEquals("middle", vm.openEventId())
+        }
     }
 
     @Test

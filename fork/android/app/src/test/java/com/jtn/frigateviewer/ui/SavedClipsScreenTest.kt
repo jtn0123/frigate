@@ -48,6 +48,8 @@ class SavedClipsScreenTest {
             return "content://media/video/3"
         }
 
+        override suspend fun savePicture(name: String, write: suspend (OutputStream) -> Unit): String = error("Unexpected frame save")
+
         override suspend fun shareable(name: String, bytes: ByteArray): String = error("Not sharing a snapshot")
     }
 

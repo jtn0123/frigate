@@ -55,21 +55,28 @@ class CameraStatusTest {
     @Test
     fun permittedCameraStartsItsSnapshotWhileHistoryAndVersionStillWait() {
         val picture = CountDownLatch(1)
-        compose.showApp(server.server, temp.root, scope) { request ->
-            when (request.url.encodedPath) {
-                "/api/config" -> json(config)
-                "/api/review", "/api/version" -> {
-                    check(picture.await(10, TimeUnit.SECONDS))
-                    json("[]")
+        val release = CountDownLatch(1)
+        try {
+            val vm = compose.showApp(server.server, temp.root, scope, waitForReviews = false) { request ->
+                when (request.url.encodedPath) {
+                    "/api/config" -> json(config)
+                    "/api/review", "/api/version" -> {
+                        check(release.await(10, TimeUnit.SECONDS))
+                        json("[]")
+                    }
+                    "/api/front/latest.jpg" -> {
+                        picture.countDown()
+                        json("{}", 503)
+                    }
+                    else -> null
                 }
-                "/api/front/latest.jpg" -> {
-                    picture.countDown()
-                    json("{}", 503)
-                }
-                else -> null
             }
+            compose.awaitMain(what = "the visible camera's preview request") { picture.count == 0L }
+            assertEquals(Remote.Loading, vm.reviews)
+            assertEquals(Remote.Loading, vm.serverVersion)
+        } finally {
+            release.countDown()
         }
-        assertEquals(0L, picture.count)
     }
 
     @Test

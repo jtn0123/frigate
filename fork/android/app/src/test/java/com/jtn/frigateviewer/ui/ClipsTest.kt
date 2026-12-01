@@ -87,6 +87,11 @@ class ClipsTest {
     @Volatile private var polls = 0
 
     private val media = object : MediaFiles {
+        override suspend fun savePicture(
+            name: String,
+            write: suspend (OutputStream) -> Unit,
+        ): String = error("Unexpected picture save")
+
         val saved = CopyOnWriteArrayList<Pair<String, ByteArray>>()
 
         override suspend fun saveVideo(name: String, write: suspend (OutputStream) -> Unit): String {

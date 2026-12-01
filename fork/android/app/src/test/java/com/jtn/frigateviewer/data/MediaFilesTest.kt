@@ -11,6 +11,8 @@ import androidx.test.core.app.ApplicationProvider
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -57,6 +59,18 @@ class MediaFilesTest {
     }
 
     @Test
+    fun aPictureIsPendingInPicturesUntilAllItsJpegBytesAreWritten() {
+        val uri = runBlocking { files.savePicture("frame.jpg") { it.write(byteArrayOf(1, 2, 3)) } }
+        assertTrue(uri.startsWith(MediaStore.Images.Media.EXTERNAL_CONTENT_URI.toString()))
+        assertEquals("Pictures/Frigate", media.values.getAsString(MediaStore.MediaColumns.RELATIVE_PATH))
+        assertEquals("image/jpeg", media.values.getAsString(MediaStore.MediaColumns.MIME_TYPE))
+        assertEquals("frame.jpg", media.values.getAsString(MediaStore.MediaColumns.DISPLAY_NAME))
+        assertEquals(1, media.values.getAsInteger(MediaStore.MediaColumns.IS_PENDING))
+        assertEquals(listOf(0), media.published)
+        assertTrue(media.deleted.isEmpty())
+    }
+
+    @Test
     fun aFinishedSaveIsPublished() {
         val uri = runBlocking { files.saveVideo("clip.mp4") { it.write(byteArrayOf(1, 2, 3)) } }
         assertEquals(media.inserted.single().toString(), uri)
@@ -69,6 +83,22 @@ class MediaFilesTest {
         media.allowPublish = false
         val result = runCatching { runBlocking { files.saveVideo("clip.mp4") { it.write(1) } } }
         assertTrue(result.exceptionOrNull() is IOException)
+        assertEquals(media.inserted, media.deleted)
+        assertTrue(media.published.isEmpty())
+    }
+
+    @Test
+    fun cancellationAfterWritingTheLastByteDiscardsTheVideo() {
+        val result = runCatching {
+            runBlocking {
+                files.saveVideo("clip.mp4") {
+                    it.write(1)
+                    currentCoroutineContext().cancel()
+                }
+            }
+        }
+        assertTrue(result.exceptionOrNull() is CancellationException)
+        assertEquals(1, media.inserted.size)
         assertEquals(media.inserted, media.deleted)
         assertTrue(media.published.isEmpty())
     }
@@ -91,6 +121,8 @@ class MediaFilesTest {
 
 /** Just enough of the media store for saving a video. */
 class FakeMediaStore : ContentProvider() {
+    lateinit var file: File
+    lateinit var values: ContentValues
     var allowPublish = true
     val inserted = mutableListOf<Uri>()
     val deleted = mutableListOf<Uri>()
@@ -101,10 +133,13 @@ class FakeMediaStore : ContentProvider() {
     override fun onCreate() = true
 
     override fun insert(uri: Uri, values: ContentValues?): Uri =
-        Uri.withAppendedPath(uri, "${inserted.size + 1}").also { inserted += it }
+        Uri.withAppendedPath(uri, "${inserted.size + 1}").also {
+            this.values = ContentValues(values)
+            inserted += it
+        }
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
-        val file = File.createTempFile("video", ".mp4").apply { deleteOnExit() }
+        file = File.createTempFile("video", ".mp4").apply { deleteOnExit() }
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.parseMode(mode))
     }
 

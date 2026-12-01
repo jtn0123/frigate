@@ -7,15 +7,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.exoplayer.ExoPlayer
+import com.jtn.frigateviewer.waitOnMain
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import mockwebserver3.MockResponse
 import mockwebserver3.junit4.MockWebServerRule
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -51,6 +55,7 @@ class VodPlaybackTest {
 
     /** Whether the phone is held sideways, as the screens see it. */
     private var landscape by mutableStateOf(false)
+    private var playlist: (() -> MockResponse)? = null
 
     @After
     fun tearDown() {
@@ -84,7 +89,7 @@ class VodPlaybackTest {
         when (request.url.encodedPath) {
             "/api/config" -> json("""{"cameras": {"driveway": {"friendly_name": "$label"}}}""")
             "/api/review" -> json(review())
-            else -> null
+            else -> if (request.url.encodedPath.endsWith(".m3u8")) playlist?.invoke() else null
         }
     }
 
@@ -139,13 +144,34 @@ class VodPlaybackTest {
     }
 
     @Test
+    fun missingPlaylistCanRetryWhileTheEventIsOngoingAndUsesItsStillOnceExpired() {
+        playlist = { MockResponse.Builder().code(404).build() }
+        val vm = show()
+        compose.runOnIdle { vm.openEvent(vm.reviewById("r1")!!) }
+        compose.awaitMain { players.isNotEmpty() }
+        waitOnMain("the missing playlist", stepMs = 250) { players.single().playerError != null }
+        compose.awaitText("Retry")
+        compose.onNodeWithText("Video no longer kept").assertDoesNotExist()
+        ended = true
+        compose.runOnIdle { vm.refreshReviews() }
+        compose.awaitText("Video no longer kept")
+        // The thumbnail can independently offer Retry if the image server fails.
+        compose.onNodeWithText("This recording is not on the server.").assertDoesNotExist()
+    }
+
+    @Test
     fun turningThePhoneKeepsTheSamePlayer() {
+        // Leave the player available to inspect. The default stub body is an invalid playlist.
+        playlist = { MockResponse.Builder().headersDelay(30, TimeUnit.SECONDS).build() }
         openRecording()
         compose.onNodeWithContentDescription("Fullscreen").assertExists()
+        compose.onNodeWithContentDescription("Zoom in").performClick()
 
         compose.runOnIdle { landscape = true }
         compose.onNodeWithContentDescription("Exit fullscreen").assertExists()
+        compose.onNodeWithContentDescription("Reset zoom").performClick()
         compose.runOnIdle { landscape = false }
+        compose.onNodeWithContentDescription("Zoom in").assertExists()
         compose.onNodeWithContentDescription("Fullscreen").assertExists()
 
         assertEquals(1, compose.runOnIdle { players.size })

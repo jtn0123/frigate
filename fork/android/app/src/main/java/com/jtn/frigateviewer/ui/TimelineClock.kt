@@ -32,6 +32,12 @@ internal class TimelineClock(val from: Long, val to: Long, spans: List<Recording
         totalMs = offset
     }
 
+    /** Allow small segment rounding differences, bounded so a missing segment cannot masquerade as rounding. */
+    fun matchesDuration(playlistMs: Long): Boolean {
+        val tolerance = (clips.size * 50L).coerceAtMost(250L)
+        return playlistMs in (totalMs - tolerance)..(totalMs + tolerance)
+    }
+
     /** Whether no spans are known, so time is linear. */
     val isLinear: Boolean get() = clips.isEmpty()
 
@@ -45,6 +51,15 @@ internal class TimelineClock(val from: Long, val to: Long, spans: List<Recording
                 clip.start + (position - clip.offsetMs - clip.leadInMs).coerceAtLeast(0) / MS
             }
         }
+    }
+
+    /** Only a known recorded frame has a server timestamp. A snapped keyframe lead-in
+     * or the end of playback is captured directly from the paused video surface.
+     */
+    fun frameTimeAt(positionMs: Long): Double? {
+        if (positionMs !in 0 until totalMs) return null
+        val clip = clips[lastIndex { it.offsetMs <= positionMs }]
+        return wallAt(positionMs).takeIf { positionMs - clip.offsetMs >= clip.leadInMs }
     }
 
     /**

@@ -64,6 +64,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil3.ImageLoader
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.Camera
 import com.jtn.frigateviewer.data.ReviewItem
@@ -73,7 +74,7 @@ import com.jtn.frigateviewer.data.vodUrl
 
 /** A review item's recording, with what happened and previous/next navigation. */
 @Composable
-fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem) {
+fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem, imageLoader: ImageLoader) {
     val camera = vm.cameraByName(item.camera)
     // Navigate within whatever list the user came from: the camera's activity
     // when opened from a camera, otherwise the current review filter.
@@ -92,7 +93,13 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem) {
         session = session,
         aspectRatio = camera?.aspectRatio ?: (16f / 9f),
         title = vm.cameraLabel(item.camera),
+        missingVideo = if (item.canShowExpiredStill(LocalNow.current)) {
+            { EventStill(session.api, item, imageLoader) }
+        } else {
+            null
+        },
         actions = {
+            MomentButton { vm.nav.push(Overlay.Moment(item.startTime.toLong())) }
             if (camera != null && isLandscape()) {
                 IconButton(onClick = openTimeline) {
                     Icon(Icons.Outlined.Timeline, contentDescription = stringResource(R.string.timeline_before_after))
@@ -198,6 +205,7 @@ internal fun PlaybackLayout(
     steps: Steps? = null,
     playback: VodPlayback = rememberVodPlayback(session, url),
     detailsKey: String = url,
+    missingVideo: (@Composable () -> Unit)? = null,
     fullscreenDetails: Boolean = false,
     details: @Composable () -> Unit,
 ) {
@@ -211,7 +219,7 @@ internal fun PlaybackLayout(
     if (landscape) {
         Column(Modifier.fillMaxSize().background(Color.Black)) {
             Box(Modifier.fillMaxWidth().weight(1f)) {
-                VodVideo(playback, Modifier.fillMaxSize())
+                VodVideo(playback, Modifier.fillMaxSize(), missingVideo, vm.media)
                 // One row, so a long title ends short of the actions rather than under them. The
                 // shade keeps white icons legible over a bright picture.
                 Row(
@@ -274,7 +282,7 @@ internal fun PlaybackLayout(
                 .clip(RoundedCornerShape(20.dp))
                 .background(Color.Black),
         ) {
-            VodVideo(playback, Modifier.fillMaxSize())
+            VodVideo(playback, Modifier.fillMaxSize(), missingVideo, vm.media)
             Box(Modifier.align(Alignment.TopEnd)) {
                 OverlayIconButton(Icons.Filled.Fullscreen, stringResource(R.string.rev_fullscreen)) { setFullscreen(true) }
             }
