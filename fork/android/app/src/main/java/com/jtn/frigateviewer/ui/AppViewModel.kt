@@ -181,11 +181,7 @@ class AppViewModel(
     /** Switching cameras' detection and recording, and moving PTZ cameras, for admins. */
     val controls = CameraControl(sessionScope)
 
-    /** The account's profile, read once a session for both the camera list and [controls]. */
-    private var profile: Deferred<Remote<Profile>>? = null
-
-    /** The last read of [profile] did not reach the server, so the next refresh reads it again. */
-    private var profileUnreached = false
+    private val profiles = CameraProfile(sessionScope, controls::loadRole) { api -> load { remoteAccess.onCameraRoute(api::profile) } }
 
     /** Searching past the last 24 hours; kept while its results are opened. */
     val search = ReviewSearch(sessionScope, onSessionLost = ::sessionLost)
@@ -532,7 +528,7 @@ class AppViewModel(
         inMemoryClips.reset()
         search.reset()
         controls.reset()
-        profile = null
+        profiles.reset()
         health.reset()
         motion.reset()
         ptz.reset()
@@ -583,18 +579,28 @@ class AppViewModel(
         if (!unsavedSession) sessionScope.launch { store.update(change) }
     }
 
+    private var cameraLoad: Job? = null
+    private var cameraPath: VerificationRoute? = null
+
     fun refreshCameras(): Job? {
         val api = session?.api ?: return null
         val path = route()
+        val waitingOnRoute = remoteAccess?.routeReady == false && path == cameraPath
+        if (waitingOnRoute && authState == AuthState.READY && cameraLoad?.isActive == true) return cameraLoad
+        cameraPath = path
+        return startCameraRead(api, path).also { cameraLoad = it }
+    }
+
+    private fun startCameraRead(api: FrigateApi, path: VerificationRoute): Job? {
         val read = ++cameraRead
         cameraStatus.begin()
         if (cameras !is Remote.Ready) cameras = Remote.Loading
         cameraRefreshPending = path.transitioning || authState != AuthState.READY
         if (cameraRefreshPending) return null
         return sessionScope.launch {
-            val config = remote(api::config)
+            val config = remote { remoteAccess.onCameraRoute(api::config) }
             // A role limited to some cameras would only get 403s from the others.
-            val allowed = if (config is Remote.Ready) (profile(api).await() as? Remote.Ready)?.value?.allowedCameras else null
+            val allowed = if (config is Remote.Ready) (profiles.load(api).await() as? Remote.Ready)?.value?.allowedCameras else null
             if (read != cameraRead) return@launch
             if (path != route()) {
                 refreshCameras()
@@ -607,20 +613,6 @@ class AppViewModel(
                 semanticSearch = config.value.semanticSearch
             }
             cameras = cameraStatus.finish(cameras, config.map { it.cameras.filter { camera -> allowed == null || camera.name in allowed } })
-        }
-    }
-
-    /**
-     * The session's profile: read on the first call and shared after that, so
-     * starting a session and refreshing the cameras do not each ask again. A
-     * read that did not reach the server is tried again on the next call.
-     */
-    private fun profile(api: FrigateApi): Deferred<Remote<Profile>> {
-        profile?.takeUnless { profileUnreached }?.let { return it }
-        profileUnreached = false
-        return sessionScope.async { load { api.profile() }.also { profileUnreached = it.unreached } }.also {
-            profile = it
-            controls.loadRole(it)
         }
     }
 
@@ -719,9 +711,9 @@ class AppViewModel(
         cameraStatus.reset()
         cameras = Remote.Loading
         reviewStore.reset()
-        profile = null
+        profiles.reset()
         // Read at once for the controls, even when the camera list cannot be.
-        session?.let { profile(it.api) }
+        session?.let { profiles.load(it.api) }
         refreshCameras()
         refreshReviews()
         loadVersion()
@@ -784,7 +776,10 @@ class AppViewModel(
             ProbeResult.CERT_CHANGED -> endSession(SignOutReason.CERTIFICATE_CHANGED)
             ProbeResult.CERT_UNTRUSTED -> endSession(SignOutReason.CERTIFICATE_UNTRUSTED)
             ProbeResult.UNTRUSTED_REFUSAL -> authState = AuthState.REFUSED
-            ProbeResult.REFUSED -> endSession(expiryReason(token), path, token)
+            ProbeResult.REFUSED -> {
+                remoteAccess?.observations?.sessionRefused()
+                endSession(expiryReason(token), path, token)
+            }
             else -> {
                 authState = AuthState.RECONNECT
                 scheduleRetry()
@@ -795,14 +790,18 @@ class AppViewModel(
 
     init {
         authEvent("COLD_START")
-        remoteAccess?.let {
+        remoteAccess?.let { access ->
             viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
                 // Connections made before the tunnel went up or down will not work on the new route.
-                snapshotFlow { route() }.drop(1).collect { path ->
+                access.observeCameraRoutes { path, newlyReady ->
+                    if (newlyReady) {
+                        cameraLoad?.cancel()
+                        profiles.reset()
+                    }
                     session?.client?.connectionPool?.evictAll()
                     if (foreground && path.settled && authState == AuthState.RECONNECT) retryAuth("ROUTE")
                     refreshCameras()
-                    if (!path.settled || authState != AuthState.READY) return@collect
+                    if (!path.settled || authState != AuthState.READY) return@observeCameraRoutes
                     if (serverVersion is Remote.Failed) loadVersion()
                     refreshRecentReviews()
                 }
@@ -811,11 +810,6 @@ class AppViewModel(
         reader.start()
     }
 }
-
-/** A read that never got an answer from the server, so asking again may work. */
-private val Remote<*>.unreached: Boolean
-    get() = this is Remote.Failed &&
-        (failure is Failure.Offline || failure is Failure.Timeout || failure is Failure.ServerNotFound || failure is Failure.Other)
 
 /** A camera's motion between [from] and [to] (epoch seconds), in slices of [scaleSeconds]. */
 data class MotionRange(val camera: String, val from: Long, val to: Long, val scaleSeconds: Int)
@@ -912,6 +906,16 @@ private fun onNetworkThread(block: suspend () -> Boolean): Boolean = try {
     runBlocking { withContext(Dispatchers.Main.immediate) { block() } }
 } catch (_: CancellationException) {
     false
+}
+
+/** Session verification keeps its own gate. Camera requests also replay on a newly validated route. */
+private suspend fun RemoteAccess.observeCameraRoutes(update: (VerificationRoute, Boolean) -> Unit) {
+    var previousReady = readyGeneration
+    snapshotFlow { authRoute() to readyGeneration }.drop(1).collect { (path, ready) ->
+        val newlyReady = ready != previousReady
+        previousReady = ready
+        update(path, newlyReady)
+    }
 }
 
 /** AN23 supplies the validated managed-route generation here once the tunnel branches join. */

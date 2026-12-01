@@ -6,11 +6,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
+import com.jtn.frigateviewer.data.Profile
 import com.jtn.frigateviewer.data.Remote
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 /** The last successful read and whether a failed update is showing cached data. */
@@ -174,3 +178,57 @@ class RemoteCache<K, T>(
         const val DEFAULT_CAPACITY = 16
     }
 }
+
+/** Check before either a response or its error can affect a session on a newer route. */
+internal suspend fun <T> onCurrentRoute(ready: () -> Int?, generation: () -> Int? = ready, read: suspend () -> T): T {
+    val started = generation()
+    val previousReady = ready()
+    val context = kotlinx.coroutines.currentCoroutineContext()
+    fun ensureCurrent() {
+        context.ensureActive()
+        if (ready() != previousReady) throw kotlinx.coroutines.CancellationException("Route changed")
+    }
+    val value = try {
+        read()
+    } catch (e: java.io.IOException) {
+        ensureCurrent()
+        if (e is com.jtn.frigateviewer.data.AuthException && generation() != started) {
+            throw java.net.SocketException("Route changed before sign-in could be verified")
+        }
+        throw e
+    }
+    ensureCurrent()
+    return value
+}
+
+internal suspend fun <T> com.jtn.frigateviewer.tunnel.RemoteAccess?.onCameraRoute(read: suspend () -> T) =
+    onCurrentRoute({ this?.readyGeneration }, { this?.routeGeneration }, read)
+
+/** Share one profile read between controls and the camera list until the session or validated route changes. */
+internal class CameraProfile(
+    private val scope: CoroutineScope,
+    private val loadRole: (Deferred<Remote<Profile>>) -> Unit,
+    private val read: suspend (FrigateApi) -> Remote<Profile>,
+) {
+    private var pending: Deferred<Remote<Profile>>? = null
+    private var unreached = false
+
+    fun load(api: FrigateApi): Deferred<Remote<Profile>> {
+        pending?.takeUnless { unreached }?.let { return it }
+        unreached = false
+        return scope.async { read(api).also { unreached = it.unreached } }.also {
+            pending = it
+            loadRole(it)
+        }
+    }
+
+    fun reset() {
+        pending?.cancel()
+        pending = null
+    }
+}
+
+/** A read that never got an answer from the server, so asking again may work. */
+private val Remote<*>.unreached: Boolean
+    get() = this is Remote.Failed &&
+        (failure is Failure.Offline || failure is Failure.Timeout || failure is Failure.ServerNotFound || failure is Failure.Other)

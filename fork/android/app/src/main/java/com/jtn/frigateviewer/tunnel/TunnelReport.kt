@@ -65,7 +65,7 @@ private fun StringBuilder.reportBody(
     if (libraryLines.isNotEmpty()) {
         appendLine()
         appendLine("WireGuard:")
-        libraryLines.forEach(::appendLine)
+        libraryLines.forEach { appendLine(maskLibraryHosts(it)) }
     }
 }
 
@@ -146,7 +146,7 @@ suspend fun wireGuardLines(limit: Int = LIBRARY_LINES): List<String> = withConte
  */
 internal fun libraryReportLines(lines: List<String>, limit: Int = LIBRARY_LINES): List<String> = lines
     .filter { "WireGuard" in it && !WORKER.containsMatchIn(it) }
-    .map { line -> redact(line) + if ("UAPIOpen" in line) UAPI_HARMLESS else "" }
+    .map { line -> redact(maskLibraryHosts(line)) + if ("UAPIOpen" in line) UAPI_HARMLESS else "" }
     .takeLast(limit)
 
 /**
@@ -155,6 +155,10 @@ internal fun libraryReportLines(lines: List<String>, limit: Int = LIBRARY_LINES)
  * not use it, so the error changes nothing.
  */
 private const val UAPI_HARMLESS = "  (harmless: a control socket for the official WireGuard app, which this app does not use)"
+
+private val HOSTNAME = Regex("""(?i)(?<![\w.-])(?:[\w-]+\.)+[a-z][\w-]*(?![\w.-])""")
+
+private fun maskLibraryHosts(line: String): String = HOSTNAME.replace(line) { maskHost(it.value) }
 
 private val WORKER = Regex("""worker \d+ - (started|stopped)""")
 private const val LIBRARY_LINES = 120

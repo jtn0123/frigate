@@ -82,6 +82,7 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
             }
         }
         TabSheet {
+            if (showCameraRemoteHelp(vm)) return@TabSheet
             vm.cameraStatus.cachedAt?.let { CachedUpdateLine(R.string.status_cameras_cached, it, vm::refreshCameras) }
             ActivityNotice(vm)
             RemoteContent(vm.cameras, onRetry = vm::refreshCameras, placeholder = { CameraGridSkeleton(columns) }) { list ->

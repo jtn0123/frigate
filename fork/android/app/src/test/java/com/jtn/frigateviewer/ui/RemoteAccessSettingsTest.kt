@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -12,6 +13,11 @@ import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.TunnelSettings
@@ -87,6 +93,26 @@ class RemoteAccessSettingsTest {
     }
 
     @Test
+    fun cameraHelpOffersRetryAndWiFimanWhilePermissionIsBlockingTheLoad() {
+        runBlocking {
+            store.save(ServerSettings(baseUrl = "http://192.0.2.1/", signedOut = true))
+            store.saveTunnel(TunnelSettings(tunnelFile(), "home", enabled = true))
+        }
+        backend.permitted = false
+        val remote = RemoteAccess(main, store, backend, FakeRoute(Reach.NOT_DIRECT), "test.app")
+        val vm = AppViewModel(androidx.lifecycle.SavedStateHandle(), store, remoteAccess = remote)
+        try {
+            remote.foreground()
+            compose.setContent { Column { showCameraRemoteHelp(vm) } }
+            compose.awaitText("Open WiFiman")
+            compose.onNodeWithText("Retry").assertExists()
+            assertEquals(com.jtn.frigateviewer.data.Remote.Loading, vm.cameras)
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
+    @Test
     fun withoutATunnelItOffersToImportOne() {
         show(tunnel = null)
         compose.onNodeWithText("Set up WireGuard").assertExists()
@@ -115,6 +141,8 @@ class RemoteAccessSettingsTest {
     fun aSilentServerGetsThingsToCheck() {
         show(TunnelSettings(tunnelFile(), "home", enabled = true), answers = false)
         compose.awaitText("Things to check:")
+        compose.onNodeWithText("UDP port 51820", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Things to check:").performClick()
         compose.onNodeWithText("UDP port 51820", substring = true).assertExists()
     }
 
@@ -216,6 +244,7 @@ class RemoteAccessSettingsTest {
 
     @Test
     fun anotherVpnInTheWayCanBeSwappedForTheTunnel() {
+        ShadowVpnService.setPrepareResult(null)
         show(TunnelSettings(tunnelFile(), "home", enabled = true), otherVpn = true)
         compose.awaitText("Another VPN is on but does not reach the server.", substring = true)
         assertTrue(backend.ups.isEmpty())
@@ -227,13 +256,32 @@ class RemoteAccessSettingsTest {
     }
 
     @Test
+    fun manualStartUsesTheTunnelOnHomeWifiWithAutomaticUseTurnedOff() {
+        ShadowVpnService.setPrepareResult(null)
+        val remote = show(TunnelSettings(tunnelFile(), "home", enabled = false), reach = Reach.DIRECT)
+        compose.awaitText("Start the tunnel anyway")
+        compose.onNodeWithText("Start the tunnel anyway").performClick()
+        compose.awaitText("Away from home, connected through the tunnel.")
+        assertEquals(1, backend.ups.size)
+        assertFalse(runBlocking { store.tunnel.first() }!!.enabled)
+        compose.onNodeWithText("Start the tunnel anyway").assertDoesNotExist()
+        compose.runOnIdle {
+            remote.background()
+            remote.foreground()
+        }
+        compose.awaitText("Off. The app only connects directly.")
+        assertEquals(1, backend.downs.get())
+    }
+
+    @Test
     fun aTunnelStoppedOutsideTheAppCanBeStartedAgain() {
+        ShadowVpnService.setPrepareResult(null)
         show(TunnelSettings(tunnelFile(), "home", enabled = true))
         compose.awaitText("Away from home, connected through the tunnel.")
         compose.runOnIdle { backend.stopOutside() }
         compose.awaitText("The tunnel was turned off outside the app, so it stays off for now.")
 
-        compose.onNodeWithText("Start the tunnel").performClick()
+        compose.onNodeWithText("Start the tunnel anyway").performClick()
 
         compose.awaitText("Away from home, connected through the tunnel.")
         assertEquals(2, backend.ups.size)
@@ -254,7 +302,7 @@ class RemoteAccessSettingsTest {
     }
 
     @Test
-    fun turningItOnWithoutAnotherVpnAsksAndroidOnce() {
+    fun enablingOnHomeWifiNeverStartsConsent() {
         ShadowVpnService.setPrepareResult(Intent("android.net.vpn.PREPARE"))
         val app = shadowOf(ApplicationProvider.getApplicationContext<Application>())
         show(TunnelSettings(tunnelFile(), "home", enabled = false), reach = Reach.DIRECT)
@@ -262,8 +310,82 @@ class RemoteAccessSettingsTest {
 
         compose.onNodeWithText("Use away from home").performClick()
 
-        compose.awaitMain { app.peekNextStartedActivity() != null }
+        compose.awaitText("The server answers directly, so the tunnel is off.")
+        assertNull(app.nextStartedActivity)
+    }
+
+    @Test
+    fun explicitTakeoverLaunchesConsentOnceAndOffersVpnSettings() {
+        ShadowVpnService.setPrepareResult(Intent("android.net.vpn.PREPARE"))
+        val app = shadowOf(ApplicationProvider.getApplicationContext<Application>())
+        backend.permitted = false
+        show(TunnelSettings(tunnelFile(), "home", enabled = true), otherVpn = true)
+        compose.awaitText("Use the app's tunnel instead")
+        compose.onNodeWithText("Use the app's tunnel instead").performClick()
         assertEquals("android.net.vpn.PREPARE", app.nextStartedActivity.action)
+        assertNull(app.nextStartedActivity)
+        compose.onNodeWithText("Open Android VPN settings").performClick()
+        assertEquals(android.provider.Settings.ACTION_VPN_SETTINGS, app.nextStartedActivity.action)
+    }
+
+    @Test
+    fun anExternalVpnCanBeChosenWithoutImportingAnything() {
+        val remote = show(null, reach = Reach.DIRECT, otherVpn = true)
+        compose.onNodeWithText("Use another VPN app (such as Teleport)").performClick()
+        compose.awaitText("The server answers through another VPN, so the tunnel is off.")
+        compose.onNodeWithText("Retry").performClick()
+        assertNull(remote.tunnel)
+        assertEquals(0, backend.permissionAsks.get())
+    }
+
+    @Test
+    fun changingIdleGracePersistsTheSelectedMinutes() {
+        show(TunnelSettings(tunnelFile(), "home", true))
+        compose.awaitText("Keep the tunnel open after leaving", substring = true)
+        compose.onNodeWithText("Keep the tunnel open after leaving", substring = true).performClick()
+        compose.onNodeWithText("15 minutes").performClick()
+        compose.awaitText("Keep the tunnel open after leaving: 15 minutes")
+        assertEquals(15, runBlocking { store.tunnelPreferences.idleMinutes.first() })
+    }
+
+    @Test
+    fun returningFromWiFimanRechecksTheNetworkAndReplaysPendingLoginOnce() {
+        val route = FakeRoute(Reach.NOT_DIRECT)
+        val remote = RemoteAccess(main, store, backend, route, "test.app")
+        runBlocking {
+            store.save(ServerSettings(baseUrl = "https://frigate.example/"))
+            store.tunnelPreferences.setExternalVpn(true)
+        }
+        remote.start()
+        remote.foreground()
+        val owner = object : LifecycleOwner {
+            val registry = LifecycleRegistry(this).apply { currentState = Lifecycle.State.RESUMED }
+            override val lifecycle: Lifecycle get() = registry
+        }
+        var attempts = 0
+        compose.setContent {
+            CompositionLocalProvider(LocalLifecycleOwner provides owner) {
+                RouteHelp(remote, cameras = false) { attempts++ }
+            }
+        }
+        compose.awaitText("Frigate is unreachable.", substring = true)
+        compose.onNodeWithText("Open WiFiman").performClick()
+        val intent = shadowOf(ApplicationProvider.getApplicationContext<Application>()).nextStartedActivity
+        assertEquals("https://play.google.com/store/apps/details?id=com.ubnt.usurvey", intent.dataString)
+        compose.runOnIdle {
+            owner.registry.currentState = Lifecycle.State.CREATED
+            route.otherVpn = true
+            route.reach = Reach.DIRECT
+        }
+        assertEquals(0, attempts)
+        compose.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
+        compose.awaitMain { attempts == 1 && remote.routeReady }
+        compose.runOnIdle {
+            owner.registry.currentState = Lifecycle.State.CREATED
+            owner.registry.currentState = Lifecycle.State.RESUMED
+        }
+        assertEquals(1, attempts)
+        assertEquals(0, backend.permissionAsks.get())
     }
 
     private fun read(file: File): PickedFile = runBlocking {

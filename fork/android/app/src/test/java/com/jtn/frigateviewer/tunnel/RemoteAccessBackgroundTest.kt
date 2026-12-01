@@ -18,11 +18,13 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
 /** What the tunnel costs while nothing is looking: how often it is read, and what keeps it up. */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 class RemoteAccessBackgroundTest {
     @get:Rule val temp = TemporaryFolder()
 
     private val backend = FakeBackend()
+    private val route = FakeRoute(Reach.NOT_DIRECT)
 
     /** Reads of the tunnel's traffic, which the wait for the server's answer polls. */
     private val reads = AtomicInteger()
@@ -40,7 +42,7 @@ class RemoteAccessBackgroundTest {
             backgroundScope,
             store,
             counted,
-            FakeRoute(Reach.NOT_DIRECT),
+            route,
             "com.jtn.frigateviewer",
             idleMs,
             handshakeMs,
@@ -50,27 +52,43 @@ class RemoteAccessBackgroundTest {
     }
 
     @Test
-    fun aWaitGivenUpOnReadsTheTunnelLessOftenUntilANewCheck() = runTest {
+    fun latePeerRecoversWithBackoffAndNoServiceRestart() = runTest {
         backend.answers = false
+        var requests = 0
+        route.packet = {
+            requests++
+            backend.answers = testScheduler.currentTime >= 90_000
+            if (backend.answers) OriginAnswer.VERSION else OriginAnswer.UNREACHED
+        }
         val remote = remote(handshakeMs = 2_000)
         remote.foreground()
         advanceUntil { remote.status is TunnelStatus.Failed }
-        assertTrue("Read every half second while trying: ${reads.get()}", reads.get() >= 4)
+        assertTrue("Read every half second while trying", reads.get() >= 4)
+        elapse(88_000)
+        assertTrue(requests > 2)
+        advanceUntil(60_000) { remote.status == TunnelStatus.Connected }
+        val atRecovery = requests
+        elapse(180_000)
+        assertEquals(atRecovery, requests)
+        assertEquals(1, backend.ups.size)
+        assertEquals(0, backend.downs.get())
+        assertTrue(remote.routeReady)
+    }
 
+    @Test
+    fun backgroundStopsPeerObservationEvenWhileTheServiceHasIdleGrace() = runTest {
+        backend.answers = false
+        val remote = remote(handshakeMs = 200)
+        remote.foreground()
+        advanceUntil { remote.status is TunnelStatus.Failed }
+        elapse(15_000)
+        remote.background()
         reads.set(0)
-        elapse(60_000)
-        assertEquals("Read every 5 s once given up", 12, reads.get())
-
-        // A new check, as on a network change, is a new attempt: read closely again.
-        reads.set(0)
-        remote.check()
-        elapse(1_000)
-        assertEquals(3, reads.get())
-
-        // Answered meanwhile, it is used at once.
         backend.answers = true
-        elapse(500)
-        assertEquals(TunnelStatus.Connected, remote.status)
+        elapse(45_000)
+        assertEquals(0, backend.downs.get())
+        assertEquals(0, reads.get())
+        assertEquals(TunnelStatus.Inactive, remote.status)
     }
 
     @Test

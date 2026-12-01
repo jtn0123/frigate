@@ -13,6 +13,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.preferencesOf
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.jtn.frigateviewer.tunnel.TunnelPreferences
 import java.io.IOException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -284,6 +285,8 @@ class SettingsStore(
         }
     }.flowOn(io)
 
+    internal val tunnelPreferences = TunnelPreferences(dataStore, preferences)
+
     /** Saves [tunnel] with its configuration, private key included, encrypted; null forgets it. */
     suspend fun saveTunnel(tunnel: TunnelSettings?): StorageState = try {
         dataStore.edit { p ->
@@ -345,6 +348,7 @@ class SettingsStore(
     }
 
     companion object {
+
         /** The app's settings file, with the token encrypted by a key in the Android Keystore. */
         fun create(
             context: Context,

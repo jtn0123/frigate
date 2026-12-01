@@ -1,3 +1,5 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package com.jtn.frigateviewer.tunnel
 
 import com.wireguard.config.Config
@@ -56,6 +58,7 @@ internal class FakeBackend : TunnelBackend {
 
     /** Whether the VPN server answers the tunnel's handshake. */
     @Volatile var answers = true
+    var handshakeTime = System.currentTimeMillis()
 
     override fun hasPermission(): Boolean {
         permissionAsks.incrementAndGet()
@@ -95,7 +98,7 @@ internal class FakeBackend : TunnelBackend {
         return TunnelStats(
             sentBytes = if (up) 148 else 0,
             receivedBytes = if (answered) 92 else 0,
-            lastHandshakeMs = if (answered) 1L else null,
+            lastHandshakeMs = if (answered) handshakeTime else null,
         )
     }
 }
@@ -107,14 +110,28 @@ internal class FakeRoute(@Volatile var reach: Reach, @Volatile var otherVpn: Boo
     /** Whether the app's tunnel was up for each check. */
     val checkedWithTunnel = CopyOnWriteArrayList<Boolean>()
 
-    override suspend fun check(baseUrl: String, ownTunnelUp: Boolean): Probe {
+    var network: Any? = null
+    var tunnelProblem: Probe? = null
+    var tunnelProbes = 0
+    var packet: () -> OriginAnswer = { OriginAnswer.VERSION }
+    var resolve: suspend (Config, Boolean) -> Config = { config, _ -> config }
+    override fun networkKey(ownTunnelUp: Boolean) = network
+    override suspend fun endpoints(config: Config, preferIpv6: Boolean) = resolve(config, preferIpv6)
+    override suspend fun throughTunnel(target: ProbeTarget): Probe {
+        tunnelProbes++
+        tunnelProblem?.let { return it }
+        val result = packet()
+        return Probe(if (result == OriginAnswer.UNREACHED) Reach.NOT_DIRECT else Reach.DIRECT, result.name, answer = result)
+    }
+    override suspend fun check(baseUrl: String, ownTunnelUp: Boolean, fingerprint: String?): Probe {
         checkedWithTunnel += ownTunnelUp
-        return Probe(reach, "test route: $reach${if (otherVpn) " through another VPN" else ""}", otherVpn)
+        val answer = if (reach == Reach.DIRECT) OriginAnswer.VERSION else OriginAnswer.UNREACHED
+        return Probe(reach, "test route: $reach${if (otherVpn) " through another VPN" else ""}", otherVpn, answer)
     }
 
     override fun otherVpnOn(ownTunnelUp: Boolean) = otherVpn
 
-    override fun watch(onChange: () -> Unit): AutoCloseable {
+    override fun watch(ownTunnelUp: () -> Boolean, onChange: () -> Unit): AutoCloseable {
         this.onChange = onChange
         return AutoCloseable { this.onChange = null }
     }

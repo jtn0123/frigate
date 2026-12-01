@@ -13,6 +13,18 @@ class RedactTest {
     private val keys = KeyPair()
 
     @Test
+    fun wireGuardDnsRetriesHideQualifiedAndLocalEndpointNames() {
+        assertEquals(
+            listOf("WireGuard: lookup a hostname ending .org: no such host"),
+            libraryReportLines(listOf("WireGuard: lookup owner.example.org: no such host")),
+        )
+        for (host in listOf("owner.example.org", "privategateway")) {
+            val line = """WireGuard/GoBackend: DNS host "$host" failed to resolve; trying again"""
+            assertEquals(listOf("WireGuard/GoBackend: DNS host (hidden) failed to resolve; trying again"), libraryReportLines(listOf(line)))
+        }
+    }
+
+    @Test
     fun aKeyIsHiddenWhereverItSits() {
         val private = keys.privateKey.toBase64()
         val public = keys.publicKey.toBase64()

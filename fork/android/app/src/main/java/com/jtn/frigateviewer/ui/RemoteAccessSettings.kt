@@ -1,6 +1,9 @@
 package com.jtn.frigateviewer.ui
 
+import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.net.VpnService
 import android.provider.OpenableColumns
@@ -13,9 +16,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.VpnKey
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -38,11 +44,11 @@ import com.jtn.frigateviewer.data.StorageFailure
 import com.jtn.frigateviewer.tunnel.RemoteAccess
 import com.jtn.frigateviewer.tunnel.TUNNEL_FILE_MAX_BYTES
 import com.jtn.frigateviewer.tunnel.TunnelStatus
+import com.jtn.frigateviewer.tunnel.consentResult
 import com.jtn.frigateviewer.tunnel.describeHost
 import com.jtn.frigateviewer.tunnel.import
 import com.jtn.frigateviewer.tunnel.remove
 import com.jtn.frigateviewer.tunnel.setEnabled
-import com.jtn.frigateviewer.tunnel.startTunnel
 import com.jtn.frigateviewer.tunnel.tunnelEndpoint
 import com.jtn.frigateviewer.tunnel.tunnelServer
 import java.io.ByteArrayOutputStream
@@ -64,19 +70,6 @@ fun RemoteAccessSettings(remote: RemoteAccess, onShowLog: () -> Unit) {
     var managing by rememberSaveable { mutableStateOf(false) }
     var confirmRemove by rememberSaveable { mutableStateOf(false) }
 
-    val allow = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { remote.check() }
-
-    /**
-     * Asks Android for the VPN connection if it has not allowed it yet; it asks
-     * once. Not while another app's VPN is on: asking hands the VPN to this app
-     * and turns that one off, so it is asked when the tunnel is needed instead.
-     */
-    fun askForPermission() {
-        if (remote.otherVpnOn) return remote.check()
-        val request = VpnService.prepare(context)
-        if (request != null) allow.launch(request) else remote.check()
-    }
-
     val saveFailed = stringResource(R.string.set_wg_save_failed)
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -89,14 +82,23 @@ fun RemoteAccessSettings(remote: RemoteAccess, onShowLog: () -> Unit) {
                 }
                 is PickedFile.Unreadable -> file.problem
             }
-            if (problem == null) askForPermission()
         }
     }
     // WireGuard files have no registered type, so any file can be picked; the contents are checked.
     val chooseFile = { pick.launch(arrayOf("*/*")) }
 
+    Toggle(
+        stringResource(R.string.wg_external),
+        stringResource(R.string.wg_external_detail),
+        checked = remote.externalVpn,
+        onChange = { scope.launch { remote.store.tunnelPreferences.setExternalVpn(it) } },
+    )
     val tunnel = remote.tunnel
-    if (tunnel == null) {
+    if (remote.externalVpn) {
+        Text(statusText(remote.status).resolve())
+        if (tunnel != null) ConsentAction(remote, offerManualStart = true)
+        TextButton(onClick = { remote.check() }) { Text(stringResource(R.string.retry)) }
+    } else if (tunnel == null) {
         Info(
             Icons.Outlined.VpnKey,
             stringResource(R.string.set_wg_set_up),
@@ -105,42 +107,15 @@ fun RemoteAccessSettings(remote: RemoteAccess, onShowLog: () -> Unit) {
             actionLabel = stringResource(R.string.set_wg_choose_file),
         )
     } else {
+        TunnelIdlePreference(remote)
         Toggle(
             title = stringResource(R.string.set_wg_use_away),
             description = statusText(remote.status).resolve(),
             checked = tunnel.enabled,
-            onChange = { on ->
-                remote.setEnabled(on)
-                if (on) askForPermission()
-            },
+            onChange = remote::setEnabled,
             icon = Icons.Outlined.VpnKey,
         )
-        if (remote.status == TunnelStatus.NeedsPermission) {
-            Info(
-                Icons.Outlined.Shield,
-                stringResource(R.string.set_wg_allow_vpn),
-                stringResource(R.string.set_wg_allow_vpn_detail),
-                onClick = ::askForPermission,
-                actionLabel = stringResource(R.string.set_wg_allow_vpn),
-            )
-        }
-        when (remote.status) {
-            TunnelStatus.OtherVpnInTheWay -> Info(
-                Icons.Outlined.VpnKey,
-                stringResource(R.string.set_wg_use_app_tunnel),
-                stringResource(R.string.set_wg_use_app_tunnel_detail),
-                onClick = remote::startTunnel,
-                actionLabel = stringResource(R.string.set_wg_use_app_tunnel),
-            )
-            TunnelStatus.StoppedOutside -> Info(
-                Icons.Outlined.VpnKey,
-                stringResource(R.string.set_wg_start_tunnel),
-                stringResource(R.string.set_wg_start_tunnel_detail),
-                onClick = remote::startTunnel,
-                actionLabel = stringResource(R.string.set_wg_start_tunnel),
-            )
-            else -> Unit
-        }
+        ConsentAction(remote, offerManualStart = true)
         (remote.status as? TunnelStatus.Failed)?.takeIf { it.noAnswer }?.let { NoAnswerChecks(tunnel.config) }
         // The server it dials, so a wrong address in the file can be spotted here.
         val endpoint = remember(tunnel.config) { tunnelEndpoint(tunnel.config) }
@@ -201,6 +176,73 @@ fun RemoteAccessSettings(remote: RemoteAccess, onShowLog: () -> Unit) {
     }
 }
 
+@Composable
+internal fun ConsentAction(remote: RemoteAccess, offerManualStart: Boolean = false) {
+    val context = LocalContext.current
+    var consentUnavailable by rememberSaveable { mutableStateOf(false) }
+    var takeoverRequested by rememberSaveable { mutableStateOf(false) }
+    var forceRequested by rememberSaveable { mutableStateOf(false) }
+    val allow = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        consentUnavailable = it.resultCode != Activity.RESULT_OK
+        remote.consentResult(!consentUnavailable, takeoverRequested, forceRequested)
+        takeoverRequested = false
+        forceRequested = false
+    }
+
+    fun askForPermission(takeOver: Boolean = false, force: Boolean = false) {
+        if (remote.otherVpnOn && !takeOver) {
+            remote.check()
+            return
+        }
+        try {
+            val request = VpnService.prepare(context)
+            takeoverRequested = takeOver
+            forceRequested = force
+            if (request != null) allow.launch(request) else remote.consentResult(true, takeOver, force)
+        } catch (_: ActivityNotFoundException) {
+            consentUnavailable = true
+            remote.consentResult(false)
+        } catch (_: SecurityException) {
+            consentUnavailable = true
+            remote.consentResult(false)
+        }
+    }
+
+    if (remote.status == TunnelStatus.NeedsPermission) {
+        Info(
+            Icons.Outlined.Shield,
+            stringResource(R.string.set_wg_allow_vpn),
+            stringResource(R.string.set_wg_allow_vpn_detail),
+            onClick = { askForPermission() },
+            actionLabel = stringResource(R.string.set_wg_allow_vpn),
+        )
+    }
+    if (remote.status == TunnelStatus.OtherVpnInTheWay) {
+        Info(
+            Icons.Outlined.VpnKey,
+            stringResource(R.string.set_wg_use_app_tunnel),
+            stringResource(R.string.set_wg_use_app_tunnel_detail),
+            onClick = { askForPermission(takeOver = true) },
+            actionLabel = stringResource(R.string.set_wg_use_app_tunnel),
+        )
+    }
+    val otherBlocksPermission = remote.status == TunnelStatus.NeedsPermission && remote.otherVpnOn
+    if (consentUnavailable || remote.status == TunnelStatus.OtherVpnInTheWay || otherBlocksPermission) {
+        TextButton(onClick = { context.startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS)) }) {
+            Text(stringResource(R.string.wg_android_settings))
+        }
+    }
+    if (offerManualStart && remote.canStartManually) {
+        Info(
+            Icons.Outlined.VpnKey,
+            stringResource(R.string.wg_start_anyway),
+            stringResource(R.string.wg_start_anyway_detail),
+            onClick = { askForPermission(takeOver = remote.otherVpnOn, force = true) },
+            actionLabel = stringResource(R.string.wg_start_anyway),
+        )
+    }
+}
+
 /** Why the picked file was not used. */
 @Composable
 internal fun ImportProblem(text: String) {
@@ -221,7 +263,19 @@ internal fun ImportProblem(text: String) {
 private fun NoAnswerChecks(config: String) {
     val server = remember(config) { tunnelServer(config) }
     Column(Modifier.padding(start = 56.dp, end = 16.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        noAnswerChecks(server).forEach { Text(it.resolve(), style = MaterialTheme.typography.bodySmall, color = Palette.TextSecondary) }
+        var expanded by rememberSaveable { mutableStateOf(false) }
+        TextButton(onClick = { expanded = !expanded }) {
+            Text(stringResource(R.string.set_check_title))
+            Icon(
+                if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                stringResource(if (expanded) R.string.rev_expanded else R.string.rev_collapsed),
+            )
+        }
+        if (expanded) {
+            noAnswerChecks(server).filterNot { it == uiText(R.string.set_check_title) }.forEach {
+                Text(it.resolve(), style = MaterialTheme.typography.bodySmall, color = Palette.TextSecondary)
+            }
+        }
     }
 }
 
@@ -241,18 +295,29 @@ internal fun noAnswerChecks(server: Pair<String, Int>?): List<UiText> {
 }
 
 internal fun statusText(status: TunnelStatus): UiText = when (status) {
-    TunnelStatus.NotSetUp, TunnelStatus.Off -> uiText(R.string.set_status_off)
+    is TunnelStatus.Idle -> status.label
     TunnelStatus.NeedsPermission -> uiText(R.string.set_status_needs_permission)
     TunnelStatus.Checking -> uiText(R.string.set_status_checking)
     TunnelStatus.Home -> uiText(R.string.set_status_home)
     TunnelStatus.OtherVpn -> uiText(R.string.set_status_other_vpn)
     TunnelStatus.OtherVpnInTheWay -> uiText(R.string.set_status_other_vpn_in_the_way)
     TunnelStatus.StoppedOutside -> uiText(R.string.set_status_stopped_outside)
+    TunnelStatus.ExternalUnavailable -> uiText(R.string.wg_external_unavailable)
+    TunnelStatus.FrigateUnreachable -> uiText(R.string.wg_peer_only)
     TunnelStatus.NoNetwork -> uiText(R.string.set_status_no_network)
     TunnelStatus.Connecting -> uiText(R.string.set_status_connecting)
     TunnelStatus.Connected -> uiText(R.string.set_status_connected)
-    is TunnelStatus.Failed -> uiText(R.string.set_status_failed, status.message)
+    is TunnelStatus.Failed -> status.description()
 }
+
+private val TunnelStatus.Idle.label: UiText
+    get() = when (this) {
+        TunnelStatus.NotSetUp, TunnelStatus.Off -> uiText(R.string.set_status_off)
+        TunnelStatus.Inactive -> uiText(R.string.wg_inactive)
+    }
+
+private fun TunnelStatus.Failed.description() =
+    if (noAnswer) uiText(R.string.wg_no_handshake) else uiText(R.string.set_status_failed, message)
 
 /** A picked file, read, or why it could not be. */
 internal sealed interface PickedFile {

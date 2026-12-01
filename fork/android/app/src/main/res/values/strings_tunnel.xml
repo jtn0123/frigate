@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wg_external">Use another VPN app (such as Teleport)</string>
+    <string name="wg_external_detail">Connect in your VPN app, then return to Frigate.</string>
+    <string name="wg_android_settings">Open Android VPN settings</string>
+    <string name="wg_external_unavailable">Frigate is unreachable. Check your VPN connection.</string>
+    <string name="wg_no_handshake">The VPN peer has not answered yet.</string>
+    <string name="wg_peer_only">The VPN peer answered, but Frigate is unreachable.</string>
+    <string name="wg_idle">Keep the tunnel open after leaving</string>
+    <plurals name="wg_minutes">
+        <item quantity="one">%d minute</item>
+        <item quantity="other">%d minutes</item>
+    </plurals>
+    <string name="wg_wifiman">Open WiFiman</string>
+    <string name="wg_no_store">WiFiman and its store page could not be opened.</string>
+    <string name="wg_handshake">VPN peer answered</string>
+    <string name="wg_reached">Frigate answered</string>
+    <string name="wg_sign_in">Frigate requires sign-in for anonymous requests</string>
+    <string name="wg_session_login">Frigate asked for a new sign-in</string>
+    <string name="wg_picture">Camera picture loaded</string>
+    <string name="wg_start_anyway">Start the tunnel anyway</string>
+    <string name="wg_start_anyway_detail">Use WireGuard for this visit, even if the server answers directly. Android may disconnect your other VPN.</string>
+    <string name="wg_inactive">Route checks resume when the viewer opens.</string>
+</resources>

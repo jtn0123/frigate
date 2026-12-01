@@ -146,6 +146,7 @@ fun LoginScreen(vm: AppViewModel) {
                     )
                 }
             }
+            LoginRemoteHelp(vm, connect)
             vm.loginError?.let {
                 Text(
                     it.resolve(),

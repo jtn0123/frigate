@@ -17,6 +17,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.test.core.app.ApplicationProvider
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.TunnelSettings
@@ -113,6 +115,20 @@ class TunnelLogScreenTest {
         val entry = compose.onNodeWithText(long, substring = true).fetchSemanticsNode()
         val window = compose.onRoot().fetchSemanticsNode().boundsInRoot
         assertTrue("The newest entry ends in view", entry.positionInRoot.y + entry.size.height <= window.bottom)
+    }
+
+    @Test
+    fun newEntriesDoNotPullTheReaderAwayFromOlderLines() {
+        val remote = show()
+        compose.runOnIdle { repeat(FULL) { remote.log.add("Line $it") } }
+        compose.onNodeWithText("Line ${FULL - 1}", substring = true).assertIsDisplayed()
+        compose.onNode(hasScrollAction()).performTouchInput { swipeDown() }
+        compose.waitForIdle()
+        compose.runOnIdle { remote.log.add("A later diagnostic") }
+        compose.waitForIdle()
+        compose.onNodeWithText("A later diagnostic", substring = true).assertDoesNotExist()
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("A later diagnostic", substring = true))
+        compose.onNodeWithText("A later diagnostic", substring = true).assertIsDisplayed()
     }
 
     @Test

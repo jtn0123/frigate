@@ -160,12 +160,12 @@ class WidgetDeliveryTest {
         val probing = CompletableDeferred<Unit>()
         val answer = CompletableDeferred<Unit>()
         val route = object : DirectRoute by prior {
-            override suspend fun check(baseUrl: String, ownTunnelUp: Boolean): Probe {
+            override suspend fun check(baseUrl: String, ownTunnelUp: Boolean, fingerprint: String?): Probe {
                 if (prior.checkedWithTunnel.isNotEmpty()) {
                     probing.complete(Unit)
                     answer.await()
                 }
-                return prior.check(baseUrl, ownTunnelUp)
+                return prior.check(baseUrl, ownTunnelUp, fingerprint)
             }
         }
         val access = RemoteAccess(scope, store, FakeBackend(), route, context.packageName)
@@ -174,7 +174,7 @@ class WidgetDeliveryTest {
         access.background()
         access.foreground()
         withTimeout(5_000) { probing.await() }
-        assertEquals(TunnelStatus.Home, access.status)
+        assertFalse(access.routeDecision.value.isSettled)
         assertFalse(access.routeReady)
         val handoff = async(start = CoroutineStart.UNDISPATCHED) { refreshOnForeground(context, access) }
         val jobs = manager.getWorkInfosByTagFlow(WidgetWorker::class.java.name)

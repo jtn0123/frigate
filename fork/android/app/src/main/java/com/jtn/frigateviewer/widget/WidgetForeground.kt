@@ -2,11 +2,10 @@ package com.jtn.frigateviewer.widget
 
 import android.content.Context
 import android.util.Log
-import androidx.compose.runtime.snapshotFlow
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
-import com.jtn.frigateviewer.container
 import com.jtn.frigateviewer.tunnel.RemoteAccess
+import com.jtn.frigateviewer.tunnel.TunnelStatus
 import com.jtn.frigateviewer.work.WidgetWorker
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -29,8 +28,8 @@ private val handoffs = CoroutineScope(
 internal suspend fun refreshOnForeground(context: Context, access: RemoteAccess?, scope: CoroutineScope = handoffs) {
     val ids = CameraWidget.ids(context)
     if (ids.isEmpty()) return
-    if (access != null && context.container.settingsStore.tunnel.first()?.enabled == true) {
-        snapshotFlow { access.routeReady }.first { it }
+    access?.routeDecision?.first {
+        it.isSettled && (it.routeReady || it.status == TunnelStatus.NotSetUp || it.status == TunnelStatus.Off)
     }
     val hold = access?.holds?.hold()
     scope.launch {
