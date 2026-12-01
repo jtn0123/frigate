@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.tunnel
 
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -10,6 +11,50 @@ import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class RouteRecoveryTest : RemoteAccessFixture() {
+    @Test
+    fun transientStartFailuresUseTheForegroundRecoveryBudget() = runTest {
+        backend.cause = java.util.concurrent.TimeoutException()
+        backend.failure = "The VPN service did not start in time."
+        val remote = remote()
+        remote.foreground()
+        advanceUntil { remote.routeDecision.value.status is TunnelStatus.Failed }
+        val first = remote.routeDecision.value.settledGeneration
+        elapse(180_000)
+        assertEquals(first + 5, remote.routeDecision.value.settledGeneration)
+        backend.failure = null
+        elapse(180_000)
+        assertTrue(backend.ups.isEmpty())
+        backend.failure = "The VPN service did not start in time."
+        remote.check().join()
+        backend.failure = null
+        advanceUntil(6_000) { remote.routeReady }
+        assertEquals(1, backend.ups.size)
+    }
+
+    @Test
+    fun automaticRecoveryWaitsForTheOwnerWhenVpnUseIsBlocked() = runTest {
+        backend.permitted = false
+        val remote = remote()
+        remote.foreground()
+        suspend fun assertNoRechecks(status: TunnelStatus) {
+            advanceUntil { remote.routeDecision.value.status == status }
+            val decision = remote.routeDecision.value
+            val ups = backend.ups.size
+            elapse(180_000)
+            assertEquals(decision, remote.routeDecision.value)
+            assertEquals(ups, backend.ups.size)
+        }
+        assertNoRechecks(TunnelStatus.NeedsPermission)
+        backend.permitted = true
+        route.otherVpn = true
+        remote.check().join()
+        assertNoRechecks(TunnelStatus.OtherVpnInTheWay)
+        route.otherVpn = false
+        remote.check().join()
+        backend.stopOutside()
+        assertNoRechecks(TunnelStatus.StoppedOutside)
+    }
+
     @Test
     fun directServerErrorKeepsAndRevalidatesAnAlreadyWorkingTunnel() = runTest {
         val remote = remote()
@@ -99,6 +144,26 @@ class RouteRecoveryTest : RemoteAccessFixture() {
         advanceUntil(6_000) { remote.routeDecision.value.routeReady }
         assertEquals(0, backend.permissionAsks.get())
         assertTrue(remote.routeDecision.value.settledGeneration > outage.settledGeneration)
+    }
+
+    @Test
+    fun afterRecoveryIsSpentOnlyTheCurrentOriginAndDecisionCanConfirmHome() = runTest {
+        route.reach = Reach.ORIGIN_ERROR
+        val remote = remote()
+        remote.foreground()
+        advanceUntil { remote.routeDecision.value.status == TunnelStatus.Home }
+        val initial = remote.routeDecision.value
+        elapse(180_000)
+        val last = remote.routeDecision.value
+        assertEquals(initial.settledGeneration + 5, last.settledGeneration)
+        val settings = store.settings.first()
+        remote.observations.authenticated(initial.settledGeneration, settings)
+        remote.observations.authenticated(last.settledGeneration, settings.copy(baseUrl = "https://other.example"))
+        assertFalse(remote.routeReady)
+        remote.observations.authenticated(last.settledGeneration, settings)
+        assertTrue(remote.routeReady)
+        assertEquals(last.copy(routeReady = true), remote.routeDecision.value)
+        assertTrue(backend.ups.isEmpty())
     }
 
     @Test

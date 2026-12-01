@@ -81,8 +81,8 @@ underlying network and tries a fresh setup, using the other address family if av
 Returning to a recently verified network within three minutes can skip the LAN check.
 The tunnel normally closes 60 seconds after leaving the viewer. **Keep the tunnel open
 after leaving** also offers 5 and 15 minutes. A clip save holds it open until the save
-finishes. Opening Frigate refreshes placed widgets once the route is usable for this
-visit. The refresh arrow also works over home Wi-Fi or an existing VPN such as Teleport.
+finishes. Opening Frigate refreshes placed widgets once the viewer selects a route
+for this visit, even if the version endpoint temporarily returns a server error. The refresh arrow also works over home Wi-Fi or an existing VPN such as Teleport.
 The widget shows the last saved picture and its local fetch time when the recorder is
 unreachable. Leaving Frigate refreshes the alert count, including after a short visit.
 Resizing a widget uses its saved picture. Require unlock hides widget images, and
@@ -112,9 +112,10 @@ error lets the viewer try WireGuard.
 After a failed tunnel check, the viewer looks up the endpoint again. A recent peer
 handshake keeps the service running on an unchanged endpoint. A changed endpoint or
 an unresponsive peer can trigger a fresh setup and an alternate address family.
-While the viewer is open, it retries a failed endpoint lookup or sends another
-Frigate probe after waits of 5, 10, 20, 40 and 40 seconds. This also generates
-handshake traffic on an idle sign-in screen. Retry starts a fresh round.
+While the viewer is open, it retries a temporary VPN startup failure or a failed
+endpoint lookup, or sends another Frigate probe, after waits of 5, 10, 20, 40
+and 40 seconds. This also generates handshake traffic on an idle sign-in screen.
+Retry starts a fresh round.
 The sign-in screen also has a **Tunnel log** button. **Copy** or **Share**
 gives a report with WireGuard's own log lines added. It never contains the keys, and
 addresses in it, IPv4 and IPv6, are cut to their kind and last number (`public …14`); host

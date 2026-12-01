@@ -3,6 +3,8 @@ package com.jtn.frigateviewer.ui
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.lifecycle.SavedStateHandle
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.ServerSettings
@@ -11,6 +13,7 @@ import com.jtn.frigateviewer.data.TokenCipher
 import com.jtn.frigateviewer.data.TunnelSettings
 import java.io.File
 import java.io.IOException
+import java.security.ProviderException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -106,6 +109,39 @@ class SessionRecoveryTest : ViewerSessionFixture() {
         runBlocking { broken.saveTunnel(TunnelSettings("replacement-config", "home", true)) }
         assertEquals("replacement-config", runBlocking { broken.tunnel.first() }?.config)
         assertEquals("jwt1", runBlocking { broken.settings.first() }.token)
+    }
+
+    @Test
+    fun temporaryKeystoreFailureKeepsTheReplaceOfferUntilUnlock() {
+        val db = PreferenceDataStoreFactory.create(scope = storeScope) { File(temp.root, "locked.preferences_pb") }
+        val aes = KeyGenerator.getInstance("AES")
+        val key = aes.generateKey()
+        val original = SettingsStore(db, TokenCipher { key }, marker)
+        runBlocking {
+            original.save(ServerSettings(baseUrl = url(), username = "admin", token = "old"))
+            original.saveTunnel(TunnelSettings("working-tunnel", "home", true))
+            db.edit { it[stringPreferencesKey("token")] = "v1:broken" }
+        }
+        val before = runBlocking { db.data.first() to marker.data.first() }
+        val locked = AtomicBoolean(true)
+        val cipher = TokenCipher { if (locked.get()) throw ProviderException("locked") else key }
+        val replacement = TokenCipher { aes.generateKey() }
+        val store = SettingsStore(db, cipher, marker, recoveryCipher = replacement)
+        val vm = AppViewModel(SavedStateHandle(), store, elapsed = elapsed).also { viewModels += it }
+        await("first failure") { vm.authState == AuthState.STORAGE_RETRY }
+        repeat(2) {
+            runOnMain { vm.retryAuth() }
+            await("failed reread") { vm.authState == AuthState.STORAGE_RETRY }
+        }
+        runOnMain { vm.replaceSavedSession() }
+        await("replacement still offered") { vm.authState == AuthState.STORAGE_RETRY && vm.canReplaceKey }
+        assertEquals(before, runBlocking { db.data.first() to marker.data.first() })
+        locked.set(false)
+        runOnMain { vm.replaceSavedSession() }
+        await("replaced") { vm.loaded && vm.authState == AuthState.READY }
+        signIn(vm)
+        assertEquals("jwt1", runBlocking { store.settings.first() }.token)
+        assertEquals("working-tunnel", runBlocking { store.tunnel.first() }?.config)
     }
 
     /** Refuse writes while keeping the real preferences and encryption readable. */

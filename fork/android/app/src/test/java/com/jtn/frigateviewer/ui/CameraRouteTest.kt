@@ -4,15 +4,20 @@ import androidx.compose.runtime.snapshots.Snapshot
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.TunnelSettings
+import com.jtn.frigateviewer.tunnel.DirectRoute
 import com.jtn.frigateviewer.tunnel.FakeBackend
 import com.jtn.frigateviewer.tunnel.FakeRoute
+import com.jtn.frigateviewer.tunnel.OriginAnswer
+import com.jtn.frigateviewer.tunnel.Probe
 import com.jtn.frigateviewer.tunnel.Reach
 import com.jtn.frigateviewer.tunnel.RemoteAccess
 import com.jtn.frigateviewer.tunnel.TunnelStatus
 import com.jtn.frigateviewer.tunnel.tunnelFile
+import com.jtn.frigateviewer.waitUntil
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
 import org.junit.Assert.assertEquals
@@ -21,12 +26,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CameraRouteTest : ViewerSessionFixture() {
-    private fun tunnel(backend: FakeBackend, route: FakeRoute): RemoteAccess {
+    private fun tunnel(backend: FakeBackend, route: DirectRoute, handshakeMs: Long = 15_000): RemoteAccess {
         runBlocking {
             store.save(ServerSettings(baseUrl = url(), username = "admin", token = "saved"))
             store.saveTunnel(TunnelSettings(tunnelFile(), "test", true))
         }
-        return RemoteAccess(storeScope, store, backend, route, "test").also { it.foreground() }
+        return RemoteAccess(storeScope, store, backend, route, "test", handshakeMs = handshakeMs).also { it.foreground() }
     }
 
     private fun assertCameraRetry(remote: RemoteAccess) {
@@ -48,6 +53,97 @@ class CameraRouteTest : ViewerSessionFixture() {
             finish.countDown()
         }
         await("retried camera list") { vm.cameraByName("front") != null && !vm.cameraStatus.refreshing }
+    }
+
+    @Test
+    fun cameraReadWaitsForANewDecisionEvenWhileStatusStillShowsHome() {
+        val prior = FakeRoute(Reach.DIRECT)
+        val release = CompletableDeferred<Unit>()
+        val route = object : DirectRoute by prior {
+            override suspend fun check(baseUrl: String, ownTunnelUp: Boolean, fingerprint: String?): Probe {
+                if (prior.checkedWithTunnel.isNotEmpty()) release.await()
+                return prior.check(baseUrl, ownTunnelUp, fingerprint)
+            }
+        }
+        val remote = tunnel(FakeBackend(), route)
+        await("first home decision") { remote.routeDecision.value.isSettled }
+        val vm = viewModel(remoteAccess = remote)
+        await("initial cameras") { vm.cameras is Remote.Ready }
+        val count = paths.count { it == "/api/config" }
+        val previous = remote.routeDecision.value
+        try {
+            runOnMain {
+                remote.check()
+                assertEquals(TunnelStatus.Home, remote.status)
+                assertFalse(remote.routeDecision.value.isSettled)
+                assertEquals(null, vm.refreshCameras())
+            }
+            assertEquals(count, paths.count { it == "/api/config" })
+        } finally {
+            release.complete(Unit)
+        }
+        await("cameras after recheck") {
+            remote.routeDecision.value.settledGeneration > previous.settledGeneration &&
+                paths.count { it == "/api/config" } > count && !vm.cameraStatus.refreshing
+        }
+    }
+
+    @Test
+    fun backgroundDoesNotStartACameraConfigRead() {
+        val remote = tunnel(FakeBackend(), FakeRoute(Reach.DIRECT))
+        await("home decision") { remote.routeDecision.value.routeReady }
+        val vm = viewModel(remoteAccess = remote)
+        await("initial cameras") { vm.cameras is Remote.Ready }
+        val reads = paths.count { it == "/api/config" }
+        runOnMain {
+            remote.background()
+            Snapshot.sendApplyNotifications()
+        }
+        // Drain the route collector and verify the background gate also covers a stale read's retry.
+        runOnMain {
+            assertFalse(vm.cameraStatus.refreshing)
+            assertEquals(null, vm.refreshCameras())
+        }
+        assertEquals(reads, paths.count { it == "/api/config" })
+    }
+
+    @Test
+    fun authBackoffLeavesTheRunningTunnelUpAcrossThreeRetries() {
+        val backend = FakeBackend().apply { answers = false }
+        val route = FakeRoute(Reach.DIRECT).apply { packet = { OriginAnswer.UNREACHED } }
+        val remote = tunnel(backend, route, handshakeMs = 10)
+        await("home route") { remote.routeDecision.value.routeReady }
+        val vm = viewModel(remoteAccess = remote)
+        await("initial cameras") { vm.cameras is Remote.Ready }
+        hooks["/api/config"] = { MockResponse.Builder().code(401).build() }
+        hooks["/api/profile"] = { MockResponse.Builder().code(503).build() }
+        runOnMain {
+            vm.foreground(true)
+            vm.refreshCameras()
+        }
+        await("401 with an unreachable verification probe") { vm.authState == AuthState.RECONNECT }
+        route.reach = Reach.NOT_DIRECT
+        runOnMain { remote.check() }
+        await("settled silent tunnel") { (remote.routeDecision.value.status as? TunnelStatus.Failed)?.noAnswer == true }
+        waitUntil("three backoff probes", timeoutMs = 20_000) {
+            runOnMain { vm.authHistory.entries.count { "API BACKOFF" in it.text } >= 3 && vm.authState == AuthState.RECONNECT }
+        }
+        assertTrue(route.tunnelProbes >= 2)
+        assertEquals(1, backend.ups.size)
+        assertEquals(0, backend.downs.get())
+    }
+
+    @Test
+    fun authenticatedCameraReadRevalidatesAnUnreadyHomeRoute() {
+        val remote = tunnel(FakeBackend(), FakeRoute(Reach.ORIGIN_ERROR))
+        await("unready home route") { remote.routeDecision.value.status == TunnelStatus.Home }
+        val outage = remote.routeDecision.value
+        assertFalse(outage.routeReady)
+        for (path in listOf("/api/version", "/api/review", "/api/profile")) failing[path] = 503
+        val vm = viewModel(remoteAccess = remote)
+        await("authenticated requests confirm home") { vm.cameras is Remote.Ready && remote.routeDecision.value.routeReady }
+        assertEquals(outage.settledGeneration, remote.routeDecision.value.settledGeneration)
+        assertTrue(remote.routeReady)
     }
 
     @Test

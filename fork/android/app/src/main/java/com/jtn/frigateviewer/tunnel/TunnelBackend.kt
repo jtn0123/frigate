@@ -36,7 +36,19 @@ interface TunnelBackend {
 class TunnelConfigException(message: String) : Exception(message)
 
 /** The tunnel did not start, with a message for the user. */
-open class TunnelException(message: String, cause: Throwable? = null) : Exception(message, cause)
+open class TunnelException(message: String, cause: Throwable? = null) : Exception(message, cause) {
+    internal val retryableStart: Boolean
+        get() = when (val failure = cause) {
+            is TimeoutException, is ExecutionException, is IllegalStateException -> true
+            is BackendException -> when (failure.reason) {
+                BackendException.Reason.DNS_RESOLUTION_FAILURE, BackendException.Reason.UNABLE_TO_START_VPN,
+                BackendException.Reason.TUN_CREATION_ERROR,
+                -> true
+                else -> false
+            }
+            else -> false
+        }
+}
 
 /** WireGuard's userspace implementation, running in the app's VPN service. */
 class WireGuardBackend(context: Context) : TunnelBackend {

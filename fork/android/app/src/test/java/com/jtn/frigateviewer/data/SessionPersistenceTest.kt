@@ -96,6 +96,7 @@ class SessionPersistenceTest {
         original.save(login)
         original.saveTunnel(TunnelSettings("working-config", "home", false))
         val before = primary.data.first()
+        val markerBefore = marker.data.first()
         var locked = true
         var rotations = 0
         val intermittent = TokenCipher { if (locked) throw ProviderException("locked") else key }
@@ -105,7 +106,9 @@ class SessionPersistenceTest {
         assertEquals(StorageState.TEMPORARY, failure.state)
         assertEquals(0, rotations)
         assertEquals(before, primary.data.first())
+        assertEquals(markerBefore, marker.data.first())
         locked = false
+        assertTrue(store.settings.first().canResume)
         val tunnel = checkNotNull(store.tunnel.first())
         assertEquals("working-config", tunnel.config)
         assertEquals("home", tunnel.name)

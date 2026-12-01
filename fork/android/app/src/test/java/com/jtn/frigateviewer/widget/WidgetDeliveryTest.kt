@@ -153,6 +153,22 @@ class WidgetDeliveryTest {
     }
 
     @Test
+    fun settledHomeWithAnOriginErrorHandsOffWidgetsWithoutAnotherProbe() = runBlocking {
+        val store = context.container.settingsStore
+        store.saveTunnel(TunnelSettings(tunnelFile(), "home", enabled = true))
+        val access = RemoteAccess(scope, store, FakeBackend(), FakeRoute(Reach.ORIGIN_ERROR), context.packageName)
+        access.foreground()
+        withTimeout(5_000) { access.routeDecision.first { it.status == TunnelStatus.Home } }
+        assertFalse(access.routeReady)
+        withTimeout(5_000) { refreshOnForeground(context, access) }
+        val jobs = manager.getWorkInfosByTagFlow(WidgetWorker::class.java.name)
+        val job = withTimeout(5_000) { jobs.first { it.isNotEmpty() }.single() }
+        WorkManagerTestInitHelper.getTestDriver(context)!!.setAllConstraintsMet(job.id)
+        withTimeout(10_000) { jobs.first { it.single().state.isFinished } }
+        assertEquals(2, server.server.requestCount)
+    }
+
+    @Test
     fun staleHomeFromTheLastVisitWaitsForTheNewDecision() = runBlocking {
         val store = context.container.settingsStore
         store.saveTunnel(TunnelSettings(tunnelFile(), "home", enabled = true))
