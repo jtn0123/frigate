@@ -258,14 +258,18 @@ class AppViewModelTest : ViewerSessionFixture() {
     @Test
     fun aRejectedTokenSignsOut() {
         runBlocking { store.save(ServerSettings(baseUrl = url(), username = "admin", token = "revoked")) }
-        failing["/api/profile"] = 401
+        val confirmations = AtomicInteger()
+        hooks["/api/profile"] = { request ->
+            if (request.headers["Cache-Control"] == "no-cache") confirmations.incrementAndGet()
+            MockResponse.Builder().code(401).build()
+        }
         failing["/api/config"] = 401
         failing["/api/review"] = 401
         failing["/api/version"] = 401
 
         val vm = viewModel()
         await("confirmed profile rejection") { vm.session == null && vm.loginError == uiText(R.string.auth_server_ended) }
-        assertTrue("/api/profile" in paths)
+        assertEquals("Only the independent profile check can end the session", 1, confirmations.get())
 
         assertEquals("", runBlocking { store.settings.first() }.token)
         assertEquals(uiText(R.string.auth_server_ended), runOnMain { vm.loginError })

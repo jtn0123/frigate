@@ -23,7 +23,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 data class WidgetChoice(val camera: String, val label: String)
 
 internal sealed interface WidgetContent {
-    val redacted get() = this == SignedOut || this == Locked
+    val redacted get() = this == SignedOut || this == Locked || this == AwaitingStorage
+    data object AwaitingStorage : WidgetContent
     data object Interrupted : WidgetContent
     data object Requested : WidgetContent
     data object Refreshing : WidgetContent

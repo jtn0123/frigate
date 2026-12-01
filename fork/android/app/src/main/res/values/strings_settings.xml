@@ -182,4 +182,5 @@
     <string name="auth_refused_playback">Signed in, but the server refused this video.</string>
     <string name="auth_refused_command">Signed in, but the server refused this action.</string>
     <string name="set_wg_save_failed">Could not save the tunnel. Unlock your phone and try again.</string>
+    <string name="widget_awaiting_storage">Unlock your phone to check the saved session</string>
 </resources>

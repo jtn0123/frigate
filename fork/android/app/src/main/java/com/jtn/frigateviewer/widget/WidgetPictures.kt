@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.util.AtomicFile
 import androidx.core.graphics.scale
 import com.jtn.frigateviewer.data.ServerSettings
+import com.jtn.frigateviewer.data.StorageState
 import com.jtn.frigateviewer.data.isIncompleteJpeg
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -63,11 +64,12 @@ internal fun widgetKey(vararg parts: String): String {
     return digest.digest().joinToString("") { "%02x".format(it) }
 }
 
-internal val ServerSettings.widgetOwner: String
+internal val ServerSettings.widgetOwner: String?
     get() = when {
+        storage == StorageState.TEMPORARY -> null
         !canResume -> "signed-out"
         appLock -> "locked"
-        else -> widgetKey(baseUrl, username, certificatePin)
+        else -> widgetKey(baseUrl, username, certificatePin, generation.toString())
     }
 
 /** Callers serialize cache reads, writes and invalidations with launcher publications. */
