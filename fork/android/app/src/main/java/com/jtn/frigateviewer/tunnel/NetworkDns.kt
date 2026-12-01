@@ -13,7 +13,6 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 
 /** A DNS lookup that can be cancelled at the network switch or at the probe deadline. */
 internal suspend fun networkAddresses(network: Network?, host: String, fresh: Boolean = false): Array<InetAddress> {
-    if (InetAddresses.isNumericAddress(host)) return arrayOf(InetAddresses.parseNumericAddress(host))
     if (!fresh) {
         // Match session lookup semantics, including search domains and Android multicast DNS.
         // Android's blocking resolver has no cancellation API. A late result cannot outlive the probe deadline.
@@ -27,6 +26,7 @@ internal suspend fun networkAddresses(network: Network?, host: String, fresh: Bo
             }
         }
     }
+    if (InetAddresses.isNumericAddress(host)) return arrayOf(InetAddresses.parseNumericAddress(host))
     return suspendCancellableCoroutine { result ->
         val signal = CancellationSignal()
         result.invokeOnCancellation { signal.cancel() }

@@ -376,7 +376,7 @@ class RemoteAccess(
         val fresh = connection.config != saved.config
         if (fresh || (!routeReady && !connection.gaveUp)) status = TunnelStatus.Connecting
         if (fresh) {
-            if (routeReady || routeGeneration == 0) observations.invalidate()
+            observations.beginChange()
             paths.moveTo(Path.NONE)
             log.add("Starting the tunnel to ${maskedEndpoints(saved.config)}")
         }

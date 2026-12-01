@@ -34,7 +34,7 @@ class AndroidDirectRouteTest {
     @org.robolectric.annotation.Config(shadows = [LocalNamesNetwork::class])
     fun shortAndMulticastNamesUseTheSelectedNetworksSystemLookup() = runBlocking {
         val network = ShadowNetwork.newInstance(WIFI_ID)
-        for (name in listOf("frigate", "frigate.local")) {
+        for (name in listOf("frigate-unit-fixture", "frigate-unit-fixture.local")) {
             assertEquals(LocalNamesNetwork.address, networkAddresses(network, name).single())
         }
     }
@@ -43,7 +43,7 @@ class AndroidDirectRouteTest {
     class LocalNamesNetwork {
         @org.robolectric.annotation.Implementation
         fun getAllByName(host: String): Array<java.net.InetAddress> {
-            check(host == "frigate" || host == "frigate.local")
+            check(host == "frigate-unit-fixture" || host == "frigate-unit-fixture.local")
             return arrayOf(address)
         }
 

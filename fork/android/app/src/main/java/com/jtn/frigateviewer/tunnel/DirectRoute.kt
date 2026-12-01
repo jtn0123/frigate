@@ -26,7 +26,6 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
  */
 internal inline fun connectToAny(addresses: List<InetAddress>, budgetMs: Int, connect: (InetAddress, timeoutMs: Int) -> Unit) {
     val deadline = System.nanoTime() + budgetMs * NANOS_PER_MS
-    var originProblem: OriginProblem? = null
     var failure: IOException = UnknownHostException("No address found")
     for ((index, address) in addresses.withIndex()) {
         val leftMs = (deadline - System.nanoTime()) / NANOS_PER_MS
@@ -35,11 +34,10 @@ internal inline fun connectToAny(addresses: List<InetAddress>, budgetMs: Int, co
             connect(address, (leftMs / (addresses.size - index)).toInt().coerceAtLeast(1))
             return
         } catch (e: IOException) {
-            if (e is OriginProblem) originProblem = e
             failure = e
         }
     }
-    throw originProblem ?: failure
+    throw failure
 }
 
 private const val NANOS_PER_MS = 1_000_000L
@@ -155,17 +153,22 @@ internal suspend fun probe(baseUrl: String, way: ProbeWay, budgetMs: Int = PROBE
     val via = "${way.description} to ${url.scheme} port ${url.port} at ${describeHost(url.host)}"
     val started = System.nanoTime()
     var answer = OriginAnswer.UNREACHED
-    var reach = Reach.NOT_DIRECT
+    var originProblem: String? = null
     val failure = withTimeoutOrNull(budgetMs.toLong()) {
         kotlinx.coroutines.withContext(Dispatchers.IO) {
             try {
                 val addresses = way.lookup(url.host).toList()
                 connectToAny(addresses, budgetMs) { address, timeoutMs ->
-                    answer = requestVersion(url, fingerprint, address, way.sockets, timeoutMs)
+                    try {
+                        answer = requestVersion(url, fingerprint, address, way.sockets, timeoutMs)
+                    } catch (e: OriginProblem) {
+                        // Keep this evidence even if another DNS address uses the rest of the deadline.
+                        originProblem = e.message
+                        throw e
+                    }
                 }
                 ""
             } catch (e: IOException) {
-                if (e is OriginProblem) reach = Reach.ORIGIN_ERROR
                 failureDetail(e, url.host)
             }
         }
@@ -173,9 +176,10 @@ internal suspend fun probe(baseUrl: String, way: ProbeWay, budgetMs: Int = PROBE
     val ms = (System.nanoTime() - started) / NANOS_PER_MS
     return if (failure.isEmpty()) {
         Probe(Reach.DIRECT, "answered $via in $ms ms", way.otherVpn, answer)
+    } else if (originProblem != null) {
+        Probe(Reach.ORIGIN_ERROR, "origin answered $via ($originProblem)", way.otherVpn)
     } else {
-        val detail = if (reach == Reach.ORIGIN_ERROR) "origin answered" else "not reached"
-        Probe(reach, "$detail $via ($failure)", way.otherVpn)
+        Probe(Reach.NOT_DIRECT, "not reached $via ($failure)", way.otherVpn)
     }
 }
 

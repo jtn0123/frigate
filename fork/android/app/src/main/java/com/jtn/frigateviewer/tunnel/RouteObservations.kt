@@ -33,6 +33,11 @@ internal class RouteObservations(private val log: TunnelLog) {
         }
     }
 
+    /** Start a new generation unless one already awaits validation. */
+    fun beginChange() {
+        if (readyGeneration == routeGeneration) invalidate()
+    }
+
     fun invalidate() {
         routeGeneration++
         originAnswer = OriginAnswer.UNREACHED
@@ -53,7 +58,7 @@ internal class RouteObservations(private val log: TunnelLog) {
 
     fun ready(probe: Probe, path: Path) {
         if (lastPath != path || !routeReady) {
-            if (readyGeneration == routeGeneration) invalidate()
+            beginChange()
             readyGeneration = routeGeneration
             log.add("Frigate reached, route $routeGeneration")
         }
