@@ -19,8 +19,8 @@ android {
         applicationId = "com.jtn.frigateviewer"
         minSdk = 29
         targetSdk = 36
-        versionCode = 7
-        versionName = "0.4.0"
+        versionCode = 8
+        versionName = "0.5.0"
     }
 
     // The device tests in src/androidTest run against the debug build unless
