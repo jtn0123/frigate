@@ -37,20 +37,23 @@ fun RemoteAccess.setEnabled(enabled: Boolean) {
  * outside the app, or over another app's VPN that does not reach the server,
  * which Android then turns off.
  */
-fun RemoteAccess.startTunnel() {
-    if (status == TunnelStatus.OtherVpnInTheWay) {
-        log.add("Chose the app's tunnel in Settings, which turns the other VPN off")
-        overOtherVpn = true
-    } else {
-        log.add("Started in Settings")
-    }
+fun RemoteAccess.startTunnel(takeOver: Boolean = status == TunnelStatus.OtherVpnInTheWay, force: Boolean = false) {
+    if (!foreground) return
+    log.add(if (takeOver) "Chose the app's tunnel in Settings, which turns the other VPN off" else "Started in Settings")
+    overOtherVpn = takeOver
+    manualStart = force
     stoppedOutside = false
     check()
 }
 
-fun RemoteAccess.consentResult(granted: Boolean, takeoverRequested: Boolean = false) {
-    overOtherVpn = granted && takeoverRequested
-    check()
+fun RemoteAccess.consentResult(granted: Boolean, takeoverRequested: Boolean = false, force: Boolean = false) {
+    if (granted && foreground) {
+        startTunnel(takeoverRequested, force)
+    } else {
+        manualStart = false
+        overOtherVpn = false
+        check()
+    }
 }
 
 fun RemoteAccess.remove() {

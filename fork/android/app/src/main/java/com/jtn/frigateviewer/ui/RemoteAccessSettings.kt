@@ -48,7 +48,6 @@ import com.jtn.frigateviewer.tunnel.describeHost
 import com.jtn.frigateviewer.tunnel.import
 import com.jtn.frigateviewer.tunnel.remove
 import com.jtn.frigateviewer.tunnel.setEnabled
-import com.jtn.frigateviewer.tunnel.startTunnel
 import com.jtn.frigateviewer.tunnel.tunnelEndpoint
 import com.jtn.frigateviewer.tunnel.tunnelServer
 import java.io.ByteArrayOutputStream
@@ -91,6 +90,7 @@ fun RemoteAccessSettings(remote: RemoteAccess, onShowLog: () -> Unit) {
     val tunnel = remote.tunnel
     if (remote.externalVpn) {
         Text(statusText(remote.status).resolve())
+        if (tunnel != null) ConsentAction(remote, offerManualStart = true)
         TextButton(onClick = { remote.check() }) { Text(stringResource(R.string.retry)) }
     } else if (tunnel == null) {
         Info(
@@ -109,17 +109,7 @@ fun RemoteAccessSettings(remote: RemoteAccess, onShowLog: () -> Unit) {
             onChange = remote::setEnabled,
             icon = Icons.Outlined.VpnKey,
         )
-        ConsentAction(remote)
-        when (remote.status) {
-            TunnelStatus.StoppedOutside -> Info(
-                Icons.Outlined.VpnKey,
-                stringResource(R.string.set_wg_start_tunnel),
-                stringResource(R.string.set_wg_start_tunnel_detail),
-                onClick = remote::startTunnel,
-                actionLabel = stringResource(R.string.set_wg_start_tunnel),
-            )
-            else -> Unit
-        }
+        ConsentAction(remote, offerManualStart = true)
         (remote.status as? TunnelStatus.Failed)?.takeIf { it.noAnswer }?.let { NoAnswerChecks(tunnel.config) }
         // The server it dials, so a wrong address in the file can be spotted here.
         val endpoint = remember(tunnel.config) { tunnelEndpoint(tunnel.config) }
@@ -181,17 +171,19 @@ fun RemoteAccessSettings(remote: RemoteAccess, onShowLog: () -> Unit) {
 }
 
 @Composable
-internal fun ConsentAction(remote: RemoteAccess) {
+internal fun ConsentAction(remote: RemoteAccess, offerManualStart: Boolean = false) {
     val context = LocalContext.current
     var consentUnavailable by rememberSaveable { mutableStateOf(false) }
     var takeoverRequested by rememberSaveable { mutableStateOf(false) }
+    var forceRequested by rememberSaveable { mutableStateOf(false) }
     val allow = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         consentUnavailable = it.resultCode != Activity.RESULT_OK
-        remote.consentResult(!consentUnavailable, takeoverRequested)
+        remote.consentResult(!consentUnavailable, takeoverRequested, forceRequested)
         takeoverRequested = false
+        forceRequested = false
     }
 
-    fun askForPermission(takeOver: Boolean = false) {
+    fun askForPermission(takeOver: Boolean = false, force: Boolean = false) {
         if (remote.otherVpnOn && !takeOver) {
             remote.check()
             return
@@ -199,7 +191,8 @@ internal fun ConsentAction(remote: RemoteAccess) {
         try {
             val request = VpnService.prepare(context)
             takeoverRequested = takeOver
-            if (request != null) allow.launch(request) else remote.consentResult(true, takeOver)
+            forceRequested = force
+            if (request != null) allow.launch(request) else remote.consentResult(true, takeOver, force)
         } catch (_: ActivityNotFoundException) {
             consentUnavailable = true
             remote.consentResult(false)
@@ -232,6 +225,15 @@ internal fun ConsentAction(remote: RemoteAccess) {
         TextButton(onClick = { context.startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS)) }) {
             Text(stringResource(R.string.wg_android_settings))
         }
+    }
+    if (offerManualStart && remote.canStartManually) {
+        Info(
+            Icons.Outlined.VpnKey,
+            stringResource(R.string.wg_start_anyway),
+            stringResource(R.string.wg_start_anyway_detail),
+            onClick = { askForPermission(takeOver = remote.otherVpnOn, force = true) },
+            actionLabel = stringResource(R.string.wg_start_anyway),
+        )
     }
 }
 

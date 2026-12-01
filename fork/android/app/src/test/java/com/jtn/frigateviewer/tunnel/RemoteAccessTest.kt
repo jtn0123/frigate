@@ -45,7 +45,7 @@ class RemoteAccessTest : RemoteAccessFixture() {
         assertTrue(remote.stats?.lastHandshakeMs != null)
         assertEquals(0, remote.readyGeneration)
         elapse(90_000)
-        assertEquals(2, backend.ups.size)
+        assertEquals("An unchanged fresh endpoint never cycles the VPN service", 1, backend.ups.size)
     }
 
     @Test
@@ -246,7 +246,7 @@ class RemoteAccessTest : RemoteAccessFixture() {
         assertTrue("not deleted, re-created or left unsaved" in NO_ANSWER)
         assertTrue("the VPN server is on" in NO_ANSWER)
         assertTrue("does not block UDP" in NO_ANSWER)
-        assertTrue("turn off \"Use away from home\" to stop" in NO_ANSWER)
+        assertTrue("While the viewer is open, it watches for a peer reply" in NO_ANSWER)
     }
 
     @Test
@@ -258,7 +258,7 @@ class RemoteAccessTest : RemoteAccessFixture() {
         elapse(700)
         val log = remote.log.entries.map { it.text }
         val gaveUp = log.indexOfFirst { it.startsWith("Gave up") }
-        assertTrue(log[gaveUp], log[gaveUp].endsWith(": sent 148 bytes, received 0 bytes. WireGuard keeps trying"))
+        assertTrue(log[gaveUp], log[gaveUp].endsWith(": sent 148 bytes, received 0 bytes"))
         assertTrue("Progress was logged before giving up", log.take(gaveUp).any { it.startsWith("No answer yet") })
         assertFalse("No progress line repeats it", log.getOrNull(gaveUp + 1)?.startsWith("No answer yet") == true)
     }

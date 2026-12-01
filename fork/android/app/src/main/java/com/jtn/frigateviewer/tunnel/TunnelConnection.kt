@@ -24,7 +24,7 @@ internal class TunnelConnection(
 ) {
     @Volatile var starting = false
         private set
-    var config: String? = null
+    var config: String? by mutableStateOf(null)
         private set
     var stats by mutableStateOf<TunnelStats?>(null)
         private set
@@ -62,8 +62,15 @@ internal class TunnelConnection(
         if (config == null) return
         log.add("Closing the tunnel: $reason")
         withContext(NonCancellable) {
-            backend.down()
-            stopped()
+            val replacing = restarting
+            restarting = true
+            try {
+                backend.down()
+                stopped()
+            } finally {
+                restartSettlesAt = clock() + SERVICE_SETTLE_MS
+                restarting = replacing
+            }
         }
     }
 
@@ -72,19 +79,18 @@ internal class TunnelConnection(
     }
 
     /** Always re-resolve the preferred family first. Skip an alternate that resolves to the same endpoints. */
-    suspend fun setup(text: String, otherFamily: Boolean, mayStart: () -> Boolean): Boolean {
+    suspend fun setup(text: String, otherFamily: Boolean, mayStart: () -> Boolean, skipUnchanged: Boolean = otherFamily): Boolean {
         val preferIpv6 = (lastWorkingProfile == text && lastWorkedOnIpv6) != otherFamily
         val resolved = resolved(text, preferIpv6)
         val hosts = resolved.peers.map { it.endpoint.get().host }
-        if (otherFamily && hosts == endpoints) return false
+        if (skipUnchanged && hosts == endpoints) return false
         log.add("Endpoint family: ${hosts.map(::endpointFamily).distinct().joinToString()}")
         if (!mayStart()) throw TakeoverPrevented()
-        restarting = config != null
+        restarting = config != null || withinRestart
         try {
-            if (restarting) {
-                close("validating a fresh VPN endpoint")
-                delay(SERVICE_SETTLE_MS)
-            }
+            close("validating a fresh VPN endpoint")
+            val settleUntil = restartSettlesAt
+            if (clock() < settleUntil) delay(settleUntil - clock())
             if (!mayStart()) throw TakeoverPrevented()
             withContext(NonCancellable) {
                 starting = true
@@ -105,7 +111,7 @@ internal class TunnelConnection(
     private suspend fun resolved(text: String, preferIpv6: Boolean): Config = try {
         route.endpoints(appOnlyTunnel(text, packageName), preferIpv6)
     } catch (_: IOException) {
-        throw TunnelException("Could not look up the VPN server's address.")
+        throw EndpointLookupFailure()
     } catch (e: TunnelConfigException) {
         throw TunnelException(e.message.orEmpty(), e)
     }
@@ -141,7 +147,7 @@ internal class TunnelConnection(
             if (!gaveUp && now - since >= handshakeMs) {
                 gaveUp = true
                 noAnswer()
-                log.add("Gave up waiting after $waited s: ${stats.describe()}. WireGuard keeps trying")
+                log.add("Gave up waiting after $waited s: ${stats.describe()}")
             } else if (!gaveUp && now - reported >= reportMs) {
                 log.add("No answer yet after $waited s: ${stats.describe()}")
                 reported = now
@@ -154,6 +160,33 @@ internal class TunnelConnection(
         gaveUp = false
     }
 }
+
+/** One timed origin recheck, then watch for new peer evidence without restarting or sending periodic requests. */
+internal suspend fun TunnelConnection.followRecovery(recheck: suspend () -> Boolean) {
+    delay(RECOVERY_POLL_MS)
+    if (recheck()) return
+    var seen = stats
+    var interval = RECOVERY_POLL_MS
+    while (true) {
+        delay(interval)
+        val now = refresh()
+        if (now?.lastHandshakeMs != null &&
+            (now.lastHandshakeMs != seen?.lastHandshakeMs || now.receivedBytes != seen.receivedBytes)
+        ) {
+            if (recheck()) return
+            // Exclude traffic caused by the recheck itself.
+            seen = refresh()
+        } else {
+            seen = now
+        }
+        interval = (interval * 2).coerceAtMost(MAX_RECOVERY_POLL_MS)
+    }
+}
+
+private const val RECOVERY_POLL_MS = 5_000L
+private const val MAX_RECOVERY_POLL_MS = 30_000L
+
+internal class EndpointLookupFailure : TunnelException("Could not look up the VPN server's address.")
 
 internal class TakeoverPrevented : Exception()
 

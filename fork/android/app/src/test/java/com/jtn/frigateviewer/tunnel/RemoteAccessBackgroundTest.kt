@@ -23,6 +23,7 @@ class RemoteAccessBackgroundTest {
     @get:Rule val temp = TemporaryFolder()
 
     private val backend = FakeBackend()
+    private val route = FakeRoute(Reach.NOT_DIRECT)
 
     /** Reads of the tunnel's traffic, which the wait for the server's answer polls. */
     private val reads = AtomicInteger()
@@ -40,7 +41,7 @@ class RemoteAccessBackgroundTest {
             backgroundScope,
             store,
             counted,
-            FakeRoute(Reach.NOT_DIRECT),
+            route,
             "com.jtn.frigateviewer",
             idleMs,
             handshakeMs,
@@ -50,29 +51,51 @@ class RemoteAccessBackgroundTest {
     }
 
     @Test
-    fun aSilentPeerGetsOneBoundedRecheckAndCanBeRetried() = runTest {
+    fun latePeerRecoversWithBackoffAndNoServiceRestart() = runTest {
         backend.answers = false
+        var requests = 0
+        route.packet = {
+            requests++
+            OriginAnswer.UNREACHED
+        }
         val remote = remote(handshakeMs = 2_000)
         remote.foreground()
         advanceUntil { remote.status is TunnelStatus.Failed }
         assertTrue("Read every half second while trying: ${reads.get()}", reads.get() >= 4)
 
+        elapse(60_000)
+        val probes = requests
         reads.set(0)
         elapse(60_000)
-        assertEquals("One bounded two-second recheck", 5, reads.get())
-        elapse(60_000)
-        assertEquals("The exhausted check has stopped polling", 5, reads.get())
+        assertEquals("Backoff settles at one stats read per 30 seconds", 2, reads.get())
+        assertEquals("No traffic sent on a silent tunnel", probes, requests)
+        assertEquals(1, backend.ups.size)
+        assertEquals(0, backend.downs.get())
 
-        // A new check, as on a network change, is a new attempt: read closely again.
-        reads.set(0)
-        remote.check()
-        elapse(1_000)
-        assertEquals(3, reads.get())
-
-        // Answered meanwhile, it is used at once.
         backend.answers = true
-        elapse(500)
-        assertEquals(TunnelStatus.Connected, remote.status)
+        route.packet = {
+            requests++
+            OriginAnswer.VERSION
+        }
+        advanceUntil(31_000) { remote.status == TunnelStatus.Connected }
+        assertEquals(probes + 1, requests)
+        assertTrue(remote.routeReady)
+    }
+
+    @Test
+    fun backgroundStopsPeerObservationEvenWhileTheServiceHasIdleGrace() = runTest {
+        backend.answers = false
+        val remote = remote(handshakeMs = 200)
+        remote.foreground()
+        advanceUntil { remote.status is TunnelStatus.Failed }
+        elapse(15_000)
+        remote.background()
+        reads.set(0)
+        backend.answers = true
+        elapse(45_000)
+        assertEquals(0, backend.downs.get())
+        assertEquals(0, reads.get())
+        assertTrue(remote.status is TunnelStatus.Failed)
     }
 
     @Test

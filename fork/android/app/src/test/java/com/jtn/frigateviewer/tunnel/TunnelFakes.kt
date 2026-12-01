@@ -56,6 +56,7 @@ internal class FakeBackend : TunnelBackend {
 
     /** Whether the VPN server answers the tunnel's handshake. */
     @Volatile var answers = true
+    var handshakeTime = 1L
 
     override fun hasPermission(): Boolean {
         permissionAsks.incrementAndGet()
@@ -97,7 +98,7 @@ internal class FakeBackend : TunnelBackend {
         return TunnelStats(
             sentBytes = if (up) 148 else 0,
             receivedBytes = if (answered) 92 else 0,
-            lastHandshakeMs = if (answered) 1L else null,
+            lastHandshakeMs = if (answered) handshakeTime else null,
         )
     }
 }

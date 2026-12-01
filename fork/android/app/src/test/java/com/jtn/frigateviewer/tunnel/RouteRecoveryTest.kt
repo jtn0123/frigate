@@ -11,6 +11,79 @@ import org.robolectric.RobolectricTestRunner
 @RunWith(RobolectricTestRunner::class)
 class RouteRecoveryTest : RemoteAccessFixture() {
     @Test
+    fun directServerErrorKeepsAndRevalidatesAnAlreadyWorkingTunnel() = runTest {
+        val remote = remote()
+        remote.foreground()
+        advanceUntil { remote.status == TunnelStatus.Connected }
+        val previous = remote.readyGeneration
+        route.reach = Reach.ORIGIN_ERROR
+        route.onChange!!()
+        advanceUntil { remote.readyGeneration > previous }
+        assertEquals(TunnelStatus.Connected, remote.status)
+        assertEquals(0, backend.downs.get())
+        assertEquals(1, backend.ups.size)
+        // A second VPN may appear before Android delivers the service stop.
+        val asks = backend.permissionAsks.get()
+        route.otherVpn = true
+        remote.check().join()
+        assertFalse(remote.routeReady)
+        assertEquals(0, backend.downs.get())
+        assertEquals(asks, backend.permissionAsks.get())
+    }
+
+    @Test
+    fun newHandshakeAfterTheBoundedRecheckPromotesARecoveredOrigin() = runTest {
+        route.tunnelProblem = Probe(Reach.ORIGIN_ERROR, "HTTP 502")
+        val remote = remote()
+        remote.foreground()
+        advanceUntil { remote.status == TunnelStatus.FrigateUnreachable }
+        elapse(45_000)
+        route.tunnelProblem = null
+        elapse(45_000)
+        assertEquals(TunnelStatus.FrigateUnreachable, remote.status)
+        backend.handshakeTime++
+        advanceUntil(31_000) { remote.status == TunnelStatus.Connected }
+        assertTrue(remote.routeReady)
+        assertEquals(1, backend.ups.size)
+    }
+
+    @Test
+    fun closeAtHomeThenStartAwayHonorsTheServiceTeardownWindow() = runTest {
+        val remote = remote()
+        remote.foreground()
+        advanceUntil { remote.status == TunnelStatus.Connected }
+        route.reach = Reach.DIRECT
+        remote.check()
+        advanceUntil { remote.status == TunnelStatus.Home }
+        route.reach = Reach.NOT_DIRECT
+        remote.check()
+        elapse(900)
+        assertEquals(1, backend.ups.size)
+        advanceUntil { backend.ups.size == 2 && remote.status == TunnelStatus.Connected }
+        backend.stopOutside()
+        advanceUntil { backend.ups.size == 3 && remote.status == TunnelStatus.Connected }
+        assertFalse(remote.stoppedOutside)
+    }
+
+    @Test
+    fun takeoverChoiceExpiresWhenTheOwnerLeavesOrConsentReturnsInBackground() = runTest {
+        route.otherVpn = true
+        val remote = remote(idleMs = 100)
+        remote.foreground()
+        advanceUntil { remote.status == TunnelStatus.OtherVpnInTheWay }
+        remote.startTunnel()
+        remote.background()
+        remote.consentResult(true, takeoverRequested = true, force = true)
+        elapse(200)
+        assertFalse(remote.overOtherVpn)
+        remote.foreground()
+        elapse(200)
+        assertEquals(TunnelStatus.OtherVpnInTheWay, remote.status)
+        assertTrue(backend.ups.isEmpty())
+        assertEquals(0, backend.permissionAsks.get())
+    }
+
+    @Test
     fun originErrorAtHomeKeepsTheVpnOffWithoutConsent() = runTest {
         route.reach = Reach.ORIGIN_ERROR
         backend.permitted = false
@@ -98,9 +171,14 @@ class RouteRecoveryTest : RemoteAccessFixture() {
         route.packet = { OriginAnswer.UNREACHED }
         route.resolve = { _, _ -> throw java.net.UnknownHostException("private-gateway.home") }
         route.onChange!!()
-        advanceUntil { remote.status is TunnelStatus.Failed }
+        advanceUntil { remote.status == TunnelStatus.FrigateUnreachable }
         assertFalse(remote.routeReady)
+        assertTrue(remote.log.entries.any { "Rechecking the running tunnel" in it.text })
         assertFalse(remote.log.entries.any { "private-gateway" in it.text })
+        route.packet = { OriginAnswer.VERSION }
+        advanceUntil { remote.status == TunnelStatus.Connected }
+        assertEquals(1, backend.ups.size)
+        assertEquals(0, backend.downs.get())
     }
 
     @Test

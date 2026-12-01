@@ -256,13 +256,32 @@ class RemoteAccessSettingsTest {
     }
 
     @Test
+    fun manualStartUsesTheTunnelOnHomeWifiWithAutomaticUseTurnedOff() {
+        ShadowVpnService.setPrepareResult(null)
+        val remote = show(TunnelSettings(tunnelFile(), "home", enabled = false), reach = Reach.DIRECT)
+        compose.awaitText("Start the tunnel anyway")
+        compose.onNodeWithText("Start the tunnel anyway").performClick()
+        compose.awaitText("Away from home, connected through the tunnel.")
+        assertEquals(1, backend.ups.size)
+        assertFalse(runBlocking { store.tunnel.first() }!!.enabled)
+        compose.onNodeWithText("Start the tunnel anyway").assertDoesNotExist()
+        compose.runOnIdle {
+            remote.background()
+            remote.foreground()
+        }
+        compose.awaitText("Off. The app only connects directly.")
+        assertEquals(1, backend.downs.get())
+    }
+
+    @Test
     fun aTunnelStoppedOutsideTheAppCanBeStartedAgain() {
+        ShadowVpnService.setPrepareResult(null)
         show(TunnelSettings(tunnelFile(), "home", enabled = true))
         compose.awaitText("Away from home, connected through the tunnel.")
         compose.runOnIdle { backend.stopOutside() }
         compose.awaitText("The tunnel was turned off outside the app, so it stays off for now.")
 
-        compose.onNodeWithText("Start the tunnel").performClick()
+        compose.onNodeWithText("Start the tunnel anyway").performClick()
 
         compose.awaitText("Away from home, connected through the tunnel.")
         assertEquals(2, backend.ups.size)

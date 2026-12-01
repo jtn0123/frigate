@@ -2,8 +2,6 @@ package com.jtn.frigateviewer.tunnel
 
 import com.jtn.frigateviewer.data.CertificatePin
 import com.jtn.frigateviewer.data.buildHttpClient
-import com.jtn.frigateviewer.data.certificateChange
-import com.jtn.frigateviewer.data.untrustedCertificate
 import java.io.IOException
 import java.net.HttpURLConnection.HTTP_UNAUTHORIZED
 import java.net.InetAddress
@@ -57,11 +55,7 @@ internal suspend fun requestVersion(
     return suspendCancellableCoroutine { result ->
         result.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                val untrusted = e.certificateChange() != null || e.untrustedCertificate() != null ||
-                    e is javax.net.ssl.SSLHandshakeException || e is javax.net.ssl.SSLPeerUnverifiedException
-                result.resumeWithException(if (untrusted) OriginProblem("TLS handshake or trust check failed") else e)
-            }
+            override fun onFailure(call: Call, e: IOException) = result.resumeWithException(e)
 
             override fun onResponse(call: Call, response: Response) {
                 try {
@@ -75,11 +69,17 @@ internal suspend fun requestVersion(
 }
 
 private fun versionAnswer(response: Response): OriginAnswer = when {
-    response.code == HTTP_UNAUTHORIZED -> OriginAnswer.SIGN_IN
+    response.code == HTTP_UNAUTHORIZED && (response.handshake != null || response.hasFrigateAuthError()) -> OriginAnswer.SIGN_IN
     response.isSuccessful && response.hasVersion() -> OriginAnswer.VERSION
-    response.code in java.net.HttpURLConnection.HTTP_BAD_REQUEST..LAST_HTTP_ERROR -> throw OriginProblem("HTTP ${response.code}")
+    response.handshake != null && response.code in java.net.HttpURLConnection.HTTP_INTERNAL_ERROR..LAST_HTTP_ERROR ->
+        throw OriginProblem("HTTP ${response.code}")
     else -> throw IOException("Unexpected version response (HTTP ${response.code})")
 }
+
+/** A plain HTTP proxy can return its own login challenge. Recognize Frigate's auth response on this route. */
+private fun Response.hasFrigateAuthError(): Boolean = FRIGATE_AUTH.matches(peekBody(MAX_VERSION_BYTES).string().trim())
+
+private val FRIGATE_AUTH = Regex("""\{\s*"(?:detail|message)"\s*:\s*"Authentication required"\s*}""")
 
 private fun Response.hasVersion(): Boolean {
     val text = peekBody(MAX_VERSION_BYTES + 1).string()

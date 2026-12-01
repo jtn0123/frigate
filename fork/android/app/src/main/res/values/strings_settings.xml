@@ -44,8 +44,6 @@
     <string name="set_wg_allow_vpn_detail">Android asks once before the app can use its tunnel.</string>
     <string name="set_wg_use_app_tunnel">Use the app\'s tunnel instead</string>
     <string name="set_wg_use_app_tunnel_detail">Android runs one VPN at a time, so this turns the other VPN off.</string>
-    <string name="set_wg_start_tunnel">Start the tunnel</string>
-    <string name="set_wg_start_tunnel_detail">It was turned off outside the app, so the app does not start it again by itself.</string>
     <string name="set_wg_tunnel_file">Tunnel file</string>
     <string name="set_wg_imported">Imported</string>
     <!-- %1$s is the server the tunnel dials, such as "vpn.example.com:51820". -->

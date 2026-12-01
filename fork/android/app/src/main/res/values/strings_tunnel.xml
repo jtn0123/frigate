@@ -18,4 +18,6 @@
     <string name="wg_sign_in">Frigate requires sign-in for anonymous requests</string>
     <string name="wg_session_login">Frigate asked for a new sign-in</string>
     <string name="wg_picture">Camera picture loaded</string>
+    <string name="wg_start_anyway">Start the tunnel anyway</string>
+    <string name="wg_start_anyway_detail">Use WireGuard for this visit, even if the server answers directly. Android may disconnect your other VPN.</string>
 </resources>

@@ -34,20 +34,41 @@ class OriginProbeTest {
             assertEquals(OriginAnswer.SIGN_IN, probe(base.toString(), way, fingerprint = pin).answer)
             assertNotEquals(first.connectionIndex, server.takeRequest().connectionIndex)
             val wrong = certificateFingerprint(HeldCertificate.Builder().build().certificate)
-            assertEquals(Reach.ORIGIN_ERROR, probe(base.toString(), way, fingerprint = wrong).reach)
-            assertEquals(Reach.ORIGIN_ERROR, probe(base.toString(), way, fingerprint = "").reach)
+            assertEquals(Reach.NOT_DIRECT, probe(base.toString(), way, fingerprint = wrong).reach)
+            assertEquals(Reach.NOT_DIRECT, probe(base.toString(), way, fingerprint = "").reach)
             assertEquals(2, server.requestCount)
         }
     }
 
     @Test
-    fun badGatewayIsAnOriginResponse() = runBlocking {
+    fun onlyAnAuthenticatedServerErrorCountsAsAnUnhealthyOrigin() = runBlocking {
+        MockWebServer().use { server ->
+            val cert = HeldCertificate.Builder().commonName("private.lan").build()
+            server.useHttps(HandshakeCertificates.Builder().heldCertificate(cert).build().sslSocketFactory())
+            server.start()
+            val pin = certificateFingerprint(cert.certificate)
+            val url = server.url("/").toString()
+            for (code in listOf(403, 404, 502)) {
+                server.enqueue(MockResponse.Builder().code(code).build())
+                val result = probe(url, way, fingerprint = pin)
+                assertEquals(if (code == 502) Reach.ORIGIN_ERROR else Reach.NOT_DIRECT, result.reach)
+            }
+            assertEquals(Reach.NOT_DIRECT, probe(url, way).reach)
+            assertEquals(3, server.requestCount)
+        }
+    }
+
+    @Test
+    fun plainHttpProxyErrorsAndLoginChallengesDoNotSelectHome() = runBlocking {
         MockWebServer().use { server ->
             server.start()
-            server.enqueue(MockResponse.Builder().code(502).build())
-            val result = probe(server.url("/").toString(), way)
-            assertEquals(Reach.ORIGIN_ERROR, result.reach)
-            org.junit.Assert.assertTrue(result.detail.contains("502"))
+            val url = server.url("/").toString()
+            for (code in listOf(401, 403, 404, 502)) {
+                server.enqueue(MockResponse.Builder().code(code).body("<html>Proxy error</html>").build())
+                assertEquals(Reach.NOT_DIRECT, probe(url, way).reach)
+            }
+            server.enqueue(MockResponse.Builder().code(401).body("""{"detail":"Authentication required"}""").build())
+            assertEquals(OriginAnswer.SIGN_IN, probe(url, way).answer)
         }
     }
 

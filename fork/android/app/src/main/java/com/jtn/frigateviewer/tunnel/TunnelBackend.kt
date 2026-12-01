@@ -38,7 +38,7 @@ interface TunnelBackend {
 class TunnelConfigException(message: String) : Exception(message)
 
 /** The tunnel did not start, with a message for the user. */
-class TunnelException(message: String, cause: Throwable? = null) : Exception(message, cause)
+open class TunnelException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /** WireGuard's userspace implementation, running in the app's VPN service. */
 class WireGuardBackend(context: Context) : TunnelBackend {
