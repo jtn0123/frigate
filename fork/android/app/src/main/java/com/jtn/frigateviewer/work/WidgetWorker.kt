@@ -1,6 +1,8 @@
 package com.jtn.frigateviewer.work
 
 import android.content.Context
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import androidx.core.content.edit
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -59,7 +61,12 @@ class WidgetWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 queued
             }
             val work = OneTimeWorkRequestBuilder<WidgetWorker>()
-                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .setConstraints(
+                    Constraints.Builder().setRequiredNetworkRequest(
+                        NetworkRequest.Builder().removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(),
+                        NetworkType.CONNECTED,
+                    ).build(),
+                )
                 .setInputData(workDataOf(BATCH to name))
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(name, ExistingWorkPolicy.KEEP, work).await()

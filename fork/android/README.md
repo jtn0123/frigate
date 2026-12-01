@@ -59,7 +59,9 @@ works the tunnel stays off; if not it comes up, with Android's key icon in the s
 It closes a minute after the app leaves the screen. The home screen widget uses the tunnel
 only while it is up. Opening Frigate refreshes placed widgets once the route is usable.
 The refresh arrow also works over home Wi-Fi or an existing VPN such as Teleport.
-When the recorder is unreachable, the widget shows the last saved picture and its age.
+The widget shows the last saved picture and its local fetch time when the recorder is unreachable.
+Leaving Frigate refreshes the alert count, including after a short visit. Resizing a widget
+uses its saved picture.
 Require unlock hides widget images, and signing out clears the private thumbnails.
 The server address should be one the VPN routes to, such as its LAN address.
 

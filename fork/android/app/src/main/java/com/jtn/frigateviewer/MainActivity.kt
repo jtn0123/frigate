@@ -141,8 +141,8 @@ class MainActivity : ComponentActivity() {
         if (!isInPictureInPictureMode) refreshWidgets()
     }
 
-    /** Reviews may have been marked, so the widgets' counts are refreshed, unless they just were. */
+    /** Reviews may have been marked, so the widgets' counts are refreshed after every visit. */
     private fun refreshWidgets() {
-        CameraWidget.requestUpdate(applicationContext, ifStale = true)
+        CameraWidget.requestUpdate(applicationContext)
     }
 }

@@ -4,7 +4,9 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.ComponentName
 import android.content.Context
+import android.graphics.Bitmap
 import android.provider.Settings
+import android.text.format.DateFormat
 import android.view.View
 import android.widget.ImageView
 import android.widget.TextView
@@ -13,14 +15,22 @@ import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.installTestContainer
 import java.io.File
+import java.io.IOException
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.util.Date
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -93,10 +103,69 @@ class WidgetCacheTest {
             Settings.Global.putInt(context.contentResolver, Settings.Global.BOOT_COUNT, boot)
             runBlocking { WidgetUpdates(context).local(ids) }
             assertNotNull(image())
-            assertTrue(text(7, R.id.widget_status), text(7, R.id.widget_status).contains("12m ago"))
+            assertTrue(
+                text(7, R.id.widget_status),
+                text(7, R.id.widget_status).contains(DateFormat.getTimeFormat(context).format(Date(picture.fetchedAt))),
+            )
             assertEquals(picture.fetchedAt, WidgetPictures(context).read(settings.widgetOwner, "yard")?.fetchedAt)
         }
         assertEquals(0, server.server.requestCount)
+    }
+
+    @Test
+    fun captionUsesLocalTimePreferenceAndAddsTheDateForAnOlderPicture() {
+        val date = LocalDateTime.of(2026, 6, 14, 17, 42).atZone(ZoneId.systemDefault())
+        val picture = picture().copy(fetchedAt = date.toInstant().toEpochMilli())
+        val fetched = Date(picture.fetchedAt)
+        for (format in listOf("12", "24")) {
+            Settings.System.putString(context.contentResolver, Settings.System.TIME_12_24, format)
+            val time = DateFormat.getTimeFormat(context).format(fetched)
+            for (days in listOf(0L, 1L)) {
+                val view =
+                    views(
+                        context,
+                        7,
+                        WidgetChoices(context)[7],
+                        WidgetContent.Ready(picture),
+                        now = date.plusDays(days).toInstant().toEpochMilli(),
+                    )
+                manager.updateAppWidget(7, view)
+                val stamp = if (days == 0L) time else "${DateFormat.getDateFormat(context).format(fetched)} $time"
+                assertEquals("Updated $stamp", text(7, R.id.widget_status))
+            }
+        }
+    }
+
+    @Test
+    fun decoderIgnoringRgb565StillProducesAPictureWithinBudget() {
+        val wide = Bitmap.createBitmap(MAX_FRAME_WIDTH, FRAME_HEIGHT, Bitmap.Config.ARGB_8888)
+        assertTrue(wide.allocationByteCount > 700_000)
+        val fitted = fitBitmapBudget(wide)
+        assertTrue(wide.isRecycled)
+        assertTrue(fitted.allocationByteCount <= 700_000)
+        assertEquals(MAX_FRAME_WIDTH.toDouble() / FRAME_HEIGHT, fitted.width.toDouble() / fitted.height, 0.02)
+    }
+
+    @Test
+    fun privacyObservationResubscribesAfterAReadErrorAndClearsBothWidgets() = runBlocking {
+        pictures.save(settings.widgetOwner, "yard", picture())
+        updates.local(ids)
+        val retry = CompletableDeferred<Unit>()
+        var first = true
+        val flaky = flow {
+            if (first) {
+                first = false
+                throw IOException("sensitive fixture")
+            }
+            retry.complete(Unit)
+            emitAll(store.settings)
+        }
+        val observer = scope.launch { updates.observePrivacy(flaky) }
+        withTimeout(5_000) { retry.await() }
+        store.save(settings.copy(appLock = true))
+        withTimeout(5_000) { while (ids.any { image(it) != null }) delay(10) }
+        assertNull(pictures.read(settings.widgetOwner, "yard"))
+        observer.cancel()
     }
 
     @Test
@@ -120,6 +189,24 @@ class WidgetCacheTest {
             assertTrue(frame.width <= MAX_FRAME_WIDTH && frame.height <= FRAME_HEIGHT)
             assertTrue(frame.allocationByteCount <= 700_000)
         }
+    }
+
+    @Test
+    fun stoppingARunningRequestRestoresTheCachedPictureWithATerminalMessage() = runBlocking {
+        val saved = picture()
+        pictures.save(settings.widgetOwner, "yard", saved)
+        server.server.enqueue(MockResponse.Builder().body(Buffer().write(jpegBytes())).bodyDelay(2, TimeUnit.SECONDS).build())
+        val fetch = launch(Dispatchers.IO) { updates.refresh(ids) }
+        assertNotNull(server.server.takeRequest(5, TimeUnit.SECONDS))
+        assertTrue(text(7, R.id.widget_status).contains(context.getString(R.string.widget_refreshing)))
+        fetch.cancelAndJoin()
+        val disconnected = context.getSystemService(android.net.ConnectivityManager::class.java).activeNetwork == null
+        val terminal = context.getString(if (disconnected) R.string.widget_away else R.string.widget_interrupted)
+        for (id in ids) {
+            assertNotNull(image(id))
+            assertTrue(text(id, R.id.widget_status).contains(terminal))
+        }
+        assertEquals(saved.fetchedAt, pictures.read(settings.widgetOwner, "yard")?.fetchedAt)
     }
 
     @Test
@@ -169,7 +256,7 @@ class WidgetCacheTest {
 
     @Test
     fun privacyChangesDuringNetworkReadPreventLatePublication() = runBlocking {
-        val observer = scope.launch { updates.observePrivacy(store) }
+        val observer = scope.launch { updates.observePrivacy(store.settings) }
         for (next in listOf(
             settings.copy(appLock = true),
             settings.copy(signedOut = true),
@@ -228,12 +315,13 @@ class WidgetCacheTest {
             putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 80)
         }
         manager.updateAppWidgetOptions(7, options)
-        pictures.save(settings.widgetOwner, "yard", picture())
+        val picture = picture()
+        pictures.save(settings.widgetOwner, "yard", picture)
         runBlocking { updates.local(ids) }
         val view = shadowOf(manager).getViewFor(7)
         assertEquals(View.GONE, view.findViewById<View>(R.id.widget_label).visibility)
         assertEquals("Yard", view.contentDescription)
-        assertTrue(text(7, R.id.widget_status).contains("12m ago"))
+        assertTrue(text(7, R.id.widget_status).contains(DateFormat.getTimeFormat(context).format(Date(picture.fetchedAt))))
     }
 
     @Test

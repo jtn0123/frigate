@@ -4,12 +4,13 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.ComponentName
 import android.content.Context
+import android.net.NetworkCapabilities
 import android.widget.ImageView
+import android.widget.TextView
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
 import androidx.work.ListenableWorker
-import androidx.work.NetworkType
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.testing.SynchronousExecutor
@@ -21,14 +22,21 @@ import com.jtn.frigateviewer.container
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.TunnelSettings
 import com.jtn.frigateviewer.installTestContainer
+import com.jtn.frigateviewer.tunnel.DirectRoute
 import com.jtn.frigateviewer.tunnel.FakeBackend
 import com.jtn.frigateviewer.tunnel.FakeRoute
+import com.jtn.frigateviewer.tunnel.Probe
 import com.jtn.frigateviewer.tunnel.Reach
 import com.jtn.frigateviewer.tunnel.RemoteAccess
 import com.jtn.frigateviewer.tunnel.TunnelStatus
+import com.jtn.frigateviewer.tunnel.elapse
 import com.jtn.frigateviewer.tunnel.tunnelFile
 import com.jtn.frigateviewer.work.WidgetWorker
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -36,6 +44,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.withTimeout
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
@@ -44,7 +53,9 @@ import mockwebserver3.junit4.MockWebServerRule
 import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -128,7 +139,7 @@ class WidgetDeliveryTest {
         assertEquals(emptyList<WorkInfo>(), jobs.first())
         route.reach = Reach.DIRECT
         access.check()
-        withTimeout(5_000) { while (access.status != TunnelStatus.OtherVpn) delay(10) }
+        withTimeout(5_000) { while (access.status != TunnelStatus.OtherVpn || !access.routeReady) delay(10) }
         Snapshot.sendApplyNotifications()
         withTimeout(5_000) { handoff.await() }
         val work = withTimeout(5_000) { jobs.first { it.isNotEmpty() }.single() }
@@ -142,6 +153,104 @@ class WidgetDeliveryTest {
     }
 
     @Test
+    fun staleHomeFromTheLastVisitWaitsForTheNewDecision() = runBlocking {
+        val store = context.container.settingsStore
+        store.saveTunnel(TunnelSettings(tunnelFile(), "home", enabled = true))
+        val prior = FakeRoute(Reach.DIRECT)
+        val probing = CompletableDeferred<Unit>()
+        val answer = CompletableDeferred<Unit>()
+        val route = object : DirectRoute by prior {
+            override suspend fun check(baseUrl: String, ownTunnelUp: Boolean): Probe {
+                if (prior.checkedWithTunnel.isNotEmpty()) {
+                    probing.complete(Unit)
+                    answer.await()
+                }
+                return prior.check(baseUrl, ownTunnelUp)
+            }
+        }
+        val access = RemoteAccess(scope, store, FakeBackend(), route, context.packageName)
+        access.foreground()
+        withTimeout(5_000) { while (!access.routeReady) delay(10) }
+        access.background()
+        access.foreground()
+        withTimeout(5_000) { probing.await() }
+        assertEquals(TunnelStatus.Home, access.status)
+        assertFalse(access.routeReady)
+        val handoff = async(start = CoroutineStart.UNDISPATCHED) { refreshOnForeground(context, access) }
+        val jobs = manager.getWorkInfosByTagFlow(WidgetWorker::class.java.name)
+        assertTrue(jobs.first().isEmpty())
+        answer.complete(Unit)
+        withTimeout(5_000) { while (!access.routeReady) delay(10) }
+        Snapshot.sendApplyNotifications()
+        withTimeout(5_000) { handoff.await() }
+        val job = withTimeout(5_000) { jobs.first { it.isNotEmpty() }.single() }
+        WorkManagerTestInitHelper.getTestDriver(context)!!.setAllConstraintsMet(job.id)
+        withTimeout(10_000) { jobs.first { it.single().state.isFinished } }
+        assertEquals(2, server.server.requestCount)
+    }
+
+    @Test
+    fun tunnelIdleCloseWaitsForAnInFlightWidgetAtTheEndOfTheMinute() = runBlocking {
+        val timed = TestScope()
+        val store = context.container.settingsStore
+        store.saveTunnel(TunnelSettings(tunnelFile(), "home", enabled = true))
+        val backend = FakeBackend()
+        val access = RemoteAccess(timed, store, backend, FakeRoute(Reach.NOT_DIRECT), context.packageName)
+        val reply = CountDownLatch(1)
+        val requested = CountDownLatch(1)
+        val bytes = jpegBytes()
+        server.server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                requested.countDown()
+                check(reply.await(10, TimeUnit.SECONDS))
+                return MockResponse.Builder().body(Buffer().write(bytes)).build()
+            }
+        }
+        suspend fun pumpUntil(condition: () -> Boolean) = withTimeout(10_000) {
+            while (!condition()) {
+                timed.elapse(0)
+                delay(5)
+            }
+        }
+        try {
+            access.foreground()
+            pumpUntil { access.routeReady }
+            assertEquals(TunnelStatus.Connected, access.status)
+            refreshOnForeground(context, access, timed)
+            val jobs = manager.getWorkInfosByTagFlow(WidgetWorker::class.java.name)
+            val queued = scope.async { jobs.first { it.isNotEmpty() }.single() }
+            pumpUntil { queued.isCompleted }
+            access.background()
+            timed.elapse(59_000)
+            WorkManagerTestInitHelper.getTestDriver(context)!!.setAllConstraintsMet(queued.await().id)
+            assertTrue(requested.await(5, TimeUnit.SECONDS))
+            timed.elapse(1_001)
+            assertEquals(0, backend.downs.get())
+            reply.countDown()
+            withTimeout(10_000) { jobs.first { it.single().state.isFinished } }
+            pumpUntil { backend.downs.get() == 1 }
+        } finally {
+            reply.countDown()
+            timed.cancel()
+        }
+    }
+
+    @Test
+    fun resizingUsesTheCachedPictureAndOnlySchedulesMissingPictures() = runBlocking {
+        val updates = WidgetUpdates(context)
+        updates.refresh(intArrayOf(1))
+        repeat(3) { CameraWidget.prepare(context, intArrayOf(1), onlyMissing = true) }
+        val jobs = manager.getWorkInfosByTagFlow(WidgetWorker::class.java.name)
+        assertTrue(jobs.first().isEmpty())
+        val cached = shadowOf(widgetManager).getViewFor(1)
+        assertNotNull(cached.findViewById<ImageView>(R.id.widget_frame).drawable)
+        assertTrue(cached.findViewById<TextView>(R.id.widget_status).text.startsWith("Updated"))
+        assertEquals(1, server.server.requestCount)
+        CameraWidget.prepare(context, intArrayOf(2), onlyMissing = true)
+        assertEquals(WorkInfo.State.ENQUEUED, jobs.first().single().state)
+    }
+
+    @Test
     fun foregroundHandoffAndRefreshTapsShareOneConstrainedJobAndDeliverEveryPicture() = runBlocking {
         refreshOnForeground(context, null)
         val jobs = manager.getWorkInfosByTagFlow(WidgetWorker::class.java.name)
@@ -149,7 +258,10 @@ class WidgetDeliveryTest {
         CameraWidget.prepare(context, intArrayOf(1))
         CameraWidget.prepare(context, intArrayOf(1))
         assertEquals(queued.id, jobs.first().single().id)
-        assertEquals(NetworkType.CONNECTED, queued.constraints.requiredNetworkType)
+        val network = requireNotNull(queued.constraints.requiredNetworkRequest)
+        assertFalse(network.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
+        assertFalse(network.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))
+        assertFalse(network.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN))
         assertEquals(0, server.server.requestCount)
         for (id in 1..2) {
             val view = shadowOf(widgetManager).getViewFor(id)

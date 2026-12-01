@@ -3,17 +3,27 @@ package com.jtn.frigateviewer.widget
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.net.ConnectivityManager
+import android.util.Log
+import android.widget.RemoteViews
+import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.container
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.ServerSettings
-import com.jtn.frigateviewer.data.SettingsStore
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 internal class WidgetUpdates(private val context: Context) {
     private val choices = WidgetChoices(context)
@@ -32,29 +42,61 @@ internal class WidgetUpdates(private val context: Context) {
         }
     }
 
-    suspend fun observePrivacy(store: SettingsStore) {
-        store.settings.map { it.widgetOwner }.distinctUntilChanged().collect { current {} }
+    suspend fun observePrivacy(settings: Flow<ServerSettings>) {
+        while (true) {
+            settings.map { it.widgetOwner }.distinctUntilChanged()
+                .onEach { current {} }
+                .catch { error ->
+                    if (error !is Exception || error is CancellationException) throw error
+                    Log.w("FrigateWidget", "Privacy observation interrupted: ${error.javaClass.simpleName}")
+                }
+                .collect()
+            // The settings flow can also complete after recovering from a storage read error.
+            delay(PRIVACY_RETRY_MS)
+        }
     }
 
     private fun ServerSettings.localContent() = when {
         !canResume -> WidgetContent.SignedOut
         appLock -> WidgetContent.Locked
-        else -> WidgetContent.Refreshing
+        else -> WidgetContent.Requested
     }
 
     /** Full, clickable local views before scheduling network-constrained work. */
-    suspend fun local(ids: IntArray): IntArray = current { settings ->
+    suspend fun local(ids: IntArray, onlyMissing: Boolean = false): IntArray = current { settings ->
         val local = settings.localContent()
-        val disconnected = context.getSystemService(ConnectivityManager::class.java).activeNetwork == null
-        val state = if (local == WidgetContent.Refreshing && disconnected) {
+        val state = if (local == WidgetContent.Requested && disconnected()) {
             WidgetContent.Failed(Failure.Offline)
         } else {
             local
         }
         ids.filter { id ->
-            show(id, state)
-            choices[id] != null && local == WidgetContent.Refreshing
+            val choice = choices[id]
+            val cached = if (onlyMissing && choice != null && !local.redacted) pictures.read(settings.widgetOwner, choice.camera) else null
+            if (cached != null && choice != null) {
+                resize(id, choice, cached)
+                false
+            } else {
+                show(id, state)
+                choice != null && local == WidgetContent.Requested
+            }
         }.toIntArray()
+    }
+
+    private fun disconnected() = context.getSystemService(ConnectivityManager::class.java).activeNetwork == null
+
+    private fun resize(id: Int, choice: WidgetChoice, cached: WidgetPicture) = CameraWidget.guarded(context, manager, id) {
+        if (choices.hasPublished(id)) {
+            // Keep the last badge, failure and click actions when only the launcher bounds changed.
+            manager.partiallyUpdateAppWidget(
+                id,
+                RemoteViews(context.packageName, R.layout.widget_camera).apply {
+                    fitLabel(context, id, choice.label)
+                },
+            )
+        } else {
+            manager.updateAppWidget(id, views(context, id, choice, WidgetContent.Ready(cached)))
+        }
     }
 
     private fun show(id: Int, state: WidgetContent) {
@@ -84,16 +126,34 @@ internal class WidgetUpdates(private val context: Context) {
             null
         }
         val retry = mutableSetOf<Int>()
-        session?.api?.widgetContents(batch.targets.map { it.choice }, batch.settings) { camera, content ->
-            current {
-                val targets = batch.targets.filter { it.choice.camera == camera && it.revision == choices.revision(it.id) }
-                if (choices.epoch == batch.epoch && targets.isNotEmpty()) {
-                    publish(camera, content, targets.map { it.id }, retry)
+        if (session != null) {
+            val pending = batch.targets.toMutableSet()
+            try {
+                current { batch.valid(pending).forEach { show(it.id, WidgetContent.Refreshing) } }
+                session.api.widgetContents(batch.targets.map { it.choice }, batch.settings) { camera, content ->
+                    current {
+                        val targets = batch.valid(batch.targets).filter { it.choice.camera == camera }
+                        if (targets.isNotEmpty()) {
+                            publish(camera, content, targets.map { it.id }, retry)
+                            pending.removeAll(targets.toSet())
+                        }
+                    }
+                }
+            } finally {
+                // WorkManager can stop a running job when the route disappears.
+                withContext(NonCancellable) {
+                    current {
+                        val stopped = if (disconnected()) WidgetContent.Failed(Failure.Offline) else WidgetContent.Interrupted
+                        batch.valid(pending).forEach { show(it.id, stopped) }
+                    }
                 }
             }
         }
         retry
     }
+
+    private fun Batch.valid(targets: Collection<Target>) =
+        targets.filter { choices.epoch == epoch && choices.revision(it.id) == it.revision }
 
     private fun publish(camera: String, content: WidgetContent, ids: List<Int>, retry: MutableSet<Int>) {
         val owner = requireNotNull(choices.owner)
@@ -131,6 +191,7 @@ internal class WidgetUpdates(private val context: Context) {
     private data class Batch(val settings: ServerSettings, val epoch: Long, val targets: List<Target>)
 
     private companion object {
+        const val PRIVACY_RETRY_MS = 1_000L
         val settingsLock = Mutex()
     }
 }

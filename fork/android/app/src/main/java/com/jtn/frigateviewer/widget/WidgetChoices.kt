@@ -19,6 +19,8 @@ class WidgetChoices(private val context: Context) {
         }
     }
 
+    internal fun hasPublished(id: Int) = prefs.contains("updated_$id")
+
     fun updatedWithin(id: Int, ms: Long, now: Long = System.currentTimeMillis()): Boolean =
         prefs.contains("updated_$id") && now - prefs.getLong("updated_$id", 0) in 0 until ms
 

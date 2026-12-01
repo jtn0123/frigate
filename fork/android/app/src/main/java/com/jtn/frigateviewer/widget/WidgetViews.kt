@@ -2,12 +2,15 @@ package com.jtn.frigateviewer.widget
 
 import android.appwidget.AppWidgetManager
 import android.content.Context
+import android.text.format.DateFormat
 import android.view.View
 import android.widget.RemoteViews
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.ui.text
-import com.jtn.frigateviewer.ui.timeAgo
+import java.time.Instant
+import java.time.ZoneId
+import java.util.Date
 
 /** Always describes the entire view: launchers may reapply it to yesterday's layout. */
 internal fun views(
@@ -41,7 +44,7 @@ internal fun views(
 private const val COMPACT_WIDTH_DP = 150
 private const val COMPACT_HEIGHT_DP = 95
 
-private fun RemoteViews.fitLabel(context: Context, id: Int, label: String) {
+internal fun RemoteViews.fitLabel(context: Context, id: Int, label: String) {
     val options = AppWidgetManager.getInstance(context).getAppWidgetOptions(id)
     val compact = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH) in 1..COMPACT_WIDTH_DP ||
         options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT) in 1..COMPACT_HEIGHT_DP
@@ -57,11 +60,19 @@ private fun bodyIntent(context: Context, id: Int, choice: WidgetChoice?, content
     }
 
 private fun Context.caption(picture: WidgetPicture, now: Long, status: String): String {
-    val age = timeAgo(picture.fetchedSeconds, now).resolve(resources)
+    val fetched = Date(picture.fetchedAt)
+    val zone = ZoneId.systemDefault()
+    val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+    val time = DateFormat.getTimeFormat(this).format(fetched)
+    val stamp = if (fetched.toInstant().atZone(zone).toLocalDate() == today) {
+        time
+    } else {
+        getString(R.string.widget_date_time, DateFormat.getDateFormat(this).format(fetched), time)
+    }
     return listOfNotNull(
         status.takeIf(String::isNotEmpty),
         if (picture.offline) getString(R.string.widget_camera_offline) else null,
-        getString(R.string.widget_updated, age),
+        getString(R.string.widget_updated, stamp),
     ).joinToString(" · ")
 }
 
@@ -75,6 +86,8 @@ private fun RemoteViews.showBadge(context: Context, count: Int) {
 private fun Context.status(content: WidgetContent): String = when (content) {
     WidgetContent.SignedOut, WidgetContent.LoginRedirect -> getString(R.string.widget_sign_in)
     WidgetContent.Locked -> getString(R.string.widget_picture_locked)
+    WidgetContent.Interrupted -> getString(R.string.widget_interrupted)
+    WidgetContent.Requested -> getString(R.string.widget_requested)
     WidgetContent.Refreshing -> getString(R.string.widget_refreshing)
     is WidgetContent.Ready -> ""
     is WidgetContent.Failed -> when {

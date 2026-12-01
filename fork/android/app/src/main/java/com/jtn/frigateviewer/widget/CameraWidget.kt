@@ -21,15 +21,23 @@ import kotlinx.coroutines.launch
 /**
  * A home screen widget with one camera's latest picture and the alerts left to
  * review. It updates every half hour, when its refresh button is tapped and
- * when the app goes to the background, unless it did a moment before; tapping
+ * when the app returns to the background. Tapping
  * the picture opens the camera.
  */
 class CameraWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
+        update(context, manager, ids, onlyMissing = false)
+    }
+
+    override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, newOptions: Bundle) {
+        update(context, manager, intArrayOf(id), onlyMissing = true)
+    }
+
+    private fun update(context: Context, manager: AppWidgetManager, ids: IntArray, onlyMissing: Boolean) {
         val pending = goAsync()
         scope.launch {
             try {
-                prepare(context.applicationContext, ids)
+                prepare(context.applicationContext, ids, onlyMissing)
             } catch (error: IllegalArgumentException) {
                 Log.w(LOG_TAG, "Invalid widget settings: ${error.javaClass.simpleName}")
                 ids.forEach { showError(context, manager, it) }
@@ -37,10 +45,6 @@ class CameraWidget : AppWidgetProvider() {
                 pending.finish()
             }
         }
-    }
-
-    override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, newOptions: Bundle) {
-        requestUpdate(context, intArrayOf(id))
     }
 
     override fun onDeleted(context: Context, ids: IntArray) {
@@ -99,8 +103,8 @@ class CameraWidget : AppWidgetProvider() {
             }.onFailure { Log.w(LOG_TAG, "Widget $id could not show its error") }
         }
 
-        internal suspend fun prepare(context: Context, ids: IntArray) {
-            val targets = WidgetUpdates(context).local(ids)
+        internal suspend fun prepare(context: Context, ids: IntArray, onlyMissing: Boolean = false) {
+            val targets = WidgetUpdates(context).local(ids, onlyMissing)
             if (targets.isNotEmpty()) WidgetWorker.enqueue(context, targets)
         }
 

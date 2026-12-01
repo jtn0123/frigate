@@ -19,7 +19,9 @@
     <string name="widget_no_picture">No picture</string>
     <string name="widget_failed">Could not show this camera. Tap refresh to try again.</string>
     <string name="widget_badge_more">%1$d+</string>
-    <!-- %1$s is the time of the update. -->
+    <string name="widget_interrupted">Refresh interrupted. Tap refresh to try again.</string>
+    <string name="widget_requested">Refresh requested</string>
+    <string name="widget_date_time">%1$s %2$s</string>
     <string name="widget_updated">Updated %1$s</string>
     <string name="widget_open_app">Open Frigate</string>
     <string name="widget_setup_title">Widget camera</string>

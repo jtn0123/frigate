@@ -24,6 +24,8 @@ data class WidgetChoice(val camera: String, val label: String)
 
 internal sealed interface WidgetContent {
     val redacted get() = this == SignedOut || this == Locked
+    data object Interrupted : WidgetContent
+    data object Requested : WidgetContent
     data object Refreshing : WidgetContent
     data object Locked : WidgetContent
     data object SignedOut : WidgetContent

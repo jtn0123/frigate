@@ -13,6 +13,7 @@ import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import kotlin.math.min
+import kotlin.math.sqrt
 
 internal const val MAX_FRAME_WIDTH = 960
 internal const val FRAME_HEIGHT = 360
@@ -20,11 +21,8 @@ private const val MAX_BITMAP_BYTES = 700_000
 private const val JPEG_QUALITY = 85
 private const val MAX_RECORD_BYTES = 1_000_000L
 private const val MAX_PICTURES = 32
-private const val MILLIS_PER_SECOND = 1000.0
 
-internal data class WidgetPicture(val bitmap: Bitmap, val fetchedAt: Long, val offline: Boolean) {
-    val fetchedSeconds get() = fetchedAt / MILLIS_PER_SECOND
-}
+internal data class WidgetPicture(val bitmap: Bitmap, val fetchedAt: Long, val offline: Boolean)
 
 /** Inspect the header before allocating pixels, including for servers that ignore height. */
 internal fun decodeFrame(bytes: ByteArray): Bitmap? {
@@ -41,7 +39,19 @@ internal fun decodeFrame(bytes: ByteArray): Bitmap? {
     val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
     val scaled = if (decoded.width == width && decoded.height == height) decoded else decoded.scale(width, height)
     if (scaled !== decoded) decoded.recycle()
-    return scaled.takeIf { it.allocationByteCount <= MAX_BITMAP_BYTES }
+    return fitBitmapBudget(scaled)
+}
+
+/** Some decoders allocate four bytes per pixel even when RGB_565 was requested. */
+internal fun fitBitmapBudget(bitmap: Bitmap): Bitmap {
+    var frame = bitmap
+    while (frame.allocationByteCount > MAX_BITMAP_BYTES) {
+        val ratio = sqrt(MAX_BITMAP_BYTES.toDouble() / frame.allocationByteCount)
+        val smaller = frame.scale((frame.width * ratio).toInt().coerceAtLeast(1), (frame.height * ratio).toInt().coerceAtLeast(1))
+        frame.recycle()
+        frame = smaller
+    }
+    return frame
 }
 
 internal fun widgetKey(vararg parts: String): String {
