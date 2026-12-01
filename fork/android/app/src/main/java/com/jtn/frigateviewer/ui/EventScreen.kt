@@ -31,12 +31,14 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.SkipPrevious
+import androidx.compose.material.icons.outlined.Timeline
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -44,14 +46,19 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -75,6 +82,10 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem, imageLoade
     // when opened from a camera, otherwise the current review filter.
     val list = if (vm.nav.overlays.any { it is Overlay.CameraDetail }) vm.reviewsFor(item.camera) else vm.filteredReviews
     val (older, newer) = adjacentReviews(list, item)
+    val clock = LocalClock.current
+    val openTimeline = {
+        vm.nav.push(Overlay.Timeline(item.camera, item.startTime.toLong(), eventEnd = item.endTime?.toLong() ?: clock() / 1000))
+    }
 
     PlaybackLayout(
         vm = vm,
@@ -91,6 +102,11 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem, imageLoade
         },
         actions = {
             MomentButton { vm.nav.push(Overlay.Moment(item.startTime.toLong())) }
+            if (camera != null && isLandscape()) {
+                IconButton(onClick = openTimeline) {
+                    Icon(Icons.Outlined.Timeline, contentDescription = stringResource(R.string.timeline_before_after))
+                }
+            }
             if (vm.clips.available) {
                 IconButton(
                     onClick = { vm.clips.shareSnapshot(session.api, item, vm.cameraLabel(item.camera)) },
@@ -133,6 +149,11 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem, imageLoade
                 dot = true,
             )
             Text(eventWhen(item).resolve(), style = MaterialTheme.typography.bodyMedium.merge(Tabular), color = Palette.TextSecondary)
+        }
+        if (camera != null) {
+            OutlinedButton(onClick = openTimeline, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.timeline_before_after))
+            }
         }
         if (item.data.zones.isNotEmpty()) {
             SectionLabel(stringResource(R.string.rev_zones))
@@ -197,6 +218,7 @@ internal fun PlaybackLayout(
     playback: VodPlayback = rememberVodPlayback(session, url),
     detailsKey: String = url,
     missingVideo: (@Composable () -> Unit)? = null,
+    fullscreenDetails: Boolean = false,
     details: @Composable () -> Unit,
 ) {
     val landscape = isLandscape()
@@ -205,33 +227,55 @@ internal fun PlaybackLayout(
     // Back leaves fullscreen before it leaves the recording.
     FullscreenBackHandler(landscape, setFullscreen)
 
+    var showDetails by rememberSaveable { mutableStateOf(false) }
     if (landscape) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
-            VodVideo(playback, Modifier.fillMaxSize(), missingVideo, vm.media)
-            // One row, so a long title ends short of the actions rather than under them. The
-            // shade keeps white icons legible over a bright picture.
-            Row(
-                Modifier.fillMaxWidth().background(TopShade).safeDrawingPadding().padding(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = { vm.nav.back() }) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.rev_back), tint = Color.White)
+        Column(Modifier.fillMaxSize().background(Color.Black)) {
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                VodVideo(playback, Modifier.fillMaxSize(), missingVideo, vm.media)
+                // One row, so a long title ends short of the actions rather than under them. The
+                // shade keeps white icons legible over a bright picture.
+                Row(
+                    Modifier.fillMaxWidth().background(TopShade).safeDrawingPadding().padding(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = { vm.nav.back() }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.rev_back), tint = Color.White)
+                    }
+                    Text(
+                        title,
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    CompositionLocalProvider(LocalContentColor provides Color.White) { actions() }
+                    if (fullscreenDetails) {
+                        val label = if (showDetails) R.string.timeline_hide_controls else R.string.timeline_show_controls
+                        IconToggleButton(checked = showDetails, onCheckedChange = { showDetails = it }) {
+                            Icon(Icons.Outlined.Timeline, stringResource(label), tint = Color.White)
+                        }
+                    }
+                    OverlayIconButton(Icons.Filled.FullscreenExit, stringResource(R.string.rev_exit_fullscreen)) { setFullscreen(false) }
                 }
-                Text(
-                    title,
-                    color = Color.White,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                CompositionLocalProvider(LocalContentColor provides Color.White) { actions() }
-                OverlayIconButton(Icons.Filled.FullscreenExit, stringResource(R.string.rev_exit_fullscreen)) { setFullscreen(false) }
+                // Clear of the player's own controls, which sit in the middle and along the bottom.
+                steps?.let {
+                    StepButton(
+                        Icons.Outlined.SkipPrevious,
+                        stringResource(R.string.rev_older),
+                        it.older,
+                        Modifier.align(Alignment.CenterStart),
+                    )
+                    StepButton(Icons.Outlined.SkipNext, stringResource(R.string.rev_newer), it.newer, Modifier.align(Alignment.CenterEnd))
+                }
             }
-            // Clear of the player's own controls, which sit in the middle and along the bottom.
-            steps?.let {
-                StepButton(Icons.Outlined.SkipPrevious, stringResource(R.string.rev_older), it.older, Modifier.align(Alignment.CenterStart))
-                StepButton(Icons.Outlined.SkipNext, stringResource(R.string.rev_newer), it.newer, Modifier.align(Alignment.CenterEnd))
+            if (fullscreenDetails && showDetails) {
+                Column(
+                    Modifier.fillMaxWidth()
+                        .heightIn(max = LocalWindowInfo.current.containerDpSize.height * 0.5f)
+                        .background(Palette.Chrome).safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) { details() }
             }
         }
         return
