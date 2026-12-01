@@ -1,0 +1,5 @@
+<resources>
+    <string name="shortcut_package" translatable="false">com.jtn.frigateviewer</string>
+    <string name="shortcut_recent_timeline">Recent timeline</string>
+    <string name="shortcut_camera_offline">Could not reach the server to open the timeline</string>
+</resources>

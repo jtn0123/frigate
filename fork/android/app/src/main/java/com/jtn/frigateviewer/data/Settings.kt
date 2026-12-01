@@ -18,6 +18,7 @@ import com.jtn.frigateviewer.alerts.AlertPreferences
 import com.jtn.frigateviewer.alerts.cameraAlerts
 import com.jtn.frigateviewer.alerts.writeAlerts
 import com.jtn.frigateviewer.tunnel.TunnelPreferences
+import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -73,6 +74,15 @@ data class ServerSettings(
 
     fun sameSession(other: ServerSettings): Boolean =
         !other.signedOut && baseUrl == other.baseUrl && username == other.username && generation == other.generation
+
+    internal fun columnsForLogin(previous: ServerSettings): Int {
+        val changed = baseUrl != previous.baseUrl || username != previous.username
+        return when {
+            !previous.isConfigured -> gridColumns
+            changed -> 1
+            else -> previous.gridColumns
+        }
+    }
 
     companion object {
         const val DEFAULT_TOKEN_COOKIE = "frigate_token"
@@ -162,8 +172,9 @@ class SettingsStore(
     private val preferences: Flow<Preferences> = dataStore.data.catch { if (it is IOException) emit(emptyPreferences()) else throw it }
 
     private val lifecycleWrites = Mutex()
-    internal val alerts = AlertPreferences(lifecycleWrites, ::update)
+    internal val alerts = AlertPreferences(::update)
     private val generationFloor = marker.data.map { it[allowedGeneration] }
+    internal val startup = StartupCache(dataStore, lifecycleWrites, io) { read(it, generationFloor.first()) }
     private val readable = dataStore.data.map<Preferences, Preferences?> { it }
         .catch { if (it is IOException) emit(null) else throw it }
 
@@ -188,6 +199,7 @@ class SettingsStore(
     } catch (error: IOException) {
         // If the independent marker failed, still try to retire the credential in its own store.
         dataStore.edit { p ->
+            p.remove(gridKey)
             p.remove(Keys.token)
             p[Keys.signedOut] = true
         }
@@ -212,6 +224,8 @@ class SettingsStore(
             p[Keys.migratedTunnel] = true
             p[Keys.spareKey] = useSpare
             p[Keys.recoveredKey] = true
+            startup.frames.retire()
+            p.remove(gridKey)
             p.remove(Keys.token)
             p[Keys.signedOut] = true
             p[reasonKey] = if (lostTunnel) SignOutReason.TUNNEL_REIMPORT.name else SignOutReason.UNREADABLE.name
@@ -223,15 +237,17 @@ class SettingsStore(
 
     suspend fun save(settings: ServerSettings): ServerSettings = lifecycleWrites.withLock {
         // Retire the previous login first. Even a failed replacement or process death cannot expose its pictures.
+        startup.frames.retire()
         val retired = blockSavedLogin()
         val saved = dataStore.edit { p ->
-            write(p, settings.copy(cameraAlerts = emptyMap()))
+            p.remove(gridKey)
+            write(p, settings.copy(cameraAlerts = emptyMap(), gridColumns = settings.columnsForLogin(Keys.metadata(p))))
             p[Keys.generation] = maxOf(retired, p[Keys.generation] ?: 0) + 1
             p.remove(reasonKey)
         }
         val generation = checkNotNull(saved[Keys.generation])
         marker.edit { it[allowedGeneration] = generation }
-        settings.copy(cameraAlerts = emptyMap(), generation = generation, reason = SignOutReason.NONE, storage = StorageState.READY)
+        Keys.metadata(saved).copy(token = settings.token)
     }
 
     /**
@@ -240,13 +256,16 @@ class SettingsStore(
      * does not put back a token the widget renewed meanwhile.
      */
     suspend fun update(change: (ServerSettings) -> ServerSettings): StorageState = try {
-        dataStore.edit { p ->
-            val stored = read(p, generationFloor.first())
-            if (stored.storage != StorageState.READY) throw StorageFailure(stored.storage)
-            val next = change(stored)
-            if (next == stored) return@edit
-            // Encrypting gives new bytes each time, so an unchanged token is not written again.
-            write(p, next, token = next.token != stored.token)
+        lifecycleWrites.withLock {
+            dataStore.edit { p ->
+                val stored = read(p, generationFloor.first())
+                if (stored.storage != StorageState.READY) throw StorageFailure(stored.storage)
+                val next = change(stored)
+                if (next == stored) return@edit
+                if (next.appLock != stored.appLock) startup.restoreAccess(next, p)
+                // Encrypting gives new bytes each time, so an unchanged token is not written again.
+                write(p, next, token = next.token != stored.token)
+            }
         }
         StorageState.READY
     } catch (failure: StorageFailure) {
@@ -336,7 +355,10 @@ class SettingsStore(
         stillCurrent: () -> Boolean = { true },
     ): Boolean = lifecycleWrites.withLock {
         if (!stillCurrent()) return@withLock false
-        if (expected == null) blockSavedLogin()
+        if (expected == null) {
+            startup.frames.retire()
+            blockSavedLogin()
+        }
         var cleared = false
         dataStore.edit { p ->
             if (expected != null) {
@@ -348,9 +370,14 @@ class SettingsStore(
                 }
             }
             if (!stillCurrent()) return@edit
+            if (expected != null) {
+                startup.frames.retire()
+                if (!stillCurrent()) return@edit
+            }
             cleared = true
             p.writeAlerts(emptyMap())
             p[reasonKey] = reason.name
+            p.remove(gridKey)
             p.remove(Keys.token)
             p[Keys.signedOut] = true
         }
@@ -362,6 +389,8 @@ class SettingsStore(
         /** The app's settings file, with the token encrypted by a key in the Android Keystore. */
         fun create(
             context: Context,
-        ) = SettingsStore(context.dataStore, TokenCipher.androidKeystore(), context.loginMarker)
+        ) = SettingsStore(context.dataStore, TokenCipher.androidKeystore(), context.loginMarker).also {
+            it.startup.frames.directory = File(context.noBackupFilesDir, "startup-pictures")
+        }
     }
 }

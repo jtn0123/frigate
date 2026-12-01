@@ -6,12 +6,15 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.AuthException
 import com.jtn.frigateviewer.data.HttpException
+import com.jtn.frigateviewer.data.SessionPictures
 import java.io.IOException
 import java.net.HttpURLConnection.HTTP_FORBIDDEN
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -56,7 +59,7 @@ data class Snapshot(
         }
 
     fun resuming(now: Long, interval: Long) = copy(
-        cached = frame != null && now - takenAt > STALE_INTERVALS * interval,
+        cached = cached || (frame != null && now - takenAt > STALE_INTERVALS * interval),
         intervalMs = interval,
     )
 
@@ -74,6 +77,17 @@ class Snapshots(
     private val clock: () -> Long = System::currentTimeMillis,
     private val decode: suspend (ByteArray) -> ImageBitmap? = ::decodeFrame,
 ) {
+    private var pictures: SessionPictures? = null
+    private var writes: PreviewWrites? = null
+
+    internal fun attach(disk: SessionPictures?, scope: CoroutineScope) {
+        writes?.clear()
+        pictures = disk
+        writes = disk?.let { PreviewWrites(scope, save = it::save) }
+    }
+
+    internal fun flush() = writes?.flush()
+
     private val states = mutableStateMapOf<String, Snapshot>()
 
     // Detail and the grid can switch polling owners before the previous decode completes.
@@ -90,8 +104,18 @@ class Snapshots(
      * [onSessionLost] runs each time the server refuses the login.
      */
     suspend fun follow(camera: String, intervalMs: Long, onSessionLost: () -> Unit = {}, fetch: suspend () -> PreviewFrame?) {
+        if (states[camera]?.frame == null) restore(camera, intervalMs)
         states[camera]?.let { states[camera] = it.resuming(clock(), intervalMs) }
         routeRevision.collectLatest { poll(camera, intervalMs, onSessionLost, fetch) }
+    }
+
+    private suspend fun restore(camera: String, intervalMs: Long) {
+        val disk = pictures ?: return
+        val saved = disk.read(camera) ?: return
+        val frame = decode(saved.jpeg) ?: return
+        if (pictures === disk && states[camera] == null) {
+            states[camera] = Snapshot(frame, saved.takenAt, clock(), cached = true, offlinePreview = saved.offline, intervalMs = intervalMs)
+        }
     }
 
     private suspend fun poll(camera: String, intervalMs: Long, onSessionLost: () -> Unit, fetch: suspend () -> PreviewFrame?) {
@@ -120,7 +144,11 @@ class Snapshots(
             onSessionLost()
             null
         } catch (error: IOException) {
-            if (requests[camera] === request && error is HttpException && error.code == HTTP_FORBIDDEN) states.remove(camera)
+            if (requests[camera] === request && error is HttpException && error.code == HTTP_FORBIDDEN) {
+                writes?.forget(camera)
+                states.remove(camera)
+                pictures?.forget(camera)
+            }
             null
         }
         val bitmap = reply?.let { decode(it.bytes) }
@@ -128,7 +156,7 @@ class Snapshots(
         requests.remove(camera)
         val now = clock()
         val old = get(camera)
-        states[camera] = if (reply != null && bitmap != null) {
+        val next = if (reply != null && bitmap != null) {
             Snapshot(
                 bitmap,
                 takenAt = if (reply.offline) old.takenAt else now,
@@ -139,10 +167,15 @@ class Snapshots(
         } else {
             old.copy(checkedAt = now, failed = true, offlinePreview = old.offlinePreview || reply?.offline == true, intervalMs = intervalMs)
         }
+        states[camera] = next
+        if (bitmap != null) writes?.offer(camera, bitmap.asAndroidBitmap(), next.takenAt, reply.offline)
     }
 
     /** Forgets every picture, for a new session. */
     fun reset() {
+        writes?.clear()
+        writes = null
+        pictures = null
         requests.clear()
         states.clear()
     }

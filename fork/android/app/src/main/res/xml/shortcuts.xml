@@ -1,0 +1,20 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="review"
+        android:shortcutShortLabel="@string/rev_tab_review"
+        android:icon="@drawable/ic_notification_camera">
+        <intent
+            android:action="com.jtn.frigateviewer.REVIEW"
+            android:targetPackage="@string/shortcut_package"
+            android:targetClass="com.jtn.frigateviewer.ShortcutActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="search"
+        android:shortcutShortLabel="@string/rev_search"
+        android:icon="@drawable/ic_notification_camera">
+        <intent
+            android:action="com.jtn.frigateviewer.SEARCH"
+            android:targetPackage="@string/shortcut_package"
+            android:targetClass="com.jtn.frigateviewer.ShortcutActivity" />
+    </shortcut>
+</shortcuts>
