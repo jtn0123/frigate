@@ -157,13 +157,82 @@ class RouteRecoveryTest : RemoteAccessFixture() {
         val last = remote.routeDecision.value
         assertEquals(initial.settledGeneration + 5, last.settledGeneration)
         val settings = store.settings.first()
-        remote.observations.authenticated(initial.settledGeneration, settings)
-        remote.observations.authenticated(last.settledGeneration, settings.copy(baseUrl = "https://other.example"))
+        remote.authenticated(initial.settledGeneration, settings)
+        remote.authenticated(last.settledGeneration, settings.copy(baseUrl = "https://other.example"))
         assertFalse(remote.routeReady)
-        remote.observations.authenticated(last.settledGeneration, settings)
+        remote.authenticated(last.settledGeneration, settings)
         assertTrue(remote.routeReady)
         assertEquals(last.copy(routeReady = true), remote.routeDecision.value)
         assertTrue(backend.ups.isEmpty())
+    }
+
+    @Test
+    fun authenticatedResponseAfterBudgetExhaustionConfirmsTheRunningPeerOnlyOnTheMatchingRoute() = runTest {
+        for (silent in listOf(false, true)) {
+            backend.answers = !silent
+            route.tunnelProblem = Probe(Reach.ORIGIN_ERROR, "HTTP 502")
+            val remote = remote(handshakeMs = 100)
+            remote.foreground()
+            advanceUntil { remote.routeDecision.value.status.unconfirmedTunnel }
+            val initial = remote.routeDecision.value
+            elapse(180_000)
+            val last = remote.routeDecision.value
+            assertEquals(initial.settledGeneration + 5, last.settledGeneration)
+            val settings = store.settings.first()
+            val generation = requireNotNull(last.unconfirmedOrigin)
+            remote.authenticated(initial.settledGeneration, settings)
+            remote.authenticated(generation, settings.copy(certificatePin = "new", selfSignedCert = true))
+            assertFalse(remote.routeReady)
+            val ups = backend.ups.size
+            val downs = backend.downs.get()
+            backend.answers = true
+            remote.authenticated(generation, settings)
+            assertTrue(remote.routeReady)
+            assertEquals(TunnelStatus.Connected, remote.status)
+            assertEquals(last.copy(status = TunnelStatus.Connected, routeReady = true), remote.routeDecision.value)
+            assertEquals(ups, backend.ups.size)
+            assertEquals(downs, backend.downs.get())
+            remote.background()
+            elapse(61_000)
+        }
+    }
+
+    @Test
+    fun aProtectedReplyBeforeTheHandshakeStatsWakesOnePeerCheck() = runTest {
+        backend.answers = false
+        val remote = remote(handshakeMs = 500)
+        remote.foreground()
+        advanceUntil { remote.routeDecision.value.status.unconfirmedTunnel }
+        elapse(180_000)
+        val generation = requireNotNull(remote.routeDecision.value.unconfirmedOrigin)
+        val settings = store.settings.first()
+        val checks = route.checkedWithTunnel.size
+        remote.authenticated(generation, settings)
+        remote.authenticated(generation, settings)
+        assertFalse(remote.routeReady)
+        backend.answers = true
+        advanceUntil(999) { remote.routeReady }
+        assertEquals(checks + 1, route.checkedWithTunnel.size)
+        assertEquals(1, backend.ups.size)
+        assertEquals(0, backend.downs.get())
+    }
+
+    @Test
+    fun retryWakesTheFortySecondDelayAndSharesActiveNetworkWork() = runTest {
+        route.tunnelProblem = Probe(Reach.ORIGIN_ERROR, "HTTP 502")
+        val remote = remote()
+        remote.foreground()
+        advanceUntil { remote.status == TunnelStatus.FrigateUnreachable }
+        elapse(35_001)
+        val probes = route.tunnelProbes
+        route.tunnelProblem = null
+        val first = remote.check(reusePending = true)
+        assertFalse(remote.routeDecision.value.isSettled)
+        assertTrue(first === remote.check(reusePending = true))
+        advanceUntil(999) { remote.routeReady }
+        assertEquals(probes + 1, route.tunnelProbes)
+        assertEquals(1, backend.ups.size)
+        assertEquals(0, backend.downs.get())
     }
 
     @Test

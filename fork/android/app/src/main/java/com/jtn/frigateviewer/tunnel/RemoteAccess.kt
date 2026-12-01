@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.SettingsStore
 import com.jtn.frigateviewer.data.TunnelSettings
 import kotlinx.coroutines.CoroutineScope
@@ -180,9 +181,8 @@ class RemoteAccess(
     /** The running tunnel's traffic as last read; null while it is down. */
     val stats get() = connection.stats
 
-    private var checkJob: Job? = null
+    private val rounds = RouteRounds(scope)
     private var idleJob: Job? = null
-    private var recheckJob: Job? = null
     private var networkChanged = false
     private var watching: AutoCloseable? = null
     private val changing = Mutex()
@@ -192,8 +192,7 @@ class RemoteAccess(
         // Stopped outside the app: forget it was up, so it is not shown connected, and decide again.
         backend.watchStops {
             scope.launch {
-                checkJob?.cancel()
-                recheckJob?.cancel()
+                rounds.cancel()
                 changing.withLock {
                     // Asked as if the tunnel were down, which it is: a VPN on now is another app's.
                     val takenOver = route.otherVpnOn(ownTunnelUp = false)
@@ -252,13 +251,12 @@ class RemoteAccess(
 
     fun background() {
         foreground = false
-        checkJob?.cancel()
+        rounds.cancel()
         if (routeReady) observations.invalidate()
         status = TunnelStatus.Inactive
         observations.settled(status)
         manualStart = false
         overOtherVpn = false
-        recheckJob?.cancel()
         watching?.close()
         watching = null
         idleJob?.cancel()
@@ -279,34 +277,42 @@ class RemoteAccess(
     }
 
     /** Decides again, after [settleMs] so a burst of network changes is checked once. */
-    fun check(settleMs: Long = 0, reusePending: Boolean = false): Job {
-        if (reusePending) {
-            listOf(checkJob, recheckJob).firstOrNull { it?.isActive == true }?.let { return it }
-        }
-        checkJob?.cancel()
-        recheckJob?.cancel()
+    fun check(settleMs: Long = 0, reusePending: Boolean = false, preservePeer: Boolean = false): Job {
+        if (reusePending) rounds.active?.takeIf { it.isActive }?.let { return it }
+        rounds.cancel()
         observations.checking()
-        return scope.launch {
-            if (settleMs > 0) delay(settleMs)
+        return rounds.start(settleMs) { recovery ->
             changing.withLock {
+                if (recovery && routeReady) return@withLock false
+                observations.checking()
                 if (networkChanged) {
                     networkChanged = false
                     if (connection.config != null || externalVpn || tunnel?.enabled == true) observations.invalidate()
                     log.add("Networks changed")
                 }
-                if (decide(recovery = false)) {
-                    recheckJob = scope.launch {
-                        followRecovery {
-                            changing.withLock {
-                                if (routeReady) return@followRecovery true
-                                observations.checking()
-                                !decide(recovery = true)
-                            }
-                        }
-                    }
-                }
+                decide(recovery || preservePeer)
             }
-        }.also { checkJob = it }
+        }
+    }
+
+    /** A protected response proves the origin. For a tunnel also require the current peer to have answered. */
+    internal suspend fun authenticated(generation: Long, settings: ServerSettings) = changing.withLock {
+        if (!observations.matches(generation, settings)) return@withLock
+        val direct = status.directPath
+        if (direct != null) {
+            observations.authenticated(direct, status)
+        } else if (status.unconfirmedTunnel) {
+            val answered = connection.refresh()?.lastHandshakeMs != null
+            if (otherVpnOn || !observations.matches(generation, settings)) return@withLock
+            if (answered) {
+                paths.moveTo(Path.TUNNEL)
+                status = TunnelStatus.Connected
+                observations.authenticated(Path.TUNNEL, status)
+            } else {
+                // The protected response can arrive before WireGuard publishes its first handshake.
+                check(reusePending = true, preservePeer = true)
+            }
+        }
     }
 
     /** The running tunnel's traffic, refreshed for the Tunnel log screen; null while it is down. */
@@ -327,7 +333,7 @@ class RemoteAccess(
         val outcome = when {
             externalVpn && !manualStart && url.isNotBlank() -> {
                 connection.close("using another VPN app")
-                if (foreground) withoutTunnel(directProbe()) else TunnelStatus.Inactive
+                if (foreground) withoutTunnel(connection.directProbe(target, routeGeneration)) else TunnelStatus.Inactive
             }
             blocked != null -> {
                 val now = blocked
@@ -352,7 +358,7 @@ class RemoteAccess(
         val cached = if (reopening && !otherVpnOn) evidence.recent(key) else null
         reopening = false
         if (cached != null) log.add("Reusing recent route evidence on this network")
-        val probe = cached ?: directProbe()
+        val probe = cached ?: connection.directProbe(target, routeGeneration)
         // A VPN that took over from the tunnel explains why it was stopped.
         if (probe.otherVpn) stoppedOutside = false
         val needed = probe.needsTunnel(manualStart, connection.config != null) && !stoppedOutside
@@ -360,14 +366,6 @@ class RemoteAccess(
         val next = if (needed && mayTurnOffOther) connect(saved, recovery) else withoutTunnel(probe)
         evidence.decided(key, probe, reused = cached != null, cacheable = !manualStart && next in CACHEABLE)
         return next
-    }
-
-    private suspend fun directProbe(): Probe {
-        val started = clock()
-        val probe = route.check(target.baseUrl, connection.config != null, target.fingerprint)
-        log.add("Direct check: ${probe.detail}")
-        log.add("Direct check took ${clock() - started} ms, route $routeGeneration")
-        return probe
     }
 
     /**

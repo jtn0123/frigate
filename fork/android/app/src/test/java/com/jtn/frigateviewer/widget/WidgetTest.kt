@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.data.AuthResource
 import com.jtn.frigateviewer.data.Camera
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
@@ -101,8 +102,9 @@ class WidgetTest {
     }
 
     @Test
-    fun anExpiredSessionAndAServerErrorAreTold() {
-        assertEquals(WidgetContent.SignedOut, runBlocking { api(code = 401).widgetContents(listOf(choice), ServerSettings()).single() })
+    fun aSnapshotRefusalAndAServerErrorAreTold() {
+        val refusal = runBlocking { api(code = 401).widgetContents(listOf(choice), ServerSettings()).single() }
+        assertEquals(WidgetContent.Failed(Failure.Refused(AuthResource.SNAPSHOT)), refusal)
         assertTrue(runBlocking { api(code = 500).widgetContents(listOf(choice), ServerSettings()).single() } is WidgetContent.Failed)
     }
 

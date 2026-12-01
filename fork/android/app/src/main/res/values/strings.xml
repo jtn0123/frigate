@@ -9,6 +9,8 @@
     <string name="widget_away">Away: open Frigate to refresh</string>
     <string name="widget_refreshing">Refreshing…</string>
     <string name="widget_camera_offline">Camera offline</string>
+    <string name="widget_last_picture">Last picture %1$s</string>
+    <string name="widget_picture_refused">Picture unavailable. Tap refresh to try again.</string>
     <string name="widget_removed">Camera removed. Tap to choose another.</string>
     <string name="widget_access_denied">Camera access denied. Tap to choose another.</string>
     <plurals name="widget_account_alerts">

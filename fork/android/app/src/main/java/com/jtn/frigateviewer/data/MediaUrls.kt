@@ -38,7 +38,7 @@ internal class SnapshotTooLargeException : IOException("Snapshot too large")
 /** Bound even chunked responses and responses transparently decompressed by OkHttp. */
 private const val MAX_SNAPSHOT_BYTES = 8L * 1024 * 1024
 
-suspend fun FrigateApi.snapshot(camera: String, height: Int): SnapshotReply {
+suspend fun FrigateApi.snapshot(camera: String, height: Int, includeOfflineImage: Boolean = true): SnapshotReply {
     val address = base.newBuilder().addPathSegment("api").addPathSegment(camera).addPathSegment("latest.jpg")
         .addQueryParameter("height", height.toString())
         .addQueryParameter("cache", System.currentTimeMillis().toString())
@@ -49,7 +49,9 @@ suspend fun FrigateApi.snapshot(camera: String, height: Int): SnapshotReply {
         ) {
             throw SnapshotLoginRedirect()
         }
-        SnapshotReply(response.body.snapshotBytes(), response.header("X-Frigate-Offline").toBoolean())
+        val offline = response.header("X-Frigate-Offline") != null || response.header("X-Frigate-Placeholder") != null
+        val bytes = if (offline && !includeOfflineImage) byteArrayOf() else response.body.snapshotBytes()
+        SnapshotReply(bytes, offline)
     }
 }
 

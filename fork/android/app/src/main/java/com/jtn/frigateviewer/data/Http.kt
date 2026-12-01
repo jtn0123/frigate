@@ -243,6 +243,7 @@ internal class ProtectedRequests(
     private val permitted: () -> Boolean,
     private val verify: (AuthResource) -> Boolean,
     private val refused: (AuthResource) -> Unit,
+    private val settledGeneration: () -> Long?,
     private val unreadyGeneration: () -> Long?,
     private val successful: (Long?) -> Unit,
 ) : Interceptor {
@@ -284,8 +285,14 @@ internal class ProtectedRequests(
     }
 
     private fun proceed(chain: Interceptor.Chain, request: Request): Response {
+        val started = settledGeneration()
         val generation = unreadyGeneration()
         val response = chain.proceed(request)
+        if (response.code == HTTP_UNAUTHORIZED && started != null && started != settledGeneration()) {
+            // A late refusal from the previous route must not challenge the current session.
+            response.close()
+            throw RequestCancelled()
+        }
         if (response.isSuccessful) {
             // Only the configured origin receives the session cookie. A cached or redirected reply cannot confirm this route.
             val authenticated = response.priorResponse == null && response.networkResponse?.request?.header("Cookie") != null

@@ -26,13 +26,14 @@ internal fun views(
     val status = context.status(content)
     val message = when {
         choice == null -> context.getString(R.string.widget_choose_camera)
+        content == WidgetContent.CameraOffline -> context.getString(R.string.widget_no_picture)
         status.isNotEmpty() -> status
         else -> context.getString(R.string.widget_no_picture)
     }
     val label = choice?.label.orEmpty().takeUnless { private }.orEmpty()
     setTextViewText(R.id.widget_label, label)
     fitLabel(context, id, label)
-    setTextViewText(R.id.widget_status, picture?.let { context.caption(it, now, status) }.orEmpty())
+    setTextViewText(R.id.widget_status, picture?.let { context.caption(it, now, content) }.orEmpty())
     setTextViewText(R.id.widget_message, message)
     setViewVisibility(R.id.widget_message, if (picture == null) View.VISIBLE else View.GONE)
     if (picture == null) setImageViewResource(R.id.widget_frame, 0) else setImageViewBitmap(R.id.widget_frame, picture.bitmap)
@@ -59,7 +60,7 @@ private fun bodyIntent(context: Context, id: Int, choice: WidgetChoice?, content
         CameraWidget.openIntent(context, id, choice.camera.takeUnless { content.redacted })
     }
 
-private fun Context.caption(picture: WidgetPicture, now: Long, status: String): String {
+private fun Context.caption(picture: WidgetPicture, now: Long, content: WidgetContent): String {
     val fetched = Date(picture.fetchedAt)
     val zone = ZoneId.systemDefault()
     val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
@@ -70,9 +71,9 @@ private fun Context.caption(picture: WidgetPicture, now: Long, status: String): 
         getString(R.string.widget_date_time, DateFormat.getDateFormat(this).format(fetched), time)
     }
     return listOfNotNull(
-        status.takeIf(String::isNotEmpty),
-        if (picture.offline) getString(R.string.widget_camera_offline) else null,
-        getString(R.string.widget_updated, stamp),
+        status(content).takeIf(String::isNotEmpty),
+        if (picture.offline && content != WidgetContent.CameraOffline) getString(R.string.widget_camera_offline) else null,
+        getString(if (content == WidgetContent.CameraOffline) R.string.widget_last_picture else R.string.widget_updated, stamp),
     ).joinToString(" · ")
 }
 
@@ -87,14 +88,18 @@ private fun Context.status(content: WidgetContent): String = when (content) {
     WidgetContent.SignedOut, WidgetContent.LoginRedirect -> getString(R.string.widget_sign_in)
     WidgetContent.AwaitingStorage -> getString(R.string.widget_awaiting_storage)
     WidgetContent.Locked -> getString(R.string.widget_picture_locked)
+    WidgetContent.CameraOffline -> getString(R.string.widget_camera_offline)
     WidgetContent.Interrupted -> getString(R.string.widget_interrupted)
     WidgetContent.Requested -> getString(R.string.widget_requested)
     WidgetContent.Refreshing -> getString(R.string.widget_refreshing)
     is WidgetContent.Ready -> ""
-    is WidgetContent.Failed -> when {
-        content.unreachable -> getString(R.string.widget_away)
-        content.removed -> getString(R.string.widget_removed)
-        content.reason == Failure.Forbidden -> getString(R.string.widget_access_denied)
-        else -> content.reason.text.resolve(resources)
-    }
+    is WidgetContent.Failed -> failureStatus(content)
+}
+
+private fun Context.failureStatus(content: WidgetContent.Failed): String = when {
+    content.unreachable -> getString(R.string.widget_away)
+    content.removed -> getString(R.string.widget_removed)
+    content.reason == Failure.Forbidden -> getString(R.string.widget_access_denied)
+    content.refusal -> getString(R.string.widget_picture_refused)
+    else -> content.reason.text.resolve(resources)
 }

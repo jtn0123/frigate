@@ -147,6 +147,59 @@ class CameraRouteTest : ViewerSessionFixture() {
     }
 
     @Test
+    fun authenticatedCameraReadConfirmsAnUnreadyTunnelEvenWhileVersionAndProfileFail() {
+        val backend = FakeBackend()
+        val route = FakeRoute(Reach.NOT_DIRECT).apply { tunnelProblem = Probe(Reach.ORIGIN_ERROR, "HTTP 502") }
+        val remote = tunnel(backend, route)
+        await("unready tunnel") { remote.routeDecision.value.status == TunnelStatus.FrigateUnreachable }
+        for (path in listOf("/api/version", "/api/review", "/api/profile")) failing[path] = 503
+        val vm = viewModel(remoteAccess = remote)
+        await("protected camera read confirms tunnel") { vm.cameras is Remote.Ready && remote.routeDecision.value.routeReady }
+        assertEquals(TunnelStatus.Connected, remote.status)
+        assertEquals(1, backend.ups.size)
+        assertEquals(0, backend.downs.get())
+    }
+
+    @Test
+    fun reconnectRetryShowsProgressAndOnlyTheMatchingFreshProfileConfirmsTheTunnel() {
+        val backend = FakeBackend()
+        val route = FakeRoute(Reach.NOT_DIRECT).apply { tunnelProblem = Probe(Reach.ORIGIN_ERROR, "HTTP 502") }
+        val remote = tunnel(backend, route)
+        await("unready tunnel") { remote.routeDecision.value.status == TunnelStatus.FrigateUnreachable }
+        for (path in listOf("/api/config", "/api/version", "/api/review", "/api/profile")) failing[path] = 503
+        val vm = viewModel(remoteAccess = remote)
+        runOnMain { vm.sessionRefused(requireNotNull(vm.session)) }
+        await("reconnect screen") { vm.authState == AuthState.RECONNECT }
+        val fresh = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        hooks["/api/profile"] = { request ->
+            if (request.headers["Cache-Control"] == "no-cache") {
+                fresh.countDown()
+                check(finish.await(5, TimeUnit.SECONDS))
+                MockResponse.Builder().body("""{"username":"admin"}""").build()
+            } else {
+                MockResponse.Builder().code(503).build()
+            }
+        }
+        try {
+            runOnMain {
+                vm.retryAuth()
+                assertEquals(AuthState.VERIFYING, vm.authState)
+            }
+            assertTrue(fresh.await(5, TimeUnit.SECONDS))
+            assertFalse(remote.routeReady)
+        } finally {
+            finish.countDown()
+        }
+        await("widget handoff and Settings see the verified tunnel") {
+            remote.routeDecision.value.status == TunnelStatus.Connected && remote.status == TunnelStatus.Connected &&
+                remote.routeReady && vm.authState == AuthState.READY
+        }
+        assertEquals(1, backend.ups.size)
+        assertEquals(0, backend.downs.get())
+    }
+
+    @Test
     fun coldStartWithoutANetworkShowsACameraFailureAndAllowsRetry() {
         val remote = tunnel(FakeBackend(), FakeRoute(Reach.NO_NETWORK))
         await("no network") { remote.status == TunnelStatus.NoNetwork }

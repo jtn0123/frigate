@@ -55,6 +55,7 @@ class TestHttpLatestFrame(BaseTestHttp):
             response = client.get(f"/{camera}/latest.webp")
             assert response.status_code == 200
             assert response.headers.get("X-Frigate-Offline") == "true"
+            assert "X-Frigate-Placeholder" not in response.headers
             # Verify we got an image (webp)
             assert response.headers.get("content-type") == "image/webp"
 
@@ -71,6 +72,7 @@ class TestHttpLatestFrame(BaseTestHttp):
             response = client.get(f"/{camera}/latest.webp")
             assert response.status_code == 200
             assert "X-Frigate-Offline" not in response.headers
+            assert "X-Frigate-Placeholder" not in response.headers
 
     def test_latest_frame_stale_falls_back_to_preview(self):
         camera = "front_door"
@@ -91,22 +93,17 @@ class TestHttpLatestFrame(BaseTestHttp):
             assert response.status_code == 200
             assert response.headers.get("X-Frigate-Offline") == "true"
 
-    def test_latest_frame_no_preview_found(self):
-        camera = "front_door"
-        # 1. Mock frame processor to return None
+    def test_latest_frame_marks_the_camera_error_image(self):
         self.app.detected_frames_processor.get_current_frame.return_value = None
-
-        # 2. No preview file created
+        self.app.detected_frames_processor.get_current_frame_time.return_value = 1000.0
+        self.app.camera_error_image = np.zeros((20, 40, 3), np.uint8)
 
         with AuthTestClient(self.app) as client:
-            response = client.get(f"/{camera}/latest.webp")
-            # Should fall back to camera-error.jpg (which might not exist in test env, but let's see)
-            # If camera-error.jpg is not found, it returns 500 "Unable to get valid frame" in latest_frame
-            # OR it uses request.app.camera_error_image if already loaded.
+            response = client.get("/front_door/latest.jpg")
 
-            # Since we didn't provide camera-error.jpg, it might 500 if glob fails or return 500 if frame is None.
-            assert response.status_code in [200, 500]
-            assert "X-Frigate-Offline" not in response.headers
+        assert response.status_code == 200
+        assert response.headers["X-Frigate-Placeholder"] == "true"
+        assert "X-Frigate-Offline" not in response.headers
 
     def test_latest_frame_without_error_image_reports_no_valid_frame(self):
         self.app.detected_frames_processor.get_current_frame.return_value = None
