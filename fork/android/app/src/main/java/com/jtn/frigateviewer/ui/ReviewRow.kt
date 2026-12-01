@@ -20,15 +20,17 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DoneAll
+import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -140,24 +142,16 @@ private fun ReviewRowContent(
 ) {
     // Without review tracking every item looks the same, as if none were reviewed.
     val reviewed = trackReviews && item.reviewed
-    var held by remember(item.id) { mutableStateOf(false) }
-    var dialog by remember(item.id) { mutableStateOf(false) }
+    val peek = LocalReviewPeek.current
+    val owner = remember(item.id) { Any() }
     val interactions = remember(item.id) { MutableInteractionSource() }
+    DisposableEffect(peek, owner) { onDispose { peek.close(owner) } }
     LaunchedEffect(interactions) {
         interactions.interactions.collect {
-            if (it is PressInteraction.Release || it is PressInteraction.Cancel) held = false
+            if (it is PressInteraction.Release || it is PressInteraction.Cancel) peek.release(owner)
         }
     }
-    if (dialog) {
-        Dialog(onDismissRequest = { dialog = false }) {
-            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
-                ReviewPreview(session, item.id, Modifier.fillMaxSize())
-                Box(Modifier.align(Alignment.TopEnd)) {
-                    OverlayIconButton(Icons.Outlined.Close, stringResource(R.string.cam_close)) { dialog = false }
-                }
-            }
-        }
-    }
+    val title = item.title(LocalObjectAttributes.current)
     val where = whereLine(item, cameraLabel, showCamera).resolve()
     val res = LocalResources.current
     Row(
@@ -170,7 +164,7 @@ private fun ReviewRowContent(
                 role = Role.Button
                 contentDescription = buildString {
                     val severity = res.getString(if (item.isAlert) R.string.rev_row_alert else R.string.rev_row_detection)
-                    append(res.getString(R.string.rev_row_title, item.title, severity))
+                    append(res.getString(R.string.rev_row_title, title, severity))
                     // The severity is already said; the line only names it when nothing else is known.
                     if (where.isNotEmpty() && !where.equals(severity, ignoreCase = true)) {
                         append(res.getString(R.string.list_part, where))
@@ -193,7 +187,7 @@ private fun ReviewRowContent(
                     true
                 }
                 onLongClick(res.getString(R.string.review_quick_peek)) {
-                    dialog = true
+                    peek.open(owner, held = false)
                     true
                 }
                 // The swipe, for those who cannot swipe.
@@ -209,7 +203,7 @@ private fun ReviewRowContent(
             .combinedClickable(
                 interactionSource = interactions,
                 indication = LocalIndication.current,
-                onLongClick = { held = true },
+                onLongClick = { peek.open(owner, held = true) },
                 onClick = onClick,
             )
             .padding(8.dp)
@@ -231,7 +225,9 @@ private fun ReviewRowContent(
                     .clip(RoundedCornerShape(12.dp))
                     .background(Palette.Surface),
             )
-            if (held) ReviewPreview(session, item.id, Modifier.fillMaxSize())
+            if (peek.owner === owner) {
+                ReviewPeekPopup(session, item.id, peek.held) { peek.close(owner) }
+            }
             SeverityDot(
                 item.isAlert,
                 Modifier.align(Alignment.TopStart).padding(6.dp).border(1.5.dp, Color(0x99000000), CircleShape),
@@ -245,7 +241,7 @@ private fun ReviewRowContent(
         Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    item.title,
+                    title,
                     style = MaterialTheme.typography.bodyLarge,
                     color = if (reviewed) Palette.TextSecondary else Palette.TextPrimary,
                     fontWeight = FontWeight.Medium,
@@ -273,6 +269,9 @@ private fun ReviewRowContent(
                 )
             }
         }
+        IconButton(onClick = { peek.open(owner, held = false) }) {
+            Icon(Icons.Outlined.PlayCircleOutline, stringResource(R.string.review_quick_peek), tint = Palette.TextSecondary)
+        }
     }
 }
 
@@ -289,7 +288,7 @@ internal fun whereLine(item: ReviewItem, cameraLabel: String, showCamera: Boolea
     if (parts.isNotEmpty()) return UiText.Plain(parts.joinToString(" · "))
     // The title is the server's severity word when nothing was labeled, so it is compared with that.
     val severity = if (item.isAlert) "alert" else "detection"
-    if (item.title.equals(severity, ignoreCase = true)) return UiText.Plain("")
+    if (item.title().equals(severity, ignoreCase = true)) return UiText.Plain("")
     return uiText(if (item.isAlert) R.string.rev_alert else R.string.rev_detection)
 }
 

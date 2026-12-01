@@ -5,6 +5,7 @@ import com.jtn.frigateviewer.data.reviewVodUrl
 import com.jtn.frigateviewer.data.reviews
 import com.jtn.frigateviewer.data.searchReviews
 import com.jtn.frigateviewer.data.thumbnailUrl
+import com.jtn.frigateviewer.ui.title
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
@@ -279,8 +280,8 @@ class FrigateApiTest {
             server.url("/live/mse/api/ws?src=garage_main").toString().replaceFirst("http", "ws"),
             api.liveUrl("garage_main"),
         )
-        assertEquals("Person", reviews[0].title)
-        assertEquals("Detection", reviews[1].title)
+        assertEquals("Person", reviews[0].title())
+        assertEquals("Detection", reviews[1].title())
     }
 
     @Test

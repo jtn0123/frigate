@@ -35,6 +35,7 @@ data class ServerConfig(
     /** Semantic search is on, so tracked objects can be found by describing them. */
     val semanticSearch: Boolean = false,
     val refreshSeconds: Int? = null,
+    val objectAttributes: Set<String> = emptySet(),
 )
 
 @Serializable
@@ -79,16 +80,6 @@ data class ReviewItem(
     val labels: List<String> get() = (data.objects + data.audio).map { it.removeSuffix("-verified") }.distinct()
 
     val isOngoing: Boolean get() = endTime == null
-
-    /** "Person, Car", or the severity when nothing was labeled. */
-    val title: String
-        get() {
-            val types = labels
-            val label = types.joinToString { it.replace('_', ' ').replaceFirstChar(Char::uppercase) }
-                .ifEmpty { severity.replaceFirstChar(Char::uppercase) }
-            // The server does not pair each sub-label with an object type in a mixed review.
-            return if (types.size == 1) identifiedLabel(label, data.names) else (listOf(label) + data.names).joinToString(" · ")
-        }
 }
 
 enum class Severity(val apiValue: String?) {
@@ -103,5 +94,3 @@ data class MotionBucket(
     @SerialName("start_time") val startTime: Double,
     val motion: Double = 0.0,
 )
-
-internal fun identifiedLabel(label: String, names: List<String>) = if (names.isEmpty()) label else "$label: ${names.joinToString()}"

@@ -72,13 +72,6 @@ import java.time.ZoneId
 @Composable
 fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
     val store = vm.reviewStore
-    val zone = ZoneId.systemDefault()
-    val now = Instant.ofEpochMilli(store.fetches.serverNow(fallback = LocalNow.current))
-    val today = now.atZone(zone).toLocalDate()
-    val longToday = now.epochSecond - today.atStartOfDay(zone).toEpochSecond() >= REVIEW_DAY_SECONDS
-    LaunchedEffect(today, zone, session, longToday, store.calendar.pickedDay) {
-        store.calendar.selectDay(session.api, store.calendar.pickedDay, today, zone, longToday)
-    }
     val source = store.listFetches
     val refresh: () -> Unit = { source.refresh(session.api) }
     val items = vm.filteredReviews
@@ -89,32 +82,8 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
     // Folded days are kept as dates (epoch days), not labels: after midnight "Today" is another day.
     var collapsedDays by rememberSaveable { mutableStateOf(emptyList<Long>()) }
 
-    val selectedDay = dayLabel(store.calendar.pickedDay ?: today, today).resolve()
     Column(Modifier.fillMaxSize()) {
-        ScreenHeader(
-            title = stringResource(R.string.rev_tab_review),
-            subtitle = store.listNotice?.resolve() ?: store.qualifyDayCounts(
-                when {
-                    !vm.trackReviews || (source.capped && unreviewed == 0) -> selectedDay
-                    unreviewed > 0 -> stringResource(
-                        R.string.review_day_status,
-                        selectedDay,
-                        uiPlural(R.plurals.rev_subtitle_to_review, unreviewed).resolve(),
-                    )
-                    else -> stringResource(R.string.review_day_status, selectedDay, stringResource(R.string.rev_subtitle_caught_up))
-                },
-            ),
-        ) {
-            ReviewDayPicker(store, session.api, today, zone)
-            IconButton(onClick = { vm.nav.push(Overlay.Search) }) {
-                Icon(Icons.Outlined.Search, contentDescription = stringResource(R.string.rev_search_older))
-            }
-            if (vm.trackReviews) {
-                IconButton(onClick = { confirmMarkAll = true }, enabled = unreviewed > 0) {
-                    Icon(Icons.Outlined.DoneAll, contentDescription = stringResource(R.string.rev_mark_all))
-                }
-            }
-        }
+        ReviewHeader(vm, session, unreviewed) { confirmMarkAll = true }
 
         val haptics = LocalHapticFeedback.current
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
@@ -209,7 +178,7 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
                                 stickyHeader(key = "day-$day") {
                                     // Read here, so the minute's tick draws the day labels again, not the whole tab.
                                     DayHeader(
-                                        dayLabel(date, today).resolve(),
+                                        dayLabel(date, store.today(LocalNow.current)).resolve(),
                                         dayItems.size,
                                         collapsed = folded,
                                         onToggle = { collapsedDays = if (folded) collapsedDays - day else collapsedDays + day },
@@ -252,6 +221,42 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
         )
     }
 }
+
+@Composable
+private fun ReviewHeader(vm: AppViewModel, session: Session, unreviewed: Int, requestMarkAll: () -> Unit) {
+    val store = vm.reviewStore
+    val source = store.listFetches
+    val zone = ZoneId.systemDefault()
+    val today = store.today(LocalNow.current, zone)
+    val selectedDay = store.calendar.pickedDay?.let { dayLabel(it, today).resolve() } ?: stringResource(R.string.rev_last_24_hours)
+    ScreenHeader(
+        title = stringResource(R.string.rev_tab_review),
+        subtitle = store.listNotice?.resolve() ?: store.qualifyDayCounts(
+            when {
+                !vm.trackReviews || (source.capped && unreviewed == 0) -> selectedDay
+                unreviewed > 0 -> stringResource(
+                    R.string.review_day_status,
+                    selectedDay,
+                    uiPlural(R.plurals.rev_subtitle_to_review, unreviewed).resolve(),
+                )
+                else -> stringResource(R.string.review_day_status, selectedDay, stringResource(R.string.rev_subtitle_caught_up))
+            },
+        ),
+    ) {
+        ReviewDayPicker(store, session.api, today, zone)
+        IconButton(onClick = { vm.nav.push(Overlay.Search) }) {
+            Icon(Icons.Outlined.Search, contentDescription = stringResource(R.string.rev_search_older))
+        }
+        if (vm.trackReviews) {
+            IconButton(onClick = { requestMarkAll() }, enabled = unreviewed > 0) {
+                Icon(Icons.Outlined.DoneAll, contentDescription = stringResource(R.string.rev_mark_all))
+            }
+        }
+    }
+}
+
+internal fun ReviewStore.today(now: Long, zone: ZoneId = ZoneId.systemDefault()) =
+    Instant.ofEpochMilli(fetches.serverNow(fallback = now)).atZone(zone).toLocalDate()
 
 /** The selected filter takes the accent's tint, which stands out on the header band. */
 @Composable

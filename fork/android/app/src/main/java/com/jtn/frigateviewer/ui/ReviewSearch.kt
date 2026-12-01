@@ -67,7 +67,6 @@ data class SearchHits(
     val reviews: List<ReviewItem> = emptyList(),
     val objects: List<TrackedObject> = emptyList(),
     val hasMore: Boolean = false,
-    val offset: Int = 0,
 ) {
     val isEmpty: Boolean get() = reviews.isEmpty() && objects.isEmpty()
 }
@@ -130,13 +129,8 @@ class ReviewSearch(private val scope: CoroutineScope, private val onSessionLost:
         val next = api.searchReviews(filter, prior.reviews)
         SearchHits(reviews = prior.reviews + next, hasMore = next.size == SEARCH_LIMIT)
     } else {
-        val next = api.searchDescriptions(filter, prior.offset)
-        val joined = (prior.objects + next).distinctBy { it.id }
-        SearchHits(
-            objects = joined,
-            hasMore = next.size == SEARCH_LIMIT && joined.size > prior.objects.size,
-            offset = prior.offset + next.size,
-        )
+        // The server ranks up to 100 candidates from each of the two sources.
+        SearchHits(objects = api.searchDescriptions(filter).distinctBy { it.id })
     }
 
     fun loadLabels(api: FrigateApi): Job? {

@@ -104,11 +104,7 @@ class TickingNowTest {
 
         wait(2)
 
-        compose.onNode(hasText("Yesterday · 1") and collapsed(true)).assertDoesNotExist()
-        compose.onNodeWithContentDescription("Choose day").performClick()
-        compose.awaitText("Yesterday · 0")
-        compose.onNodeWithText("Yesterday · 0").performClick()
-        compose.awaitMain { compose.onAllNodes(hasText("Yesterday · 1") and collapsed(true)).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(hasText("Yesterday · 1") and collapsed(true)).assertExists()
     }
 
     private fun collapsed(folded: Boolean) =

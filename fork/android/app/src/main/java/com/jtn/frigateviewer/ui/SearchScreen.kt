@@ -238,7 +238,7 @@ private fun SearchResults(vm: AppViewModel, session: Session, imageLoader: Image
             }
         }
         items(hits.objects, key = { it.id }) { found ->
-            ObjectRow(found, vm.cameraLabel(found.camera), session, imageLoader) {
+            ObjectRow(found, found.title(vm.objectAttributes), vm.cameraLabel(found.camera), session, imageLoader) {
                 vm.search.openObject(session.api, found) { item ->
                     if (vm.nav.overlays.lastOrNull() == Overlay.Search) vm.openEvent(item)
                 }
@@ -268,7 +268,14 @@ private fun ResultDay(day: String, count: Int) {
 
 /** A tracked object found by its description: picture, what, the description, and where and when. */
 @Composable
-private fun ObjectRow(found: TrackedObject, cameraLabel: String, session: Session, imageLoader: ImageLoader, onClick: () -> Unit) {
+private fun ObjectRow(
+    found: TrackedObject,
+    title: String,
+    cameraLabel: String,
+    session: Session,
+    imageLoader: ImageLoader,
+    onClick: () -> Unit,
+) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -284,7 +291,7 @@ private fun ObjectRow(found: TrackedObject, cameraLabel: String, session: Sessio
             modifier = Modifier.width(96.dp).aspectRatio(1f).clip(RoundedCornerShape(10.dp)).background(Palette.SurfaceHigh),
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(found.title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
             found.description?.let {
                 Text(it, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }

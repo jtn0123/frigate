@@ -196,7 +196,7 @@ class CameraStatusTest {
         compose.onNodeWithText("999+").assertExists()
         compose.onNodeWithText("Retry").assertDoesNotExist()
         compose.runOnIdle { vm.showReviews("front", Severity.ALL) }
-        compose.onNodeWithText("Today · 1000 to review · Partial day").assertExists()
+        compose.onNodeWithText("Last 24 hours · 1000 to review · Partial day").assertExists()
         compose.onNodeWithText("Alerts 1+").assertExists()
         compose.onNodeWithText("Detections 999+").assertExists()
         compose.onNodeWithText("All 1000+").assertExists()

@@ -3,7 +3,7 @@ package com.jtn.frigateviewer.ui
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.hasContentDescription
-import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
@@ -41,6 +41,23 @@ class ReviewPreviewTest {
     fun done() = scope.cancel()
 
     @Test
+    fun onlyTheOwningRowCanOpenOrReleaseThePreview() {
+        val peek = ReviewPeek()
+        val first = Any()
+        val second = Any()
+        peek.open(first, held = true)
+        peek.open(second, held = false)
+        peek.release(second)
+        assertEquals(first, peek.owner)
+        peek.release(first)
+        peek.open(second, held = false)
+        peek.release(second)
+        assertEquals(second, peek.owner)
+        peek.close(second)
+        assertEquals(null, peek.owner)
+    }
+
+    @Test
     fun closingCancelsOutstandingAndRacingCallsOnlyForThisPreview() {
         val client = OkHttpClient()
         val calls = PreviewCalls(client)
@@ -70,7 +87,14 @@ class ReviewPreviewTest {
         compose.runOnIdle { vm.nav.tab = Tab.REVIEW }
         val row = compose.onNode(hasContentDescription("Person alert", substring = true))
         row.performTouchInput { down(center) }
-        compose.mainClock.advanceTimeBy(800)
+        compose.mainClock.advanceTimeBy(600)
+        compose.onNode(isPopup()).assertExists()
+        row.performTouchInput { up() }
+        compose.onNode(isPopup()).assertDoesNotExist()
+        assertTrue(players.isEmpty())
+
+        row.performTouchInput { down(center) }
+        compose.mainClock.advanceTimeBy(1000)
         compose.awaitMain { players.isNotEmpty() }
         val player = players.single()
         compose.runOnIdle {
@@ -81,9 +105,14 @@ class ReviewPreviewTest {
         row.performTouchInput { up() }
         compose.awaitMain { player.isReleased }
         row.performSemanticsAction(SemanticsActions.OnLongClick)
-        compose.onNode(isDialog()).assertExists()
+        compose.onNode(isPopup()).assertExists()
+        compose.mainClock.advanceTimeBy(400)
+        compose.awaitMain { players.size == 2 }
         compose.onNodeWithContentDescription("Close").performClick()
         compose.awaitMain { players.size == 2 && players.last().isReleased }
+        compose.onNodeWithContentDescription("Preview", useUnmergedTree = true).performClick()
+        compose.onNode(isPopup()).assertExists()
+        compose.onNodeWithContentDescription("Close").performClick()
         compose.runOnIdle {
             assertTrue(vm.nav.overlays.isEmpty())
             assertFalse(vm.reviewById("r")!!.reviewed)

@@ -29,8 +29,10 @@ data class TrackedObject(
 ) {
     private val fields get() = data as? JsonObject
     val description get() = fields?.get("description").displayText()
-    val names get() = (subLabel.names() + fields?.get("recognized_license_plate").names()).distinct()
-    val title get() = identifiedLabel(label.replaceFirstChar(Char::uppercase), names)
+    val plates get() = fields?.get("recognized_license_plate").names()
+    val subLabels get() = subLabel.names()
+    val attributes get() = (fields?.get("attributes") as? kotlinx.serialization.json.JsonArray).orEmpty()
+        .mapNotNull { (it as? JsonObject)?.get("label").displayText() }
 }
 
 /** Results per search page. */
@@ -50,15 +52,17 @@ suspend fun FrigateApi.searchReviews(
 }
 
 /** Tracked objects whose picture or description matches [SearchFilter.query]. */
-suspend fun FrigateApi.searchDescriptions(filter: SearchFilter, offset: Int = 0): List<TrackedObject> {
+suspend fun FrigateApi.searchDescriptions(filter: SearchFilter): List<TrackedObject> {
     val url = filtered("api/events/search", filter)
-        .apply { if (offset > 0) addQueryParameter("offset", offset.toString()) }
         .addQueryParameter("query", filter.query)
         .addQueryParameter("search_type", "thumbnail,description")
         .addQueryParameter("limit", SEARCH_LIMIT.toString())
         .build()
     return getJson(url)
 }
+
+/** The event's recognized plate, sub-label and description can be absent from its review summary. */
+suspend fun FrigateApi.trackedObject(id: String): TrackedObject = getJson(url("api/events").newBuilder().addPathSegment(id).build())
 
 /** One review item by its ID, from any time. */
 suspend fun FrigateApi.review(id: String): ReviewItem = getJson(url("api/review/$id"))

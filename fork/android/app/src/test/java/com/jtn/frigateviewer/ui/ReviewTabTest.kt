@@ -1,14 +1,22 @@
 package com.jtn.frigateviewer.ui
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.CoroutineScope
@@ -57,7 +65,7 @@ class ReviewTabTest {
     fun oneAlertIsCountedInTheSingular() {
         show()
 
-        compose.onNodeWithText("Today · 1 to review").assertExists()
+        compose.onNodeWithText("Last 24 hours · 1 to review").assertExists()
         compose.onNodeWithText("Alerts 1").assertExists()
         compose.onNodeWithText("Detections 0").assertExists()
         compose.onNodeWithContentDescription("Mark all as reviewed").performClick()
@@ -72,13 +80,58 @@ class ReviewTabTest {
     }
 
     @Test
+    fun pickingTodayUsesMidnightAndReturningOnAnotherDayRestoresTheRollingFeed() {
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now()
+        val midnight = today.atStartOfDay(zone).toEpochSecond()
+        var clock = (midnight + 600) * 1000
+        val owner = object : LifecycleOwner {
+            val registry = LifecycleRegistry(this).apply { currentState = Lifecycle.State.RESUMED }
+            override val lifecycle: Lifecycle get() = registry
+        }
+        val before = """{"id":"prior","camera":"cam1","start_time":${midnight - 60},"severity":"alert","thumb_path":"t"}"""
+        val current = """{"id":"current","camera":"cam1","start_time":${midnight + 60},"severity":"alert","thumb_path":"t"}"""
+        val vm = compose.showApp(serverRule.server, temp.root, scope, content = { vm ->
+            CompositionLocalProvider(LocalLifecycleOwner provides owner, LocalClock provides { clock }) { App(vm) }
+        }) { request ->
+            when (request.url.encodedPath) {
+                "/api/review" -> if (request.url.queryParameter("before") == null) json("[$current,$before]") else json("[$current]")
+                "/api/review/summary" -> json("""{"$today":{"total_alert":1}}""")
+                else -> null
+            }
+        }
+        compose.runOnIdle { vm.nav.tab = Tab.REVIEW }
+        compose.awaitText("Last 24 hours · 2 to review")
+        compose.onNodeWithContentDescription("Choose day").performClick()
+        val todayInPicker = hasText("Today · 1") and hasAnyAncestor(isDialog())
+        compose.awaitMain { compose.onAllNodes(todayInPicker).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(todayInPicker).performClick()
+        compose.awaitText("Today · 1 to review")
+        compose.runOnIdle { owner.registry.currentState = Lifecycle.State.CREATED }
+        compose.runOnIdle {
+            clock = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+            owner.registry.currentState = Lifecycle.State.RESUMED
+        }
+        compose.awaitText("Last 24 hours · 2 to review")
+    }
+
+    @Test
     fun pickingYesterdayOpensItsRowsAndStepsWithinThatDay() {
         val yesterday = LocalDate.now().minusDays(1)
         val start = yesterday.atStartOfDay(ZoneId.systemDefault()).toEpochSecond()
         fun row(id: String, time: Long, name: String) = """{"id":"$id","camera":"cam1","start_time":$time,"end_time":${time + 5},
-            "severity":"alert","thumb_path":"/t.webp","data":{"objects":["person"],"sub_labels":["$name"]}}"""
+            "severity":"alert","thumb_path":"/t.webp","data":{"objects":["person"],"sub_labels":["$name"],"detections":["$id"]}}"""
+        val calls = java.util.concurrent.ConcurrentLinkedQueue<String>()
         val vm = compose.showApp(serverRule.server, temp.root, scope) { request ->
-            when (request.url.encodedPath) {
+            when (val path = request.url.encodedPath) {
+                "/api/events/newer", "/api/events/older" -> {
+                    calls.add(path)
+                    val id = path.substringAfterLast('/')
+                    json(
+                        """{"id":"$id","camera":"cam1","label":"car","start_time":$start,"data":{
+                        "recognized_license_plate":"PLATE-$id","description":"A car at $id"}}""",
+                    )
+                }
                 "/api/review/summary" -> json("""{"$yesterday":{"total_alert":2,"total_detection":4}}""")
                 "/api/review" -> if (request.url.queryParameter("before") != null) {
                     json("[${row("newer", start + 80, "Alex")},${row("older", start + 20, "Sam")}]")
@@ -95,14 +148,23 @@ class ReviewTabTest {
         compose.awaitText("Yesterday · 2 to review")
         compose.onNode(hasContentDescription("Person: Alex", substring = true)).performClick()
         compose.awaitText("Person: Alex")
+        compose.awaitText("Car: PLATE-newer")
         compose.onNodeWithText("Older").performClick()
         compose.awaitText("Person: Sam")
+        compose.awaitText("A car at older")
+        compose.onNodeWithText("Car: PLATE-newer").assertDoesNotExist()
         compose.onNodeWithText("Newer").performClick()
-        compose.awaitText("Person: Alex")
+        compose.awaitText("Car: PLATE-newer")
+        org.junit.Assert.assertEquals(listOf("/api/events/newer", "/api/events/older"), calls.toList())
         compose.onNodeWithContentDescription("Back").performClick()
         compose.onNodeWithContentDescription("Choose day").performClick()
         compose.onNodeWithText("Choose another date").performClick()
         compose.onNodeWithText("Cancel").performClick()
         compose.onNodeWithText("Yesterday · 2").assertExists()
+        compose.runOnIdle {
+            vm.showReviews("cam1", com.jtn.frigateviewer.data.Severity.ALERT)
+            org.junit.Assert.assertEquals(listOf("r1"), vm.filteredReviews.map { it.id })
+        }
+        compose.awaitText("Last 24 hours · 1 to review")
     }
 }

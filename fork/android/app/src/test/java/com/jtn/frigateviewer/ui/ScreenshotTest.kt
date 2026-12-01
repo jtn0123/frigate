@@ -322,13 +322,17 @@ class ScreenshotTest {
             val noon = day.atTime(12, 0).atZone(ZoneId.systemDefault()).toEpochSecond()
             val review = """[{"id":"r1","camera":"driveway","start_time":${noon - 120},"end_time":${noon - 100},
                 "severity":"alert","thumb_path":"/media/frigate/clips/review/r1.webp","data":{"objects":["person"],
-                "sub_labels":["Alex"],"metadata":{"shortSummary":"A visitor leaves a parcel by the door."}}}]"""
+                "detections":["visitor"],"sub_labels":["Alex"],"metadata":{"shortSummary":"A visitor leaves a parcel by the door."}}}]"""
             val vm = compose.showApp(server, temp.root, storeScope, settings = { it.copy(markReviewedOnOpen = false) }, content = { vm ->
                 CompositionLocalProvider(LocalClock provides { noon * 1000 }) { FrigateTheme { Phone(false) { App(vm) } } }
             }) { request ->
                 when (request.url.encodedPath) {
                     "/api/config" -> json("""{"cameras":{"driveway":{"friendly_name":"Driveway"}}}""")
                     "/api/review" -> json(review)
+                    "/api/events/visitor" -> json(
+                        """{"id":"visitor","camera":"driveway","label":"person","start_time":$noon,
+                        "sub_label":"Alex","data":{"description":"Alex is carrying a cardboard box."}}""",
+                    )
                     "/api/review/summary" -> json("""{"$day":{"total_alert":1,"total_detection":0}}""")
                     "/api/labels" -> json("""["person"]""")
                     else -> if (request.url.encodedPath.endsWith(".webp")) {
@@ -345,7 +349,7 @@ class ScreenshotTest {
 
     @Test
     fun reviewDay() = historyScreen {
-        compose.awaitText("Today · 1 to review")
+        compose.awaitText("Last 24 hours · 1 to review")
         compose.onRoot().captureRoboImage(roborazziOptions = options)
     }
 
@@ -368,6 +372,7 @@ class ScreenshotTest {
     fun eventWithDescription() = historyScreen {
         compose.onNode(hasContentDescription("Person: Alex", substring = true)).performClick()
         compose.awaitText("This recording is not on the server.")
+        compose.awaitText("Alex is carrying a cardboard box.")
         compose.onRoot().captureRoboImage(roborazziOptions = options)
     }
 

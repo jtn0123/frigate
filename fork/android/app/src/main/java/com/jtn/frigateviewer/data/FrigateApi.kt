@@ -198,10 +198,18 @@ class FrigateApi(private val client: OkHttpClient, baseUrl: String) {
             val root = Json.parseToJsonElement(configJson).jsonObject
             return ServerConfig(
                 cameras = parseCameras(root),
+                objectAttributes = parseObjectAttributes(root),
                 refreshSeconds = root.obj("auth")?.get("refresh_time").primitive()?.intOrNull,
                 liveStreams = root.obj("go2rtc")?.obj("streams")?.keys,
                 semanticSearch = root.obj("semantic_search")?.get("enabled").primitive()?.booleanOrNull ?: false,
             )
+        }
+
+        private fun parseObjectAttributes(root: JsonObject): Set<String> {
+            val models = (root["models"] as? kotlinx.serialization.json.JsonArray).orEmpty() + listOfNotNull(root.obj("model"))
+            return models.filterIsInstance<JsonObject>().flatMap { model ->
+                model["all_attributes"].names() + model.obj("attributes_map")?.values.orEmpty().flatMap { it.names() }
+            }.toSet()
         }
 
         /** Each camera read on its own: one oddly shaped is skipped, or its odd fields defaulted, not the whole list. */

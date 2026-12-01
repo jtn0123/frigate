@@ -4,6 +4,7 @@ import com.jtn.frigateviewer.ui.ReviewSearch
 import com.jtn.frigateviewer.ui.ReviewStore
 import com.jtn.frigateviewer.ui.SearchInputs
 import com.jtn.frigateviewer.ui.json
+import com.jtn.frigateviewer.ui.title
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.concurrent.CopyOnWriteArrayList
@@ -105,7 +106,9 @@ class ReviewCalendarTest {
         status = 403
         store.listFetches.refresh(api)!!.join()
         assertEquals(Remote.Failed(Failure.Forbidden), store.listReviews)
-        store.calendar.selectDay(api, null, day.plusDays(2), zone)
+        store.calendar.onForeground(day.plusDays(2))
+        assertEquals(day, store.calendar.pickedDay)
+        store.calendar.onForeground(day.plusDays(3))
         assertNull(store.calendar.pickedDay)
     }
 
@@ -126,7 +129,7 @@ class ReviewCalendarTest {
             json(Json.encodeToString(page))
         }
         val store = ReviewStore(this, limit = 2) {}
-        store.calendar.selectDay(api, null, fall, zone, longToday = true)
+        store.calendar.selectDay(api, fall, fall, zone)
         while (store.listFetches.refreshing) yield()
         assertEquals(DAY_PAGE_LIMIT, requests.size)
         assertTrue(store.listFetches.capped)
@@ -150,16 +153,30 @@ class ReviewCalendarTest {
         assertEquals("A delivery", data.summary)
         assertEquals(
             "Person: Justin, ABC123",
-            ReviewItem("1", "yard", 1.0, severity = "alert", thumbPath = "t", data = data.copy(objects = listOf("person"))).title,
+            ReviewItem("1", "yard", 1.0, severity = "alert", thumbPath = "t", data = data.copy(objects = listOf("person"))).title(),
         )
         fun found(
             extra: String,
         ) = frigateJson.decodeFromString<TrackedObject>("""{"id":"e","camera":"yard","label":"car","start_time":1,$extra}""")
         val car = found(""""sub_label":"Van","data":{"recognized_license_plate":"ABC123","description":" A van parks " }""")
-        assertEquals("Car: Van, ABC123", car.title)
+        assertEquals("Car: Van, ABC123", car.title(emptySet()))
         assertEquals("A van parks", car.description)
+        val logo = found(""""sub_label":"amazon","data":{"attributes":[{"label":"amazon"}]}""")
+        assertEquals("Car · amazon", logo.title(emptySet()))
+        val config = FrigateApi.parseConfig("""{"models":[{"all_attributes":["amazon"]}],"model":{"attributes_map":{"car":["ups"]}}}""")
+        assertEquals(setOf("amazon", "ups"), config.objectAttributes)
+        val edited = ReviewItem(
+            "r",
+            "yard",
+            1.0,
+            severity = "alert",
+            thumbPath = "t",
+            data = item("""{"objects":["car"],"sub_labels":["amazon"]}"""),
+        )
+        assertEquals("Car · amazon", edited.title(config.objectAttributes))
+        assertEquals("Car · amazon", found(""""sub_label":"amazon"""").title(config.objectAttributes))
         assertNull(found(""""sub_label":0.3,"data":[]""").description)
-        assertEquals("Car", found(""""data":null""").title)
+        assertEquals("Car", found(""""data":null""").title(emptySet()))
     }
 
     @Test
@@ -203,24 +220,17 @@ class ReviewCalendarTest {
     }
 
     @Test
-    fun semanticSearchUsesRankOffsetAndStopsWhenAnOlderServerRepeatsItsPage() = runBlocking {
-        var honorOffset = true
-        respond { request ->
-            val offset = if (honorOffset) request.url.queryParameter("offset")?.toInt() ?: 0 else 0
-            val end = (offset + SEARCH_LIMIT).coerceAtMost(204)
-            json(Json.encodeToString((offset until end).map { TrackedObject("e$it", "yard", "car", it.toDouble()) }))
+    fun semanticSearchStopsAtBothSourcesCandidateLimit() = runBlocking {
+        respond {
+            json(Json.encodeToString((0 until SEARCH_LIMIT).map { TrackedObject("e$it", "yard", "car", it.toDouble()) }))
         }
         val search = ReviewSearch(this) {}
-        val api = api
         search.inputs = SearchInputs(query = "van")
         search.run(api)!!.join()
-        search.more(api)!!.join()
-        assertEquals("200", requests.last().url.queryParameter("offset"))
-        assertEquals(204, (search.results as Remote.Ready).value.objects.size)
-        honorOffset = false
-        search.run(api, force = true)!!.join()
-        search.more(api)!!.join()
-        assertEquals(200, (search.results as Remote.Ready).value.objects.size)
+        val hits = (search.results as Remote.Ready).value
+        assertEquals(200, hits.objects.size)
+        assertFalse(hits.hasMore)
         assertNull(search.more(api))
+        assertEquals(1, requests.size)
     }
 }

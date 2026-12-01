@@ -27,8 +27,8 @@ internal class ReviewCalendar(
         private set
     var historical by mutableStateOf<Remote<List<ReviewItem>>>(Remote.Loading)
         private set
-    var bounded by mutableStateOf(false)
-        private set
+    val bounded get() = window != null
+    private var selectedOn: LocalDate? = null
     private val pushed = mutableMapOf<String, ReviewItem>()
     private val dayMarks = mutableMapOf<String, Boolean>()
     val history = ReviewFetches(
@@ -47,16 +47,18 @@ internal class ReviewCalendar(
         },
     )
 
-    /** Reuse the rolling live feed when it covers today. A fall-back day can run past 24 hours. */
-    internal fun selectDay(api: FrigateApi, picked: LocalDate?, today: LocalDate, zone: ZoneId, longToday: Boolean = false) {
-        val bounds = DayWindow.of(picked ?: today, zone)
-        val needsBounds = picked != null || longToday
-        if (picked == pickedDay && bounds == window && needsBounds == bounded) return
+    internal fun selectDay(api: FrigateApi, picked: LocalDate, today: LocalDate, zone: ZoneId) {
+        val bounds = DayWindow.of(picked, zone)
+        if (bounds == window && selectedOn == today) return
         reset()
-        bounded = needsBounds
+        selectedOn = today
         pickedDay = picked
         window = bounds
-        if (bounded) history.refresh(api)
+        history.refresh(api)
+    }
+
+    fun onForeground(today: LocalDate) {
+        if (selectedOn != null && selectedOn != today) reset()
     }
 
     fun upsert(item: ReviewItem) {
@@ -87,7 +89,7 @@ internal class ReviewCalendar(
         dayMarks.clear()
         pickedDay = null
         window = null
-        bounded = false
+        selectedOn = null
         pushed.clear()
         historical = Remote.Loading
     }

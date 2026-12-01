@@ -52,10 +52,7 @@ class ReviewStore(
     internal val calendar = ReviewCalendar(scope, limit, recentLimit, clock, elapsed, onSessionLost) { marking }
     internal val listFetches get() = if (!calendar.bounded) fetches else calendar.history
     val listReviews get() = if (!calendar.bounded) reviews else calendar.historical
-    private val dayRows by derivedStateOf {
-        val rows = (listReviews as? Remote.Ready)?.value.orEmpty()
-        calendar.window?.let { bounds -> rows.filter(bounds::contains) } ?: rows
-    }
+    private val dayRows get() = (listReviews as? Remote.Ready)?.value.orEmpty()
 
     val filtered by derivedStateOf {
         dayRows.filter { item ->

@@ -44,7 +44,7 @@ internal fun ReviewDayPicker(store: ReviewStore, api: FrigateApi, today: LocalDa
     val choose: (LocalDate) -> Unit = { day ->
         choosing = false
         calendar = false
-        store.calendar.selectDay(api, day.takeUnless { it == today }, today, zone)
+        store.calendar.selectDay(api, day, today, zone)
     }
     IconButton(onClick = { choosing = true }) {
         Icon(Icons.Outlined.CalendarMonth, contentDescription = stringResource(R.string.review_pick_day))
@@ -67,6 +67,15 @@ internal fun ReviewDayPicker(store: ReviewStore, api: FrigateApi, today: LocalDa
             Column {
                 if (summary is Remote.Failed) Text(stringResource(R.string.review_day_summary_failed))
                 LazyColumn {
+                    item {
+                        Text(
+                            stringResource(R.string.rev_last_24_hours),
+                            Modifier.fillMaxWidth().clickable {
+                                choosing = false
+                                store.calendar.reset()
+                            }.padding(12.dp),
+                        )
+                    }
                     items(dates, key = { it.toEpochDay() }) { date ->
                         val label = dayLabel(date, today).resolve()
                         val count = counts?.let { it[date]?.count(store.severity) ?: 0 }
