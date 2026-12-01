@@ -1,10 +1,21 @@
 package com.jtn.frigateviewer.ui
 
+import android.content.Context
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -15,8 +26,12 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.test.core.app.ApplicationProvider
 import com.jtn.frigateviewer.data.ReviewItem
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -53,7 +68,24 @@ class TimelineScreenTest {
         scope.cancel()
     }
 
-    private val now = System.currentTimeMillis() / 1000
+    private val zone = ZoneId.systemDefault()
+    private val day = LocalDate.of(2024, 3, 8)
+
+    // Fixed historical times keep every fixture in one local day, even if tests run near midnight.
+    private val now = day.atTime(12, 0).atZone(zone).toEpochSecond()
+    private val dayStart = day.atStartOfDay(zone).toEpochSecond()
+    private var openedAt = now + 86400 * 7
+    private var fromCamera = false
+    private var holdSummary: CountDownLatch? = null
+    private var holdOlderReviews: CountDownLatch? = null
+    private var landscape by mutableStateOf(false)
+    private val olderDay = day.minusDays(3)
+
+    @Volatile private var daysReply = json("""[{"day":"$day"},{"day":"$olderDay"}]""")
+
+    @Volatile private var eventStatus = 200
+    private val eventReads = CopyOnWriteArrayList<HttpUrl>()
+    private val summaries = CopyOnWriteArrayList<HttpUrl>()
 
     /** Two alerts, 2 and 1 hours ago, newest first like Frigate lists them. */
     private val reviews = listOf("late" to now - 3600, "early" to now - 7200).joinToString(prefix = "[", postfix = "]") { (id, at) ->
@@ -67,9 +99,16 @@ class TimelineScreenTest {
     private var recordingMissing = false
     private val asked = CopyOnWriteArrayList<HttpUrl>()
 
-    private fun show(start: Long, recordings: (RecordedRequest) -> MockResponse? = { null }): AppViewModel {
+    private fun show(start: Long, expectStrip: Boolean = true, recordings: (RecordedRequest) -> MockResponse? = { null }): AppViewModel {
         val vm = compose.showApp(serverRule.server, temp.root, scope, restoration = restore, content = { vm ->
-            CompositionLocalProvider(LocalPlayerFactory provides { it.build().also(players::add) }) { App(vm) }
+            CompositionLocalProvider(
+                LocalPlayerFactory provides {
+                    it.build().also(players::add)
+                },
+                LocalClock provides { openedAt * 1000 },
+            ) {
+                Phone(landscape) { App(vm) }
+            }
         }) { request ->
             val path = request.url.encodedPath
             when {
@@ -79,21 +118,46 @@ class TimelineScreenTest {
                     MockResponse.Builder()
                         .headersDelay(30, TimeUnit.SECONDS).build()
                 }
+                path == "/api/driveway/recordings/summary" -> summaryReply(request.url)
                 path.startsWith("/api/driveway/recordings") -> recordings(request).also { asked += request.url }
                 path == "/api/config" -> json("""{"cameras": {"driveway": {"friendly_name": "Driveway"}}}""")
-                path == "/api/review" -> json(reviews)
+                path == "/api/review" -> reviewReply(request.url)
                 path == "/api/review/activity/motion" -> json("""[{"start_time": ${now - 600}.0, "motion": 40, "camera": "driveway"}]""")
                 else -> null
             }
         }
-        compose.runOnIdle { vm.nav.push(Overlay.Timeline("driveway", start)) }
-        compose.awaitMain { compose.onAllNodes(hasContentDescription("Timeline")).fetchSemanticsNodes().isNotEmpty() }
+        if (fromCamera) {
+            compose.runOnIdle { vm.nav.openCamera("driveway") }
+            compose.onNodeWithText("Timeline").performScrollTo().performClick()
+        } else {
+            compose.runOnIdle { vm.nav.push(Overlay.Timeline("driveway", start)) }
+        }
+        if (expectStrip) {
+            compose.awaitMain { compose.onAllNodes(hasContentDescription("Timeline")).fetchSemanticsNodes().isNotEmpty() }
+        }
         return vm
+    }
+
+    private fun summaryReply(url: HttpUrl): MockResponse {
+        summaries += url
+        holdSummary?.await(20, TimeUnit.SECONDS)
+        return daysReply
+    }
+
+    private fun reviewReply(url: HttpUrl): MockResponse {
+        if (url.queryParameter("cameras") == null) return json("[]")
+        eventReads += url
+        if (url.queryParameter("after") == olderDay.atStartOfDay(zone).toEpochSecond().toString()) {
+            holdOlderReviews?.await(20, TimeUnit.SECONDS)
+        }
+        return json(if (url.queryParameter("after") == dayStart.toString()) reviews else "[]", eventStatus)
     }
 
     /** The time under the playhead, as the timeline tells a screen reader. */
     private fun at(): String = compose.onNodeWithContentDescription("Timeline").fetchSemanticsNode()
         .config[SemanticsProperties.StateDescription].substringAfter("At ").substringBefore(",")
+
+    private fun label(date: LocalDate) = dayLabel(date).resolve(ApplicationProvider.getApplicationContext<Context>().resources)
 
     private fun clock(time: Long) = formatClock(time.toDouble())
 
@@ -137,7 +201,7 @@ class TimelineScreenTest {
 
     @Test
     fun draggingBackAcrossThePlaylistStartReplacesTheSourceOnceOnTheSamePlayer() {
-        show(now - 7000, ::coverage)
+        show(now - 7000, recordings = ::coverage)
         compose.awaitMain { asked.size == 1 }
         val player = compose.runOnIdle { players.single().also { it.pause() } }
         val oldItem = compose.runOnIdle { player.currentMediaItem }
@@ -182,7 +246,7 @@ class TimelineScreenTest {
 
     @Test
     fun openingInAGapStartsAtTheNextRecording() {
-        show(now - 6500, ::coverage)
+        show(now - 6500, recordings = ::coverage)
 
         awaitAt(now - 6000)
         compose.onNodeWithText(clock(now - 6000)).assertExists()
@@ -193,7 +257,7 @@ class TimelineScreenTest {
 
     @Test
     fun steppingIntoAGapPlaysFromTheNextRecording() {
-        show(now - 7100, ::coverage)
+        show(now - 7100, recordings = ::coverage)
         awaitAt(now - 7000)
 
         val node = compose.onNodeWithContentDescription("Timeline").performScrollTo().fetchSemanticsNode()
@@ -226,7 +290,7 @@ class TimelineScreenTest {
     @Test
     fun scrubbingAwayFromAFailedPlaylistTriesTheNewRange() {
         recordingMissing = true
-        show(now - 7100, ::coverage)
+        show(now - 7100, recordings = ::coverage)
         awaitAt(now - 7000)
         compose.awaitText("This recording is not on the server.")
         val node = compose.onNodeWithContentDescription("Timeline").fetchSemanticsNode()
@@ -259,6 +323,153 @@ class TimelineScreenTest {
     }
 
     @Test
+    fun switchingRecordedDaysSkipsGapsAndKeepsThePausedPlayer() {
+        show(now - 900)
+        val player = compose.runOnIdle { players.single().also { it.pause() } }
+        assertEquals(zone.id, summaries.single().queryParameter("timezone"))
+        compose.onNodeWithContentDescription("Next recorded day").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Previous recorded day").performClick()
+        val olderStart = olderDay.atStartOfDay(zone).toEpochSecond()
+        compose.awaitMain { eventReads.any { it.queryParameter("after") == olderStart.toString() } }
+        assertEquals(clock(olderDay.plusDays(1).atStartOfDay(zone).toEpochSecond() - 300), at())
+        compose.onNodeWithContentDescription("Previous recorded day").assertIsNotEnabled()
+        compose.onNodeWithText("Earlier event").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Next recorded day").performClick()
+        awaitAt(dayStart)
+        compose.runOnIdle {
+            assertEquals(player, players.single())
+            assertTrue(!player.playWhenReady)
+        }
+        assertEquals(day.plusDays(1).atStartOfDay(zone).toEpochSecond().toString(), eventReads.first().queryParameter("before"))
+    }
+
+    @Test
+    fun aDayWithoutFootageOpensTheRecordedDayPickerAfterCoverageConfirmsTheGap() {
+        val missingDay = day.plusDays(1)
+        show(missingDay.atStartOfDay(zone).toEpochSecond(), expectStrip = false, recordings = ::coverage)
+        compose.awaitText("No recordings on this day")
+        compose.onNodeWithContentDescription("Timeline").assertDoesNotExist()
+        val picker = compose.onNodeWithText(label(missingDay))
+        assertEquals("Choose a recorded day", picker.fetchSemanticsNode().config[SemanticsActions.OnClick].label)
+        picker.performClick()
+        compose.onNodeWithText(label(olderDay)).performClick()
+        compose.awaitMain { eventReads.any { it.queryParameter("after") == olderDay.atStartOfDay(zone).toEpochSecond().toString() } }
+        assertEquals(clock(olderDay.atStartOfDay(zone).toEpochSecond()), at())
+    }
+
+    @Test
+    fun failedDayAndEventReadsCanBeRetriedWhileTheSelectedMomentStillPlays() {
+        daysReply = json("{}", 500)
+        eventStatus = 500
+        show(now - 900)
+        compose.awaitText("Couldn’t load events")
+        assertEquals(clock(now - 900), at())
+        daysReply = json("""[{"day":"$day"},{"day":"$olderDay"}]""")
+        eventStatus = 200
+        for (message in listOf("Couldn’t load recorded days", "Couldn’t load events")) {
+            compose.onNode(hasText("Retry") and hasAnySibling(hasText(message))).performScrollTo().performClick()
+            compose.awaitMain { compose.onAllNodes(hasText(message)).fetchSemanticsNodes().isEmpty() }
+        }
+        compose.onNodeWithText("Earlier event").performScrollTo().performClick()
+        awaitAt(now - 3605)
+        assertEquals(1, players.size)
+    }
+
+    @Test
+    fun anEmptySummaryEndsAtAPlainEmptyState() {
+        daysReply = json("[]")
+        show(now, expectStrip = false)
+        compose.awaitText("No recordings on this day")
+        compose.onNodeWithContentDescription("Next recorded day").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Previous recorded day").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Timeline").assertDoesNotExist()
+    }
+
+    @Test
+    fun turningSidewaysCanRevealScrubAndHideTheSameControlsWithoutRestarting() {
+        show(now - 900)
+        compose.runOnIdle { landscape = true }
+        compose.onNodeWithContentDescription("Timeline").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Show timeline controls").assertIsOff().performClick()
+        compose.onNodeWithContentDescription("Day overview").assertExists()
+        compose.onNodeWithText("Earlier event").performScrollTo().performClick()
+        awaitAt(now - 3605)
+        compose.onNodeWithText("Later event").assertExists()
+        compose.runOnIdle { landscape = false }
+        compose.runOnIdle { landscape = true }
+        compose.onNodeWithContentDescription("Hide timeline controls").assertIsOn().performClick()
+        compose.onNodeWithContentDescription("Day overview").assertDoesNotExist()
+        compose.runOnIdle { landscape = false }
+        assertEquals(clock(now - 3605), at())
+        assertEquals(1, players.size)
+    }
+
+    @Test
+    fun cameraAtTenPastMidnightHasYesterdayAndTodaysLiveGuard() {
+        openedAt = dayStart + 600
+        fromCamera = true
+        show(openedAt)
+        val end = openedAt - 30
+        compose.awaitMain { eventReads.any { it.queryParameter("after") == (openedAt - 86400).toString() } }
+        assertEquals(end.toString(), eventReads.first().queryParameter("before"))
+        assertEquals(clock(openedAt - 300), at())
+        compose.onNodeWithText("Last 24 hours").performClick()
+        compose.onNode(hasText(label(day)) and hasAnyAncestor(isDialog())).performClick()
+        compose.awaitMain { eventReads.any { it.queryParameter("after") == dayStart.toString() } }
+        val step = compose.onNodeWithContentDescription("Timeline").fetchSemanticsNode()
+            .config[SemanticsActions.CustomActions].first { it.label == "Forward 1 hour" }
+        compose.runOnIdle { step.action() }
+        awaitAt(end - 1)
+        compose.awaitMain { asked.any { it.queryParameter("after") == (end - 1).toString() } }
+        assertTrue(asked.all { it.queryParameter("before") == end.toString() })
+    }
+
+    @Test
+    fun lateSummaryCannotInterruptRetainedFootageReportedUnderAnotherDate() {
+        daysReply = json("""[{"day":"${day.minusDays(1)}"},{"day":"${day.plusDays(1)}"}]""")
+        val latch = CountDownLatch(1)
+        holdSummary = latch
+        try {
+            show(now - 7000, recordings = ::coverage)
+            compose.onNodeWithContentDescription("Loading recorded days").assertExists()
+            compose.awaitMain { asked.isNotEmpty() }
+            assertEquals(clock(now - 7000), at())
+        } finally {
+            latch.countDown()
+        }
+        compose.awaitMain { asked.any { it.queryParameter("after") == dayStart.toString() } }
+        assertEquals(clock(now - 7000), at())
+        compose.onNodeWithText("No recordings on this day").assertDoesNotExist()
+    }
+
+    @Test
+    fun malformedSummaryDateOffersRetryWithoutStoppingPlayback() {
+        daysReply = json("""[{"day":"2024-02-31"}]""")
+        show(now - 900)
+        compose.awaitText("Couldn’t load recorded days")
+        assertEquals(clock(now - 900), at())
+    }
+
+    @Test
+    fun rapidDaySwitchDiscardsTheLatePreviousDayReply() {
+        val latch = CountDownLatch(1)
+        holdOlderReviews = latch
+        try {
+            show(now - 900)
+            compose.awaitMain { summaries.isNotEmpty() && eventReads.isNotEmpty() }
+            compose.onNodeWithContentDescription("Previous recorded day").performClick()
+            compose.awaitMain { eventReads.any { it.queryParameter("after") == olderDay.atStartOfDay(zone).toEpochSecond().toString() } }
+            compose.onNodeWithContentDescription("Next recorded day").performClick()
+            compose.awaitMain { eventReads.count { it.queryParameter("after") == dayStart.toString() } == 2 }
+        } finally {
+            latch.countDown()
+        }
+        compose.onNodeWithText("Later event").performScrollTo().performClick()
+        awaitAt(now - 7205)
+        assertEquals(1, players.size)
+    }
+
+    @Test
     fun neighborsSkipTheOnePlaying() {
         val items = listOf(100.0, 200.0).map { ReviewItem(id = "$it", camera = "c", startTime = it, severity = "alert", thumbPath = "") }
 
@@ -266,6 +477,7 @@ class TimelineScreenTest {
         assertNull("The one just started is not earlier", previousReview(items, 104))
         assertEquals(200.0, nextReview(items, 150)!!.startTime, 0.0)
         assertNull(nextReview(items, 200))
+        assertNull("An overlapping mark started on the previous day", previousReview(items, 195, from = 110))
         assertNull("Not the one it is waiting to start", nextReview(items, 195))
     }
 
