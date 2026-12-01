@@ -99,7 +99,7 @@ internal fun RouteHelp(remote: RemoteAccess, retryLogin: (() -> Unit)? = null) {
         checking = true
         scope.launch {
             try {
-                remote.check().join()
+                remote.check(reusePending = true).join()
                 // Publishing a new route already schedules the pending camera/profile read.
                 retryLogin?.invoke()
             } finally {

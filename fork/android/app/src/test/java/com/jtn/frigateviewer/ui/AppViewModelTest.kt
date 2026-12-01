@@ -639,8 +639,9 @@ class AppViewModelTest : ViewerSessionFixture() {
 
         val vm = viewModel()
         await("cameras and role") { vm.cameras is Remote.Ready && vm.controls.isAdmin }
-        runOnMain { vm.refreshCameras() }
-        // A camera added to the config shows once the second refresh has filtered it.
+        val firstRefresh = runOnMain { requireNotNull(vm.refreshCameras()) }
+        runBlocking { firstRefresh.join() }
+        // Change the response only after the preceding refresh has consumed its own fixture.
         bodies["/api/config"] = """{"cameras": {"front": {}, "back": {}, "side": {}}}"""
         runOnMain { vm.refreshCameras() }
         await("the last refresh") { (vm.cameras as? Remote.Ready)?.value?.map { it.name } == listOf("front", "side") }

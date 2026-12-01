@@ -82,7 +82,7 @@ class Snapshots(
      * Fetches [camera]'s picture with [fetch] every [intervalMs] until cancelled.
      * [onSessionLost] runs each time the server refuses the login.
      */
-    suspend fun follow(camera: String, intervalMs: Long, onSessionLost: () -> Unit = {}, fetch: suspend () -> PreviewFrame) {
+    suspend fun follow(camera: String, intervalMs: Long, onSessionLost: () -> Unit = {}, fetch: suspend () -> PreviewFrame?) {
         states[camera]?.let { states[camera] = it.resuming(clock(), intervalMs) }
         var retryMs = intervalMs
         while (true) {
@@ -100,7 +100,7 @@ class Snapshots(
      * expired login is not one more missed picture: [onSessionLost] runs, so
      * the app can ask to sign in again.
      */
-    suspend fun refresh(camera: String, intervalMs: Long, onSessionLost: () -> Unit = {}, fetch: suspend () -> PreviewFrame) {
+    suspend fun refresh(camera: String, intervalMs: Long, onSessionLost: () -> Unit = {}, fetch: suspend () -> PreviewFrame?) {
         val request = Any()
         requests[camera] = request
         val reply = try {

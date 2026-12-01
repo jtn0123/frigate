@@ -323,8 +323,9 @@ class AppViewModel(
             feed.newVisit()
             if (trigger == "RETRY" && checks.route().status !is TunnelStatus.ServerRoute) remoteAccess?.check(reusePending = true)
             session?.let { current ->
+                val verification = checks.start(current, AuthResource.API, trigger)
                 sessionScope.launch {
-                    if (checks.start(current, AuthResource.API, trigger).await()) {
+                    if (verification.await()) {
                         if (cameras is Remote.Failed) refreshCameras()
                         if (reviews is Remote.Failed) refreshReviews()
                         if (serverVersion is Remote.Failed) loadVersion()
@@ -583,7 +584,7 @@ class AppViewModel(
         if (waitingOnRoute && authState == AuthState.READY && cameraLoad?.isActive == true) return cameraLoad
         if (path != cameraPath) cameraLoad?.cancel()
         cameraPath = path
-        return startCameraRead(api, path, verified).also { cameraLoad = it }
+        return startCameraRead(api, path, verified)?.also { cameraLoad = it }
     }
 
     private fun startCameraRead(api: FrigateApi, path: RouteDecision, verified: LoginConfig?): Job? {
@@ -985,11 +986,12 @@ private class SessionVerifier(
                 }
             },
             refused = { category -> ownScope.launch { onRefusal(category) } },
+            settledGeneration = { route().takeIf { it.isSettled }?.settledGeneration },
             unreadyGeneration = { route().unconfirmedOrigin },
             successful = { generation ->
                 if (generation != null || writer.pending) {
                     ownScope.launch {
-                        if (generation != null) access?.observations?.authenticated(generation, original.settings)
+                        if (generation != null) access?.authenticated(generation, original.settings)
                         writer.retry()
                     }
                 }
@@ -1041,6 +1043,7 @@ private class SessionVerifier(
         return when (response) {
             is Remote.Ready -> {
                 if (current.settings.username.isEmpty() || response.value.username == current.settings.username) {
+                    if (token.isNotEmpty()) path.unconfirmedOrigin?.let { access?.authenticated(it, current.settings) }
                     current.acceptRenewal(token, isolated.token)
                     ProbeResult.VALID
                 } else if (response.value.username == "anonymous") {

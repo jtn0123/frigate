@@ -16,8 +16,11 @@ import kotlinx.coroutines.flow.asStateFlow
  */
 data class RouteDecision(val settledGeneration: Long, val status: TunnelStatus?, val routeReady: Boolean) {
     val isSettled get() = status != null
-    internal val unconfirmedOrigin get() = settledGeneration.takeIf { !routeReady && status.directPath != null }
+    internal val unconfirmedOrigin
+        get() = settledGeneration.takeIf { !routeReady && (status.directPath != null || status.unconfirmedTunnel) }
 }
+
+internal val TunnelStatus?.unconfirmedTunnel get() = this == TunnelStatus.FrigateUnreachable || (this is TunnelStatus.Failed && noAnswer)
 
 internal val TunnelStatus?.directPath: Path?
     get() = when (this) {
@@ -92,13 +95,14 @@ internal class RouteObservations(private val log: TunnelLog) {
     }
 
     /** Confirm only the decision and trust settings under which the authenticated request started. */
-    fun authenticated(generation: Long, settings: ServerSettings) {
-        val current = decision.value
-        val path = current.status.directPath ?: return
+    fun matches(generation: Long, settings: ServerSettings): Boolean {
         val origin = ProbeTarget(settings.baseUrl, settings.certificatePin.takeIf { settings.selfSignedCert })
-        if (current.unconfirmedOrigin != generation || selectedOrigin != origin) return
+        return decision.value.unconfirmedOrigin == generation && selectedOrigin == origin
+    }
+
+    fun authenticated(path: Path, status: TunnelStatus) {
         ready(OriginAnswer.AUTHENTICATED, path)
-        decision.value = decision.value.copy(routeReady = true)
+        decision.value = decision.value.copy(status = status, routeReady = true)
     }
 
     fun ready(answer: OriginAnswer, path: Path) {

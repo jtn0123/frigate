@@ -22,23 +22,34 @@ internal fun views(
     now: Long = System.currentTimeMillis(),
 ): RemoteViews = RemoteViews(context.packageName, R.layout.widget_camera).apply {
     val private = content.redacted
-    val picture = if (private || choice == null) null else (content as? WidgetContent.Ready)?.picture ?: cached
-    val status = context.status(content)
-    val message = when {
-        choice == null -> context.getString(R.string.widget_choose_camera)
-        status.isNotEmpty() -> status
-        else -> context.getString(R.string.widget_no_picture)
+    val picture = choice?.let { content.pictureFor(cached) }
+    val message = if (choice == null) {
+        context.getString(R.string.widget_choose_camera)
+    } else {
+        context.emptyMessage(content)
     }
     val label = choice?.label.orEmpty().takeUnless { private }.orEmpty()
     setTextViewText(R.id.widget_label, label)
     fitLabel(context, id, label)
-    setTextViewText(R.id.widget_status, picture?.let { context.caption(it, now, status) }.orEmpty())
+    setTextViewText(R.id.widget_status, picture?.let { context.caption(it, now, content) }.orEmpty())
     setTextViewText(R.id.widget_message, message)
     setViewVisibility(R.id.widget_message, if (picture == null) View.VISIBLE else View.GONE)
     if (picture == null) setImageViewResource(R.id.widget_frame, 0) else setImageViewBitmap(R.id.widget_frame, picture.bitmap)
     showBadge(context, (content as? WidgetContent.Ready)?.toReview.takeIf { picture != null } ?: 0)
     setOnClickPendingIntent(R.id.widget_refresh, CameraWidget.refreshIntent(context, id))
     setOnClickPendingIntent(android.R.id.background, bodyIntent(context, id, choice, content))
+}
+
+private fun WidgetContent.pictureFor(cached: WidgetPicture?): WidgetPicture? = when {
+    redacted -> null
+    this is WidgetContent.Ready -> picture
+    this is WidgetContent.CameraOffline -> cached ?: preview
+    else -> cached
+}
+
+private fun Context.emptyMessage(content: WidgetContent): String = when (content) {
+    is WidgetContent.CameraOffline, is WidgetContent.Ready -> getString(R.string.widget_no_picture)
+    else -> status(content)
 }
 
 private const val COMPACT_WIDTH_DP = 150
@@ -59,7 +70,12 @@ private fun bodyIntent(context: Context, id: Int, choice: WidgetChoice?, content
         CameraWidget.openIntent(context, id, choice.camera.takeUnless { content.redacted })
     }
 
-private fun Context.caption(picture: WidgetPicture, now: Long, status: String): String {
+private fun Context.caption(picture: WidgetPicture, now: Long, content: WidgetContent): String {
+    // Frigate does not supply the capture time of an offline preview.
+    if (picture.offline) {
+        return listOfNotNull(status(content).takeIf(String::isNotEmpty), getString(R.string.widget_camera_offline))
+            .distinct().joinToString(" · ")
+    }
     val fetched = Date(picture.fetchedAt)
     val zone = ZoneId.systemDefault()
     val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
@@ -70,9 +86,8 @@ private fun Context.caption(picture: WidgetPicture, now: Long, status: String): 
         getString(R.string.widget_date_time, DateFormat.getDateFormat(this).format(fetched), time)
     }
     return listOfNotNull(
-        status.takeIf(String::isNotEmpty),
-        if (picture.offline) getString(R.string.widget_camera_offline) else null,
-        getString(R.string.widget_updated, stamp),
+        status(content).takeIf(String::isNotEmpty),
+        getString(if (content is WidgetContent.CameraOffline) R.string.widget_last_picture else R.string.widget_updated, stamp),
     ).joinToString(" · ")
 }
 
@@ -87,14 +102,18 @@ private fun Context.status(content: WidgetContent): String = when (content) {
     WidgetContent.SignedOut, WidgetContent.LoginRedirect -> getString(R.string.widget_sign_in)
     WidgetContent.AwaitingStorage -> getString(R.string.widget_awaiting_storage)
     WidgetContent.Locked -> getString(R.string.widget_picture_locked)
+    is WidgetContent.CameraOffline -> getString(R.string.widget_camera_offline)
     WidgetContent.Interrupted -> getString(R.string.widget_interrupted)
     WidgetContent.Requested -> getString(R.string.widget_requested)
     WidgetContent.Refreshing -> getString(R.string.widget_refreshing)
     is WidgetContent.Ready -> ""
-    is WidgetContent.Failed -> when {
-        content.unreachable -> getString(R.string.widget_away)
-        content.removed -> getString(R.string.widget_removed)
-        content.reason == Failure.Forbidden -> getString(R.string.widget_access_denied)
-        else -> content.reason.text.resolve(resources)
-    }
+    is WidgetContent.Failed -> failureStatus(content)
+}
+
+private fun Context.failureStatus(content: WidgetContent.Failed): String = when {
+    content.unreachable -> getString(R.string.widget_away)
+    content.removed -> getString(R.string.widget_removed)
+    content.reason == Failure.Forbidden -> getString(R.string.widget_access_denied)
+    content.refusal -> getString(R.string.widget_picture_refused)
+    else -> content.reason.text.resolve(resources)
 }
