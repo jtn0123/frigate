@@ -18,7 +18,7 @@ import com.jtn.frigateviewer.MainActivity
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.ClipRequest
 import com.jtn.frigateviewer.data.Failure
-import com.jtn.frigateviewer.ui.text
+import com.jtn.frigateviewer.ui.clipMessage
 
 /**
  * The notifications of a clip saving in the background: one while it saves,
@@ -57,7 +57,7 @@ internal class ClipNotifications(private val context: Context) {
 
     /** Says why [request]'s clip could not be saved; tapping it opens the app. */
     fun failed(request: ClipRequest, failure: Failure) {
-        val reason = context.getString(R.string.clip_save_failed, failure.text.resolve(context.resources))
+        val reason = context.getString(R.string.clip_save_failed, failure.clipMessage.resolve(context.resources))
         post(
             request,
             builder(request)
