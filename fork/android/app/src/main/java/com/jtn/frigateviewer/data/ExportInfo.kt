@@ -22,7 +22,6 @@ data class ExportInfo(
     val date: Double? = null,
     @SerialName("in_progress") val inProgress: Boolean = false,
     @SerialName("video_path") val videoPath: String = "",
-    val date: Double = 0.0,
     @Transient val failedJob: Boolean = false,
 ) {
     internal val downloadKey get() = "export/$id"

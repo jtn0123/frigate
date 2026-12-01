@@ -60,7 +60,7 @@ internal fun SavedClipsScreen(vm: AppViewModel, session: Session, playingId: Str
         SavedClipPlayer(vm, session, playingId)
         return
     }
-    val api = session.api
+    val api = remember(session.client) { session.api }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     val lost = LocalSessionLost.current
@@ -148,7 +148,9 @@ internal fun SavedClipRow(
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(clip.name.ifBlank { clip.id }, style = MaterialTheme.typography.titleMedium)
         Text(cameraLabel, style = MaterialTheme.typography.bodyMedium)
-        Text(stringResource(R.string.clip_date_time, dayLabel(clip.date).resolve(), formatClock(clip.date)), color = Palette.TextSecondary)
+        clip.date?.let { date ->
+            Text(stringResource(R.string.clip_date_time, dayLabel(date).resolve(), formatClock(date)), color = Palette.TextSecondary)
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             val status = when (clip.status) {
                 ExportStatus.READY -> R.string.clips_ready
@@ -181,10 +183,10 @@ internal fun SavedClipRow(
 
 @Composable
 private fun SavedClipPlayer(vm: AppViewModel, session: Session, id: String) {
-    var clip by remember(id, session) { mutableStateOf<Remote<ExportInfo?>>(Remote.Loading) }
+    var clip by remember(id, session.client) { mutableStateOf<Remote<ExportInfo?>>(Remote.Loading) }
     var attempt by remember { mutableIntStateOf(0) }
     val lost = LocalSessionLost.current
-    LaunchedEffect(id, session, attempt) { clip = loadRemote({ lost() }) { session.api.exportInfo(id) } }
+    LaunchedEffect(id, session.client, attempt) { clip = loadRemote({ lost() }) { session.api.exportInfo(id) } }
     val ready = (clip as? Remote.Ready)?.value
     if (ready?.status == ExportStatus.READY) {
         val url = session.api.exportUrl(ready).toString()
