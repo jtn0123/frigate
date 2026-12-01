@@ -10,7 +10,11 @@ import com.jtn.frigateviewer.tunnel.AndroidDirectRoute
 import com.jtn.frigateviewer.tunnel.RemoteAccess
 import com.jtn.frigateviewer.tunnel.TunnelLog
 import com.jtn.frigateviewer.tunnel.WireGuardBackend
+import com.jtn.frigateviewer.widget.WidgetUpdates
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.launch
 
 /** Holds what outlives an activity, in its [container]: the tunnel, which the widget's requests use too while it is up. */
 class FrigateApp : Application() {
@@ -30,6 +34,9 @@ class FrigateApp : Application() {
 
     private fun create(): AppContainer {
         val store = SettingsStore.create(this)
+        val privacyErrors =
+            CoroutineExceptionHandler { _, error -> Log.w("FrigateWidget", "Privacy observer failed: ${error.javaClass.simpleName}") }
+        MainScope().launch(Dispatchers.IO + privacyErrors) { WidgetUpdates(this@FrigateApp).observePrivacy(store.settings) }
         return AppContainer(store, AndroidMediaFiles(this), remoteAccess = {
             RemoteAccess(
                 MainScope(),
