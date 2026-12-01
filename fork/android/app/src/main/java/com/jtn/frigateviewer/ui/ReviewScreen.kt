@@ -325,7 +325,7 @@ private fun ReviewEmpty(vm: AppViewModel) {
         } else {
             what
         },
-        detail = source.limitNotice()?.resolve() ?: stringResource(R.string.rev_empty_detail),
+        detail = source.limitNotice?.resolve() ?: stringResource(R.string.rev_empty_detail),
         tint = Palette.Ok,
         action = when {
             camera != null -> EmptyAction(stringResource(R.string.rev_show_all_cameras)) { vm.cameraFilter = null }
@@ -346,7 +346,7 @@ internal fun ReviewStore.countLabel(count: Int) = if (capped) stringResource(R.s
 
 @Composable
 private fun ReviewStore.qualifyDayCounts(label: String): String =
-    listFetches.limitNotice()?.takeIf { listNotice == null }?.let { stringResource(R.string.status_partial_counts, label, it.resolve()) }
+    listFetches.limitNotice?.takeIf { listNotice == null }?.let { stringResource(R.string.status_partial_counts, label, it.resolve()) }
         ?: label
 
 @Composable

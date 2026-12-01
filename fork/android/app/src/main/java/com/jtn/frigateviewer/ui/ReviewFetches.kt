@@ -3,6 +3,8 @@ package com.jtn.frigateviewer.ui
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.data.DAY_PAGE_LIMIT
 import com.jtn.frigateviewer.data.DayWindow
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Remote
@@ -52,6 +54,12 @@ internal class ReviewFetches(
 
     var pageLimitReached by mutableStateOf(false)
         private set
+
+    val limitNotice get() = when {
+        pageLimitReached -> uiPlural(R.plurals.rev_subtitle_capped, DAY_PAGE_LIMIT)
+        capped -> uiText(R.string.rev_partial_day)
+        else -> null
+    }
 
     // A wall-clock correction cannot change elapsed time or advance yesterday's items into expiry.
     private var epochAtBoot by mutableStateOf<Long?>(null)
