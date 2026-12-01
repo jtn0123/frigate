@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.ui
 
+import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -112,6 +113,7 @@ class AppViewModel(
     /** Where clips are saved: in the background on a phone; in process, when null, as in tests. */
     clipJobs: ClipJobs? = null,
     private val trustedRoute: (Session, String) -> Boolean = Session::trustedRoute,
+    elapsed: () -> Long = SystemClock::elapsedRealtime,
 ) : ViewModel() {
 
     /** False until settings load, so the login screen does not flash on start. */
@@ -150,7 +152,7 @@ class AppViewModel(
         override val coroutineContext: CoroutineContext get() = viewModelScope.coroutineContext + sessionJob
     }
 
-    internal val reviewStore = ReviewStore(sessionScope, onSessionLost = ::sessionLost)
+    internal val reviewStore = ReviewStore(sessionScope, elapsed = elapsed, onSessionLost = ::sessionLost)
     val reviews get() = reviewStore.reviews
     val refreshingReviews get() = reviewStore.refreshing
     var severity by reviewStore::severity

@@ -14,6 +14,7 @@ import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.Severity
 import com.jtn.frigateviewer.data.map
 import com.jtn.frigateviewer.data.markReviewed
+import java.util.concurrent.TimeUnit
 import kotlin.math.ceil
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -31,8 +32,9 @@ import kotlinx.coroutines.launch
 class ReviewStore(
     private val scope: CoroutineScope,
     private val limit: Int = FrigateApi.REVIEW_LIMIT,
-    internal val clock: () -> Long = System::currentTimeMillis,
+    clock: () -> Long = System::currentTimeMillis,
     private val recentLimit: Int = RECENT_LIMIT,
+    internal val elapsed: () -> Long = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) },
     private val onSessionLost: (UiText?) -> Unit,
 ) {
     var reviews by mutableStateOf<Remote<List<ReviewItem>>>(Remote.Loading)
@@ -90,11 +92,12 @@ class ReviewStore(
     // A live update can arrive after the server sampled an in-flight full response.
     private val pushedDuringRefresh = mutableMapOf<String, ReviewItem>()
 
-    private val fetches = ReviewFetches(
+    internal val fetches = ReviewFetches(
         scope,
         limit = limit,
         recentLimit = recentLimit,
         clock = clock,
+        elapsed = elapsed,
         onSessionLost = onSessionLost,
         held = { reviews },
         show = { result ->
@@ -117,11 +120,12 @@ class ReviewStore(
             else -> null
         }
 
-    internal val nextExpiryAt: Long?
+    internal val nextExpiryElapsed: Long?
         get() {
-            val now = clock()
+            val now = elapsed()
+            val offset = fetches.serverNow(now) - now
             return all.asSequence().mapNotNull { it.endTime }
-                .map { ceil((it + REVIEW_DAY_SECONDS) * 1000).toLong() - fetches.serverOffsetMs }
+                .map { ceil((it + REVIEW_DAY_SECONDS) * 1000).toLong() - offset }
                 .filter { it > now }.minOrNull()
         }
 
@@ -212,9 +216,9 @@ internal fun ReviewStore.needsPoll(feedConnected: Boolean) = !feedConnected || a
 
 /** While visible, wake at the exact next event expiry, including when a push changes its end time. */
 internal suspend fun ReviewStore.followExpiry() {
-    snapshotFlow { nextExpiryAt }.collectLatest { at ->
+    snapshotFlow { nextExpiryElapsed }.collectLatest { at ->
         if (at != null) {
-            delay((at - clock()).coerceAtLeast(0))
+            delay((at - elapsed()).coerceAtLeast(0))
             expire()
         }
     }

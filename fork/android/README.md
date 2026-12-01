@@ -41,7 +41,7 @@ The app reopens on the same screen after Android stops it in the background.
 
 The phone has to reach the server, so use your home network or a VPN when away.
 
-## Staying signed in
+### Staying signed in
 
 By default, a login lasts 24 hours and Frigate renews it only during the last
 30 minutes. A phone opened about once a day can miss that window. For a 90-day

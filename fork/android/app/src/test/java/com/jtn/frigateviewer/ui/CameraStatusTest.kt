@@ -1,17 +1,26 @@
 package com.jtn.frigateviewer.ui
 
+import android.content.Context
+import android.content.Intent
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.test.core.app.ApplicationProvider
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.Severity
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -19,6 +28,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import mockwebserver3.MockResponse
 import mockwebserver3.junit4.MockWebServerRule
 import org.junit.After
 import org.junit.Assert.assertNotNull
@@ -116,6 +126,31 @@ class CameraStatusTest {
     }
 
     @Test
+    fun aTimeChangeBroadcastRequestsOnlyTheClockWithoutReplacingTheHeldReviews() {
+        val probes = AtomicInteger()
+        val now = Instant.now()
+        val end = now.epochSecond - REVIEW_DAY_SECONDS + 60
+        val vm = compose.showApp(server.server, temp.root, scope) { request ->
+            if (request.url.encodedPath != "/api/review") return@showApp null
+            if (request.url.queryParameter("limit") == "1") {
+                probes.incrementAndGet()
+                val date = DateTimeFormatter.RFC_1123_DATE_TIME.format(now.plusSeconds(120).atZone(ZoneOffset.UTC))
+                MockResponse.Builder().addHeader("Date", date).body("[]").build()
+            } else {
+                json(
+                    """[{"id":"held","camera":"front","start_time":1,"severity":"alert","thumb_path":"/held.webp"},
+                       {"id":"edge","camera":"front","start_time":1,"end_time":$end,"severity":"alert","thumb_path":"/edge.webp"}]""",
+                )
+            }
+        }
+        compose.runOnIdle { assertNotNull(vm.reviewStore.byId("edge")) }
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.sendBroadcast(Intent(Intent.ACTION_TIME_CHANGED))
+        compose.awaitMain { probes.get() == 1 && vm.reviewStore.byId("edge") == null }
+        compose.runOnIdle { assertNotNull(vm.reviewStore.byId("held")) }
+    }
+
+    @Test
     fun aCappedDayKeepsCameraAndReviewCountsWithoutOfferingRetry() {
         val epoch = System.currentTimeMillis() / 1000
         val page = (1..1000).joinToString(",", "[", "]") { id ->
@@ -130,6 +165,10 @@ class CameraStatusTest {
             }
         }
         compose.onNodeWithText("1 camera · 1 alert to review · Partial day (1,000-result limit)").assertExists()
+        compose.onNode(
+            hasText("1+") and hasAnyAncestor(isSelectable() and hasAnyDescendant(hasText("Review"))),
+            useUnmergedTree = true,
+        ).assertExists()
         compose.onNodeWithText("Retry").assertDoesNotExist()
         compose.onNode(hasContentDescription("At least 1 alert to review", substring = true)).performClick()
         compose.onNodeWithText("1+").assertExists()

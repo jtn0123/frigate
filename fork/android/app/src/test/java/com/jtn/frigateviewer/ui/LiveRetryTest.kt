@@ -42,6 +42,8 @@ class LiveRetryTest {
         retry.retry()
         retry.played()
         assertEquals(LiveState.PLAYING, retry.state)
+        assertEquals(0, retry.attempt)
+        assertEquals("A first frame keeps the current player", 1, retry.playerGeneration)
 
         // A blip much later still gets its retry.
         retry.playedSteadily()
@@ -59,7 +61,8 @@ class LiveRetryTest {
 
         retry.resumed()
         assertEquals(LiveState.CONNECTING, retry.state)
-        assertEquals(1, retry.restarts)
+        assertEquals(0, retry.attempt)
+        assertEquals(2, retry.playerGeneration)
         retry.failed()
         assertTrue(retry.pendingRetry)
     }

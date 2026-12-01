@@ -8,6 +8,7 @@ import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.SettingsStore
 import com.jtn.frigateviewer.waitUntil
 import java.io.File
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
@@ -107,6 +108,7 @@ abstract class ViewerSessionFixture {
         saved,
         store,
         media = media,
+        elapsed = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) },
     ).also { vm ->
         viewModels += vm
         await("settings load") { vm.loaded }

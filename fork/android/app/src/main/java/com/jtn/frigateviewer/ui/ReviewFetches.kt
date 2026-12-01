@@ -20,7 +20,7 @@ import kotlinx.coroutines.launch
  * changed lately, which is all a reconnect needs on a flaky network. A recent
  * fetch asks for items still going on or ended after the newest one held,
  * less [OVERLAP_SECONDS], with a limit of [recentLimit]. The response Date
- * aligns local expiry with the server clock. Throttling uses the phone clock. That brings every new item and
+ * aligns local expiry with the server clock. Throttling uses elapsed time. That brings every new item and
  * every change to one still going on, which are put in by ID with the
  * server's copy winning; the rest are kept as they are, and items that ended
  * more than 24 hours ago are dropped.
@@ -37,6 +37,7 @@ internal class ReviewFetches(
     private val limit: Int,
     private val recentLimit: Int,
     private val clock: () -> Long,
+    private val elapsed: () -> Long,
     private val onSessionLost: (UiText?) -> Unit,
     private val held: () -> Remote<List<ReviewItem>>,
     private val show: (Remote<List<ReviewItem>>) -> Unit,
@@ -45,17 +46,28 @@ internal class ReviewFetches(
     var capped by mutableStateOf(false)
         private set
 
-    var serverOffsetMs by mutableStateOf(0L)
-        private set
+    // A wall-clock correction cannot change elapsed time or advance yesterday's items into expiry.
+    private var epochAtBoot by mutableStateOf<Long?>(null)
+    private var clockGeneration = 0
 
-    fun serverNow() = clock() + serverOffsetMs
+    fun serverNow(atElapsed: Long = elapsed()) = epochAtBoot?.let { it + atElapsed } ?: clock()
 
-    private suspend fun read(api: FrigateApi, limit: Int, after: Long? = null): Remote<List<ReviewItem>> =
-        loadRemote(onSessionLost) { api.reviewPage(limit = limit, after = after) }.map { page ->
-            // Ignore implausible proxy dates. A missing Date keeps the last usable observation.
-            page.serverOffsetMs?.takeIf { it in -MAX_CLOCK_SKEW_MS..MAX_CLOCK_SKEW_MS }?.let { serverOffsetMs = it }
+    /** Re-sample Date without replacing the held list. Ignore dates from requests predating the correction. */
+    suspend fun recheckClock(api: FrigateApi) {
+        clockGeneration++
+        read(api, limit = 1)
+    }
+
+    private suspend fun read(api: FrigateApi, limit: Int, after: Long? = null): Remote<List<ReviewItem>> {
+        val started = clockGeneration
+        return loadRemote(onSessionLost) { api.reviewPage(limit = limit, after = after) }.map { page ->
+            val offset = page.serverOffsetMs
+            if (started == clockGeneration && offset != null && offset in -MAX_CLOCK_SKEW_MS..MAX_CLOCK_SKEW_MS) {
+                epochAtBoot = clock() + offset - elapsed()
+            }
             page.items
         }
+    }
 
     /** A whole fetch is running. */
     var refreshing by mutableStateOf(false)
@@ -70,7 +82,7 @@ internal class ReviewFetches(
     /** Another [refreshRecent] came while one was already asking, so it asks once more after. */
     private var again = false
 
-    /** When the last fetch of either kind started, and the last whole one that worked, by [clock]. */
+    /** When the last fetch of either kind started, and the last whole one that worked, by [elapsed]. */
     private var lastFetchAt: Long? = null
     private var lastFullAt: Long? = null
 
@@ -86,7 +98,8 @@ internal class ReviewFetches(
         again = false
         lastFetchAt = null
         lastFullAt = null
-        serverOffsetMs = 0L
+        clockGeneration++
+        epochAtBoot = null
         capped = false
         status.reset()
         refreshing = false
@@ -119,7 +132,7 @@ internal class ReviewFetches(
         }
         val started = generation
         return scope.launch {
-            var wait = lastFetchAt?.let { it + MIN_GAP_MS - clock() } ?: 0
+            var wait = lastFetchAt?.let { it + MIN_GAP_MS - elapsed() } ?: 0
             do {
                 if (wait > 0) delay(wait)
                 // Asked for before this point, so covered by this fetch.
@@ -134,7 +147,7 @@ internal class ReviewFetches(
         running?.join()
         val list = (held() as? Remote.Ready)?.value
         val newest = list?.maxOfOrNull { it.startTime }
-        val fullDue = lastFullAt.let { it == null || clock() - it >= FULL_EVERY_MS }
+        val fullDue = lastFullAt.let { it == null || elapsed() - it >= FULL_EVERY_MS }
         val whole = newest == null || fullDue
         val fresh = if (whole) null else fetchRecent(api, after = newest.toLong() - OVERLAP_SECONDS)
         when {
@@ -154,7 +167,7 @@ internal class ReviewFetches(
 
     /** Items still going on or ended after [after], or the reason the read failed. */
     private suspend fun fetchRecent(api: FrigateApi, after: Long): Remote<List<ReviewItem>> {
-        lastFetchAt = clock()
+        lastFetchAt = elapsed()
         return read(api, recentLimit, after)
     }
 
@@ -171,7 +184,7 @@ internal class ReviewFetches(
     /** Runs a whole fetch; [refreshing] is already set. */
     private suspend fun fetchAll(api: FrigateApi, started: Int) {
         try {
-            val at = clock()
+            val at = elapsed()
             lastFetchAt = at
             val result = read(api, limit)
             if (started != generation) return
