@@ -302,6 +302,7 @@ private fun OverlayScreen(vm: AppViewModel, session: Session, imageLoader: Image
         )
         Overlay.TunnelLog -> vm.remoteAccess?.let { TunnelLogScreen(it, vm.savedSettings.baseUrl, onBack = vm.nav::back) }
             ?: Unavailable(vm, source = null)
+        is Overlay.SavedClips -> SavedClipsScreen(vm, session, overlay.playingId)
         Overlay.Search -> SearchScreen(vm, session, imageLoader)
     }
 }

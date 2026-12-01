@@ -6,6 +6,7 @@ import java.net.HttpURLConnection.HTTP_NOT_FOUND
 import kotlinx.coroutines.delay
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.Request
@@ -21,7 +22,18 @@ data class ExportInfo(
     val date: Double? = null,
     @SerialName("in_progress") val inProgress: Boolean = false,
     @SerialName("video_path") val videoPath: String = "",
-)
+    @Transient val failedJob: Boolean = false,
+) {
+    internal val downloadKey get() = "export/$id"
+    internal val fileName get() = name.replace(Regex("[^\\p{L}\\p{N} ._-]"), "_").trim(' ', '.').take(120).ifEmpty { "clip" } + ".mp4"
+    internal val status get() = when {
+        inProgress -> ExportStatus.PREPARING
+        videoPath.isBlank() -> ExportStatus.FAILED
+        else -> ExportStatus.READY
+    }
+}
+
+internal enum class ExportStatus { PREPARING, READY, FAILED }
 
 /** The reply to starting an export; only what the app reads. */
 @Serializable
@@ -59,7 +71,7 @@ internal suspend fun FrigateApi.exportInfo(id: String): ExportInfo? = orNullIfNo
  * only way such a server says how an export is going.
  */
 private suspend fun FrigateApi.listedExport(id: String, resuming: Boolean): ExportInfo? {
-    val listed = getBody(url("api/exports")) { reply -> frigateJson.decodeFromString<List<ExportInfo>>(reply).firstOrNull { it.id == id } }
+    val listed = exports().firstOrNull { it.id == id }
     if (resuming && listed == null) throw ExportExpired()
     return listed
 }
@@ -137,8 +149,7 @@ private fun exportFailure(job: ExportJob) =
 
 /** Copies a finished export into [out]. Frigate serves exports from `/exports/`, not their path on disk. */
 suspend fun FrigateApi.downloadExport(info: ExportInfo, out: OutputStream) {
-    val path = info.videoPath.removePrefix("/media/frigate/").trimStart('/')
-    call(Request.Builder().url(url(path)).build()) { response -> response.body.byteStream().use { it.copyTo(out) } }
+    call(Request.Builder().url(exportUrl(info)).build()) { response -> response.body.byteStream().use { it.copyTo(out) } }
 }
 
 /**

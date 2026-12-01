@@ -47,7 +47,7 @@ internal data class TimelineDay(val date: LocalDate, val from: Long, val end: Lo
 
 private const val EVENT_CONTEXT_SECONDS = 3600L
 private const val DAY_SECONDS = 86400L
-private const val LIVE_EDGE_SECONDS = 30L
+internal const val LIVE_EDGE_SECONDS = 30L
 
 @Composable
 internal fun RecordingDayPicker(day: LocalDate, days: List<LocalDate>, rolling: Boolean, onDay: (LocalDate, Boolean) -> Unit) {

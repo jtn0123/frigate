@@ -6,6 +6,15 @@ package com.jtn.frigateviewer.data
  */
 data class ClipRequest(val itemId: String, val camera: String, val start: Long, val end: Long, val name: String)
 
+/** Whole seconds are what the server puts in the export job. */
+data class ClipRange(val start: Long, val end: Long) {
+    val valid get() = start >= 0 && start < end && end - start <= MAX_DURATION_SECONDS
+
+    companion object {
+        const val MAX_DURATION_SECONDS = 3_600L
+    }
+}
+
 /**
  * Saves [request]'s clip to [media] and returns where: has Frigate export it,
  * unless [exportId] says it already started (as before the work was stopped
@@ -59,9 +68,11 @@ internal fun Throwable.neverSent(): Boolean = generateSequence(this) { it.cause 
 internal suspend fun FrigateApi.recoverExport(request: ClipRequest): String? {
     val list = url("api/exports").newBuilder().addQueryParameter("cameras", request.camera)
         .addQueryParameter("start_date", request.start.toString()).addQueryParameter("end_date", request.start.toString()).build()
-    val candidate = getJson<List<ExportInfo>>(list).singleOrNull {
+    val candidates = getJson<List<ExportInfo>>(list).filter {
         it.camera == request.camera && it.name == request.name && it.date == request.start.toDouble()
-    } ?: return null
-    val job = exportJob(candidate.id)
-    return candidate.id.takeIf { job?.start == request.start.toDouble() && job.end == request.end.toDouble() }
+    }
+    return candidates.singleOrNull { candidate ->
+        val job = exportJob(candidate.id)
+        job?.start == request.start.toDouble() && job.end == request.end.toDouble()
+    }?.id
 }

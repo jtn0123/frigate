@@ -102,7 +102,7 @@ class WidgetCacheTest {
 
     @After
     fun close() = runBlocking {
-        // Let observers unregister their receivers before Robolectric clears them.
+        // The privacy observer unregisters its receiver before Robolectric releases the application.
         scope.coroutineContext.job.cancelAndJoin()
     }
 
