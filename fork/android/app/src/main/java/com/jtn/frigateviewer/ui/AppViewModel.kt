@@ -588,7 +588,6 @@ class AppViewModel(
         val waitingOnRoute = remoteAccess?.routeReady == false && path == cameraPath
         if (waitingOnRoute && authState == AuthState.READY && cameraLoad?.isActive == true) return cameraLoad
         cameraPath = path
-        cameraLoad?.cancel()
         return startCameraRead(api, path).also { cameraLoad = it }
     }
 
@@ -795,7 +794,10 @@ class AppViewModel(
             viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
                 // Connections made before the tunnel went up or down will not work on the new route.
                 access.observeCameraRoutes { path, newlyReady ->
-                    if (newlyReady) profiles.reset()
+                    if (newlyReady) {
+                        cameraLoad?.cancel()
+                        profiles.reset()
+                    }
                     session?.client?.connectionPool?.evictAll()
                     if (foreground && path.settled && authState == AuthState.RECONNECT) retryAuth("ROUTE")
                     refreshCameras()
