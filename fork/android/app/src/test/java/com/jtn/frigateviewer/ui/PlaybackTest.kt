@@ -20,6 +20,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -175,6 +176,15 @@ class PlaybackTest {
         compose.runOnIdle {
             assertEquals(1f, view.videoSurfaceView!!.scaleX)
             assertEquals(0f, view.videoSurfaceView!!.translationX)
+            view.showController()
+            assertTrue(view.isControllerFullyVisible)
+        }
+        // At normal zoom the tap toggles controls on release, before a double-tap timeout could elapse.
+        compose.mainClock.autoAdvance = false
+        video.performTouchInput { click(Offset(width * .5f, height * .25f)) }
+        compose.mainClock.advanceTimeByFrame()
+        compose.runOnIdle {
+            assertFalse(view.isControllerFullyVisible)
             player.release()
         }
     }
@@ -250,7 +260,12 @@ class PlaybackTest {
         val player = FakePlayer(serverRule.server.url("/export/clip.mp4").toString())
         val api = session().api
         compose.setContent { SavePausedFrame(api, null, player, media) }
-        for (exception in listOf(SecurityException(), IllegalStateException(), UnsupportedOperationException())) {
+        for (exception in listOf(
+            SecurityException(),
+            IllegalArgumentException(),
+            IllegalStateException(),
+            UnsupportedOperationException(),
+        )) {
             failure = exception
             val before = ShadowToast.shownToastCount()
             compose.onNodeWithText("Save this frame").performClick()

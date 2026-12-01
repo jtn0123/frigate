@@ -94,6 +94,8 @@ private suspend fun publishFrame(media: MediaFiles, bytes: ByteArray?, fallback:
     throw cancelled
 } catch (_: IOException) {
     false
+} catch (_: IllegalArgumentException) {
+    false
 } catch (_: SecurityException) {
     false
 } catch (_: IllegalStateException) {
