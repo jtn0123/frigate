@@ -49,7 +49,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -62,7 +61,6 @@ import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.Remote
-import com.jtn.frigateviewer.data.SEARCH_LIMIT
 import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.data.TrackedObject
 import com.jtn.frigateviewer.data.objectThumbnailUrl
@@ -229,26 +227,12 @@ private fun SearchResults(vm: AppViewModel, session: Session, imageLoader: Image
         return
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
-        // At the top: a busy day alone can fill the limit, hiding everything older.
-        if (hits.capped) {
-            item {
-                Text(
-                    if (hits.objects.isEmpty()) {
-                        stringResource(R.string.rev_search_capped_reviews, SEARCH_LIMIT)
-                    } else {
-                        pluralStringResource(R.plurals.rev_search_capped_objects, SEARCH_LIMIT, SEARCH_LIMIT)
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Palette.TextSecondary,
-                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp),
-                )
-            }
-        }
         val byDay = hits.reviews.groupBy { localDate(it.startTime) }
         byDay.forEach { (day, items) ->
             item(key = "day-${day.toEpochDay()}") { ResultDay(dayLabel(day).resolve(), items.size) }
             items(items, key = { it.id }) { item ->
                 ReviewRow(item, vm.cameraLabel(item.camera), session, imageLoader, trackReviews = vm.trackReviews) {
+                    vm.search.clearOpened()
                     vm.openEvent(item)
                 }
             }
@@ -257,6 +241,15 @@ private fun SearchResults(vm: AppViewModel, session: Session, imageLoader: Image
             ObjectRow(found, vm.cameraLabel(found.camera), session, imageLoader) {
                 vm.search.openObject(session.api, found) { item ->
                     if (vm.nav.overlays.lastOrNull() == Overlay.Search) vm.openEvent(item)
+                }
+            }
+        }
+        if (hits.hasMore) {
+            item {
+                TextButton(onClick = {
+                    vm.search.more(session.api)
+                }, enabled = !vm.search.loadingMore, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.search_show_more))
                 }
             }
         }
@@ -291,8 +284,8 @@ private fun ObjectRow(found: TrackedObject, cameraLabel: String, session: Sessio
             modifier = Modifier.width(96.dp).aspectRatio(1f).clip(RoundedCornerShape(10.dp)).background(Palette.SurfaceHigh),
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(found.label.replaceFirstChar(Char::uppercase), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-            found.data.description?.takeIf { it.isNotBlank() }?.let {
+            Text(found.title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            found.description?.let {
                 Text(it, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             Text(

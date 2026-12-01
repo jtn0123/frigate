@@ -3,6 +3,7 @@ package com.jtn.frigateviewer.ui
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.jtn.frigateviewer.data.DayWindow
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ReviewItem
@@ -43,6 +44,7 @@ internal class ReviewFetches(
     private val clock: () -> Long,
     private val elapsed: () -> Long,
     private val onSessionLost: (UiText?) -> Unit,
+    private val window: () -> DayWindow? = { null },
     private val held: () -> Remote<List<ReviewItem>>,
     private val show: (Remote<List<ReviewItem>>, finished: Boolean) -> Unit,
 ) {
@@ -54,7 +56,7 @@ internal class ReviewFetches(
     private var epochAtBoot by mutableStateOf<Long?>(null)
     private var clockGeneration = 0
 
-    fun serverNow(atElapsed: Long = elapsed()) = epochAtBoot?.let { it + atElapsed } ?: clock()
+    fun serverNow(atElapsed: Long = elapsed(), fallback: Long? = null) = epochAtBoot?.let { it + atElapsed } ?: fallback ?: clock()
 
     /** Re-sample Date without replacing the held list. Ignore dates from requests predating the correction. */
     suspend fun recheckClock(api: FrigateApi) {
@@ -65,11 +67,15 @@ internal class ReviewFetches(
     private suspend fun read(fetch: suspend () -> ReviewPage): Remote<ReviewPage> {
         val started = clockGeneration
         return loadRemote(onSessionLost, fetch).map { page ->
-            val offset = page.serverOffsetMs
-            if (started == clockGeneration && offset != null && offset in -MAX_CLOCK_SKEW_MS..MAX_CLOCK_SKEW_MS) {
-                epochAtBoot = clock() + offset - elapsed()
-            }
+            observeDate(page, started)
             page
+        }
+    }
+
+    private fun observeDate(page: ReviewPage, started: Int) {
+        val offset = page.serverOffsetMs
+        if (started == clockGeneration && offset != null && offset in -MAX_CLOCK_SKEW_MS..MAX_CLOCK_SKEW_MS) {
+            epochAtBoot = clock() + offset - elapsed()
         }
     }
 
@@ -191,8 +197,9 @@ internal class ReviewFetches(
             val at = elapsed()
             lastFetchAt = at
             val cached = (held() as? Remote.Ready)?.value.orEmpty()
+            val initialClock = clockGeneration
             val result = read {
-                api.reviewDay(limit) { page ->
+                api.reviewDay(limit, window()) { page ->
                     val visible = if (cached.isEmpty()) {
                         page.items
                     } else {
@@ -201,6 +208,7 @@ internal class ReviewFetches(
                         }
                     }
                     if (generation == started) {
+                        observeDate(page, initialClock)
                         capped = true
                         val previous = held()
                         val next = Remote.Ready(visible)

@@ -6,6 +6,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import java.time.LocalDate
@@ -103,7 +104,11 @@ class TickingNowTest {
 
         wait(2)
 
-        compose.onNode(hasText("Yesterday · 1") and collapsed(true)).assertExists()
+        compose.onNode(hasText("Yesterday · 1") and collapsed(true)).assertDoesNotExist()
+        compose.onNodeWithContentDescription("Choose day").performClick()
+        compose.awaitText("Yesterday · 0")
+        compose.onNodeWithText("Yesterday · 0").performClick()
+        compose.awaitMain { compose.onAllNodes(hasText("Yesterday · 1") and collapsed(true)).fetchSemanticsNodes().isNotEmpty() }
     }
 
     private fun collapsed(folded: Boolean) =

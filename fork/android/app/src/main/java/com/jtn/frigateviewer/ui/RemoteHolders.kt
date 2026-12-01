@@ -48,7 +48,7 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
     }
 }
 
-private val Failure.canKeepCached get() = when (this) {
+internal val Failure.canKeepCached get() = when (this) {
     // A request cut short by a route change says nothing about the data, so keep what is showing.
     Failure.Offline, Failure.Timeout, Failure.Cancelled, Failure.ServerNotFound, Failure.BadResponse, is Failure.Other -> true
     is Failure.Http -> code >= 500 || code == 429

@@ -676,6 +676,7 @@ class AppViewModel(
 
     /** Leaves any open screens for the Review tab, filtered to one camera and severity. */
     fun showReviews(camera: String, severity: Severity) {
+        reviewStore.calendar.reset()
         nav.clear()
         cameraFilter = camera
         this.severity = severity

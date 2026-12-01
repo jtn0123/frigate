@@ -119,6 +119,9 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem) {
                 Pill(stringResource(R.string.rev_reviewed), Palette.TextSecondary)
             }
         }
+        val found = if (Overlay.Search in vm.nav.overlays) vm.search.objectFor(item.id) else null
+        if (found != null && found.names.isNotEmpty() && found.title != item.title) Text(found.title)
+        listOfNotNull(item.data.summary, found?.description).distinct().forEach { Text(it) }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Pill(
                 stringResource(if (item.isAlert) R.string.rev_alert else R.string.rev_detection),

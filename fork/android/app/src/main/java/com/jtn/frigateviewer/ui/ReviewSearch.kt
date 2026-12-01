@@ -63,8 +63,12 @@ data class SearchInputs(
 }
 
 /** Review items, or with a description the objects that match it. */
-data class SearchHits(val reviews: List<ReviewItem> = emptyList(), val objects: List<TrackedObject> = emptyList()) {
-    val capped: Boolean get() = reviews.size >= SEARCH_LIMIT || objects.size >= SEARCH_LIMIT
+data class SearchHits(
+    val reviews: List<ReviewItem> = emptyList(),
+    val objects: List<TrackedObject> = emptyList(),
+    val hasMore: Boolean = false,
+    val offset: Int = 0,
+) {
     val isEmpty: Boolean get() = reviews.isEmpty() && objects.isEmpty()
 }
 
@@ -84,6 +88,15 @@ class ReviewSearch(private val scope: CoroutineScope, private val onSessionLost:
         private set
 
     private var searched: SearchInputs? = null
+    private var activeFilter: SearchFilter? = null
+    var loadingMore by mutableStateOf(false)
+        private set
+    private var opened by mutableStateOf<Pair<String, TrackedObject>?>(null)
+    fun objectFor(reviewId: String) = opened?.takeIf { it.first == reviewId }?.second
+    fun clearOpened() {
+        opened = null
+    }
+
     private var running: Job? = null
 
     /** Searches for the current [inputs], unless their results are already shown. */
@@ -94,17 +107,36 @@ class ReviewSearch(private val scope: CoroutineScope, private val onSessionLost:
         running?.cancel()
         results = Remote.Loading
         val filter = current.filter(now, zone)
+        activeFilter = filter
+        loadingMore = false
         return scope.launch {
-            results = loadRemote(onSessionLost) {
-                if (filter.query.isEmpty()) {
-                    SearchHits(
-                        reviews = api.searchReviews(filter),
-                    )
-                } else {
-                    SearchHits(objects = api.searchDescriptions(filter))
-                }
-            }
+            results = loadRemote(onSessionLost) { page(api, filter, SearchHits()) }
         }.also { running = it }
+    }
+
+    fun more(api: FrigateApi): Job? {
+        val prior = (results as? Remote.Ready)?.value ?: return null
+        val filter = activeFilter?.takeIf { searched == inputs }
+        if (filter == null || !prior.hasMore || loadingMore) return null
+        loadingMore = true
+        return scope.launch {
+            val result = loadRemote(onSessionLost) { page(api, filter, prior) }
+            if (result is Remote.Failed && result.failure.canKeepCached) notice = result.text else results = result
+            loadingMore = false
+        }.also { running = it }
+    }
+
+    private suspend fun page(api: FrigateApi, filter: SearchFilter, prior: SearchHits): SearchHits = if (filter.query.isEmpty()) {
+        val next = api.searchReviews(filter, prior.reviews)
+        SearchHits(reviews = prior.reviews + next, hasMore = next.size == SEARCH_LIMIT)
+    } else {
+        val next = api.searchDescriptions(filter, prior.offset)
+        val joined = (prior.objects + next).distinctBy { it.id }
+        SearchHits(
+            objects = joined,
+            hasMore = next.size == SEARCH_LIMIT && joined.size > prior.objects.size,
+            offset = prior.offset + next.size,
+        )
     }
 
     fun loadLabels(api: FrigateApi): Job? {
@@ -122,7 +154,10 @@ class ReviewSearch(private val scope: CoroutineScope, private val onSessionLost:
         if (opening?.isActive == true) return null
         return scope.launch {
             when (val review = loadRemote(onSessionLost) { api.reviewForObject(found.id) }) {
-                is Remote.Ready -> open(review.value)
+                is Remote.Ready -> {
+                    opened = review.value.id to found
+                    open(review.value)
+                }
                 is Remote.Failed -> notice = uiText(R.string.search_open_failed, review.text)
                 Remote.Loading -> Unit
             }
@@ -145,6 +180,9 @@ class ReviewSearch(private val scope: CoroutineScope, private val onSessionLost:
         results = Remote.Loading
         labels = emptyList()
         searched = null
+        activeFilter = null
+        loadingMore = false
+        clearOpened()
         notice = null
     }
 }

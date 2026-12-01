@@ -1,0 +1,226 @@
+package com.jtn.frigateviewer.data
+
+import com.jtn.frigateviewer.ui.ReviewSearch
+import com.jtn.frigateviewer.ui.ReviewStore
+import com.jtn.frigateviewer.ui.SearchInputs
+import com.jtn.frigateviewer.ui.json
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
+import kotlinx.serialization.json.Json
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
+import mockwebserver3.RecordedRequest
+import mockwebserver3.junit4.MockWebServerRule
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+
+class ReviewCalendarTest {
+    @get:Rule val server = MockWebServerRule()
+    private val api get() = FrigateApi(buildHttpClient(null, null), server.server.url("/").toString())
+    private val zone = ZoneId.of("America/Los_Angeles")
+    private val day = LocalDate.of(2026, 3, 8)
+    private val window = DayWindow.of(day, zone)
+    private val requests = CopyOnWriteArrayList<RecordedRequest>()
+
+    private fun respond(reply: (RecordedRequest) -> MockResponse) {
+        server.server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                requests += request
+                return reply(request)
+            }
+        }
+    }
+
+    @Test
+    fun countsAreCalendarDaysInTheSameZoneAndCameraAsThePicker() = runBlocking {
+        respond { json("""{"last24Hours":{"total_alert":99},"other":{},"$day":{"total_alert":2,"total_detection":3}}""") }
+        assertEquals(23 * 3600L, window.before - window.after)
+        assertEquals(25 * 3600L, DayWindow.of(LocalDate.of(2026, 11, 1), zone).let { it.before - it.after })
+        val counts = api.dayCounts(zone, "yard")
+        assertEquals(setOf(day), counts.keys)
+        assertEquals(listOf(5, 2, 3), Severity.entries.map { counts.getValue(day).count(it) })
+        assertEquals(zone.id, requests.single().url.queryParameter("timezone"))
+        assertEquals("yard", requests.single().url.queryParameter("cameras"))
+    }
+
+    @Test
+    fun oldDayPublishesImmediatelyAndKeepsItsOwnMarksBoundsAndCache() = runBlocking {
+        val wait = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val start = window.after.toDouble()
+        fun row(id: String, time: Double, severity: String) =
+            ReviewItem(id, "yard", time, endTime = time + 30, severity = severity, thumbPath = "t")
+        val first = listOf(row("first", start + 42, "alert"), row("second", start + 40, "alert"))
+        var status = 200
+        respond { req ->
+            when {
+                req.url.encodedPath.endsWith("/viewed") -> json("{}")
+                status != 200 -> json("{}", status)
+                req.url.queryParameter("severity") == "detection" -> {
+                    wait.countDown()
+                    check(release.await(10, TimeUnit.SECONDS))
+                    json(Json.encodeToString(listOf(row("det", start + 50, "detection"))))
+                }
+                req.url.queryParameter(
+                    "severity",
+                ) == "alert" -> json(Json.encodeToString(listOf(first.last(), row("prior", start - 10, "alert"))))
+                else -> json(Json.encodeToString(first))
+            }
+        }
+        val store = ReviewStore(this, limit = 2) {}
+        val api = api
+        store.calendar.selectDay(api, day, day.plusDays(2), zone)
+        try {
+            withContext(Dispatchers.IO) { assertTrue(wait.await(10, TimeUnit.SECONDS)) }
+            assertEquals(first, store.filtered)
+            assertTrue(store.listFetches.capped)
+            store.markReviewed(api, first)!!.join()
+        } finally {
+            release.countDown()
+        }
+        while (store.listFetches.refreshing) yield()
+        assertTrue(store.filtered.all { it.reviewed })
+        assertEquals(listOf("first", "second"), store.filtered.map { it.id })
+        assertEquals(1, store.counts.detections)
+        assertTrue(store.forCamera("yard").isEmpty())
+        requests.filter { it.url.encodedPath == "/api/review" }.forEach {
+            assertEquals(window.after.toString(), it.url.queryParameter("after"))
+            assertTrue(it.url.queryParameter("before")!!.toDouble() <= window.before)
+        }
+        status = 503
+        store.listFetches.refresh(api)!!.join()
+        assertTrue(store.listFetches.status.cachedAt != null)
+        assertEquals(2, store.filtered.size)
+        status = 403
+        store.listFetches.refresh(api)!!.join()
+        assertEquals(Remote.Failed(Failure.Forbidden), store.listReviews)
+        store.calendar.selectDay(api, null, day.plusDays(2), zone)
+        assertNull(store.calendar.pickedDay)
+    }
+
+    @Test
+    fun theLongDayUsesAllItsHoursAndCapsRequestsWhileKeepingLiveUpdates() = runBlocking {
+        val fall = LocalDate.of(2026, 11, 1)
+        val start = DayWindow.of(fall, zone).after
+        val rows = (1..40).map { ReviewItem("r$it", "yard", start + it.toDouble(), severity = "alert", thumbPath = "t") }
+        respond { request ->
+            val url = request.url
+            val until = url.queryParameter("before")!!.toDouble()
+            val page = if (url.queryParameter("severity") == "detection") {
+                emptyList()
+            } else {
+                rows.asReversed()
+                    .filter { it.startTime < until }.take(url.queryParameter("limit")!!.toInt())
+            }
+            json(Json.encodeToString(page))
+        }
+        val store = ReviewStore(this, limit = 2) {}
+        store.calendar.selectDay(api, null, fall, zone, longToday = true)
+        while (store.listFetches.refreshing) yield()
+        assertEquals(DAY_PAGE_LIMIT, requests.size)
+        assertTrue(store.listFetches.capped)
+        assertTrue(store.filtered.size > 2)
+        store.upsert(rows.last().copy(id = "live"))
+        assertTrue(store.filtered.any { it.id == "live" })
+        store.upsert(rows.first().copy(id = "yesterday", startTime = start - 1.0))
+        assertFalse(store.filtered.any { it.id == "yesterday" })
+        store.calendar.denied(Remote.Failed(Failure.Forbidden))
+        assertEquals(Remote.Failed(Failure.Forbidden), store.listReviews)
+    }
+
+    @Test
+    fun malformedOptionalDetailsLeaveTheRecordReadable() {
+        fun item(extra: String): ReviewData = frigateJson.decodeFromString(extra)
+        assertNull(item("""{"metadata":false,"sub_labels":{"unexpected":1}}""").summary)
+        assertTrue(item("""{"sub_labels":{"unexpected":1}}""").names.isEmpty())
+        val data =
+            item("""{"sub_labels":[[" Justin ",0.98],"Justin",null,{},5,"ABC123"],"metadata":{"shortSummary":" ","title":"A delivery"}}""")
+        assertEquals(listOf("Justin", "ABC123"), data.names)
+        assertEquals("A delivery", data.summary)
+        assertEquals(
+            "Person: Justin, ABC123",
+            ReviewItem("1", "yard", 1.0, severity = "alert", thumbPath = "t", data = data.copy(objects = listOf("person"))).title,
+        )
+        fun found(
+            extra: String,
+        ) = frigateJson.decodeFromString<TrackedObject>("""{"id":"e","camera":"yard","label":"car","start_time":1,$extra}""")
+        val car = found(""""sub_label":"Van","data":{"recognized_license_plate":"ABC123","description":" A van parks " }""")
+        assertEquals("Car: Van, ABC123", car.title)
+        assertEquals("A van parks", car.description)
+        assertNull(found(""""sub_label":0.3,"data":[]""").description)
+        assertEquals("Car", found(""""data":null""").title)
+    }
+
+    @Test
+    fun showMoreKeepsEveryTimestampTieAndRetriesAtTheSameCursor() = runBlocking {
+        val rows = (0 until 212).map {
+            ReviewItem("r$it", "yard", if (it < 208) 55.25 else 52.0, severity = if (it % 3 == 0) "alert" else "detection", thumbPath = "t")
+        }
+        var status = 200
+        respond { request ->
+            val url = request.url
+            if (status != 200) {
+                json("{}", status)
+            } else {
+                val severity = url.queryParameter("severity")
+                val result = rows.filter {
+                    (severity == null || it.severity == severity) &&
+                        it.startTime < url.queryParameter("before")!!.toDouble()
+                }
+                    .sortedWith(compareBy<ReviewItem> { it.severity }.thenByDescending { it.startTime })
+                    .take(url.queryParameter("limit")!!.toInt())
+                json(Json.encodeToString(result))
+            }
+        }
+        val search = ReviewSearch(this) {}
+        search.inputs = SearchInputs(cameras = setOf("yard"))
+        val api = api
+        search.run(api)!!.join()
+        fun hits() = (search.results as Remote.Ready).value
+        assertEquals(200, hits().reviews.size)
+        status = 503
+        search.more(api)!!.join()
+        assertTrue(hits().hasMore)
+        assertTrue(search.notice != null)
+        status = 200
+        search.more(api)!!.join()
+        assertEquals(rows.map { it.id }.toSet(), hits().reviews.map { it.id }.toSet())
+        assertEquals(rows.size, hits().reviews.size)
+        assertFalse(hits().hasMore)
+        assertNull(search.more(api))
+        assertTrue(requests.all { it.url.queryParameter("cameras") == "yard" })
+    }
+
+    @Test
+    fun semanticSearchUsesRankOffsetAndStopsWhenAnOlderServerRepeatsItsPage() = runBlocking {
+        var honorOffset = true
+        respond { request ->
+            val offset = if (honorOffset) request.url.queryParameter("offset")?.toInt() ?: 0 else 0
+            val end = (offset + SEARCH_LIMIT).coerceAtMost(204)
+            json(Json.encodeToString((offset until end).map { TrackedObject("e$it", "yard", "car", it.toDouble()) }))
+        }
+        val search = ReviewSearch(this) {}
+        val api = api
+        search.inputs = SearchInputs(query = "van")
+        search.run(api)!!.join()
+        search.more(api)!!.join()
+        assertEquals("200", requests.last().url.queryParameter("offset"))
+        assertEquals(204, (search.results as Remote.Ready).value.objects.size)
+        honorOffset = false
+        search.run(api, force = true)!!.join()
+        search.more(api)!!.join()
+        assertEquals(200, (search.results as Remote.Ready).value.objects.size)
+        assertNull(search.more(api))
+    }
+}

@@ -2,6 +2,8 @@ package com.jtn.frigateviewer.data
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import okhttp3.HttpUrl
 
 /** What to look for in the server's whole history; times are epoch seconds. */
@@ -22,26 +24,35 @@ data class TrackedObject(
     val label: String,
     @SerialName("start_time") val startTime: Double,
     @SerialName("end_time") val endTime: Double? = null,
-    val data: TrackedObjectData = TrackedObjectData(),
-)
+    val data: JsonElement? = null,
+    @SerialName("sub_label") val subLabel: JsonElement? = null,
+) {
+    private val fields get() = data as? JsonObject
+    val description get() = fields?.get("description").displayText()
+    val names get() = (subLabel.names() + fields?.get("recognized_license_plate").names()).distinct()
+    val title get() = identifiedLabel(label.replaceFirstChar(Char::uppercase), names)
+}
 
-@Serializable
-data class TrackedObjectData(
-    /** Written by a generative AI model when the server has one set up. */
-    val description: String? = null,
-)
-
-/** The most results one search shows; narrower filters reach further back. */
+/** Results per search page. */
 const val SEARCH_LIMIT = 200
 
 /** Review items matching [filter], newest first; the server lists alerts first. */
 suspend fun FrigateApi.searchReviews(
     filter: SearchFilter,
-): List<ReviewItem> = newestReviews(filtered("api/review", filter).build(), SEARCH_LIMIT).items
+    previous: List<ReviewItem> = emptyList(),
+): List<ReviewItem> {
+    val url = filtered("api/review", filter)
+    val boundary = previous.lastOrNull()?.startTime
+    val overlap = if (boundary == null) emptySet() else previous.takeLastWhile { it.startTime == boundary }.mapTo(mutableSetOf()) { it.id }
+    boundary?.let { url.setQueryParameter("before", Math.nextUp(it).toString()) }
+    return newestReviews(url.build(), SEARCH_LIMIT + overlap.size).items
+        .filter { (boundary == null || it.startTime <= boundary) && it.id !in overlap }.take(SEARCH_LIMIT)
+}
 
 /** Tracked objects whose picture or description matches [SearchFilter.query]. */
-suspend fun FrigateApi.searchDescriptions(filter: SearchFilter): List<TrackedObject> {
+suspend fun FrigateApi.searchDescriptions(filter: SearchFilter, offset: Int = 0): List<TrackedObject> {
     val url = filtered("api/events/search", filter)
+        .apply { if (offset > 0) addQueryParameter("offset", offset.toString()) }
         .addQueryParameter("query", filter.query)
         .addQueryParameter("search_type", "thumbnail,description")
         .addQueryParameter("limit", SEARCH_LIMIT.toString())

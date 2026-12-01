@@ -2,6 +2,10 @@ package com.jtn.frigateviewer.data
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /** A camera as described by Frigate's `/api/config`. */
 data class Camera(
@@ -40,7 +44,22 @@ data class ReviewData(
     val audio: List<String> = emptyList(),
     /** The tracked objects (events) the item is made of, whose snapshots can be fetched. */
     val detections: List<String> = emptyList(),
-)
+    @SerialName("sub_labels") val subLabels: JsonElement? = null,
+    val metadata: JsonElement? = null,
+) {
+    val names get() = subLabels.names()
+    val summary get() = (metadata as? JsonObject)?.let { it["shortSummary"].displayText() ?: it["title"].displayText() }
+}
+
+internal fun JsonElement?.displayText() = (this as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
+
+/** Older payloads may carry a single label or a label/score pair. Ignore unknown structures and numeric scores. */
+internal fun JsonElement?.names(): List<String> = when (this) {
+    is JsonArray -> flatMap { entry ->
+        if (entry is JsonArray) listOfNotNull(entry.firstOrNull().displayText()) else listOfNotNull(entry.displayText())
+    }
+    else -> listOfNotNull(displayText())
+}.distinct()
 
 /** One entry from `/api/review`; times are epoch seconds. */
 @Serializable
@@ -63,8 +82,13 @@ data class ReviewItem(
 
     /** "Person, Car", or the severity when nothing was labeled. */
     val title: String
-        get() = labels.joinToString { it.replace('_', ' ').replaceFirstChar(Char::uppercase) }
-            .ifEmpty { severity.replaceFirstChar(Char::uppercase) }
+        get() {
+            val types = labels
+            val label = types.joinToString { it.replace('_', ' ').replaceFirstChar(Char::uppercase) }
+                .ifEmpty { severity.replaceFirstChar(Char::uppercase) }
+            // The server does not pair each sub-label with an object type in a mixed review.
+            return if (types.size == 1) identifiedLabel(label, data.names) else (listOf(label) + data.names).joinToString(" · ")
+        }
 }
 
 enum class Severity(val apiValue: String?) {
@@ -79,3 +103,5 @@ data class MotionBucket(
     @SerialName("start_time") val startTime: Double,
     val motion: Double = 0.0,
 )
+
+internal fun identifiedLabel(label: String, names: List<String>) = if (names.isEmpty()) label else "$label: ${names.joinToString()}"

@@ -1,8 +1,11 @@
 package com.jtn.frigateviewer.ui
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -26,7 +30,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -43,10 +51,12 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import com.jtn.frigateviewer.R
@@ -130,6 +140,24 @@ private fun ReviewRowContent(
 ) {
     // Without review tracking every item looks the same, as if none were reviewed.
     val reviewed = trackReviews && item.reviewed
+    var held by remember(item.id) { mutableStateOf(false) }
+    var dialog by remember(item.id) { mutableStateOf(false) }
+    val interactions = remember(item.id) { MutableInteractionSource() }
+    LaunchedEffect(interactions) {
+        interactions.interactions.collect {
+            if (it is PressInteraction.Release || it is PressInteraction.Cancel) held = false
+        }
+    }
+    if (dialog) {
+        Dialog(onDismissRequest = { dialog = false }) {
+            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
+                ReviewPreview(session, item.id, Modifier.fillMaxSize())
+                Box(Modifier.align(Alignment.TopEnd)) {
+                    OverlayIconButton(Icons.Outlined.Close, stringResource(R.string.cam_close)) { dialog = false }
+                }
+            }
+        }
+    }
     val where = whereLine(item, cameraLabel, showCamera).resolve()
     val res = LocalResources.current
     Row(
@@ -138,7 +166,6 @@ private fun ReviewRowContent(
             .padding(horizontal = 8.dp, vertical = 2.dp)
             .clip(RoundedCornerShape(20.dp))
             .background(MaterialTheme.colorScheme.background)
-            .clickable(onClick = onClick)
             .clearAndSetSemantics {
                 role = Role.Button
                 contentDescription = buildString {
@@ -148,6 +175,7 @@ private fun ReviewRowContent(
                     if (where.isNotEmpty() && !where.equals(severity, ignoreCase = true)) {
                         append(res.getString(R.string.list_part, where))
                     }
+                    item.data.summary?.let { append(res.getString(R.string.list_part, it)) }
                     append(res.getString(R.string.list_part, formatTime(item.startTime)))
                     val length = if (item.isOngoing) {
                         uiText(R.string.event_in_progress)
@@ -164,6 +192,10 @@ private fun ReviewRowContent(
                     onClick()
                     true
                 }
+                onLongClick(res.getString(R.string.review_quick_peek)) {
+                    dialog = true
+                    true
+                }
                 // The swipe, for those who cannot swipe.
                 if (swipeAction != null) {
                     customActions = listOf(
@@ -174,6 +206,12 @@ private fun ReviewRowContent(
                     )
                 }
             }
+            .combinedClickable(
+                interactionSource = interactions,
+                indication = LocalIndication.current,
+                onLongClick = { held = true },
+                onClick = onClick,
+            )
             .padding(8.dp)
             // Large text makes the row taller rather than cutting it off.
             .heightIn(min = THUMB_HEIGHT),
@@ -193,6 +231,7 @@ private fun ReviewRowContent(
                     .clip(RoundedCornerShape(12.dp))
                     .background(Palette.Surface),
             )
+            if (held) ReviewPreview(session, item.id, Modifier.fillMaxSize())
             SeverityDot(
                 item.isAlert,
                 Modifier.align(Alignment.TopStart).padding(6.dp).border(1.5.dp, Color(0x99000000), CircleShape),
@@ -220,6 +259,9 @@ private fun ReviewRowContent(
                     color = Palette.TextSecondary,
                     modifier = Modifier.padding(start = 8.dp),
                 )
+            }
+            item.data.summary?.let {
+                Text(it, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             if (where.isNotEmpty()) {
                 Text(

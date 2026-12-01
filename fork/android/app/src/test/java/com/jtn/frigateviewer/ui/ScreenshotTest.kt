@@ -22,7 +22,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.SavedStateHandle
@@ -47,6 +49,8 @@ import com.jtn.frigateviewer.tunnel.RemoteAccess
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.time.LocalDate
+import java.time.ZoneId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -280,6 +284,63 @@ class ScreenshotTest {
                 }
             }
         }
+    }
+
+    /** A fixed local date and clock keep day headings and relative times stable in every time zone. */
+    private fun historyScreen(show: (AppViewModel) -> Unit) {
+        MockWebServer().use { server ->
+            server.start()
+            val day = LocalDate.of(2020, 10, 14)
+            val noon = day.atTime(12, 0).atZone(ZoneId.systemDefault()).toEpochSecond()
+            val review = """[{"id":"r1","camera":"driveway","start_time":${noon - 120},"end_time":${noon - 100},
+                "severity":"alert","thumb_path":"/media/frigate/clips/review/r1.webp","data":{"objects":["person"],
+                "sub_labels":["Alex"],"metadata":{"shortSummary":"A visitor leaves a parcel by the door."}}}]"""
+            val vm = compose.showApp(server, temp.root, storeScope, settings = { it.copy(markReviewedOnOpen = false) }, content = { vm ->
+                CompositionLocalProvider(LocalClock provides { noon * 1000 }) { FrigateTheme { Phone(false) { App(vm) } } }
+            }) { request ->
+                when (request.url.encodedPath) {
+                    "/api/config" -> json("""{"cameras":{"driveway":{"friendly_name":"Driveway"}}}""")
+                    "/api/review" -> json(review)
+                    "/api/review/summary" -> json("""{"$day":{"total_alert":1,"total_detection":0}}""")
+                    "/api/labels" -> json("""["person"]""")
+                    else -> if (request.url.encodedPath.endsWith(".webp")) {
+                        MockResponse.Builder().body(Buffer().write(driveway)).build()
+                    } else {
+                        json("{}", 404)
+                    }
+                }
+            }
+            compose.runOnIdle { vm.nav.tab = Tab.REVIEW }
+            show(vm)
+        }
+    }
+
+    @Test
+    fun reviewDay() = historyScreen {
+        compose.awaitText("Today · 1 to review")
+        compose.onRoot().captureRoboImage(roborazziOptions = options)
+    }
+
+    @Test
+    fun reviewDayPicker() = historyScreen {
+        compose.onNodeWithContentDescription("Choose day").performClick()
+        compose.awaitText("Yesterday · 0")
+        compose.onNode(androidx.compose.ui.test.isDialog()).captureRoboImage(roborazziOptions = options)
+    }
+
+    @Test
+    fun searchByDay() = historyScreen {
+        compose.onNodeWithContentDescription("Search older").performClick()
+        compose.awaitMain { compose.onAllNodes(hasContentDescription("Person: Alex", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        compose.awaitText("Person")
+        compose.onRoot().captureRoboImage(roborazziOptions = options)
+    }
+
+    @Test
+    fun eventWithDescription() = historyScreen {
+        compose.onNode(hasContentDescription("Person: Alex", substring = true)).performClick()
+        compose.awaitText("This recording is not on the server.")
+        compose.onRoot().captureRoboImage(roborazziOptions = options)
     }
 
     /** The app's backdrop behind the tabs, as `App` draws it. */
