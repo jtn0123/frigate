@@ -1,8 +1,11 @@
 package com.jtn.frigateviewer.ui
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -10,8 +13,10 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
+import androidx.media3.exoplayer.ExoPlayer
 import com.jtn.frigateviewer.data.ReviewItem
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -56,12 +61,23 @@ class TimelineScreenTest {
     }
 
     /** The recordings requests the screen made, in order. */
+    private val players = mutableListOf<ExoPlayer>()
+    private val restore = StateRestorationTester(compose)
+    private var recordingMissing = false
     private val asked = CopyOnWriteArrayList<HttpUrl>()
 
     private fun show(start: Long, recordings: (RecordedRequest) -> MockResponse? = { null }): AppViewModel {
-        val vm = compose.showApp(serverRule.server, temp.root, scope) { request ->
+        val vm = compose.showApp(serverRule.server, temp.root, scope, restoration = restore, content = { vm ->
+            CompositionLocalProvider(LocalPlayerFactory provides { it.build().also(players::add) }) { App(vm) }
+        }) { request ->
             val path = request.url.encodedPath
             when {
+                path.startsWith("/vod/") -> if (recordingMissing) {
+                    json("{}", 404)
+                } else {
+                    MockResponse.Builder()
+                        .headersDelay(30, TimeUnit.SECONDS).build()
+                }
                 path.startsWith("/api/driveway/recordings") -> recordings(request).also { asked += request.url }
                 path == "/api/config" -> json("""{"cameras": {"driveway": {"friendly_name": "Driveway"}}}""")
                 path == "/api/review" -> json(reviews)
@@ -92,7 +108,13 @@ class TimelineScreenTest {
     fun eventButtonsJumpToTheNeighboringAlerts() {
         show(now - 900)
 
-        compose.onNodeWithText("Earlier event").performScrollTo().performClick()
+        val earlier = compose.onNodeWithText("Earlier event").performScrollTo()
+        val pane = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+        fun scroll() = pane.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
+        val before = scroll()
+        assertTrue("The event controls are below the initial viewport", before > 0f)
+        earlier.performClick()
+        assertEquals(before, scroll(), 1f)
         assertEquals("Five seconds before the later alert", clock(now - 3605), at())
 
         compose.onNodeWithText("Earlier event").performScrollTo().performClick()
@@ -153,7 +175,7 @@ class TimelineScreenTest {
 
     @Test
     fun steppingIntoAGapPlaysFromTheNextRecording() {
-        show(now - 7000, ::coverage)
+        show(now - 7100, ::coverage)
         awaitAt(now - 7000)
 
         val node = compose.onNodeWithContentDescription("Timeline").performScrollTo().fetchSemanticsNode()
@@ -161,6 +183,40 @@ class TimelineScreenTest {
         compose.runOnIdle { forward.action() }
 
         awaitAt(now - 6000)
+        assertEquals(1, asked.size)
+        compose.runOnIdle { assertEquals(100_000L, players.single().currentPosition) }
+        compose.runOnIdle { forward.action() }
+        awaitAt(now - 5700)
+        val back = node.config[SemanticsActions.CustomActions].first { it.label == "Back 5 minutes" }
+        compose.runOnIdle { back.action() }
+        awaitAt(now - 6000)
+        assertEquals(1, asked.size)
+        val playlist = compose.runOnIdle {
+            players.single().pause()
+            players.single().currentMediaItem
+        }
+        restore.emulateSavedInstanceStateRestore()
+        awaitAt(now - 6000)
+        compose.runOnIdle {
+            val resumed = players.last()
+            assertEquals(playlist, resumed.currentMediaItem)
+            assertEquals(100_000L, resumed.currentPosition)
+            assertTrue(!resumed.playWhenReady)
+        }
+    }
+
+    @Test
+    fun scrubbingAwayFromAFailedPlaylistTriesTheNewRange() {
+        recordingMissing = true
+        show(now - 7100, ::coverage)
+        awaitAt(now - 7000)
+        compose.awaitText("This recording is not on the server.")
+        val node = compose.onNodeWithContentDescription("Timeline").fetchSemanticsNode()
+        val forward = node.config[SemanticsActions.CustomActions].first { it.label == "Forward 5 minutes" }
+        compose.runOnIdle { forward.action() }
+        awaitAt(now - 6000)
+        assertEquals(2, players.size)
+        assertEquals((now - 6700).toString(), asked.last().queryParameter("after"))
     }
 
     @Test

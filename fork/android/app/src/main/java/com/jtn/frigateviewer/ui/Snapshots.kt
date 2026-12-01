@@ -84,9 +84,14 @@ class Snapshots(
      */
     suspend fun follow(camera: String, intervalMs: Long, onSessionLost: () -> Unit = {}, fetch: suspend () -> PreviewFrame) {
         states[camera]?.let { states[camera] = it.resuming(clock(), intervalMs) }
+        var retryMs = intervalMs
         while (true) {
             refresh(camera, intervalMs, onSessionLost, fetch)
-            delay(intervalMs)
+            val snapshot = get(camera)
+            val unavailable = snapshot.failed || snapshot.offlinePreview
+            val wait = if (unavailable) retryMs else intervalMs
+            retryMs = if (unavailable) (wait * 2).coerceAtMost(maxOf(intervalMs, MAX_RETRY_MS)) else intervalMs
+            delay(wait)
         }
     }
 
@@ -152,3 +157,5 @@ internal fun offlineLabel(staleMs: Long): UiText {
     }
     return uiText(R.string.picture_offline, age)
 }
+
+private const val MAX_RETRY_MS = 60_000L

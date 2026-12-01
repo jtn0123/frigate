@@ -6,6 +6,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -40,6 +41,7 @@ fun ComposeContentTestRule.showApp(
     media: MediaFiles? = null,
     snapshots: Snapshots = Snapshots(),
     content: @Composable (AppViewModel) -> Unit = { App(it) },
+    restoration: StateRestorationTester? = null,
     routes: (RecordedRequest) -> MockResponse? = { null },
 ): AppViewModel {
     server.dispatcher = object : Dispatcher() {
@@ -53,7 +55,7 @@ fun ComposeContentTestRule.showApp(
     val settingsStore = testSettingsStore(File(folder, "server.preferences_pb"), scope)
     runBlocking { settingsStore.save(settings(ServerSettings(baseUrl = server.url("/").toString()))) }
     val vm = AppViewModel(saved, settingsStore, media = media, snapshots = snapshots)
-    setContent { content(vm) }
+    if (restoration == null) setContent { content(vm) } else restoration.setContent { content(vm) }
     awaitMain { vm.cameras !is Remote.Loading && vm.reviews !is Remote.Loading }
     return vm
 }

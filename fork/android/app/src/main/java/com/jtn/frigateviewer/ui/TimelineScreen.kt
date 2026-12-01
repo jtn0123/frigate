@@ -24,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -72,8 +73,8 @@ fun TimelineScreen(vm: AppViewModel, session: Session, camera: Camera, start: Lo
     val from = end - DAY_SECONDS
     val latest = end - LIVE_EDGE_SECONDS
     val at = rememberSaveable { mutableLongStateOf(start.coerceIn(from, latest)) }
-    // Restored, it plays on from where the playhead was rather than where it was last started.
-    var playFrom by remember { mutableLongStateOf(at.longValue) }
+    // Restore the same playlist alongside the player's saved media offset.
+    var playFrom by rememberSaveable { mutableLongStateOf(start.coerceIn(from, latest)) }
     var scrubbing by remember { mutableStateOf(false) }
     // How far into the playlist each moment is; read where the playhead moves, so arriving composes nothing again.
     val clock = remember { mutableStateOf<TimelineClock?>(null) }
@@ -91,10 +92,28 @@ fun TimelineScreen(vm: AppViewModel, session: Session, camera: Camera, start: Lo
     // Oldest first, sorted once per change of the list, so neighbors are found by binary search.
     val reviews = vm.reviewsFor(camera.name)
     val sorted = remember(reviews) { reviews.sortedBy { it.startTime } }
+    val url = session.api.vodUrl(camera.name, playFrom, end)
+    val playback by rememberUpdatedState(
+        rememberVodPlayback(session, url) { ms ->
+            if (!scrubbing) at.longValue = clockFor(clock.value, playFrom, end).wallAt(ms).toLong()
+        },
+    )
     val play: (Long) -> Unit = { time ->
         scrubbing = false
         at.longValue = time.coerceIn(from, latest)
-        playFrom = at.longValue
+        val known = clock.value?.takeIf { it.from == playFrom && !it.isLinear }
+        val offset = known?.positionAt(at.longValue.toDouble())
+        when {
+            offset != null && playback.error == null -> {
+                playback.player.seekTo(offset)
+                at.longValue = known.wallAt(offset).toLong()
+            }
+            playFrom == at.longValue -> {
+                playback.player.seekTo(0)
+                if (playback.error != null) playback.retry()
+            }
+            else -> playFrom = at.longValue
+        }
     }
     val position = remember(at) { { at.longValue } }
     // Only a change of whether there is one composes the buttons again, not each move of the playhead.
@@ -103,11 +122,12 @@ fun TimelineScreen(vm: AppViewModel, session: Session, camera: Camera, start: Lo
 
     PlaybackLayout(
         vm = vm,
-        url = session.api.vodUrl(camera.name, playFrom, end),
+        url = url,
         session = session,
         aspectRatio = camera.aspectRatio,
         title = camera.label,
-        onPosition = { ms -> if (!scrubbing) at.longValue = clockFor(clock.value, playFrom, end).wallAt(ms).toLong() },
+        playback = playback,
+        detailsKey = camera.name,
     ) {
         PlayheadClock(position)
         TimelineStrip(

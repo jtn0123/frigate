@@ -6,7 +6,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 /** What signing in came to. Failures are thrown: [AuthException] for a refused login. */
 sealed interface SignInResult {
     /** Signed in, with the settings to save and start a session from. */
-    data class SignedIn(val settings: ServerSettings) : SignInResult
+    data class SignedIn(val settings: ServerSettings, val config: ServerConfig) : SignInResult
 
     /**
      * The server presented a self-signed certificate that is not trusted for
@@ -81,8 +81,7 @@ class SignIn(private val certificateOf: suspend (baseUrl: String) -> String = Fr
             signedOut = false,
         )
         // Prove the credentials work before they are saved.
-        Session(settings).api.config()
-        return SignInResult.SignedIn(settings)
+        return SignInResult.SignedIn(settings, Session(settings).api.config())
     }
 }
 
