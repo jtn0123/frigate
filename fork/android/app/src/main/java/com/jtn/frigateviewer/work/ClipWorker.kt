@@ -3,6 +3,7 @@ package com.jtn.frigateviewer.work
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
+import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.Data
@@ -16,17 +17,27 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.await
 import androidx.work.workDataOf
+import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.container
 import com.jtn.frigateviewer.data.ClipRequest
+import com.jtn.frigateviewer.data.ExportExpired
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.MediaFiles
 import com.jtn.frigateviewer.data.Remote
-import com.jtn.frigateviewer.data.remote
+import com.jtn.frigateviewer.data.failureOf
+import com.jtn.frigateviewer.data.recoverExport
 import com.jtn.frigateviewer.data.saveClip
 import com.jtn.frigateviewer.ui.ClipJobs
 import com.jtn.frigateviewer.ui.ClipState
+import java.io.EOFException
+import java.io.IOException
+import java.net.ProtocolException
+import java.net.SocketException
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
@@ -47,6 +58,10 @@ class ClipWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     /** Export IDs this work started, so work stopped and started again waits for the same export. */
     private val exports: SharedPreferences = context.getSharedPreferences(EXPORTS, Context.MODE_PRIVATE)
 
+    private val exportKey get() = id.toString()
+    private val replacementKey get() = "$id.replaced"
+    private val postingKey get() = "$id.posting"
+
     override suspend fun doWork(): Result {
         val request = clipRequestOf(inputData) ?: return Result.failure()
         promote(request, downloading = false)
@@ -60,24 +75,80 @@ class ClipWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 if (session == null) {
                     Remote.Failed(Failure.SessionExpired)
                 } else {
-                    remote { save(session.api, media, request) }
+                    saveOutcome(session.api, media, request)
                 }
             }
         }
-        exports.edit { remove(id.toString()) }
+        return resultFor(request, outcome)
+    }
+
+    private fun resultFor(request: ClipRequest, outcome: Remote<String>): Result {
+        if (outcome is Remote.Failed && outcome.failure.retryable && runAttemptCount < MAX_RETRIES) return Result.retry()
+        exports.edit {
+            remove(exportKey)
+            remove(replacementKey)
+            remove(postingKey)
+        }
         return finished(request, outcome)
     }
 
-    private suspend fun save(api: FrigateApi, media: MediaFiles, request: ClipRequest): String = api.saveClip(
-        media,
-        request,
-        exportId = exports.getString(id.toString(), null),
-        onStarted = { export -> exports.edit { putString(id.toString(), export) } },
-        onDownloading = {
+    private suspend fun saveOutcome(api: FrigateApi, media: MediaFiles, request: ClipRequest): Remote<String> = try {
+        Remote.Ready(resumeSave(api, media, request))
+    } catch (e: IOException) {
+        currentCoroutineContext().ensureActive()
+        val failure = failureOf(e)
+        val disconnected = generateSequence<Throwable>(e) { it.cause }.any {
+            it is SocketException || it is EOFException || it is ProtocolException
+        }
+        Remote.Failed(if (failure is Failure.Other && disconnected) Failure.Offline else failure)
+    } catch (e: IllegalArgumentException) {
+        Remote.Failed(failureOf(e))
+    }
+
+    private suspend fun resumeSave(api: FrigateApi, media: MediaFiles, request: ClipRequest): String {
+        val checkpoint = exports.getString(exportKey, null)
+        // Only a request that may have reached the server can have started an export
+        // whose reply was lost. Any other earlier attempt is safe to start afresh.
+        val export = if (checkpoint == null && exports.getBoolean(postingKey, false)) {
+            val recovered = api.recoverExport(request) ?: throw IOException(applicationContext.getString(R.string.clip_export_unconfirmed))
+            rememberExport(recovered)
+            recovered
+        } else {
+            checkpoint
+        }
+        return try {
+            save(api, media, request, export)
+        } catch (e: ExportExpired) {
+            if (checkpoint == null || exports.getBoolean(replacementKey, false)) throw e
+            exports.edit(commit = true) {
+                remove(exportKey)
+                putBoolean(replacementKey, true)
+            }
+            promote(request, downloading = false)
+            save(api, media, request, null)
+        }
+    }
+
+    // WorkManager clears progress between attempts, so keep the ID in a durable per-work checkpoint.
+    private fun rememberExport(export: String) = exports.edit(commit = true) {
+        putString(exportKey, export)
+        remove(postingKey)
+    }
+
+    private fun posting(sent: Boolean) = exports.edit(commit = true) { if (sent) putBoolean(postingKey, true) else remove(postingKey) }
+
+    private suspend fun save(api: FrigateApi, media: MediaFiles, request: ClipRequest, export: String?) =
+        api.saveClip(
+            media,
+            request,
+            exportId = export,
+            onPosting = { posting(sent = true) },
+            onNotSent = { posting(sent = false) },
+            onStarted = ::rememberExport,
+        ) {
             setProgress(workDataOf(KEY_STAGE to STAGE_DOWNLOADING))
             promote(request, downloading = true)
-        },
-    )
+        }
 
     /** Says how it went, and gives the clip's URI, or the failure, to the screens. */
     private fun finished(request: ClipRequest, outcome: Remote<String>): Result = when (outcome) {
@@ -114,6 +185,7 @@ class ClipWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         const val TAG = "clip"
         const val KEY_URI = "uri"
         const val KEY_STAGE = "stage"
+        const val MAX_RETRIES = 5
         const val STAGE_DOWNLOADING = "downloading"
         const val EXPORTS = "clip_exports"
     }
@@ -133,6 +205,7 @@ class WorkClipJobs(private val context: Context) : ClipJobs {
             .setInputData(request.toData())
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .addTag(ClipWorker.TAG)
             .build()
         manager.enqueueUniqueWork(name, ExistingWorkPolicy.KEEP, work).await()
@@ -163,6 +236,12 @@ class WorkClipJobs(private val context: Context) : ClipJobs {
             WorkInfo.State.CANCELLED -> null
         }
     }
+}
+
+private val Failure.retryable get() = when (this) {
+    Failure.Offline, Failure.Timeout, Failure.ServerNotFound -> true
+    is Failure.Http -> code in 500..599 || code == 408 || code == 429
+    else -> false
 }
 
 private const val KEY_ITEM = "item"

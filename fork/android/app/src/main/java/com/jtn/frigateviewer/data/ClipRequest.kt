@@ -9,18 +9,59 @@ data class ClipRequest(val itemId: String, val camera: String, val start: Long, 
 /**
  * Saves [request]'s clip to [media] and returns where: has Frigate export it,
  * unless [exportId] says it already started (as before the work was stopped
- * and started again), waits for it, and downloads it. [onStarted] is told the
- * new export's ID, and [onDownloading] when the download begins.
+ * and started again), waits for it, and downloads it. [onPosting] is told
+ * before the export is asked for, and [onNotSent] if that request never left
+ * the phone. [onStarted] is told the new export's ID, and [onDownloading] when
+ * the download begins.
  */
 suspend fun FrigateApi.saveClip(
     media: MediaFiles,
     request: ClipRequest,
     exportId: String? = null,
+    onPosting: suspend () -> Unit = {},
+    onNotSent: suspend () -> Unit = {},
     onStarted: suspend (String) -> Unit = {},
     onDownloading: suspend () -> Unit = {},
 ): String {
-    val id = exportId ?: startExport(request.camera, request.start, request.end, request.name).also { onStarted(it) }
-    val info = awaitExport(id)
+    val id = exportId ?: startClipExport(request, onPosting, onNotSent).also { onStarted(it) }
+    val info = awaitExport(id, resuming = exportId != null)
     onDownloading()
-    return media.saveVideo("${request.name}.mp4") { out -> downloadExport(info, out) }
+    return media.saveVideo("${request.name}.mp4") { out ->
+        try {
+            downloadExport(info, out)
+        } catch (e: HttpException) {
+            if (e.code == java.net.HttpURLConnection.HTTP_NOT_FOUND || e.code == java.net.HttpURLConnection.HTTP_GONE) throw ExportExpired()
+            throw e
+        }
+    }
+}
+
+private suspend fun FrigateApi.startClipExport(
+    request: ClipRequest,
+    onPosting: suspend () -> Unit,
+    onNotSent: suspend () -> Unit,
+): String {
+    onPosting()
+    return try {
+        startExport(request.camera, request.start, request.end, request.name)
+    } catch (e: java.io.IOException) {
+        if (e.neverSent()) onNotSent()
+        throw e
+    }
+}
+
+/** Whether [this] failed before the request could reach the server, so asking again cannot duplicate it. */
+internal fun Throwable.neverSent(): Boolean = generateSequence(this) { it.cause }.any {
+    it is java.net.ConnectException || it is java.net.UnknownHostException || it is java.net.NoRouteToHostException
+}
+
+/** Frigate dates exports by recording start. A retained job confirms the end of the requested clip. */
+internal suspend fun FrigateApi.recoverExport(request: ClipRequest): String? {
+    val list = url("api/exports").newBuilder().addQueryParameter("cameras", request.camera)
+        .addQueryParameter("start_date", request.start.toString()).addQueryParameter("end_date", request.start.toString()).build()
+    val candidate = getJson<List<ExportInfo>>(list).singleOrNull {
+        it.camera == request.camera && it.name == request.name && it.date == request.start.toDouble()
+    } ?: return null
+    val job = exportJob(candidate.id)
+    return candidate.id.takeIf { job?.start == request.start.toDouble() && job.end == request.end.toDouble() }
 }

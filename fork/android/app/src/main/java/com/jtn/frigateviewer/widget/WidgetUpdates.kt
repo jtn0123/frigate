@@ -300,7 +300,7 @@ internal class WidgetUpdates(private val context: Context, private val frameBudg
         val owner = requireNotNull(choices.owner)
         val picture = when (content) {
             is WidgetContent.Ready -> content.picture.takeIf { content.toReview == null }
-            is WidgetContent.CameraOffline -> content.preview?.takeIf { pictures.read(owner, camera) == null }
+            is WidgetContent.CameraOffline -> content.newerPreview(pictures.read(owner, camera))
             else -> null
         }
         if (picture != null) {

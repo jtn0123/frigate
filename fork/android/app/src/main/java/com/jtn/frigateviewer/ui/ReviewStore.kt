@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.data.DAY_PAGE_LIMIT
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ReviewItem
@@ -58,7 +59,7 @@ class ReviewStore(
 
     val unreviewedAlerts by derivedStateOf { all.count { it.isAlert && !it.reviewed } }
 
-    /** The server did not honor a paging filter, so counts are lower bounds. */
+    /** Only part of the day is available, so counts are lower bounds. */
     val capped get() = fetches.capped
 
     /** Each camera's items, newest first, worked out once per change of the list rather than once per reader. */
@@ -90,7 +91,10 @@ class ReviewStore(
     private var generation = 0
 
     // A live update can arrive after the server sampled an in-flight full response.
+    private val marksDuringRefresh = mutableMapOf<String, Boolean>()
     private val pushedDuringRefresh = mutableMapOf<String, ReviewItem>()
+
+    private var expiryDuringRefresh: Double? = null
 
     internal val fetches = ReviewFetches(
         scope,
@@ -100,15 +104,26 @@ class ReviewStore(
         elapsed = elapsed,
         onSessionLost = onSessionLost,
         held = { reviews },
-        show = { result ->
-            reviews = result.map { list -> list.withPushes(pushedDuringRefresh, serverNow).withMarks(marking) }
-            pushedDuringRefresh.clear()
+        show = { result, finished ->
+            reviews = result.map { list ->
+                val current = expiryDuringRefresh?.let { list.activeAfter(it) } ?: list
+                current.withPushes(pushedDuringRefresh, serverNow).withMarks(marksDuringRefresh).withMarks(marking)
+            }
+            if (finished) {
+                expiryDuringRefresh = null
+                pushedDuringRefresh.clear()
+                marksDuringRefresh.clear()
+            }
         },
     )
 
     private val serverNow: Long get() = fetches.serverNow()
 
-    val pageLimitNotice get() = if (capped) uiText(R.string.rev_subtitle_capped, limit) else null
+    val pageLimitNotice get() = when {
+        fetches.pageLimitReached -> uiPlural(R.plurals.rev_subtitle_capped, DAY_PAGE_LIMIT)
+        capped -> uiText(R.string.rev_partial_day)
+        else -> null
+    }
 
     val cachedAt get() = fetches.status.cachedAt
 
@@ -132,7 +147,8 @@ class ReviewStore(
     /** Frigate includes ongoing items and those whose end is inside the window. */
     fun expire() {
         val cutoff = serverNow / 1000.0 - REVIEW_DAY_SECONDS
-        reviews = reviews.map { items -> items.filter { it.endTime == null || it.endTime > cutoff } }
+        if (refreshing) expiryDuringRefresh = cutoff
+        reviews = reviews.map { it.activeAfter(cutoff) }
     }
 
     val refreshing: Boolean get() = fetches.refreshing
@@ -141,7 +157,9 @@ class ReviewStore(
     fun reset() {
         generation++
         fetches.reset()
+        expiryDuringRefresh = null
         marking.clear()
+        marksDuringRefresh.clear()
         pushedDuringRefresh.clear()
         reviews = Remote.Loading
         // Another server may not have the camera, and a new sign-in starts from the defaults.
@@ -195,7 +213,14 @@ class ReviewStore(
         return scope.launch {
             val result = loadRemote(onSessionLost) { api.markReviewed(ids.toList(), reviewed) }
             // Only this mark's own entries: an undo sent meanwhile keeps its own.
-            if (started == generation) ids.forEach { if (marking[it] == reviewed) marking.remove(it) }
+            if (started == generation) {
+                ids.forEach {
+                    if (marking[it] == reviewed) {
+                        marking.remove(it)
+                        if (refreshing && result is Remote.Ready) marksDuringRefresh[it] = reviewed
+                    }
+                }
+            }
             message = when {
                 result is Remote.Failed -> {
                     reviews = reviews.map { it.withReviewed(ids, !reviewed) }
@@ -246,6 +271,8 @@ private fun markedReviewed(count: Int): UiText =
 
 private fun List<ReviewItem>.withReviewed(ids: Set<String>, reviewed: Boolean) =
     map { if (it.id in ids) it.copy(reviewed = reviewed) else it }
+
+private fun List<ReviewItem>.activeAfter(cutoff: Double) = filter { it.endTime == null || it.endTime > cutoff }
 
 /** Merge pushes received during a full read, preserving the server's per-user reviewed state. */
 private fun List<ReviewItem>.withPushes(pushed: Map<String, ReviewItem>, now: Long): List<ReviewItem> {
