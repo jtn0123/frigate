@@ -109,6 +109,8 @@ class AppViewModel(
     var restoringEvents by mutableStateOf<Set<String>>(emptySet())
         private set
 
+    val cameraStatus = RefreshStatus()
+    private var cameraRead = 0
     var cameras by mutableStateOf<Remote<List<Camera>>>(Remote.Loading)
         private set
 
@@ -123,7 +125,7 @@ class AppViewModel(
         override val coroutineContext: CoroutineContext get() = viewModelScope.coroutineContext + sessionJob
     }
 
-    private val reviewStore = ReviewStore(sessionScope, onSessionLost = ::sessionLost)
+    internal val reviewStore = ReviewStore(sessionScope, onSessionLost = ::sessionLost)
     val reviews get() = reviewStore.reviews
     val refreshingReviews get() = reviewStore.refreshing
     var severity by reviewStore::severity
@@ -131,7 +133,6 @@ class AppViewModel(
     val filteredReviews get() = reviewStore.filtered
     val reviewCounts get() = reviewStore.counts
     val unreviewedAlerts get() = reviewStore.unreviewedAlerts
-    val reviewsCapped get() = reviewStore.capped
     val reviewMessage get() = reviewStore.message
 
     /** Each camera's unreviewed count and latest item, worked out once per change of the list. */
@@ -382,18 +383,21 @@ class AppViewModel(
         val api = session?.api ?: return
         if (cameraLoad?.isActive == true && remoteAccess?.routeReady == false) return
         val generation = remoteAccess?.readyGeneration
+        val read = ++cameraRead
+        fun superseded() = read != cameraRead || generation != remoteAccess?.readyGeneration
+        cameraStatus.begin()
         cameraLoad = sessionScope.launch {
             if (cameras !is Remote.Ready) cameras = Remote.Loading
             val config = routeLoad(api::config)
-            if (generation != remoteAccess?.readyGeneration) return@launch
+            if (superseded()) return@launch
             if (config is Remote.Ready) {
                 liveStreams = config.value.liveStreams
                 semanticSearch = config.value.semanticSearch
             }
             // A role limited to some cameras would only get 403s from the others.
             val allowed = if (config is Remote.Ready) (profile(api).await() as? Remote.Ready)?.value?.allowedCameras else null
-            if (generation != remoteAccess?.readyGeneration) return@launch
-            cameras = config.map { it.cameras.filter { camera -> allowed == null || camera.name in allowed } }
+            if (superseded()) return@launch
+            cameras = cameraStatus.finish(cameras, config.map { it.cameras.filter { camera -> allowed == null || camera.name in allowed } })
         }
     }
 
@@ -489,6 +493,7 @@ class AppViewModel(
         // Bound to this session's job: a token renewed for an ended session is not saved over the next one's.
         val ownScope = CoroutineScope(viewModelScope.coroutineContext + sessionJob)
         session = Session.saving(settings) { change -> ownScope.launch { updateSettings(change) } }
+        cameraStatus.reset()
         cameras = Remote.Loading
         reviewStore.reset()
         profile = null

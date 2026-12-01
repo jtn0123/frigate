@@ -3,9 +3,12 @@ package com.jtn.frigateviewer.ui
 import android.graphics.Bitmap
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
 import com.jtn.frigateviewer.data.AuthException
+import com.jtn.frigateviewer.data.HttpException
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -22,6 +25,7 @@ import mockwebserver3.junit4.MockWebServerRule
 import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -37,6 +41,7 @@ import org.robolectric.annotation.GraphicsMode
 // Real bitmaps, so pictures are made and decoded as on a phone.
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @RunWith(RobolectricTestRunner::class)
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class SnapshotsTest {
     @get:Rule val compose = createComposeRule()
 
@@ -60,7 +65,9 @@ class SnapshotsTest {
         val down = AtomicBoolean(false)
         val snapshots = Snapshots(clock = { now }, decode = { picture })
         val following = launch {
-            snapshots.follow("yard", intervalMs = 5_000) { if (down.get()) throw IOException("down") else byteArrayOf(1) }
+            snapshots.follow("yard", intervalMs = 5_000) {
+                if (down.get()) throw IOException("down") else PreviewFrame(byteArrayOf(1), offline = false)
+            }
         }
         runCurrent()
         assertSame(picture, snapshots["yard"].frame)
@@ -85,6 +92,52 @@ class SnapshotsTest {
     }
 
     @Test
+    fun offlineRepliesNeverAdvanceTheLiveReceiptAndIdenticalOnlinePicturesRecover() = runTest {
+        val snapshots = Snapshots(clock = { now }, decode = { picture })
+        val bytes = byteArrayOf(1)
+        snapshots.refresh("yard", 5_000) { PreviewFrame(bytes, offline = false) }
+        val lastLive = now
+        repeat(3) {
+            now += 5_000
+            snapshots.refresh("yard", 5_000) { PreviewFrame(bytes, offline = true) }
+            assertEquals("Camera offline · Last available image", snapshots["yard"].label?.english())
+            assertEquals(lastLive, snapshots["yard"].takenAt)
+            assertEquals(now, snapshots["yard"].checkedAt)
+        }
+        repeat(2) {
+            now += 5_000
+            snapshots.refresh("yard", 5_000) { PreviewFrame(bytes, offline = false) }
+            assertNull(snapshots["yard"].label)
+            assertEquals(now, snapshots["yard"].takenAt)
+        }
+    }
+
+    @Test
+    fun anEarlierOnlineRequestCannotOverwriteANewerOfflinePreview() = runTest {
+        val snapshots = Snapshots(clock = { now }, decode = { picture })
+        val late = kotlinx.coroutines.CompletableDeferred<PreviewFrame>()
+        val first = launch { snapshots.refresh("yard", 5_000) { late.await() } }
+        runCurrent()
+        snapshots.refresh("yard", 1_000) { PreviewFrame(byteArrayOf(1), true) }
+        late.complete(PreviewFrame(byteArrayOf(1), false))
+        first.join()
+        assertTrue(snapshots["yard"].offlinePreview)
+        assertEquals(0, snapshots["yard"].takenAt)
+    }
+
+    @Test
+    fun aWarmReturnLabelsTheOldImageWhileTheNewRequestIsPending() = runTest {
+        val snapshots = Snapshots(clock = { now }, decode = { picture })
+        snapshots.refresh("yard", 5_000) { PreviewFrame(byteArrayOf(1), offline = false) }
+        now += 60_000
+        val following = launch { snapshots.follow("yard", 5_000) { kotlinx.coroutines.awaitCancellation() } }
+        runCurrent()
+        assertEquals("Last available image", snapshots["yard"].label?.english())
+        assertEquals(now - 60_000, snapshots["yard"].checkedAt)
+        following.cancel()
+    }
+
+    @Test
     fun withoutAPictureAFailureIsNotOfflineButUnavailable() = runTest {
         val snapshots = Snapshots(clock = { now }, decode = { picture })
         snapshots.refresh("yard", 1_000) { throw IOException("down") }
@@ -93,6 +146,15 @@ class SnapshotsTest {
 
         assertTrue(snapshots["yard"].failed)
         assertNull(snapshots["yard"].staleMs)
+    }
+
+    @Test
+    fun forbiddenRemovesAPreviouslyAllowedPicture() = runTest {
+        val snapshots = Snapshots(clock = { now }, decode = { picture })
+        snapshots.refresh("yard", 5_000) { PreviewFrame(byteArrayOf(1), false) }
+        snapshots.refresh("yard", 5_000) { throw HttpException(403, "denied") }
+        assertNull(snapshots["yard"].frame)
+        assertTrue(snapshots["yard"].failed)
     }
 
     @Test
@@ -141,7 +203,7 @@ class SnapshotsTest {
     @Test
     fun resetForgetsThePictures() = runTest {
         val snapshots = Snapshots(clock = { now }, decode = { picture })
-        snapshots.refresh("yard", 1_000) { byteArrayOf(1) }
+        snapshots.refresh("yard", 1_000) { PreviewFrame(byteArrayOf(1), offline = false) }
         snapshots.reset()
         assertNull(snapshots["yard"].frame)
     }
@@ -150,6 +212,43 @@ class SnapshotsTest {
     private val png: ByteArray = ByteArrayOutputStream().also {
         Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it)
     }.toByteArray()
+
+    @Test
+    fun repeatedHttp200OfflinePreviewsRemainLabeledUntilTheSameBytesArriveOnline() {
+        val down = AtomicBoolean(false)
+        val vm = compose.showApp(serverRule.server, temp.root, scope, snapshots = Snapshots(clock = { now })) { request ->
+            when (request.url.encodedPath) {
+                "/api/config" -> json("""{"cameras": {"driveway": {"friendly_name": "Driveway"}}}""")
+                "/api/driveway/latest.jpg" -> MockResponse.Builder().apply {
+                    if (down.get()) addHeader("X-Frigate-Offline", "true")
+                }.body(Buffer().write(png)).build()
+                else -> null
+            }
+        }
+        val offlineTag = compose.onNodeWithText("Camera offline · Last available image", useUnmergedTree = true)
+        fun snapshot() = vm.snapshots["driveway"]
+        compose.awaitMain { snapshot().frame != null }
+        val liveAt = now
+        down.set(true)
+        repeat(2) {
+            now += 5_000
+            compose.mainClock.advanceTimeBy(5_100)
+            compose.awaitMain { snapshot().checkedAt == now }
+            assertFalse(snapshot().failed)
+            assertEquals(liveAt, snapshot().takenAt)
+            compose.onNode(hasContentDescription("camera offline", substring = true)).assertExists()
+            offlineTag.assertIsDisplayed()
+        }
+        down.set(false)
+        repeat(2) {
+            now += 5_000
+            compose.mainClock.advanceTimeBy(5_100)
+            compose.awaitMain { snapshot().takenAt == now }
+            compose.onNode(hasContentDescription("Driveway", substring = true)).assertIsDisplayed()
+            compose.onNode(hasContentDescription("camera offline", substring = true)).assertDoesNotExist()
+            offlineTag.assertDoesNotExist()
+        }
+    }
 
     @Test
     fun aCameraTileSaysItsPictureIsOffline() {

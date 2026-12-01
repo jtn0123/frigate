@@ -56,6 +56,7 @@ fun HealthScreen(
     cameraLabel: (String) -> String,
     onRetry: () -> Unit,
     onBack: () -> Unit,
+    cachedAt: Long? = null,
     follow: suspend () -> Unit = {},
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -67,6 +68,7 @@ fun HealthScreen(
     Column(Modifier.fillMaxSize().background(Palette.Chrome)) {
         DetailHeader(stringResource(R.string.set_server_health), onBack = onBack)
         TabSheet {
+            cachedAt?.let { CachedUpdateLine(R.string.status_health_cached, it, onRetry) }
             RemoteContent(stats, onRetry = onRetry) { HealthContent(cameraLabel, it) }
         }
     }

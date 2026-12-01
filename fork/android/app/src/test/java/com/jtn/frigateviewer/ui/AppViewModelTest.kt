@@ -381,6 +381,20 @@ class AppViewModelTest {
         failing["/api/review"] = 401
         failing["/api/version"] = 401
 
+        // A refused sibling can cancel config before it reaches the server. Let the
+        // config request that this scenario checks arrive before returning those replies.
+        val configSeen = CountDownLatch(1)
+        hooks["/api/config"] = {
+            configSeen.countDown()
+            null
+        }
+        for (path in listOf("/api/profile", "/api/review", "/api/version")) {
+            hooks[path] = {
+                check(configSeen.await(5, TimeUnit.SECONDS))
+                null
+            }
+        }
+
         val vm = viewModel()
         await("sign-out") { vm.session == null && "/api/config" in paths }
 

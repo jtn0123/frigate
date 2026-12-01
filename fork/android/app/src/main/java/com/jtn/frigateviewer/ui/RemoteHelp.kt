@@ -60,10 +60,11 @@ internal fun showCameraRemoteHelp(vm: AppViewModel): Boolean {
     val failure = (vm.cameras as? Remote.Failed)?.takeIf {
         it.failure in NETWORK_FAILURES || remote.unreachable
     }
-    if (failure == null && !(vm.cameras == Remote.Loading && remote.unreachable)) return false
+    val routeBlocked = remote.unreachable && (vm.cameras == Remote.Loading || vm.cameraStatus.cachedAt != null)
+    if (failure == null && !routeBlocked) return false
     if (failure != null) Text(failure.text.resolve())
     RouteHelp(remote, cameras = true, vm::refreshCameras)
-    return true
+    return cameras == null
 }
 
 @Composable

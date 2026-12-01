@@ -74,9 +74,9 @@ class AnnouncementsTest {
         }
         compose.runOnIdle { vm.nav.openCamera("driveway") }
 
-        compose.onNodeWithContentDescription("Live view of Driveway").assert(
+        compose.onNodeWithContentDescription("Snapshot of Driveway").assert(
             SemanticsMatcher("opens larger") { it.config.getOrNull(SemanticsActions.OnClick)?.label == "Show larger" },
         )
-        assertEquals(LiveRegionMode.Polite, compose.onNodeWithText("SNAPSHOT").liveRegion())
+        assertEquals(LiveRegionMode.Polite, compose.onNodeWithText("Snapshot · No live stream configured").liveRegion())
     }
 }

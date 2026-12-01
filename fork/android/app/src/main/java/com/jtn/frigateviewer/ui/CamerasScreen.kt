@@ -32,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.Camera
 import com.jtn.frigateviewer.data.CameraActivity
+import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.Session
@@ -63,8 +65,8 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
         ScreenHeader(
             title = stringResource(R.string.cameras_title),
             subtitle = cameras?.let { list ->
-                val toReview = if (vm.trackReviews) vm.unreviewedAlerts else 0
-                camerasSubtitle(list.size, toReview).resolve()
+                val toReview = if (vm.trackReviews && vm.reviewStore.activityNotice == null) vm.unreviewedAlerts else 0
+                vm.reviewStore.qualifyCounts(camerasSubtitle(list.size, toReview).resolve())
             },
         ) {
             if (cameras.orEmpty().size > 1) {
@@ -81,9 +83,11 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
         }
         TabSheet {
             if (showCameraRemoteHelp(vm)) return@TabSheet
+            vm.cameraStatus.cachedAt?.let { CachedUpdateLine(R.string.status_cameras_cached, it, vm::refreshCameras) }
+            ActivityNotice(vm)
             RemoteContent(vm.cameras, onRetry = vm::refreshCameras, placeholder = { CameraGridSkeleton(columns) }) { list ->
                 PullToRefreshBox(
-                    isRefreshing = vm.refreshingReviews,
+                    isRefreshing = vm.cameraStatus.refreshing || vm.refreshingReviews,
                     onRefresh = {
                         vm.refreshCameras()
                         vm.refreshReviews()
@@ -113,9 +117,11 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
                             ) {
                                 items(list, key = { it.name }) { camera ->
                                     CameraTile(
-                                        session = session,
+                                        api = session.api,
+                                        capped = vm.reviewStore.capped,
                                         camera = camera,
                                         summary = vm.reviewSummary(camera.name),
+                                        activityNotice = vm.reviewStore.activityNotice,
                                         now = vm.feed.activity[camera.name]?.let(::activityLabel)?.resolve(),
                                         compact = columns > 1,
                                         trackReviews = vm.trackReviews,
@@ -132,29 +138,35 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
 }
 
 @Composable
-private fun CameraTile(
-    session: Session,
+internal fun CameraTile(
+    api: FrigateApi,
     camera: Camera,
     summary: CameraSummary,
+    activityNotice: UiText?,
     /** What the camera sees right now, such as "Person" or "Motion", from the live feed. */
     now: String?,
     compact: Boolean,
     trackReviews: Boolean,
+    capped: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val toReview = if (trackReviews) summary.unreviewedAlerts else 0
+    val toReview = if (trackReviews && activityNotice == null) summary.unreviewedAlerts else 0
     val nowMillis = LocalNow.current
     val res = LocalResources.current
     val activity = summary.latest?.let { latest ->
         stringResource(R.string.camera_tile_activity, latest.title, timeAgo(latest.startTime, nowMillis).resolve())
     }
-        ?: stringResource(R.string.camera_tile_no_activity)
+        ?: activityNotice?.resolve() ?: stringResource(if (capped) R.string.status_no_matches else R.string.camera_tile_no_activity)
     // Its picture is out of date, so a screen reader says so as well as the tag on it. Derived,
     // so each new picture does not compose the tile again, only a change of what is said.
     val snapshots = LocalSnapshots.current
     val offline by remember(snapshots, camera.name, camera.enabled) {
-        derivedStateOf { snapshots?.get(camera.name)?.staleMs?.takeIf { camera.enabled }?.let { offlineLabel(it).resolve(res) } }
+        derivedStateOf { snapshots?.get(camera.name)?.label?.takeIf { camera.enabled }?.resolve(res) }
     }
+    val offlinePreview by remember(snapshots, camera.name) {
+        derivedStateOf(structuralEqualityPolicy()) { snapshots?.get(camera.name)?.offlinePreview == true }
+    }
+    val detection = now.takeIf { camera.enabled && !offlinePreview }
     // Ask Frigate for frames the size the tile shows, not one size for every layout.
     var tileHeight by remember { mutableIntStateOf(0) }
     Box(
@@ -173,9 +185,10 @@ private fun CameraTile(
                     append(camera.label)
                     if (!camera.enabled) append(res.getString(R.string.camera_tile_disabled_part))
                     offline?.let { append(res.getString(R.string.camera_tile_offline_part, it.lowercase())) }
-                    if (now != null) append(res.getString(R.string.camera_tile_now_part, now))
+                    if (detection != null) append(res.getString(R.string.camera_tile_now_part, detection))
                     if (toReview > 0) {
-                        append(res.getString(R.string.list_part, res.getQuantityString(R.plurals.alerts_to_review, toReview, toReview)))
+                        val alerts = res.getQuantityString(R.plurals.alerts_to_review, toReview, toReview)
+                        append(res.getString(R.string.list_part, if (capped) res.getString(R.string.status_at_least, alerts) else alerts))
                     }
                     append(res.getString(R.string.list_part, activity))
                 }
@@ -187,7 +200,7 @@ private fun CameraTile(
     ) {
         if (camera.enabled) {
             LiveFrame(
-                api = session.api,
+                api = api,
                 camera = camera.name,
                 intervalMs = 5_000,
                 height = snapshotHeight(tileHeight),
@@ -199,16 +212,16 @@ private fun CameraTile(
             Text(stringResource(R.string.camera_disabled), color = Palette.TextSecondary, modifier = Modifier.align(Alignment.Center))
         }
         val inset = if (compact) 6.dp else 8.dp
-        if (now != null) {
+        if (detection != null) {
             // Short of the badge, when there is one, rather than running under it.
             LivePill(
-                pillLabel(now),
+                pillLabel(detection),
                 live = true,
                 Modifier.align(Alignment.TopStart).padding(inset).padding(end = if (toReview > 0) BADGE_ROOM else 0.dp),
             )
         }
         if (toReview > 0) {
-            CountBadge(toReview, Palette.Alert, Modifier.align(Alignment.TopEnd).padding(inset))
+            CountBadge(toReview, Palette.Alert, Modifier.align(Alignment.TopEnd).padding(inset), lowerBound = capped)
         }
         Column(
             Modifier
@@ -271,3 +284,31 @@ private val SNAPSHOT_HEIGHTS = listOf(180, 270, 360, 540, 720)
 
 /** Room the alert count takes at a tile's corner, up to "99+". */
 private val BADGE_ROOM = 40.dp
+
+@Composable
+internal fun CachedUpdateLine(message: Int, updatedAt: Long, onRetry: () -> Unit) {
+    RetryLine(
+        stringResource(message, timeAgo(updatedAt / 1000.0, LocalNow.current).resolve()),
+        Modifier.padding(horizontal = 16.dp),
+        onRetry,
+    )
+}
+
+@Composable
+internal fun ActivityNotice(vm: AppViewModel) {
+    val cachedAt = vm.reviewStore.cachedAt
+    if (cachedAt != null) {
+        CachedUpdateLine(R.string.status_activity_cached, cachedAt, vm::refreshReviews)
+    } else {
+        vm.reviewStore.activityNotice?.let { ActivityNotice(it, vm::refreshReviews) }
+    }
+}
+
+@Composable
+internal fun ActivityNotice(message: UiText, onRetry: () -> Unit) {
+    if (message == uiText(R.string.status_activity_loading)) {
+        Text(message.resolve(), Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
+    } else {
+        RetryLine(message.resolve(), Modifier.padding(horizontal = 16.dp), onRetry)
+    }
+}

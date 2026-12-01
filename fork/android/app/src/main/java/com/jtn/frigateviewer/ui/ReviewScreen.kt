@@ -50,6 +50,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -61,7 +62,6 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import com.jtn.frigateviewer.R
-import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.data.Severity
@@ -82,17 +82,13 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(
             title = stringResource(R.string.rev_tab_review),
-            subtitle = buildString {
-                append(
-                    when {
-                        !vm.trackReviews -> stringResource(R.string.rev_last_24_hours)
-                        unreviewed > 0 -> uiPlural(R.plurals.rev_subtitle_to_review, unreviewed).resolve()
-                        else -> stringResource(R.string.rev_subtitle_caught_up)
-                    },
-                )
-                // Counts and Mark all cover only what was fetched.
-                if (vm.reviewsCapped) append(stringResource(R.string.rev_subtitle_capped, "%,d".format(FrigateApi.REVIEW_LIMIT)))
-            },
+            subtitle = vm.reviewStore.activityNotice?.resolve() ?: vm.reviewStore.qualifyCounts(
+                when {
+                    !vm.trackReviews || (vm.reviewStore.capped && unreviewed == 0) -> stringResource(R.string.rev_last_24_hours)
+                    unreviewed > 0 -> uiPlural(R.plurals.rev_subtitle_to_review, unreviewed).resolve()
+                    else -> stringResource(R.string.rev_subtitle_caught_up)
+                },
+            ),
         ) {
             IconButton(onClick = { vm.nav.push(Overlay.Search) }) {
                 Icon(Icons.Outlined.Search, contentDescription = stringResource(R.string.rev_search_older))
@@ -106,11 +102,25 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
 
         val haptics = LocalHapticFeedback.current
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-            val options = listOf(
-                Severity.ALERT to uiPlural(R.plurals.rev_filter_alerts, counts.alerts).resolve(),
-                Severity.DETECTION to uiPlural(R.plurals.rev_filter_detections, counts.detections).resolve(),
-                Severity.ALL to uiPlural(R.plurals.rev_filter_all, counts.all).resolve(),
-            )
+            val options = if (vm.reviewStore.activityNotice != null) {
+                listOf(
+                    Severity.ALERT to stringResource(R.string.cam_stat_alerts),
+                    Severity.DETECTION to stringResource(R.string.cam_stat_detections),
+                    Severity.ALL to stringResource(R.string.status_all),
+                )
+            } else {
+                listOf(
+                    Severity.ALERT to
+                        pluralStringResource(R.plurals.rev_filter_alerts, counts.alerts, vm.reviewStore.countLabel(counts.alerts)),
+                    Severity.DETECTION to
+                        pluralStringResource(
+                            R.plurals.rev_filter_detections,
+                            counts.detections,
+                            vm.reviewStore.countLabel(counts.detections),
+                        ),
+                    Severity.ALL to pluralStringResource(R.plurals.rev_filter_all, counts.all, vm.reviewStore.countLabel(counts.all)),
+                )
+            }
             options.forEachIndexed { index, (severity, label) ->
                 SegmentedButton(
                     selected = vm.severity == severity,
@@ -166,10 +176,11 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
         }
 
         TabSheet(Modifier.padding(top = 4.dp)) {
+            if (vm.reviews is Remote.Ready) ActivityNotice(vm)
             RemoteContent(vm.reviews, onRetry = vm::refreshReviews, placeholder = { ReviewListSkeleton() }) {
                 PullToRefreshBox(isRefreshing = vm.refreshingReviews, onRefresh = vm::refreshReviews) {
                     if (items.isEmpty()) {
-                        ReviewEmpty(vm)
+                        if (vm.reviewStore.activityNotice == null) ReviewEmpty(vm)
                     } else {
                         val byDay = remember(items) { items.groupBy { localDate(it.startTime) } }
                         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
@@ -288,8 +299,14 @@ private fun ReviewEmpty(vm: AppViewModel) {
     val camera = vm.cameraFilter?.let(vm::cameraLabel)
     EmptyState(
         Icons.Outlined.TaskAlt,
-        if (camera != null) stringResource(R.string.rev_empty_on_camera, what, camera) else what,
-        detail = stringResource(R.string.rev_empty_detail),
+        if (vm.reviewStore.capped) {
+            stringResource(R.string.status_no_matches)
+        } else if (camera != null) {
+            stringResource(R.string.rev_empty_on_camera, what, camera)
+        } else {
+            what
+        },
+        detail = vm.reviewStore.pageLimitNotice?.resolve() ?: stringResource(R.string.rev_empty_detail),
         tint = Palette.Ok,
         action = when {
             camera != null -> EmptyAction(stringResource(R.string.rev_show_all_cameras)) { vm.cameraFilter = null }
@@ -298,3 +315,10 @@ private fun ReviewEmpty(vm: AppViewModel) {
         },
     )
 }
+
+@Composable
+internal fun ReviewStore.qualifyCounts(label: String): String =
+    pageLimitNotice?.takeIf { activityNotice == null }?.let { stringResource(R.string.status_partial_counts, label, it.resolve()) } ?: label
+
+@Composable
+internal fun ReviewStore.countLabel(count: Int) = if (capped) stringResource(R.string.rev_badge_more, count) else count.toString()

@@ -44,6 +44,7 @@ class LiveRetryTest {
         assertEquals(LiveState.PLAYING, retry.state)
 
         // A blip much later still gets its retry.
+        retry.playedSteadily()
         retry.failed()
         assertEquals(LiveState.CONNECTING, retry.state)
     }

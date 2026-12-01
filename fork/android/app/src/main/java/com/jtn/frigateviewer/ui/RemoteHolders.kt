@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Remote
 import kotlinx.coroutines.CoroutineScope
@@ -12,6 +13,43 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+
+/** The last successful read and whether a failed update is showing cached data. */
+class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
+    var refreshing by mutableStateOf(false)
+        private set
+    private var updatedAt: Long? = null
+    var cachedAt by mutableStateOf<Long?>(null)
+        private set
+
+    fun begin() {
+        refreshing = true
+    }
+
+    fun <T> finish(previous: Remote<T>, result: Remote<T>): Remote<T> {
+        refreshing = false
+        if (result is Remote.Ready) updatedAt = clock()
+        val retain = previous is Remote.Ready && result is Remote.Failed && result.failure.canKeepCached
+        cachedAt = if (retain) updatedAt else null
+        return if (retain) previous else result
+    }
+
+    fun end() {
+        refreshing = false
+    }
+
+    fun reset() {
+        refreshing = false
+        updatedAt = null
+        cachedAt = null
+    }
+}
+
+private val Failure.canKeepCached get() = when (this) {
+    Failure.Offline, Failure.Timeout, Failure.ServerNotFound, Failure.BadResponse, is Failure.Other -> true
+    is Failure.Http -> code >= 500 || code == 429
+    else -> false
+}
 
 /**
  * A value a screen shows and refreshes while it is open, such as the server's
@@ -25,6 +63,7 @@ class Polled<T>(
     private val onSessionLost: (UiText?) -> Unit,
     private val load: suspend (FrigateApi) -> T,
 ) {
+    val status = RefreshStatus()
     var value by mutableStateOf<Remote<T>>(Remote.Loading)
         private set
 
@@ -45,18 +84,25 @@ class Polled<T>(
 
     /** Shows loading and fetches again at once, for a Retry button. */
     fun retry(api: FrigateApi): Job {
-        value = Remote.Loading
+        if (value !is Remote.Ready) value = Remote.Loading
         return scope.launch { refresh(api) }
     }
 
     /** Forgets the value, for a new session. */
     fun reset() {
+        status.reset()
         value = Remote.Loading
     }
 
     private suspend fun refresh(api: FrigateApi) {
-        val next = loadRemote(onSessionLost) { load(api) }
-        if (next is Remote.Ready || value !is Remote.Ready) value = next
+        if (status.refreshing) return
+        status.begin()
+        try {
+            val next = loadRemote(onSessionLost) { load(api) }
+            value = status.finish(value, next)
+        } finally {
+            status.end()
+        }
     }
 }
 
