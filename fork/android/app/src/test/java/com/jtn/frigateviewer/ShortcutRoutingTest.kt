@@ -69,7 +69,7 @@ class ShortcutRoutingTest {
         recent.publish("owner-a-second", cameras.keys)
         val target = requireNotNull(ShortcutTarget.from(manager.dynamicShortcuts.single().intent))
         assertTrue(target.open(nav, cameras, now = 500))
-        assertEquals(listOf(Overlay.Timeline("second", 200)), nav.overlays)
+        assertEquals(listOf(Overlay.Timeline("second", 200, rolling = true)), nav.overlays)
         assertFalse(target.open(nav, mapOf("owner-b-second" to "second"), now = 500))
         assertEquals(Tab.CAMERAS, nav.tab)
         assertTrue(nav.overlays.isEmpty())

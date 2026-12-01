@@ -53,7 +53,7 @@ internal data class ShortcutTarget(val action: String, val key: String? = null) 
             SEARCH -> nav.push(Overlay.Search)
             TIMELINE -> {
                 val name = cameras[key] ?: return false
-                nav.push(Overlay.Timeline(name, now - LOOKBACK_SECONDS))
+                nav.push(Overlay.Timeline(name, now - LOOKBACK_SECONDS, rolling = true))
             }
         }
         return true
