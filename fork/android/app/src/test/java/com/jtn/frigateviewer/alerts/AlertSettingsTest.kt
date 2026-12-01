@@ -7,6 +7,9 @@ import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -29,11 +32,15 @@ import com.jtn.frigateviewer.ui.Tab
 import com.jtn.frigateviewer.ui.awaitMain
 import com.jtn.frigateviewer.ui.awaitText
 import com.jtn.frigateviewer.ui.json
+import com.jtn.frigateviewer.waitOnMain
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import mockwebserver3.Dispatcher
@@ -62,6 +69,7 @@ class AlertSettingsTest {
     private val store by lazy { installTestContainer(temp.root, scope).settingsStore }
     private val yard = ReviewItem("event-1", "yard", 100.0, severity = "alert", thumbPath = "")
 
+    private var pending by mutableStateOf<AlertTarget?>(null)
     private var model: AppViewModel? = null
 
     @After
@@ -158,6 +166,63 @@ class AlertSettingsTest {
 
     @Test
     fun notificationStillOpensTheHistoricalReviewAfterChangingItsObjectFilter() {
+        val target = historicalAlert()
+        val vm = newModel()
+        waitOnMain("saved session restoration") { vm.loaded }
+        assertEquals(target.generation, vm.session?.settings?.generation)
+        assertEquals(setOf("car"), vm.session?.settings?.cameraAlerts?.get("yard")?.objects)
+        deliver(target, vm)
+        assertOpened(vm)
+        assertTrue(vm.nav.back())
+        assertFalse(vm.nav.back())
+        assertEquals(Tab.REVIEW, vm.nav.tab)
+        assertEquals("yard", vm.cameraFilter)
+        assertEquals(Severity.ALERT, vm.severity)
+    }
+
+    @Test
+    fun coldNotificationWaitsForSettingsRestorationBeforeOpeningTheEvent() {
+        val target = historicalAlert()
+        val writing = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        // Keep the startup settings read behind an in-flight DataStore transaction.
+        scope.launch {
+            store.update {
+                writing.countDown()
+                release.await()
+                it
+            }
+        }
+        val vm: AppViewModel
+        try {
+            assertTrue("settings write started", writing.await(5, TimeUnit.SECONDS))
+            vm = newModel()
+            deliver(target, vm)
+            compose.runOnIdle {
+                assertFalse(vm.loaded)
+                assertEquals(target, pending)
+            }
+        } finally {
+            release.countDown()
+        }
+        compose.awaitMain(what = "cold session restoration") { vm.loaded }
+        assertOpened(vm)
+    }
+
+    private fun newModel() = AppViewModel(SavedStateHandle(), store).also { model = it }
+
+    private fun deliver(target: AlertTarget, vm: AppViewModel) {
+        pending = target
+        compose.setContent { OpenCameraAlert(pending, vm) { pending = null } }
+    }
+
+    private fun assertOpened(vm: AppViewModel) {
+        compose.awaitMain(what = "notification consumption") { pending == null }
+        assertEquals(yard, vm.reviewById(yard.id))
+        assertEquals(listOf(Overlay.Event(yard.id)), vm.nav.overlays)
+    }
+
+    private fun historicalAlert(): AlertTarget {
         server.server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
                 "/api/review/event-1" -> json(Json.encodeToString(yard))
@@ -173,15 +238,6 @@ class AlertSettingsTest {
                 store.alerts.setObjects(it, "yard", setOf("car"), 200_000L)
             }
         }
-        val vm = AppViewModel(SavedStateHandle(), store).also { model = it }
-        var consumed = false
-        compose.setContent { OpenCameraAlert(AlertTarget(saved.generation, "yard", yard.id), vm) { consumed = true } }
-        compose.awaitMain { consumed && vm.reviewById(yard.id) != null }
-        assertEquals(listOf(Overlay.Event(yard.id)), vm.nav.overlays)
-        assertTrue(vm.nav.back())
-        assertFalse(vm.nav.back())
-        assertEquals(Tab.REVIEW, vm.nav.tab)
-        assertEquals("yard", vm.cameraFilter)
-        assertEquals(Severity.ALERT, vm.severity)
+        return AlertTarget(saved.generation, "yard", yard.id)
     }
 }
