@@ -50,7 +50,8 @@ class EventObjectsTest {
             compose.setContent { if (shown.value) eventObjects(api, item, null) }
             compose.awaitMain { server.server.requestCount == 1 }
             compose.runOnIdle { shown.value = false }
-            compose.awaitMain { cancelled.get() }
+            compose.waitForIdle()
+            compose.awaitMain(what = "cancellation of the first event read") { cancelled.get() }
             assertEquals(1, server.server.requestCount)
         } finally {
             release.countDown()
