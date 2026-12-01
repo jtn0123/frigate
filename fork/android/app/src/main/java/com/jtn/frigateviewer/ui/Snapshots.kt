@@ -14,6 +14,7 @@ import com.jtn.frigateviewer.data.HttpException
 import com.jtn.frigateviewer.data.SessionPictures
 import java.io.IOException
 import java.net.HttpURLConnection.HTTP_FORBIDDEN
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -76,7 +77,17 @@ class Snapshots(
     private val clock: () -> Long = System::currentTimeMillis,
     private val decode: suspend (ByteArray) -> ImageBitmap? = ::decodeFrame,
 ) {
-    internal var pictures: SessionPictures? = null
+    private var pictures: SessionPictures? = null
+    private var writes: PreviewWrites? = null
+
+    internal fun attach(disk: SessionPictures?, scope: CoroutineScope) {
+        writes?.clear()
+        pictures = disk
+        writes = disk?.let { PreviewWrites(scope, save = it::save) }
+    }
+
+    internal fun flush() = writes?.flush()
+
     private val states = mutableStateMapOf<String, Snapshot>()
 
     // Detail and the grid can switch polling owners before the previous decode completes.
@@ -134,6 +145,7 @@ class Snapshots(
             null
         } catch (error: IOException) {
             if (requests[camera] === request && error is HttpException && error.code == HTTP_FORBIDDEN) {
+                writes?.forget(camera)
                 states.remove(camera)
                 pictures?.forget(camera)
             }
@@ -156,11 +168,13 @@ class Snapshots(
             old.copy(checkedAt = now, failed = true, offlinePreview = old.offlinePreview || reply?.offline == true, intervalMs = intervalMs)
         }
         states[camera] = next
-        if (bitmap != null) pictures?.save(camera, bitmap.asAndroidBitmap(), next.takenAt, reply.offline)
+        if (bitmap != null) writes?.offer(camera, bitmap.asAndroidBitmap(), next.takenAt, reply.offline)
     }
 
     /** Forgets every picture, for a new session. */
     fun reset() {
+        writes?.clear()
+        writes = null
         pictures = null
         requests.clear()
         states.clear()

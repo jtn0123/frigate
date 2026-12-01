@@ -5,6 +5,7 @@ import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.StartupGrid
 import com.jtn.frigateviewer.data.pictureOwner
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
@@ -14,6 +15,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StartupGridTest : ViewerSessionFixture() {
+    @Test
+    fun signedOutColdStartSweepsResidualFiles() {
+        val directory = temp.newFolder()
+        store.startup.frames.directory = directory
+        File(directory, "orphan").writeText("old")
+        val vm = viewModel()
+        assertNull(runOnMain { vm.session })
+        assertTrue(!directory.exists())
+    }
+
     @Test
     fun savedGridAndColumnsAppearBeforeConfigAndOnlyAuthorizedFreshCamerasReplaceThem() {
         val saved = runBlocking { store.save(ServerSettings(baseUrl = url(), gridColumns = 2, username = "viewer", token = "jwt")) }

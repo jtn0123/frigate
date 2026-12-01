@@ -156,6 +156,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        vm.snapshots.flush()
         vm.lock.onBackground()
         widgetRoute?.cancel()
         remoteAccess?.background()

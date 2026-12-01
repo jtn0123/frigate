@@ -255,6 +255,7 @@ class AppViewModel(
     private suspend fun restoreStored(settings: ServerSettings) {
         savedSettings = settings
         authEvent("READ_${settings.storage.name}")
+        if (!settings.canResume) store.startup.sweepUnavailable(store.settings)
         if (settings.storage != StorageState.READY) {
             storageFailures = if (settings.storage == StorageState.UNREADABLE) storageFailures + 1 else 0
             authState = AuthState.STORAGE_RETRY
@@ -566,6 +567,7 @@ class AppViewModel(
 
     fun setAppLock(enabled: Boolean) {
         updateSettings { it.copy(appLock = enabled) }
+        session?.let { startup.attachPictures(it.settings, sessionScope) }
     }
 
     /** Whether to show review status; off for people who browse activity without reviewing it. */
@@ -719,7 +721,7 @@ class AppViewModel(
         authEvent("SIGNED_IN")
         cameraStatus.reset()
         historicalEvents.clear()
-        cameras = startup.begin(settings, cached, cameraStatus)
+        cameras = startup.begin(settings, cached, cameraStatus, ownScope)
         reviewStore.reset()
         profiles.reset()
         // Read at once for the controls, even when the camera list cannot be.
@@ -787,7 +789,7 @@ class AppViewModel(
                 // Connections made before the tunnel went up or down will not work on the new route.
                 access.observeCameraRoutes { path, newlyReady ->
                     if (newlyReady) {
-                        snapshots.routeChanged()
+                        startup.snapshots.routeChanged()
                         cameraLoad?.cancel()
                         profiles.reset()
                     }

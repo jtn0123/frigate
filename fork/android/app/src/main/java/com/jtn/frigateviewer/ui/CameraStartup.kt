@@ -10,6 +10,7 @@ import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.StartupCache
 import com.jtn.frigateviewer.data.StartupGrid
 import com.jtn.frigateviewer.data.pictureOwner
+import kotlinx.coroutines.CoroutineScope
 
 internal class CameraStartup(private val cache: StartupCache, initial: Snapshots) {
     var snapshots by mutableStateOf(initial)
@@ -18,10 +19,10 @@ internal class CameraStartup(private val cache: StartupCache, initial: Snapshots
         private set
     private var started = false
 
-    fun begin(settings: ServerSettings, cached: StartupGrid?, status: RefreshStatus): Remote<List<Camera>> {
+    fun begin(settings: ServerSettings, cached: StartupGrid?, status: RefreshStatus, scope: CoroutineScope): Remote<List<Camera>> {
         if (started) end()
         started = true
-        snapshots.pictures = cache.pictures(settings)
+        attachPictures(settings, scope)
         return if (cached == null) {
             Remote.Loading
         } else {
@@ -29,6 +30,8 @@ internal class CameraStartup(private val cache: StartupCache, initial: Snapshots
             Remote.Ready(cached.cameras)
         }
     }
+
+    fun attachPictures(settings: ServerSettings, scope: CoroutineScope) = snapshots.attach(cache.frames.pictures(settings), scope)
 
     fun end() {
         confirmed = null

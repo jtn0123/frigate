@@ -123,11 +123,14 @@ class CameraRouteTest : ViewerSessionFixture() {
     }
 
     @Test
-    fun aVisibleTileRestartsOnceWhenAnUnavailableRouteBecomesReady() = runBlocking {
+    fun aVisibleTileRestartsOnceWhenAnUnavailableRouteBecomesReadyAfterSigningInAgain() = runBlocking {
         val route = FakeRoute(Reach.NO_NETWORK)
         val remote = tunnel(FakeBackend(), route)
         await("no network") { remote.status == TunnelStatus.NoNetwork }
         val vm = viewModel(remoteAccess = remote)
+        runOnMain { vm.logout() }
+        await("sign-out") { vm.session == null }
+        signIn(vm)
         val reads = AtomicInteger()
         val tile = launch(kotlinx.coroutines.Dispatchers.Unconfined) {
             vm.snapshots.follow("front", 60_000) {

@@ -76,8 +76,12 @@ data class ServerSettings(
         !other.signedOut && baseUrl == other.baseUrl && username == other.username && generation == other.generation
 
     internal fun columnsForLogin(previous: ServerSettings): Int {
-        val changed = previous.signedOut || baseUrl != previous.baseUrl || username != previous.username
-        return if (previous.isConfigured && changed) 1 else gridColumns
+        val changed = baseUrl != previous.baseUrl || username != previous.username
+        return when {
+            !previous.isConfigured -> gridColumns
+            changed -> 1
+            else -> previous.gridColumns
+        }
     }
 
     companion object {
@@ -168,12 +172,9 @@ class SettingsStore(
     private val preferences: Flow<Preferences> = dataStore.data.catch { if (it is IOException) emit(emptyPreferences()) else throw it }
 
     private val lifecycleWrites = Mutex()
-    internal val alerts = AlertPreferences(lifecycleWrites, ::update)
+    internal val alerts = AlertPreferences(::update)
     private val generationFloor = marker.data.map { it[allowedGeneration] }
-    internal val startup = StartupCache(dataStore, lifecycleWrites, io) { owner, p ->
-        val current = read(p, generationFloor.first())
-        current.canResume && owner.sameSession(current)
-    }
+    internal val startup = StartupCache(dataStore, lifecycleWrites, io) { read(it, generationFloor.first()) }
     private val readable = dataStore.data.map<Preferences, Preferences?> { it }
         .catch { if (it is IOException) emit(null) else throw it }
 
@@ -199,7 +200,6 @@ class SettingsStore(
         // If the independent marker failed, still try to retire the credential in its own store.
         dataStore.edit { p ->
             p.remove(gridKey)
-            p.remove(Keys.gridColumns)
             p.remove(Keys.token)
             p[Keys.signedOut] = true
         }
@@ -224,13 +224,12 @@ class SettingsStore(
             p[Keys.migratedTunnel] = true
             p[Keys.spareKey] = useSpare
             p[Keys.recoveredKey] = true
+            startup.frames.retire()
             p.remove(gridKey)
-            p.remove(Keys.gridColumns)
             p.remove(Keys.token)
             p[Keys.signedOut] = true
             p[reasonKey] = if (lostTunnel) SignOutReason.TUNNEL_REIMPORT.name else SignOutReason.UNREADABLE.name
         }
-        startup.retire()
         // The primary transaction has already retired the login. A failed tunnel read leaves both stores intact.
         blockSavedLogin()
         SignOutReason.valueOf(checkNotNull(saved[reasonKey]))
@@ -238,7 +237,7 @@ class SettingsStore(
 
     suspend fun save(settings: ServerSettings): ServerSettings = lifecycleWrites.withLock {
         // Retire the previous login first. Even a failed replacement or process death cannot expose its pictures.
-        startup.retire()
+        startup.frames.retire()
         val retired = blockSavedLogin()
         val saved = dataStore.edit { p ->
             p.remove(gridKey)
@@ -257,13 +256,16 @@ class SettingsStore(
      * does not put back a token the widget renewed meanwhile.
      */
     suspend fun update(change: (ServerSettings) -> ServerSettings): StorageState = try {
-        dataStore.edit { p ->
-            val stored = read(p, generationFloor.first())
-            if (stored.storage != StorageState.READY) throw StorageFailure(stored.storage)
-            val next = change(stored)
-            if (next == stored) return@edit
-            // Encrypting gives new bytes each time, so an unchanged token is not written again.
-            write(p, next, token = next.token != stored.token)
+        lifecycleWrites.withLock {
+            dataStore.edit { p ->
+                val stored = read(p, generationFloor.first())
+                if (stored.storage != StorageState.READY) throw StorageFailure(stored.storage)
+                val next = change(stored)
+                if (next == stored) return@edit
+                if (next.appLock != stored.appLock) startup.restoreAccess(next, p)
+                // Encrypting gives new bytes each time, so an unchanged token is not written again.
+                write(p, next, token = next.token != stored.token)
+            }
         }
         StorageState.READY
     } catch (failure: StorageFailure) {
@@ -354,7 +356,7 @@ class SettingsStore(
     ): Boolean = lifecycleWrites.withLock {
         if (!stillCurrent()) return@withLock false
         if (expected == null) {
-            startup.retire()
+            startup.frames.retire()
             blockSavedLogin()
         }
         var cleared = false
@@ -368,15 +370,17 @@ class SettingsStore(
                 }
             }
             if (!stillCurrent()) return@edit
+            if (expected != null) {
+                startup.frames.retire()
+                if (!stillCurrent()) return@edit
+            }
             cleared = true
             p.writeAlerts(emptyMap())
             p[reasonKey] = reason.name
             p.remove(gridKey)
-            p.remove(Keys.gridColumns)
             p.remove(Keys.token)
             p[Keys.signedOut] = true
         }
-        if (cleared && expected != null) startup.retire()
         cleared
     }
 
@@ -386,7 +390,7 @@ class SettingsStore(
         fun create(
             context: Context,
         ) = SettingsStore(context.dataStore, TokenCipher.androidKeystore(), context.loginMarker).also {
-            it.startup.directory = File(context.noBackupFilesDir, "startup-pictures")
+            it.startup.frames.directory = File(context.noBackupFilesDir, "startup-pictures")
         }
     }
 }
