@@ -94,7 +94,7 @@ fun TimelineScreen(vm: AppViewModel, session: Session, camera: Camera, start: Lo
     val sorted = remember(reviews) { reviews.sortedBy { it.startTime } }
     val url = session.api.vodUrl(camera.name, playFrom, end)
     val playback by rememberUpdatedState(
-        rememberVodPlayback(session, url) { ms ->
+        rememberVodPlayback(session, url, timelineCamera = camera.name) { ms ->
             if (!scrubbing) at.longValue = clockFor(clock.value, playFrom, end).wallAt(ms).toLong()
         },
     )

@@ -13,6 +13,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import androidx.media3.exoplayer.ExoPlayer
 import com.jtn.frigateviewer.data.ReviewItem
 import java.util.concurrent.CopyOnWriteArrayList
@@ -135,6 +136,23 @@ class TimelineScreenTest {
     }
 
     @Test
+    fun draggingBackAcrossThePlaylistStartReplacesTheSourceOnceOnTheSamePlayer() {
+        show(now - 7000, ::coverage)
+        compose.awaitMain { asked.size == 1 }
+        val player = compose.runOnIdle { players.single().also { it.pause() } }
+        val oldItem = compose.runOnIdle { player.currentMediaItem }
+        compose.onNodeWithContentDescription("Timeline").performScrollTo().performTouchInput { swipeRight() }
+        compose.awaitMain { asked.size >= 2 }
+        compose.runOnIdle {
+            assertEquals(player, players.single())
+            assertNotEquals(oldItem, player.currentMediaItem)
+            assertTrue(!player.playWhenReady)
+            assertEquals(2, asked.size)
+            assertTrue(asked.last().queryParameter("after")!!.toLong() < now - 7000)
+        }
+    }
+
+    @Test
     fun screenReadersCanStepThroughTime() {
         show(now - 7000)
 
@@ -215,7 +233,7 @@ class TimelineScreenTest {
         val forward = node.config[SemanticsActions.CustomActions].first { it.label == "Forward 5 minutes" }
         compose.runOnIdle { forward.action() }
         awaitAt(now - 6000)
-        assertEquals(2, players.size)
+        assertEquals(1, players.size)
         assertEquals((now - 6700).toString(), asked.last().queryParameter("after"))
     }
 

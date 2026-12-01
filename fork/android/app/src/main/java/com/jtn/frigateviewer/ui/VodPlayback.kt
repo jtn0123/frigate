@@ -56,7 +56,7 @@ import java.net.HttpURLConnection.HTTP_UNAUTHORIZED
 import kotlinx.coroutines.delay
 
 /** A recording's player, and why it could not play when it could not. */
-internal class VodPlayback(val player: ExoPlayer) {
+internal class VodPlayback(val player: ExoPlayer, val keepFrame: Boolean = false) {
     var error by mutableStateOf<UiText?>(null)
 
     /** Tries again from where it stopped. */
@@ -124,26 +124,31 @@ internal class VodResume(var positionMs: Long = 0, var playOnResume: Boolean = t
  */
 @OptIn(UnstableApi::class)
 @Composable
-internal fun rememberVodPlayback(session: Session, url: String, onPosition: ((Long) -> Unit)? = null): VodPlayback {
+internal fun rememberVodPlayback(
+    session: Session,
+    url: String,
+    timelineCamera: String? = null,
+    onPosition: ((Long) -> Unit)? = null,
+): VodPlayback {
     val context = LocalContext.current
     val newPlayer = LocalPlayerFactory.current
     val sessionLost by rememberUpdatedState(LocalSessionLost.current)
-    val resume = rememberSaveable(url, saver = VodResume.Saver) { VodResume() }
-    val playback = remember(url) {
+    val playerKey = timelineCamera ?: url
+    val resume = rememberSaveable(playerKey, saver = VodResume.Saver) { VodResume() }
+    val playback = remember(session, playerKey) {
         val builder = ExoPlayer.Builder(context)
             .setAudioAttributes(VideoAudio, true)
             .setHandleAudioBecomingNoisy(true)
-        val player = newPlayer(builder).apply {
-            setMediaSource(
-                HlsMediaSource.Factory(OkHttpDataSource.Factory(session.client)).createMediaSource(MediaItem.fromUri(url)),
-            )
-            if (resume.positionMs > 0) seekTo(resume.positionMs)
-            playWhenReady = resume.playOnResume
-            prepare()
-        }
-        VodPlayback(player)
+        VodPlayback(newPlayer(builder).apply { playWhenReady = resume.playOnResume }, keepFrame = timelineCamera != null)
     }
     val player = playback.player
+    LaunchedEffect(player, url) {
+        val source = HlsMediaSource.Factory(OkHttpDataSource.Factory(session.client)).createMediaSource(MediaItem.fromUri(url))
+        val offset = if (player.currentMediaItem == null) resume.positionMs else 0L
+        playback.error = null
+        player.setMediaSource(source, offset)
+        player.prepare()
+    }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlayerError(e: PlaybackException) {
@@ -164,7 +169,7 @@ internal fun rememberVodPlayback(session: Session, url: String, onPosition: ((Lo
     PauseWhileStopped(player, resume)
     if (onPosition != null) {
         // Milliseconds into the playlist, for a timeline to follow while it plays.
-        LaunchedEffect(player) {
+        LaunchedEffect(player, url) {
             while (true) {
                 if (player.isPlaying) onPosition(player.currentPosition)
                 delay(POSITION_INTERVAL_MS)
@@ -180,6 +185,7 @@ internal fun rememberVodPlayback(session: Session, url: String, onPosition: ((Lo
  * sit centered on a dark scrim, so neither is drawn over the play button.
  * The screen stays on while it plays, and may time out once it is paused.
  */
+@OptIn(UnstableApi::class)
 @Composable
 internal fun VodVideo(playback: VodPlayback, modifier: Modifier = Modifier) {
     val error = playback.error
@@ -190,6 +196,7 @@ internal fun VodVideo(playback: VodPlayback, modifier: Modifier = Modifier) {
                 LayoutInflater.from(ctx).inflate(R.layout.vod_player, FrameLayout(ctx), false) as PlayerView
             },
             update = {
+                it.setKeepContentOnPlayerReset(playback.keepFrame)
                 it.player = playback.player
                 // Play and seek do nothing for a player that failed; Retry is the way on.
                 it.useController = error == null
