@@ -154,7 +154,15 @@ private fun TunnelLogContent(
             val list = rememberLazyListState()
             // Follow the newest entry. Once the log is full its size stays put as the oldest
             // drop off, so the last entry, not the count, says when there is a new one.
-            LaunchedEffect(entries.lastOrNull()) { if (entries.isNotEmpty()) list.scrollToItem(entries.size) }
+            var following by remember { mutableStateOf(true) }
+            LaunchedEffect(list) {
+                androidx.compose.runtime.snapshotFlow { list.lastScrolledBackward to list.canScrollForward }.collect { (backward, more) ->
+                    if (backward || !more) following = !more
+                }
+            }
+            LaunchedEffect(entries.lastOrNull()) {
+                if (following && !list.isScrollInProgress && entries.isNotEmpty()) list.scrollToItem(entries.size)
+            }
             LazyColumn(
                 Modifier.fillMaxSize(),
                 state = list,
@@ -164,6 +172,7 @@ private fun TunnelLogContent(
                 item {
                     Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(statusText(remote.status).resolve(), style = MaterialTheme.typography.bodyLarge)
+                        RouteObservations(remote)
                         Text(trafficText(remote.stats).resolve(), style = MaterialTheme.typography.bodySmall, color = Palette.TextSecondary)
                     }
                 }
@@ -177,7 +186,7 @@ private fun TunnelLogContent(
                     }
                 }
                 val clock = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-                items(entries) { entry ->
+                items(entries, key = { it.id }) { entry ->
                     Text("${clock.format(Date(entry.at))}  ${entry.text}", style = MonoSmall, color = Palette.TextPrimary)
                 }
             }

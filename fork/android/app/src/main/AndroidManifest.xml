@@ -2,6 +2,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <queries>
+        <package android:name="com.ubnt.usurvey" />
+    </queries>
+
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Telling the home network from elsewhere, for the tunnel (tunnel/DirectRoute.kt). -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />

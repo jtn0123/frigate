@@ -80,6 +80,7 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
             }
         }
         TabSheet {
+            if (showCameraRemoteHelp(vm)) return@TabSheet
             RemoteContent(vm.cameras, onRetry = vm::refreshCameras, placeholder = { CameraGridSkeleton(columns) }) { list ->
                 PullToRefreshBox(
                     isRefreshing = vm.refreshingReviews,

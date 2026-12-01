@@ -48,6 +48,11 @@ fun RemoteAccess.startTunnel() {
     check()
 }
 
+fun RemoteAccess.consentResult(granted: Boolean, takeoverRequested: Boolean = false) {
+    overOtherVpn = granted && takeoverRequested
+    check()
+}
+
 fun RemoteAccess.remove() {
     log.add("Tunnel file removed")
     scope.launch { store.saveTunnel(null) }

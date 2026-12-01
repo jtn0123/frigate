@@ -107,14 +107,24 @@ internal class FakeRoute(@Volatile var reach: Reach, @Volatile var otherVpn: Boo
     /** Whether the app's tunnel was up for each check. */
     val checkedWithTunnel = CopyOnWriteArrayList<Boolean>()
 
-    override suspend fun check(baseUrl: String, ownTunnelUp: Boolean): Probe {
+    var network: Any? = null
+    var packet: () -> OriginAnswer = { OriginAnswer.VERSION }
+    var resolve: suspend (Config, Boolean) -> Config = { config, _ -> config }
+    override fun networkKey(ownTunnelUp: Boolean) = network
+    override suspend fun endpoints(config: Config, alternate: Boolean) = resolve(config, alternate)
+    override suspend fun throughTunnel(target: ProbeTarget): Probe {
+        val result = packet()
+        return Probe(if (result == OriginAnswer.UNREACHED) Reach.NOT_DIRECT else Reach.DIRECT, result.name, answer = result)
+    }
+    override suspend fun check(baseUrl: String, ownTunnelUp: Boolean, fingerprint: String?): Probe {
         checkedWithTunnel += ownTunnelUp
-        return Probe(reach, "test route: $reach${if (otherVpn) " through another VPN" else ""}", otherVpn)
+        val answer = if (reach == Reach.DIRECT) OriginAnswer.VERSION else OriginAnswer.UNREACHED
+        return Probe(reach, "test route: $reach${if (otherVpn) " through another VPN" else ""}", otherVpn, answer)
     }
 
     override fun otherVpnOn(ownTunnelUp: Boolean) = otherVpn
 
-    override fun watch(onChange: () -> Unit): AutoCloseable {
+    override fun watch(ownTunnelUp: () -> Boolean, onChange: () -> Unit): AutoCloseable {
         this.onChange = onChange
         return AutoCloseable { this.onChange = null }
     }

@@ -36,10 +36,11 @@ import java.io.IOException
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.job
@@ -201,7 +202,10 @@ class AppViewModel(
         remoteAccess?.let { remote ->
             viewModelScope.launch {
                 // Connections made before the tunnel went up or down will not work on the new route.
-                snapshotFlow { remote.routeChanges }.drop(1).collect {
+                snapshotFlow { remote.readyGeneration }.filter { it > 0 }.collect {
+                    cameraLoad?.cancel()
+                    profile?.cancel()
+                    profile = null
                     session?.client?.connectionPool?.evictAll()
                     if (serverVersion is Remote.Failed) loadVersion()
                     refreshCameras()
@@ -368,17 +372,25 @@ class AppViewModel(
         viewModelScope.launch { store.update(change) }
     }
 
+    private var cameraLoad: Job? = null
+
+    private suspend fun <T> routeLoad(read: suspend () -> T) = load { onCurrentRoute({ remoteAccess?.routeGeneration }, read) }
+
     fun refreshCameras() {
         val api = session?.api ?: return
-        sessionScope.launch {
+        if (cameraLoad?.isActive == true && remoteAccess?.routeReady == false) return
+        val generation = remoteAccess?.routeGeneration
+        cameraLoad = sessionScope.launch {
             if (cameras !is Remote.Ready) cameras = Remote.Loading
-            val config = load(api::config)
+            val config = routeLoad(api::config)
+            if (generation != remoteAccess?.routeGeneration) return@launch
             if (config is Remote.Ready) {
                 liveStreams = config.value.liveStreams
                 semanticSearch = config.value.semanticSearch
             }
             // A role limited to some cameras would only get 403s from the others.
             val allowed = if (config is Remote.Ready) (profile(api).await() as? Remote.Ready)?.value?.allowedCameras else null
+            if (generation != remoteAccess?.routeGeneration) return@launch
             cameras = config.map { it.cameras.filter { camera -> allowed == null || camera.name in allowed } }
         }
     }
@@ -391,7 +403,7 @@ class AppViewModel(
     private fun profile(api: FrigateApi): Deferred<Remote<Profile>> {
         profile?.takeUnless { profileUnreached }?.let { return it }
         profileUnreached = false
-        return sessionScope.async { load { api.profile() }.also { profileUnreached = it.unreached } }.also {
+        return sessionScope.async { routeLoad(api::profile).also { profileUnreached = it.unreached } }.also {
             profile = it
             controls.loadRole(it)
         }
@@ -512,6 +524,7 @@ class AppViewModel(
 
     /** The server stopped accepting this session; sign in again, showing [reason] if there is one. */
     private fun sessionLost(reason: UiText?) {
+        if (reason == null) remoteAccess?.observations?.sessionRefused()
         // The server already refuses the token, or its certificate changed; nothing to revoke.
         endSession()
         loginError = reason

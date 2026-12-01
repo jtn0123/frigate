@@ -50,36 +50,39 @@ directly, and only for the app's own connections (the rest of the phone is untou
    **Settings > VPN > VPN Server**, a **WireGuard** server, **Add Client**, then
    **Download** the configuration.
 2. Copy the file to the phone, then in the app open **Settings > Remote access > Set up
-   WireGuard** and pick it. Android asks once to allow the VPN connection.
+   WireGuard** and pick it. When the app first needs the tunnel away from home,
+   tap **Allow the VPN connection** to give Android consent.
 
-Each time the app comes to the front, and when the phone changes network (a VPN coming up
-or going down included), it tries the server the way its own connections go without the
-tunnel: over Wi-Fi or mobile data, or through another app's VPN while one is on. If that
-works the tunnel stays off; if not it comes up, with Android's key icon in the status bar.
-It closes a minute after the app leaves the screen. The home screen widget uses the tunnel
-only while it is up. The server address should be one the VPN routes to, such as its LAN
-address.
+The viewer checks the Frigate version endpoint without credentials. It uses the same
+certificate trust as the session, including the saved self-signed certificate. Over the
+app tunnel, this fresh request starts traffic even with keepalive off. On a network or
+DNS change the viewer checks the route again. A healthy roaming tunnel stays up. If
+Frigate stops answering through it, the viewer looks up the gateway again on the
+underlying network and tries a fresh setup, using the other address family if available.
 
-**Another VPN app** (UniFi Teleport in WiFiman, Tailscale, the official WireGuard app):
-Android runs one VPN at a time, so the app's tunnel and the other VPN cannot both be on.
+Returning to a recently verified network within three minutes can skip the LAN check.
+The tunnel normally closes 60 seconds after leaving the viewer. **Keep the tunnel open
+after leaving** also offers 5 and 15 minutes. A clip save holds it open until the save
+finishes. The home screen widget can use the tunnel while it is up.
 
-- When the other VPN reaches the server, the app uses it and leaves its tunnel off
-  ("The server answers through another VPN"). This works whether the other VPN was on
-  before the app opened or is turned on while it is open: Android then stops the app's
-  tunnel, and the app switches to the other VPN and reloads, rather than starting its
-  tunnel again.
-- When the other VPN is on but does not reach the server, the app does not turn it off by
-  itself. Settings says so and offers **Use the app's tunnel instead**.
-- When the other VPN is turned off again, the app's tunnel takes over.
-- The app asks Android for its VPN permission only when its tunnel is actually needed,
-  since asking hands the VPN to this app and turns another app's VPN off.
-- If the tunnel is turned off outside the app, as in Android's VPN settings, the app does
-  not start it again by itself: **Start the tunnel** in Settings does, and so does opening
-  the app again after a minute away.
+**Using Teleport or another VPN app.** In **Settings > Remote access**, choose **Use
+another VPN app (such as Teleport)** for route status and retry without importing a
+WireGuard file. If the server is unreachable at sign-in or on Cameras, **Open WiFiman**
+opens Ubiquiti's app, or its Google Play listing. Connect Teleport in WiFiman and return
+to the viewer. It checks the route and retries the pending load.
+
+In built-in WireGuard mode the viewer also uses an existing VPN that reaches Frigate.
+When that VPN cannot reach the server, **Use the app's tunnel instead** requests an
+explicit switch. Cancel to keep the existing VPN. **Open Android VPN settings** lets
+you inspect always-on or managed VPN policy. If the tunnel was disconnected in Android
+settings, **Start the tunnel** in the viewer resumes it.
 
 When it does not connect, **Settings > Remote access > Tunnel log** shows each step: the
 direct check (which network, how long, what failed), the tunnel starting, and the bytes
-sent and received while it waits for the VPN server to answer. **Copy** or **Share**
+sent and received while it waits for the VPN peer. The log distinguishes a peer
+handshake, an answer from Frigate, an anonymous request that requires sign-in, and a
+loaded camera picture. Route generations identify which observations belong together.
+The sign-in screen also has a **Tunnel log** button. **Copy** or **Share**
 gives a report with WireGuard's own log lines added. It never contains the keys, and
 addresses in it, IPv4 and IPv6, are cut to their kind and last number (`public …14`); host
 names are cut to their ending (`a hostname ending .org`). WireGuard's

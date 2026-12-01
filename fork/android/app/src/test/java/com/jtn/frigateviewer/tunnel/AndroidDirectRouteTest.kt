@@ -2,11 +2,12 @@ package com.jtn.frigateviewer.tunnel
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.NetworkCapabilities
 import androidx.test.core.app.ApplicationProvider
-import java.net.InetAddress
-import java.net.ServerSocket
 import kotlinx.coroutines.runBlocking
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -46,11 +47,13 @@ class AndroidDirectRouteTest {
     fun theServerIsTriedThroughAnotherAppsVpn() {
         val route = AndroidDirectRoute(context)
         shadowOf(connectivity).setNetworkCapabilities(connectivity.activeNetwork!!, caps(NetworkCapabilities.TRANSPORT_VPN))
-        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
-            val probe = runBlocking { route.check("http://127.0.0.1:${server.localPort}/", ownTunnelUp = false) }
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse.Builder().body("0.16.0").build())
+            val probe = runBlocking { route.check("http://127.0.0.1:${server.port}/", ownTunnelUp = false) }
             assertEquals(Reach.DIRECT, probe.reach)
             assertTrue(probe.otherVpn)
-            assertTrue(probe.detail, probe.detail.startsWith("answered through another VPN to http port ${server.localPort}"))
+            assertTrue(probe.detail, probe.detail.startsWith("answered through another VPN to http port ${server.port}"))
         }
     }
 
@@ -84,7 +87,51 @@ class AndroidDirectRouteTest {
 
         val before = shadowOf(connectivity).networkCallbacks.size
         watch.close()
-        assertEquals(before - 1, shadowOf(connectivity).networkCallbacks.size)
+        assertEquals(before - 2, shadowOf(connectivity).networkCallbacks.size)
+    }
+
+    @Test
+    fun dnsUpdatesAndANewDefaultWithTheSameTransportsAreReportedOnlyOnce() {
+        val route = AndroidDirectRoute(context)
+        val wifi = connectivity.activeNetwork!!
+        val second = ShadowNetwork.newInstance(WIFI_ID)
+        val caps = caps(NetworkCapabilities.TRANSPORT_WIFI)
+        listOf(wifi, second).forEach { network ->
+            shadowOf(connectivity).networkCallbacks.forEach { it.onCapabilitiesChanged(network, caps) }
+        }
+        val existing = shadowOf(connectivity).networkCallbacks.toSet()
+        var changes = 0
+        val watch = route.watch { changes++ }
+        val watching = shadowOf(connectivity).networkCallbacks - existing
+        val link = LinkProperties().apply { setDnsServers(listOf(java.net.InetAddress.getByName("192.0.2.53"))) }
+        repeat(2) { watching.forEach { it.onLinkPropertiesChanged(wifi, link) } }
+        assertEquals(1, changes)
+        repeat(2) { watching.forEach { it.onAvailable(second) } }
+        assertEquals(2, changes)
+        watch.close()
+    }
+
+    @Test
+    fun ownVpnLossBeforeTheDefaultLossCallbackDoesNotScheduleAnotherRecovery() {
+        val route = AndroidDirectRoute(context)
+        val wifi = connectivity.activeNetwork!!
+        val vpn = ShadowNetwork.newInstance(VPN_ID)
+        val wifiCaps = caps(NetworkCapabilities.TRANSPORT_WIFI)
+        shadowOf(connectivity).setNetworkCapabilities(wifi, wifiCaps)
+        shadowOf(connectivity).networkCallbacks.forEach { it.onCapabilitiesChanged(wifi, wifiCaps) }
+        val existing = shadowOf(connectivity).networkCallbacks.toSet()
+        var changes = 0
+        val watch = route.watch({ true }) { changes++ }
+        val callbacks = (shadowOf(connectivity).networkCallbacks - existing).toList()
+        for (order in listOf(callbacks, callbacks.reversed())) {
+            callbacks.forEach { it.onCapabilitiesChanged(vpn, caps(NetworkCapabilities.TRANSPORT_VPN)) }
+            callbacks.forEach { it.onAvailable(vpn) }
+            assertEquals(0, changes)
+            order.forEach { it.onLost(vpn) }
+            callbacks.forEach { it.onAvailable(wifi) }
+            assertEquals(0, changes)
+        }
+        watch.close()
     }
 
     private companion object {

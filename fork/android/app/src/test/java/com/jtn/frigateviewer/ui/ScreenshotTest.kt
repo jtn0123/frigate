@@ -28,6 +28,10 @@ import com.jtn.frigateviewer.data.ReviewData
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.Session
+import com.jtn.frigateviewer.tunnel.FakeBackend
+import com.jtn.frigateviewer.tunnel.FakeRoute
+import com.jtn.frigateviewer.tunnel.Reach
+import com.jtn.frigateviewer.tunnel.RemoteAccess
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -73,7 +77,9 @@ class ScreenshotTest {
 
     @Test
     fun signIn() {
-        val vm = viewModel()
+        val store = testSettingsStore(File(temp.root, "login.preferences_pb"), storeScope)
+        val remote = RemoteAccess(storeScope, store, FakeBackend(), FakeRoute(Reach.NO_NETWORK), "test.viewer")
+        val vm = AppViewModel(SavedStateHandle(), store, remoteAccess = remote)
         capture { LoginScreen(vm) }
     }
 

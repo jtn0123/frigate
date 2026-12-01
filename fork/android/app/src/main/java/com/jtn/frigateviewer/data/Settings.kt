@@ -159,6 +159,21 @@ class SettingsStore(
         }
     }.flowOn(io)
 
+    private val externalVpnKey = booleanPreferencesKey("external_vpn")
+    private val idleMinutesKey = intPreferencesKey("tunnel_idle_minutes")
+
+    val externalVpn = preferences.map { it[externalVpnKey] ?: false }
+    val idleMinutes = preferences.map { it[idleMinutesKey] ?: 1 }
+
+    suspend fun setExternalVpn(on: Boolean) {
+        dataStore.edit { it[externalVpnKey] = on }
+    }
+
+    suspend fun setIdleMinutes(minutes: Int) {
+        require(minutes in TUNNEL_IDLE_MINUTES)
+        dataStore.edit { it[idleMinutesKey] = minutes }
+    }
+
     /** Saves [tunnel] with its configuration, private key included, encrypted; null forgets it. */
     suspend fun saveTunnel(tunnel: TunnelSettings?) {
         dataStore.edit { p ->
@@ -191,6 +206,8 @@ class SettingsStore(
     }
 
     companion object {
+        val TUNNEL_IDLE_MINUTES = listOf(1, 5, 15)
+
         /** The app's settings file, with the token encrypted by a key in the Android Keystore. */
         fun create(context: Context) = SettingsStore(context.dataStore, TokenCipher.androidKeystore())
     }

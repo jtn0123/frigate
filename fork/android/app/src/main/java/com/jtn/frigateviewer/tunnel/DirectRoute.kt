@@ -2,19 +2,19 @@ package com.jtn.frigateviewer.tunnel
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
 import android.os.Process
+import com.wireguard.config.Config
 import java.io.IOException
 import java.net.InetAddress
-import java.net.InetSocketAddress
-import java.net.Socket
 import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
+import javax.net.SocketFactory
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -24,7 +24,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
  * (often an IPv6 one) does not use up the time the others need. Throws the
  * last failure when none connects.
  */
-internal fun connectToAny(addresses: List<InetAddress>, budgetMs: Int, connect: (InetAddress, timeoutMs: Int) -> Unit) {
+internal inline fun connectToAny(addresses: List<InetAddress>, budgetMs: Int, connect: (InetAddress, timeoutMs: Int) -> Unit) {
     val deadline = System.nanoTime() + budgetMs * NANOS_PER_MS
     var failure: IOException = UnknownHostException("No address found")
     for ((index, address) in addresses.withIndex()) {
@@ -48,6 +48,8 @@ private const val NANOS_PER_MS = 1_000_000L
  * quotes the whole name.
  */
 internal fun failureDetail(e: IOException, host: String): String {
+    // TLS exceptions can quote SANs and the subject of a different certificate.
+    if (e is javax.net.ssl.SSLException) return "TLS verification or handshake failed"
     val message = e.message.orEmpty().let { if (host.isEmpty()) it else it.replace(host, maskHost(host), ignoreCase = true) }
     return "${e::class.simpleName}: ${maskAddresses(message)}"
 }
@@ -61,12 +63,18 @@ enum class Reach { DIRECT, NOT_DIRECT, NO_NETWORK }
  * Tailscale or the WireGuard app, which carries this app's connections while
  * it is on.
  */
-data class Probe(val reach: Reach, val detail: String, val otherVpn: Boolean = false)
+data class Probe(val reach: Reach, val detail: String, val otherVpn: Boolean = false, val answer: OriginAnswer = OriginAnswer.UNREACHED)
 
 /** Checks the way to the server that does not go through the app's own tunnel. */
 interface DirectRoute {
     /** [ownTunnelUp]: the app's tunnel runs, so a VPN that does not say whose it is, is taken to be it. */
-    suspend fun check(baseUrl: String, ownTunnelUp: Boolean): Probe
+    suspend fun check(baseUrl: String, ownTunnelUp: Boolean, fingerprint: String? = null): Probe
+
+    suspend fun throughTunnel(target: ProbeTarget): Probe
+
+    fun networkKey(ownTunnelUp: Boolean): Any?
+
+    suspend fun endpoints(config: Config, alternate: Boolean): Config
 
     /**
      * Whether another app's VPN carries this app's connections now. It is
@@ -76,7 +84,7 @@ interface DirectRoute {
     fun otherVpnOn(ownTunnelUp: Boolean): Boolean
 
     /** Calls [onChange] as networks, VPNs included, come and go until the result is closed. */
-    fun watch(onChange: () -> Unit): AutoCloseable
+    fun watch(ownTunnelUp: () -> Boolean = { false }, onChange: () -> Unit): AutoCloseable
 }
 
 /** Whose VPN a network is, as far as Android says: it tells only the app that runs one. */
@@ -131,8 +139,8 @@ internal fun <N> networkState(networks: Map<N, NetView>): Set<Pair<N, NetView>> 
 internal class ProbeWay(
     val description: String,
     val otherVpn: Boolean,
-    val lookup: (String) -> Array<InetAddress>,
-    val socket: () -> Socket,
+    val lookup: suspend (String) -> Array<InetAddress>,
+    val sockets: SocketFactory = SocketFactory.getDefault(),
 )
 
 /**
@@ -140,16 +148,17 @@ internal class ProbeWay(
  * name is looked up that way too, so a name only the home router knows
  * resolves at home, or through a VPN to home.
  */
-internal suspend fun probe(baseUrl: String, way: ProbeWay, budgetMs: Int = PROBE_MS): Probe {
+internal suspend fun probe(baseUrl: String, way: ProbeWay, budgetMs: Int = PROBE_MS, fingerprint: String? = null): Probe {
     val url = baseUrl.toHttpUrlOrNull() ?: return Probe(Reach.NOT_DIRECT, "the server address cannot be read")
     val via = "${way.description} to ${url.scheme} port ${url.port} at ${describeHost(url.host)}"
     val started = System.nanoTime()
+    var answer = OriginAnswer.UNREACHED
     val failure = withTimeoutOrNull(budgetMs.toLong()) {
-        runInterruptible(Dispatchers.IO) {
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
             try {
                 val addresses = way.lookup(url.host).toList()
                 connectToAny(addresses, budgetMs) { address, timeoutMs ->
-                    way.socket().use { it.connect(InetSocketAddress(address, url.port), timeoutMs) }
+                    answer = requestVersion(url, fingerprint, address, way.sockets, timeoutMs)
                 }
                 ""
             } catch (e: IOException) {
@@ -159,25 +168,28 @@ internal suspend fun probe(baseUrl: String, way: ProbeWay, budgetMs: Int = PROBE
     } ?: "no answer in $budgetMs ms"
     val ms = (System.nanoTime() - started) / NANOS_PER_MS
     return if (failure.isEmpty()) {
-        Probe(Reach.DIRECT, "answered $via in $ms ms", way.otherVpn)
+        Probe(Reach.DIRECT, "answered $via in $ms ms", way.otherVpn, answer)
     } else {
         Probe(Reach.NOT_DIRECT, "not reached $via ($failure)", way.otherVpn)
     }
 }
 
 internal const val PROBE_MS = 2_500
+private const val VPN_PUBLISH_POLL_MS = 50L
+private const val TUNNEL_PROBE_MS = 4_000
 internal const val WIFI = "Wi-Fi"
 internal const val ETHERNET = "Ethernet"
 
 /**
  * Connects to the server the way the app's own connections go without its
- * tunnel, so the answer is the same whether the tunnel is up or not: through
- * another app's VPN while one is on, else over Wi-Fi or mobile data. Only a
- * TCP connection is made: a server that accepts it is reachable.
+ * tunnel. A fresh version request checks the configured origin and its saved TLS trust.
  */
 class AndroidDirectRoute(context: Context) : DirectRoute {
     private val connectivity = context.applicationContext.getSystemService(ConnectivityManager::class.java)
     private val myUid = Process.myUid()
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var physicalDefault: Network? = null
+    private var physicalChanged: (() -> Unit)? = null
 
     /** Every network, VPNs included, and what each carries. */
     private val networks = ConcurrentHashMap<Network, NetworkCapabilities>()
@@ -192,20 +204,66 @@ class AndroidDirectRoute(context: Context) : DirectRoute {
     }
 
     init {
-        connectivity.registerNetworkCallback(anyNetwork(), tracking)
+        connectivity.registerNetworkCallback(anyNetwork(), tracking, handler)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val physical = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build()
+            connectivity.registerBestMatchingNetworkCallback(
+                physical,
+                object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: Network) {
+                        physicalDefault = network
+                        physicalChanged?.invoke()
+                    }
+
+                    override fun onLost(network: Network) {
+                        if (physicalDefault == network) physicalDefault = null
+                        physicalChanged?.invoke()
+                    }
+                },
+                handler,
+            )
+        }
     }
 
-    override suspend fun check(baseUrl: String, ownTunnelUp: Boolean): Probe {
+    override suspend fun check(baseUrl: String, ownTunnelUp: Boolean, fingerprint: String?): Probe {
         val way = when (val plan = plan(ownTunnelUp)) {
             ProbePlan.NoNetwork -> return Probe(Reach.NO_NETWORK, "no network other than the tunnel")
-            // Not bound to the VPN: a VPN that routes only some addresses leaves the rest to the
-            // network under it, as it does for the app's own connections.
-            ProbePlan.OtherVpn -> ProbeWay("through another VPN", true, InetAddress::getAllByName) { Socket() }
-            is ProbePlan.Over -> ProbeWay("over ${plan.kind}", false, plan.network::getAllByName) {
-                plan.network.socketFactory.createSocket()
-            }
+            ProbePlan.OtherVpn -> ProbeWay("through another VPN", true, { networkAddresses(null, it) })
+            is ProbePlan.Over -> plan.network.way("over ${plan.kind}")
         }
-        return probe(baseUrl, way)
+        return probe(baseUrl, way, fingerprint = fingerprint)
+    }
+
+    override suspend fun throughTunnel(target: ProbeTarget): Probe {
+        // GoBackend can return before Android publishes the per-app VPN as this UID's default.
+        val vpn = withTimeoutOrNull(PROBE_MS.toLong()) {
+            var current = ownVpn()
+            while (current == null) {
+                kotlinx.coroutines.delay(VPN_PUBLISH_POLL_MS)
+                current = ownVpn()
+            }
+            current
+        } ?: return Probe(Reach.NOT_DIRECT, "VPN route was not available")
+        return probe(target.baseUrl, vpn.way("through the app VPN"), TUNNEL_PROBE_MS, target.fingerprint)
+    }
+
+    private fun ownVpn() = connectivity.activeNetwork?.takeIf { network ->
+        connectivity.getNetworkCapabilities(network)?.let { view(it).ownTunnel(true) } == true
+    }
+
+    override fun networkKey(ownTunnelUp: Boolean): Any? = when (val plan = plan(ownTunnelUp)) {
+        is ProbePlan.Over -> plan.network to connectivity.getLinkProperties(plan.network)?.dnsServers
+        else -> null
+    }
+
+    override suspend fun endpoints(config: Config, alternate: Boolean): Config {
+        val physical = (plan(true) as? ProbePlan.Over)?.network
+            ?: physicalDefault
+            ?: (planProbe(null, networks.mapValues { view(it.value) }, true) as? ProbePlan.Over)?.network
+            ?: throw UnknownHostException("No underlying network")
+        return withTimeoutOrNull(PROBE_MS.toLong()) {
+            resolvePeers(config, alternate) { host -> networkAddresses(physical, host, fresh = true) }
+        } ?: throw UnknownHostException("VPN endpoint lookup timed out")
     }
 
     override fun otherVpnOn(ownTunnelUp: Boolean): Boolean = plan(ownTunnelUp) == ProbePlan.OtherVpn
@@ -214,7 +272,9 @@ class AndroidDirectRoute(context: Context) : DirectRoute {
         val default = connectivity.activeNetwork?.let { network ->
             connectivity.getNetworkCapabilities(network)?.let { network to view(it) }
         }
-        return planProbe(default, networks.mapValues { view(it.value) }, ownTunnelUp)
+        val under = physicalDefault?.let { network -> networks[network]?.let { network to view(it) } }
+        val candidate = if (default?.second?.ownTunnel(ownTunnelUp) == true) under else default
+        return planProbe(candidate, networks.mapValues { view(it.value) }, ownTunnelUp)
     }
 
     private fun view(caps: NetworkCapabilities) = NetView(
@@ -241,34 +301,69 @@ class AndroidDirectRoute(context: Context) : DirectRoute {
         else -> Owner.OTHER_APP
     }
 
-    override fun watch(onChange: () -> Unit): AutoCloseable {
-        // Android first replays each network there is, which is not a change: only a
-        // different state than when the watch began counts.
-        val seen = ConcurrentHashMap(networks)
-        var last = networkState(seen.mapValues { view(it.value) })
-        val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-                seen[network] = capabilities
-                changed()
-            }
-
-            override fun onLost(network: Network) {
-                seen.remove(network)
-                changed()
-            }
-
-            private fun changed() {
-                val now = networkState(seen.mapValues { view(it.value) })
-                if (now != last) {
-                    last = now
-                    onChange()
-                }
+    override fun watch(ownTunnelUp: () -> Boolean, onChange: () -> Unit): AutoCloseable {
+        val owned = mutableSetOf<Network>()
+        val seen = networks.mapValues { view(it.value) }.toMutableMap()
+        var default = connectivity.activeNetwork
+        default?.let { network -> connectivity.getNetworkCapabilities(network)?.let { seen[network] = view(it) } }
+        val dns = seen.keys.associateWith { connectivity.getLinkProperties(it)?.dnsServers.orEmpty() }.toMutableMap()
+        fun state(): Any {
+            val own = ownTunnelUp()
+            owned += seen.filterValues { it.ownTunnel(own) }.keys
+            val direct = networkState(seen.filterKeys { it !in owned }).toMap()
+            // The two callbacks can report loss in either order. A vanished VPN handle may
+            // still be the last published default while its physical network stays healthy.
+            val underlying = physicalDefault ?: (planProbe(null, direct, own) as? ProbePlan.Over)?.network
+            val selected = default?.takeIf { it in direct } ?: underlying
+            return Triple(selected, direct, dns.filterKeys { it in direct && dns[it].orEmpty().isNotEmpty() })
+        }
+        var last = state()
+        fun changed() {
+            val now = state()
+            if (now != last) {
+                last = now
+                onChange()
             }
         }
-        connectivity.registerNetworkCallback(anyNetwork(), callback)
-        return AutoCloseable { connectivity.unregisterNetworkCallback(callback) }
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                seen[network] = view(capabilities)
+                changed()
+            }
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                dns[network] = linkProperties.dnsServers
+                changed()
+            }
+            override fun onLost(network: Network) {
+                seen.remove(network)
+                owned.remove(network)
+                dns.remove(network)
+                changed()
+            }
+        }
+        val defaultCallback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                // Wait for capabilities before treating an unpublished VPN as a new physical default.
+                default = network
+                if (network in seen) changed()
+            }
+            override fun onLost(network: Network) {
+                if (network == default) default = null
+                changed()
+            }
+        }
+        physicalChanged = ::changed
+        connectivity.registerNetworkCallback(anyNetwork(), callback, handler)
+        connectivity.registerDefaultNetworkCallback(defaultCallback, handler)
+        return AutoCloseable {
+            physicalChanged = null
+            connectivity.unregisterNetworkCallback(callback)
+            connectivity.unregisterNetworkCallback(defaultCallback)
+        }
     }
 
     /** Every network, VPNs too: a request leaves VPNs out unless told otherwise. */
     private fun anyNetwork() = NetworkRequest.Builder().removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()
 }
+
+private fun Network.way(description: String) = ProbeWay(description, false, { networkAddresses(this, it) }, socketFactory)

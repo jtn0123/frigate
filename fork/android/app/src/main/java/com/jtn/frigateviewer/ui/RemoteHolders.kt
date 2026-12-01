@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 /**
@@ -127,4 +128,22 @@ class RemoteCache<K, T>(
     private companion object {
         const val DEFAULT_CAPACITY = 16
     }
+}
+
+/** Check before either a response or its error can affect a session on a newer route. */
+internal suspend fun <T> onCurrentRoute(generation: () -> Int?, read: suspend () -> T): T {
+    val started = generation()
+    val context = kotlinx.coroutines.currentCoroutineContext()
+    fun ensureCurrent() {
+        context.ensureActive()
+        if (generation() != started) throw kotlinx.coroutines.CancellationException("Route changed")
+    }
+    val value = try {
+        read()
+    } catch (e: java.io.IOException) {
+        ensureCurrent()
+        throw e
+    }
+    ensureCurrent()
+    return value
 }

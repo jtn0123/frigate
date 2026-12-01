@@ -2,11 +2,11 @@ package com.jtn.frigateviewer.tunnel
 
 import java.net.ConnectException
 import java.net.InetAddress
-import java.net.ServerSocket
-import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import kotlinx.coroutines.runBlocking
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -102,14 +102,16 @@ class DirectRouteTest {
 
     @Test
     fun aServerThatAcceptsIsReachedThatWay() {
-        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
-            val way = ProbeWay("through another VPN", otherVpn = true, lookup = { arrayOf(InetAddress.getLoopbackAddress()) }) { Socket() }
-            val probe = runBlocking { probe("https://frigate.example.org:${server.localPort}/", way) }
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse.Builder().body("0.16.0").build())
+            val way = ProbeWay("through another VPN", otherVpn = true, lookup = { arrayOf(InetAddress.getLoopbackAddress()) })
+            val probe = runBlocking { probe("http://frigate.example.org:${server.port}/", way) }
             assertEquals(Reach.DIRECT, probe.reach)
             assertTrue(probe.otherVpn)
             assertTrue(
                 probe.detail,
-                probe.detail.startsWith("answered through another VPN to https port ${server.localPort} at a hostname ending .org in "),
+                probe.detail.startsWith("answered through another VPN to http port ${server.port} at a hostname ending .org in "),
             )
         }
     }
@@ -119,9 +121,7 @@ class DirectRouteTest {
         val way =
             ProbeWay("over mobile data", otherVpn = false, lookup = {
                 throw UnknownHostException("Unable to resolve host \"frigate.home.arpa\"")
-            }) {
-                Socket()
-            }
+            })
         val probe = runBlocking { probe("https://frigate.home.arpa:8971/", way) }
         assertEquals(Reach.NOT_DIRECT, probe.reach)
         assertFalse(probe.detail, "frigate.home" in probe.detail)
@@ -131,9 +131,9 @@ class DirectRouteTest {
     @Test
     fun aServerThatNeverAnswersIsGivenUpOnInTime() {
         val way = ProbeWay("over Wi-Fi", otherVpn = false, lookup = {
-            Thread.sleep(5_000)
+            kotlinx.coroutines.delay(5_000)
             arrayOf()
-        }) { Socket() }
+        })
         val started = System.currentTimeMillis()
         val probe = runBlocking { probe("https://198.51.100.7:8971/", way, budgetMs = 100) }
         assertTrue(System.currentTimeMillis() - started < 2_000)

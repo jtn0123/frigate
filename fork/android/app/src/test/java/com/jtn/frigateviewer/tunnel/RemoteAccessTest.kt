@@ -1,67 +1,51 @@
 package com.jtn.frigateviewer.tunnel
 
-import com.jtn.frigateviewer.data.ServerSettings
-import com.jtn.frigateviewer.data.SettingsStore
 import com.jtn.frigateviewer.data.TunnelSettings
-import com.jtn.frigateviewer.ui.testSettingsStore
 import com.wireguard.crypto.KeyPair
 import java.io.File
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
-class RemoteAccessTest {
-    @get:Rule val temp = TemporaryFolder()
+class RemoteAccessTest : RemoteAccessFixture() {
+    @Test
+    fun tunnelTrafficWakesAPeerAndSeparatesAuthAndFirstPicture() = runTest {
+        backend.answers = false
+        route.packet = {
+            assertTrue(backend.ups.isNotEmpty())
+            backend.answers = true
+            OriginAnswer.SIGN_IN
+        }
+        val remote = remote()
+        remote.foreground()
+        advanceUntil { remote.status == TunnelStatus.Connected }
+        assertEquals(OriginAnswer.SIGN_IN, remote.observations.originAnswer)
+        assertTrue(remote.stats?.lastHandshakeMs != null)
+        assertFalse(remote.observations.pictureLoaded)
+        remote.observations.picture(remote.routeGeneration - 1)
+        assertFalse(remote.observations.pictureLoaded)
+        remote.observations.picture(remote.routeGeneration)
+        assertTrue(remote.observations.pictureLoaded)
+    }
 
-    private var made: SettingsStore? = null
-
-    /** The store on the test's dispatcher, reads included, closed with the test's background scope. */
-    private val TestScope.store: SettingsStore
-        get() = made ?: testSettingsStore(
-            File(temp.root, "server.preferences_pb"),
-            backgroundScope,
-            StandardTestDispatcher(testScheduler),
-        ).also { made = it }
-    private val backend = FakeBackend()
-    private val route = FakeRoute(Reach.NOT_DIRECT)
-
-    private suspend fun TestScope.remote(
-        tunnel: TunnelSettings? = TunnelSettings(
-            tunnelFile(),
-            "home",
-            enabled = true,
-        ),
-        idleMs: Long = 60_000,
-        handshakeMs: Long = 15_000,
-        reportMs: Long = 5_000,
-    ): RemoteAccess {
-        store.save(ServerSettings(baseUrl = "http://192.168.1.20:5000/"))
-        store.saveTunnel(tunnel)
-        // The log and the wait for an answer both on virtual time.
-        val clock = { testScheduler.currentTime }
-        return RemoteAccess(
-            backgroundScope,
-            store,
-            backend,
-            route,
-            "com.jtn.frigateviewer",
-            idleMs,
-            handshakeMs,
-            reportMs,
-            log = TunnelLog(clock = clock),
-            clock = clock,
-        ).also { it.start() }
+    @Test
+    fun aPeerWithoutFrigateDoesNotPublishAWorkingRouteOrRestartForever() = runTest {
+        route.packet = { OriginAnswer.UNREACHED }
+        val remote = remote()
+        remote.foreground()
+        advanceUntil { remote.status == TunnelStatus.FrigateUnreachable }
+        assertFalse(remote.routeReady)
+        assertTrue(remote.stats?.lastHandshakeMs != null)
+        assertEquals(0, remote.readyGeneration)
+        elapse(90_000)
+        assertEquals(2, backend.ups.size)
     }
 
     @Test
