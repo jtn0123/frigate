@@ -3,6 +3,7 @@ package com.jtn.frigateviewer.ui
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -51,6 +52,31 @@ class LiveFeedTest {
         }
     }
 
+    @Test
+    fun aDroppedFeedForgetsThePersonBeforeReconnect() {
+        val socket = AtomicReference<WebSocket>()
+        val vm = compose.showApp(serverRule.server, temp.root, scope) { request ->
+            when (request.url.encodedPath) {
+                "/api/config" -> json(config)
+                "/ws" -> MockResponse.Builder().webSocketUpgrade(object : WebSocketListener() {
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        if ("onConnect" in text && socket.compareAndSet(null, webSocket)) {
+                            webSocket.send(message("camera_activity", """{"driveway":{"objects":[{"label":"person"}]}}"""))
+                        }
+                    }
+                }).build()
+                else -> null
+            }
+        }
+        compose.awaitMain { vm.feed.activity["driveway"]?.objects == listOf("person") }
+        socket.get().close(1000, "finished")
+        compose.awaitMain { !vm.feed.connected && vm.feed.activity.isEmpty() }
+        compose.onNode(hasContentDescription("Person now", substring = true)).assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(2_100)
+        compose.awaitMain { vm.feed.connected }
+        compose.onNode(hasContentDescription("Person now", substring = true)).assertDoesNotExist()
+    }
+
     private fun message(topic: String, payload: String) = """{"topic": "$topic", "payload": ${JsonPrimitive(payload)}}"""
 
     @Test
@@ -71,7 +97,9 @@ class LiveFeedTest {
             assertEquals(1, vm.unreviewedAlerts)
             assertEquals(listOf("person"), vm.feed.activity["driveway"]?.objects)
         }
-        compose.onNode(hasContentDescription("Driveway, Person now", substring = true)).assertExists()
+        compose.onNode(
+            hasContentDescription("Driveway", substring = true) and hasContentDescription("Person now", substring = true),
+        ).assertExists()
         // Snapshots and other startup requests may still be arriving on a slow machine; what
         // matters is that the alert came over the feed, not from fetching reviews again.
         assertTrue("Reviews were fetched only at startup", reviewFetches.get() <= 1)

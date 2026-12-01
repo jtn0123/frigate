@@ -76,6 +76,7 @@ class LiveFeed(
             } catch (_: IOException) {
                 // Dropped; polling covers the gap until it reconnects.
             } finally {
+                activity = emptyMap()
                 connected = false
                 onCommands(null)
             }

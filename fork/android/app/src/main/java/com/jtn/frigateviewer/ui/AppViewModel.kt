@@ -134,6 +134,8 @@ class AppViewModel(
     var restoringEvents by mutableStateOf<Set<String>>(emptySet())
         private set
 
+    val cameraStatus = RefreshStatus()
+    private var cameraRead = 0
     var cameras by mutableStateOf<Remote<List<Camera>>>(Remote.Loading)
         private set
 
@@ -148,7 +150,7 @@ class AppViewModel(
         override val coroutineContext: CoroutineContext get() = viewModelScope.coroutineContext + sessionJob
     }
 
-    private val reviewStore = ReviewStore(sessionScope, onSessionLost = ::sessionLost)
+    internal val reviewStore = ReviewStore(sessionScope, onSessionLost = ::sessionLost)
     val reviews get() = reviewStore.reviews
     val refreshingReviews get() = reviewStore.refreshing
     var severity by reviewStore::severity
@@ -156,7 +158,6 @@ class AppViewModel(
     val filteredReviews get() = reviewStore.filtered
     val reviewCounts get() = reviewStore.counts
     val unreviewedAlerts get() = reviewStore.unreviewedAlerts
-    val reviewsCapped get() = reviewStore.capped
     val reviewMessage get() = reviewStore.message
 
     /** Each camera's unreviewed count and latest item, worked out once per change of the list. */
@@ -584,26 +585,29 @@ class AppViewModel(
         if (!unsavedSession) sessionScope.launch { store.update(change) }
     }
 
-    private var cameraRefresh = 0L
-
     fun refreshCameras(): Job? {
         val api = session?.api ?: return null
         val path = route()
         if (!path.settled) return null
-        val request = ++cameraRefresh
+        val read = ++cameraRead
+        cameraStatus.begin()
         return sessionScope.launch {
             if (cameras !is Remote.Ready) cameras = Remote.Loading
             val config = remote(api::config)
             // A role limited to some cameras would only get 403s from the others.
             val allowed = if (config is Remote.Ready) (profile(api).await() as? Remote.Ready)?.value?.allowedCameras else null
-            if (request != cameraRefresh || path != route()) return@launch
+            if (read != cameraRead) return@launch
+            if (path != route()) {
+                cameraStatus.end()
+                return@launch
+            }
             if (config is Remote.Failed && config.failure.endsSession) sessionLost(config.failure.signInReason)
             if (config is Remote.Ready) {
                 checks.refreshWindow(config.value.refreshSeconds, foreground)
                 liveStreams = config.value.liveStreams
                 semanticSearch = config.value.semanticSearch
             }
-            cameras = config.map { it.cameras.filter { camera -> allowed == null || camera.name in allowed } }
+            cameras = cameraStatus.finish(cameras, config.map { it.cameras.filter { camera -> allowed == null || camera.name in allowed } })
         }
     }
 
@@ -713,6 +717,7 @@ class AppViewModel(
         session = original.withInterceptor(requests)
         checks.newSession(foreground)
         authEvent("SIGNED_IN")
+        cameraStatus.reset()
         cameras = Remote.Loading
         reviewStore.reset()
         profile = null

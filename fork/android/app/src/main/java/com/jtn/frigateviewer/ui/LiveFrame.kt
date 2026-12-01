@@ -23,6 +23,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.FrigateApi
+import com.jtn.frigateviewer.data.snapshot
 
 /**
  * A camera's current view, refreshed from `latest.jpg` every [intervalMs]
@@ -49,7 +50,7 @@ fun LiveFrame(
     LaunchedEffect(snapshots, api, camera, intervalMs, height, active) {
         if (!active) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            snapshots.follow(camera, intervalMs, sessionLost) { api.latestFrame(camera, height) }
+            snapshots.follow(camera, intervalMs, sessionLost) { api.cameraPreview(camera, height) }
         }
     }
 
@@ -70,9 +71,13 @@ fun LiveFrame(
             )
             else -> CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
         }
-        // Only while the picture is meant to be refreshing: under live video it is not.
-        snapshot.staleMs?.takeIf { active }?.let { stale ->
-            OverlayTag(offlineLabel(stale).resolve(), Modifier.align(Alignment.Center), color = Palette.Alert)
+        // A cached offline frame is labeled even before the first tile measurement.
+        snapshot.label?.takeIf { current != null }?.let { label ->
+            OverlayTag(label.resolve(), Modifier.align(Alignment.Center), color = Palette.Alert)
         }
     }
 }
+
+/** A picture and the server's explicit offline flag from the same response. */
+internal suspend fun FrigateApi.cameraPreview(camera: String, height: Int): PreviewFrame =
+    snapshot(camera, height).let { PreviewFrame(it.bytes, it.offline) }

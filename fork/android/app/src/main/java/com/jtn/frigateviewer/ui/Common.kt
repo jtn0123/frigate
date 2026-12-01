@@ -47,6 +47,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -189,7 +191,7 @@ fun TabSheet(modifier: Modifier = Modifier, content: @Composable ColumnScope.() 
  * [announce], TalkBack reads out each new [label], such as the video going from connecting to live.
  */
 @Composable
-fun LivePill(label: String, live: Boolean, modifier: Modifier = Modifier, announce: Boolean = false) {
+fun LivePill(label: String, live: Boolean, modifier: Modifier = Modifier, announce: Boolean = false, singleLine: Boolean = false) {
     val pulse by rememberInfiniteTransition(label = "live").animateFloat(
         initialValue = 1f,
         targetValue = 0.25f,
@@ -217,7 +219,18 @@ fun LivePill(label: String, live: Boolean, modifier: Modifier = Modifier, announ
             fontSize = 10.sp,
             fontWeight = FontWeight.Bold,
             letterSpacing = 1.sp,
-            modifier = if (announce) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier,
+            maxLines = if (singleLine) 1 else Int.MAX_VALUE,
+            overflow = TextOverflow.Ellipsis,
+            modifier = if (singleLine) {
+                Modifier.clearAndSetSemantics {
+                    contentDescription = label
+                    if (announce) liveRegion = LiveRegionMode.Polite
+                }
+            } else if (announce) {
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+            } else {
+                Modifier
+            },
         )
     }
 }
@@ -237,9 +250,9 @@ fun OverlayTag(text: String, modifier: Modifier = Modifier, color: Color = Color
 }
 
 @Composable
-fun CountBadge(count: Int, color: Color, modifier: Modifier = Modifier) {
+fun CountBadge(count: Int, color: Color, modifier: Modifier = Modifier, lowerBound: Boolean = false) {
     Text(
-        if (count > 99) stringResource(R.string.rev_badge_more, 99) else count.toString(),
+        if (count > 99 || lowerBound) stringResource(R.string.rev_badge_more, count.coerceAtMost(99)) else count.toString(),
         color = Color.White,
         fontSize = 11.sp,
         fontWeight = FontWeight.Bold,
