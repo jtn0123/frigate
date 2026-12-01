@@ -268,7 +268,7 @@ class FrigateApi(private val client: OkHttpClient, baseUrl: String) {
 internal suspend fun Session.freshProfile(): Profile = suspendCancellableCoroutine { pending ->
     val request = Request.Builder().url(api.url("api/profile")).cacheControl(CacheControl.FORCE_NETWORK).build()
     val direct = client.newBuilder().dispatcher(PROFILE_DISPATCHER).followRedirects(false).followSslRedirects(false)
-        .retryOnConnectionFailure(false).callTimeout(PROFILE_TIMEOUT_SECONDS, TimeUnit.SECONDS).build()
+        .callTimeout(PROFILE_TIMEOUT_SECONDS, TimeUnit.SECONDS).build()
     val call = direct.newCall(request)
     pending.invokeOnCancellation { call.cancel() }
     call.enqueue(object : Callback {

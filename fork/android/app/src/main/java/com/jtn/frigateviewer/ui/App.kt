@@ -60,7 +60,6 @@ import androidx.lifecycle.repeatOnLifecycle
 import coil3.ImageLoader
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import com.jtn.frigateviewer.R
-import com.jtn.frigateviewer.data.AuthResource
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.Session
 import kotlinx.coroutines.delay
@@ -80,8 +79,11 @@ fun App(vm: AppViewModel) {
         when {
             !vm.loaded -> SessionProgress(vm)
             session == null -> LoginScreen(vm)
-            else -> LockGate(isLocked = { vm.authState != AuthState.READY }, lock = { SessionProgress(vm) }) {
-                SignedIn(vm, session)
+            else -> LockGate(isLocked = { !vm.authState.allowsViewer }, lock = { SessionProgress(vm) }) {
+                Column {
+                    if (vm.unsavedSession) Text(stringResource(R.string.auth_save_failed), Modifier.padding(12.dp))
+                    SignedIn(vm, session)
+                }
             }
         }
     }
@@ -89,13 +91,15 @@ fun App(vm: AppViewModel) {
 
 @Composable
 private fun SessionProgress(vm: AppViewModel) {
-    val retry = vm.authState == AuthState.STORAGE_RETRY || vm.authState == AuthState.RECONNECT
+    val retry = vm.authState in setOf(AuthState.STORAGE_RETRY, AuthState.RECONNECT, AuthState.REFUSED)
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             if (!retry) CircularProgressIndicator()
             Text(
                 stringResource(
                     when {
+                        vm.authState == AuthState.REFUSED -> R.string.auth_uncertain_refusal
+                        vm.authState == AuthState.STORAGE_RETRY && vm.canReplaceKey -> R.string.auth_replace_saved
                         vm.authState == AuthState.STORAGE_RETRY -> R.string.auth_storage_retry
                         vm.loaded -> R.string.auth_reconnecting
                         else -> R.string.auth_loading
@@ -104,9 +108,11 @@ private fun SessionProgress(vm: AppViewModel) {
             )
             if (retry) {
                 TextButton(onClick = vm::retryAuth) { Text(stringResource(R.string.retry)) }
-                if (vm.loaded) {
+                if (!vm.loaded && vm.canReplaceKey) {
+                    TextButton(onClick = vm::replaceSavedSession) { Text(stringResource(R.string.auth_sign_in_again)) }
+                } else if (vm.loaded) {
                     TextButton(onClick = vm::leaveReconnectingSession) {
-                        Text(stringResource(R.string.set_sign_out))
+                        Text(stringResource(if (vm.authState == AuthState.REFUSED) R.string.auth_sign_in_again else R.string.set_sign_out))
                     }
                 }
             }
@@ -381,13 +387,3 @@ private fun Tab.icon(selected: Boolean): ImageVector = when (this) {
 }
 
 private const val TABS_KEY = "tabs"
-
-private val AuthResource.message: Int
-    get() = when (this) {
-        AuthResource.API -> R.string.auth_refused_api
-        AuthResource.REVIEW -> R.string.auth_refused_review
-        AuthResource.FEED -> R.string.auth_refused_feed
-        AuthResource.SNAPSHOT -> R.string.auth_refused_snapshot
-        AuthResource.PLAYBACK -> R.string.auth_refused_playback
-        AuthResource.COMMAND -> R.string.auth_refused_command
-    }

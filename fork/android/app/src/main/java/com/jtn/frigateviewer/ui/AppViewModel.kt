@@ -23,6 +23,7 @@ import com.jtn.frigateviewer.data.Profile
 import com.jtn.frigateviewer.data.ProtectedRequests
 import com.jtn.frigateviewer.data.PtzInfo
 import com.jtn.frigateviewer.data.Remote
+import com.jtn.frigateviewer.data.RenewalWriter
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.Session
@@ -53,6 +54,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -109,6 +111,7 @@ class AppViewModel(
     val snapshots: Snapshots = Snapshots(),
     /** Where clips are saved: in the background on a phone; in process, when null, as in tests. */
     clipJobs: ClipJobs? = null,
+    private val trustedRoute: (Session, String) -> Boolean = Session::trustedRoute,
 ) : ViewModel() {
 
     /** False until settings load, so the login screen does not flash on start. */
@@ -162,7 +165,9 @@ class AppViewModel(
     fun reviewMessageShown() = reviewStore.messageShown()
 
     /** Clips being saved and snapshots being shared. */
-    val clips = Clips(sessionScope, onSessionLost = ::sessionLost, media, clipJobs ?: media?.let(::ScopedClipJobs))
+    private val savedClips = Clips(sessionScope, onSessionLost = ::sessionLost, media, clipJobs ?: media?.let(::ScopedClipJobs))
+    private val inMemoryClips = Clips(sessionScope, onSessionLost = ::sessionLost, media)
+    val clips get() = if (unsavedSession) inMemoryClips else savedClips
 
     /** The server can find tracked objects from a description. */
     var semanticSearch by mutableStateOf(false)
@@ -207,8 +212,21 @@ class AppViewModel(
         loginError = null
     }
 
-    var authState by mutableStateOf(AuthState.READY)
-        private set
+    private val checks =
+        SessionVerifier(sessionScope, ::route, { session }, trustedRoute, ::authEvent, ::verificationFinished, { renewal?.retry() })
+    var authState: AuthState
+        get() = checks.authState
+        private set(value) {
+            checks.authState = value
+        }
+    private var storageFailures by mutableStateOf(0)
+    val canReplaceKey get() = storageFailures >= STORAGE_RECOVERY_ATTEMPTS
+    val unsavedSession get() = session?.settings?.generation == UNSAVED_GENERATION
+    private var endWrite: Job? = null
+    private var clearOutstanding = false
+    private var retryJob: Job? = null
+    private var retryDelay = INITIAL_RETRY_MS
+    private var renewal: RenewalWriter? = null
     private var pendingEnd: PendingEnd? = null
     private var retriedPlayback = false
     private var protectedRequests: ProtectedRequests? = null
@@ -219,13 +237,8 @@ class AppViewModel(
         refusedResource = null
     }
 
-    private var verifier: Deferred<Boolean>? = null
-    private var storageJob: Job? = null
-    private var keepAliveJob: Job? = null
     private var foreground = false
     private var wasForeground = false
-    private var keepAliveMs = MAX_KEEP_ALIVE_MS
-    private var lastKeepAlive = TimeSource.Monotonic.markNow()
     val authHistory = TunnelLog(capacity = 40, echo = {
         if (BuildConfig.DEBUG &&
             android.os.Build.VERSION.SDK_INT > 0
@@ -236,36 +249,28 @@ class AppViewModel(
 
     private fun authEvent(code: String) = authHistory.add(code)
 
-    private fun restoreSession() {
-        if (storageJob?.isActive == true) return
-        storageJob = viewModelScope.launch {
-            val migration = store.encryptLegacyToken()
-            if (migration == StorageState.TEMPORARY) {
-                authState = AuthState.STORAGE_RETRY
-                authEvent("READ_TEMPORARY")
-                return@launch
-            }
-            store.settings.distinctUntilChanged { old, new ->
-                old.generation == new.generation && old.token == new.token && old.storage == new.storage
-            }.collect { stored ->
-                val settings = if (!loaded && migration == StorageState.UNREADABLE) stored.copy(storage = migration) else stored
-                if (!loaded) {
-                    savedSettings = settings
-                    authEvent("READ_${settings.storage.name}")
-                    if (settings.storage == StorageState.TEMPORARY) {
-                        authState = AuthState.STORAGE_RETRY
-                        return@collect
-                    }
-                    authState = AuthState.READY
-                    val reason = if (settings.storage == StorageState.UNREADABLE) SignOutReason.UNREADABLE else settings.reason
-                    loginError = reason.message
-                    if (settings.canResume) startSession(settings)
-                    loaded = true
-                } else {
-                    session?.takeIf { it.settings.sameSession(settings) && settings.token.isNotEmpty() }?.adoptToken(settings.token)
-                }
+    private val reader = SavedSessionReader(viewModelScope, store) { settings ->
+        if (!loaded) {
+            restoreStored(settings)
+        } else {
+            session?.takeIf { it.settings.sameSession(settings) && settings.token.isNotEmpty() }?.let { current ->
+                if (renewal?.observed(settings.token) == true) current.adoptToken(settings.token)
             }
         }
+    }
+
+    private fun restoreStored(settings: ServerSettings) {
+        savedSettings = settings
+        authEvent("READ_${settings.storage.name}")
+        if (settings.storage != StorageState.READY) {
+            storageFailures = if (settings.storage == StorageState.UNREADABLE) STORAGE_RECOVERY_ATTEMPTS else storageFailures + 1
+            authState = AuthState.STORAGE_RETRY
+            return
+        }
+        authState = AuthState.READY
+        loginError = settings.reason.message
+        if (settings.canResume) startSession(settings)
+        loaded = true
     }
 
     fun foreground(active: Boolean) {
@@ -276,53 +281,65 @@ class AppViewModel(
             protectedRequests?.reset()
             feed.newVisit()
             retriedPlayback = false
-            if (authState == AuthState.STORAGE_RETRY) retryAuth()
+            renewal?.retry()
+            if (clearOutstanding) clearExplicitly()
+            if (pendingEnd != null || authState == AuthState.STORAGE_RETRY || authState == AuthState.RECONNECT) retryAuth("FOREGROUND")
+        } else {
+            retryJob?.cancel()
         }
-        scheduleKeepAlive()
+        checks.scheduleKeepAlive(foreground)
     }
 
-    fun retryAuth() {
+    fun replaceSavedSession() {
+        if (authState != AuthState.STORAGE_RETRY || !canReplaceKey) return
+        authState = AuthState.VERIFYING
+        viewModelScope.launch {
+            reader.stop()
+            try {
+                store.replaceSessionKey()
+            } catch (_: IOException) {
+                authEvent("KEY_RESET_FAILED")
+            }
+            loaded = true
+            authState = AuthState.READY
+            loginError = SignOutReason.UNREADABLE.message
+            reader.start()
+        }
+    }
+
+    private fun scheduleRetry() {
+        retryJob?.cancel()
+        if (!foreground) return
+        val wait = retryDelay
+        retryDelay = (retryDelay * 2).coerceAtMost(MAX_RETRY_MS)
+        retryJob = viewModelScope.launch {
+            delay(wait)
+            if (clearOutstanding) clearExplicitly()
+            if (pendingEnd != null || authState == AuthState.RECONNECT) retryAuth("BACKOFF")
+        }
+    }
+
+    fun retryAuth() = retryAuth("RETRY")
+
+    private fun retryAuth(trigger: String) {
         pendingEnd?.let { ending ->
             finishEnd(ending)
             return
         }
         if (authState == AuthState.STORAGE_RETRY) {
-            storageJob?.cancel()
-            storageJob = null
-            restoreSession()
+            authState = AuthState.VERIFYING
+            reader.start()
         } else {
             retriedPlayback = false
             protectedRequests?.reset()
             feed.newVisit()
-            remoteAccess?.check()
+            if (!route().settled) remoteAccess?.check()
             session?.let { current ->
                 sessionScope.launch {
-                    if (startVerification(current, AuthResource.API, "RETRY").await()) {
+                    if (checks.start(current, AuthResource.API, trigger).await()) {
                         if (cameras is Remote.Failed) refreshCameras()
                         if (reviews is Remote.Failed) refreshReviews()
                         if (serverVersion is Remote.Failed) loadVersion()
-                    }
-                }
-            }
-        }
-    }
-
-    private fun scheduleKeepAlive() {
-        keepAliveJob?.cancel()
-        val current = session ?: return
-        if (!foreground || current.token.isEmpty()) return
-        keepAliveJob = sessionScope.launch {
-            while (true) {
-                delay((keepAliveMs - lastKeepAlive.elapsedNow().inWholeMilliseconds).coerceAtLeast(0))
-                lastKeepAlive = TimeSource.Monotonic.markNow()
-                if (authState == AuthState.READY && route().settled) {
-                    val result = probe(current)
-                    when (result) {
-                        ProbeResult.REFUSED -> startVerification(current, AuthResource.API)
-                        ProbeResult.CERT_CHANGED -> endSession(SignOutReason.CERTIFICATE_CHANGED)
-                        ProbeResult.CERT_UNTRUSTED -> endSession(SignOutReason.CERTIFICATE_UNTRUSTED)
-                        ProbeResult.WRONG_ACCOUNT -> authState = AuthState.RECONNECT
-                        else -> Unit
                     }
                 }
             }
@@ -359,13 +376,7 @@ class AppViewModel(
                         pendingCertificate = PendingCertificate(result.fingerprint, result.changed, url, user, password)
                     is SignInResult.NeedsHttpConsent -> pendingHttpLogin = PendingHttpLogin(result.host, url, user, password)
                     is SignInResult.SignedIn -> {
-                        val saved = try {
-                            store.save(result.settings)
-                        } catch (_: IOException) {
-                            loginError = uiText(R.string.auth_save_failed)
-                            authEvent("SAVE_FAILED")
-                            return@launch
-                        }
+                        val saved = saveLogin(result.settings)
                         savedSettings = saved
                         startSession(saved)
                     }
@@ -386,6 +397,21 @@ class AppViewModel(
             } finally {
                 loggingIn = false
             }
+        }
+    }
+
+    private suspend fun saveLogin(settings: ServerSettings): ServerSettings {
+        // No delayed unconditional clear may join the DataStore queue behind this new login.
+        val stillNeedsClear = clearOutstanding
+        clearOutstanding = false
+        endWrite?.cancelAndJoin()
+        return try {
+            store.save(settings)
+        } catch (_: IOException) {
+            authEvent("SAVE_FAILED")
+            clearOutstanding = stillNeedsClear
+            if (clearOutstanding) scheduleRetry()
+            settings.copy(generation = UNSAVED_GENERATION, storage = StorageState.READY, reason = SignOutReason.NONE)
         }
     }
 
@@ -412,7 +438,28 @@ class AppViewModel(
     }
 
     /** An explicit way back to sign-in when an unverifiable endpoint keeps refusing the account. */
-    fun leaveReconnectingSession() = endSession()
+    fun leaveReconnectingSession() {
+        endWrite?.cancel()
+        pendingEnd = null
+        sessionJob.cancel()
+        clearOutstanding = true
+        authState = AuthState.VERIFYING
+        clearExplicitly(leave = true)
+    }
+
+    private fun clearExplicitly(leave: Boolean = false) {
+        if (!leave && endWrite?.isActive == true) return
+        endWrite = viewModelScope.launch {
+            try {
+                store.clearSession()
+                clearOutstanding = false
+            } catch (_: IOException) {
+                authEvent("CLEAR_RETRY")
+                scheduleRetry()
+            }
+            if (leave) showLogin(SignOutReason.NONE)
+        }
+    }
 
     /** Signs out here and, best effort, on the server. */
     fun logout() {
@@ -426,7 +473,7 @@ class AppViewModel(
                 }
             }
         }
-        endSession()
+        leaveReconnectingSession()
     }
 
     /** Forgets the session here, keeping the address for signing in again. */
@@ -441,19 +488,19 @@ class AppViewModel(
     }
 
     private fun finishEnd(ending: PendingEnd) {
+        if (pendingEnd === ending && endWrite?.isActive == true) return
         val (reason, expected, checkedRoute) = ending
         pendingEnd = ending
-        verifier = null
         authState = AuthState.VERIFYING
-        // At once, so nothing from this session runs on while the store is cleared.
         sessionJob.cancel()
-        viewModelScope.launch {
+        endWrite = viewModelScope.launch {
             val cleared = try {
-                store.clearSession(reason, expected) {
-                    checkedRoute == null || (route() == checkedRoute && session?.token == expected.token)
+                expected.generation == UNSAVED_GENERATION || store.clearSession(reason, expected) {
+                    pendingEnd === ending && (checkedRoute == null || (route() == checkedRoute && session?.token == expected.token))
                 }
             } catch (_: IOException) {
                 authState = AuthState.RECONNECT
+                scheduleRetry()
                 authEvent("CLEAR_RETRY")
                 return@launch
             }
@@ -466,26 +513,31 @@ class AppViewModel(
                 retryAuth()
                 return@launch
             }
-            authEvent("SIGNED_OUT_${reason.name}")
-            authState = AuthState.READY
-            loginError = reason.message
-            savedSettings = savedSettings.copy(token = "", signedOut = true, reason = reason)
-            session = null
-            // Thumbnails and shared snapshots stay on this phone no longer than the session.
-            media?.clearCaches()
-            openedEvents.clear()
-            restoringEvents = emptySet()
-            clips.reset()
-            search.reset()
-            controls.reset()
-            profile = null
-            health.reset()
-            motion.reset()
-            ptz.reset()
-            snapshots.reset()
-            nav.clear()
-            nav.tab = Tab.CAMERAS
+            showLogin(reason)
         }
+    }
+
+    private suspend fun showLogin(reason: SignOutReason) {
+        authEvent("SIGNED_OUT_${reason.name}")
+        authState = AuthState.READY
+        loginError = reason.message
+        savedSettings = savedSettings.copy(token = "", signedOut = true, reason = reason)
+        session = null
+        // Thumbnails and shared snapshots stay on this phone no longer than the session.
+        media?.clearCaches()
+        openedEvents.clear()
+        restoringEvents = emptySet()
+        savedClips.reset()
+        inMemoryClips.reset()
+        search.reset()
+        controls.reset()
+        profile = null
+        health.reset()
+        motion.reset()
+        ptz.reset()
+        snapshots.reset()
+        nav.clear()
+        nav.tab = Tab.CAMERAS
     }
 
     fun toggleGridColumns() {
@@ -527,7 +579,7 @@ class AppViewModel(
         savedSettings = settings
         session = current.withSettings(settings)
         // Applied to the stored settings, so a token the widget renewed meanwhile is kept.
-        viewModelScope.launch { store.update(change) }
+        if (!unsavedSession) sessionScope.launch { store.update(change) }
     }
 
     fun refreshCameras() {
@@ -536,11 +588,7 @@ class AppViewModel(
             if (cameras !is Remote.Ready) cameras = Remote.Loading
             val config = load(api::config)
             if (config is Remote.Ready) {
-                val interval = keepAliveInterval(config.value.refreshSeconds)
-                if (interval != keepAliveMs) {
-                    keepAliveMs = interval
-                    scheduleKeepAlive()
-                }
+                checks.refreshWindow(config.value.refreshSeconds, foreground)
                 liveStreams = config.value.liveStreams
                 semanticSearch = config.value.semanticSearch
             }
@@ -571,7 +619,7 @@ class AppViewModel(
         onCommands = { controls.commands = it },
         onReconnect = ::refreshRecentReviews,
         onSessionLost = { sessionLost(null) },
-        verifyClosure = { session?.let { startVerification(it, AuthResource.FEED, "4401").await() } == true },
+        verifyClosure = { session?.let { checks.start(it, AuthResource.FEED, "4401").await() } == true },
         onRefused = { refusedResource = AuthResource.FEED },
     )
 
@@ -643,33 +691,18 @@ class AppViewModel(
         sessionJob = SupervisorJob(viewModelScope.coroutineContext.job)
         // Bound to this session's job: a token renewed for an ended session is not saved over the next one's.
         val ownScope = CoroutineScope(viewModelScope.coroutineContext + sessionJob)
-        val original = Session.saving(settings) { change ->
-            ownScope.launch { authEvent("RENEWAL_${store.update(change).name}") }
-        }
-        val owner = sessionJob
+        val writer = RenewalWriter(ownScope, store, settings) { authEvent("RENEWAL_${it.name}") }
+        renewal = writer
+        val original = Session(settings) { token -> ownScope.launch { if (session?.token == token) writer.renewed(token) } }
+        authState = AuthState.READY
+        retryDelay = INITIAL_RETRY_MS
         refusedResource = null
         retriedPlayback = false
         feed.newVisit()
-        val requests = ProtectedRequests(
-            permitted = {
-                owner.isActive && when (authState) {
-                    AuthState.READY -> true
-                    AuthState.VERIFYING -> onNetworkThread { verifier?.await() == true }
-                    else -> false
-                }
-            },
-            verify = { category ->
-                onNetworkThread {
-                    owner.isActive && authState != AuthState.RECONNECT && startVerification(original, category).await()
-                }
-            },
-            refused = { category -> ownScope.launch { refusedResource = category } },
-        )
+        val requests = checks.requests(original, ownScope, writer) { refusedResource = it }
         protectedRequests = requests
         session = original.withInterceptor(requests)
-        keepAliveMs = MAX_KEEP_ALIVE_MS
-        lastKeepAlive = TimeSource.Monotonic.markNow()
-        scheduleKeepAlive()
+        checks.newSession(foreground)
         authEvent("SIGNED_IN")
         cameras = Remote.Loading
         reviewStore.reset()
@@ -711,7 +744,7 @@ class AppViewModel(
         when (reason) {
             Failure.CertificateChanged.text -> endSession(SignOutReason.CERTIFICATE_CHANGED)
             Failure.CertificateUntrusted.text -> endSession(SignOutReason.CERTIFICATE_UNTRUSTED)
-            else -> session?.let { startVerification(it, AuthResource.API) }
+            else -> session?.let { checks.start(it, AuthResource.API) }
         }
     }
 
@@ -722,66 +755,39 @@ class AppViewModel(
             return
         }
         retriedPlayback = true
-        startVerification(refused, AuthResource.PLAYBACK, "4401")
+        checks.start(refused, AuthResource.PLAYBACK, "4401")
     }
 
     private fun route() = remoteAccess.authRoute()
 
-    private fun startVerification(current: Session, category: AuthResource, status: String = "401"): Deferred<Boolean> {
-        verifier?.takeIf { it.isActive }?.let { return it }
-        authEvent("${category.name} $status ${route().state}")
-        authState = AuthState.VERIFYING
-        return sessionScope.async {
-            val settled = withTimeoutOrNull(ROUTE_WAIT_MS) { snapshotFlow { route() }.first { it.settled } }
-            val token = current.token
-            val result = if (settled == null) ProbeResult.UNREACHED else probe(current, settled, token)
-            authEvent("PROFILE_${result.name} ${route().state}")
-            when (result) {
-                ProbeResult.VALID -> authState = AuthState.READY
-                ProbeResult.REFUSED -> endSession(expiryReason(token), settled, token)
-                ProbeResult.CERT_CHANGED -> endSession(SignOutReason.CERTIFICATE_CHANGED)
-                ProbeResult.CERT_UNTRUSTED -> endSession(SignOutReason.CERTIFICATE_UNTRUSTED)
-                else -> authState = AuthState.RECONNECT
+    private fun verificationFinished(result: ProbeResult, path: VerificationRoute?, token: String) {
+        when (result) {
+            ProbeResult.VALID -> {
+                authState = AuthState.READY
+                retryDelay = INITIAL_RETRY_MS
+                renewal?.retry()
             }
-            if (pendingEnd == null) authEvent("TRANSITION_${authState.name}")
-            result == ProbeResult.VALID
-        }.also { verifier = it }
-    }
-
-    private suspend fun probe(
-        current: Session,
-        path: VerificationRoute = route(),
-        token: String = current.token,
-    ): ProbeResult {
-        val isolated = Session(current.settings.copy(token = token))
-        val response = remote { isolated.freshProfile() }
-        authEvent("PROFILE ${response.httpStatus()} ${path.state}")
-        val sameLogin = session?.settings?.let(current.settings::sameSession) == true
-        if (!sameLogin || current.token != token || route() != path) {
-            return ProbeResult.STALE
-        }
-        return when (response) {
-            is Remote.Ready -> {
-                if (current.settings.username.isEmpty() || response.value.username == current.settings.username) {
-                    current.acceptRenewal(token, isolated.token)
-                    ProbeResult.VALID
-                } else {
-                    ProbeResult.WRONG_ACCOUNT
-                }
+            ProbeResult.CERT_CHANGED -> endSession(SignOutReason.CERTIFICATE_CHANGED)
+            ProbeResult.CERT_UNTRUSTED -> endSession(SignOutReason.CERTIFICATE_UNTRUSTED)
+            ProbeResult.UNTRUSTED_REFUSAL -> authState = AuthState.REFUSED
+            ProbeResult.REFUSED -> endSession(expiryReason(token), path, token)
+            else -> {
+                authState = AuthState.RECONNECT
+                scheduleRetry()
             }
-            is Remote.Failed -> response.failure.probeResult(path.settled && current.trustedRoute(path))
-            Remote.Loading -> ProbeResult.UNREACHED
         }
+        if (pendingEnd == null) authEvent("TRANSITION_${authState.name}")
     }
 
     init {
         authEvent("COLD_START")
-        restoreSession()
-        remoteAccess?.let { remote ->
+        reader.start()
+        remoteAccess?.let {
             viewModelScope.launch {
                 // Connections made before the tunnel went up or down will not work on the new route.
-                snapshotFlow { remote.routeChanges }.drop(1).collect {
+                snapshotFlow { route() }.drop(1).collect { path ->
                     session?.client?.connectionPool?.evictAll()
+                    if (foreground && path.settled && authState == AuthState.RECONNECT) retryAuth("ROUTE")
                     if (authState != AuthState.READY) return@collect
                     if (serverVersion is Remote.Failed) loadVersion()
                     refreshCameras()
@@ -800,12 +806,32 @@ private val Remote<*>.unreached: Boolean
 /** A camera's motion between [from] and [to] (epoch seconds), in slices of [scaleSeconds]. */
 data class MotionRange(val camera: String, val from: Long, val to: Long, val scaleSeconds: Int)
 
-enum class AuthState { READY, VERIFYING, RECONNECT, STORAGE_RETRY }
+enum class AuthState {
+    READY,
+    CHECKING,
+    VERIFYING,
+    RECONNECT,
+    REFUSED,
+    STORAGE_RETRY,
+    ;
+
+    val allowsViewer: Boolean get() = this == READY || this == CHECKING
+}
 
 private data class PendingEnd(val reason: SignOutReason, val expected: ServerSettings, val route: VerificationRoute?)
 
 private data class VerificationRoute(val generation: Int, val state: String, val settled: Boolean)
-private enum class ProbeResult { VALID, REFUSED, UNREACHED, STALE, WRONG_ACCOUNT, CERT_CHANGED, CERT_UNTRUSTED }
+private enum class ProbeResult {
+    VALID,
+    REFUSED,
+    UNTRUSTED_REFUSAL,
+    ANONYMOUS,
+    UNREACHED,
+    STALE,
+    WRONG_ACCOUNT,
+    CERT_CHANGED,
+    CERT_UNTRUSTED,
+}
 
 private val SETTLED_ROUTES = setOf(
     TunnelStatus.NotSetUp,
@@ -814,17 +840,23 @@ private val SETTLED_ROUTES = setOf(
     TunnelStatus.OtherVpn,
     TunnelStatus.Connected,
 )
+private const val QUIET_VERIFY_MS = 2000L
+private const val MAX_PROBE_ATTEMPTS = 2
+private const val STORAGE_RECOVERY_ATTEMPTS = 3
+private const val INITIAL_RETRY_MS = 1000L
+private const val MAX_RETRY_MS = 30_000L
+private const val UNSAVED_GENERATION = -1L
 private const val ROUTE_WAIT_MS = 18_000L
 private const val MAX_KEEP_ALIVE_MS = 600_000L
 
 internal fun keepAliveInterval(refreshSeconds: Int?): Long =
     refreshSeconds?.takeIf { it > 0 }?.let { minOf(MAX_KEEP_ALIVE_MS, it * 500L) } ?: MAX_KEEP_ALIVE_MS
 
-private fun Session.trustedRoute(route: VerificationRoute): Boolean =
+private fun Session.trustedRoute(route: String): Boolean =
     api.base.isHttps || api.base.host in setOf("localhost", "127.0.0.1", "::1") ||
-        route.state == "TUNNEL"
+        route == "TUNNEL"
 
-// The issuer's expiry only chooses wording after an authoritative refusal. It never decides access.
+// Only consult the credential lifetime after a settled profile refusal.
 internal fun expiryReason(token: String): SignOutReason {
     val exp = runCatching {
         val payload = Base64.getUrlDecoder().decode(token.split('.')[1]).decodeToString()
@@ -844,7 +876,7 @@ private val SignOutReason.message: UiText?
     }
 
 private fun Failure.probeResult(trusted: Boolean): ProbeResult = when (this) {
-    Failure.SessionExpired -> if (trusted) ProbeResult.REFUSED else ProbeResult.UNREACHED
+    Failure.SessionExpired -> if (trusted) ProbeResult.REFUSED else ProbeResult.UNTRUSTED_REFUSAL
     Failure.CertificateChanged -> ProbeResult.CERT_CHANGED
     Failure.CertificateUntrusted -> ProbeResult.CERT_UNTRUSTED
     else -> ProbeResult.UNREACHED
@@ -884,4 +916,165 @@ private fun Remote<Profile>.httpStatus(): String = when (this) {
         else -> "NO_VALID_RESPONSE"
     }
     Remote.Loading -> "PENDING"
+}
+
+/** One foreground challenge at a time. Each decision belongs to the same credential and settled route as its profile request. */
+private class SessionVerifier(
+    private val scope: CoroutineScope,
+    private val route: () -> VerificationRoute,
+    private val session: () -> Session?,
+    private val trustedRoute: (Session, String) -> Boolean,
+    private val authEvent: (String) -> Unit,
+    private val onFinished: (ProbeResult, VerificationRoute?, String) -> Unit,
+    private val onRenewalRetry: () -> Unit,
+) {
+    var authState by mutableStateOf(AuthState.READY)
+    private var verifier: Deferred<Boolean>? = null
+    private var keepAliveJob: Job? = null
+    private var keepAliveMs = MAX_KEEP_ALIVE_MS
+    private var lastKeepAlive = TimeSource.Monotonic.markNow()
+
+    fun refreshWindow(seconds: Int?, foreground: Boolean) {
+        val interval = keepAliveInterval(seconds)
+        if (interval != keepAliveMs) {
+            keepAliveMs = interval
+            scheduleKeepAlive(foreground)
+        }
+    }
+
+    fun newSession(foreground: Boolean) {
+        verifier = null
+        keepAliveMs = MAX_KEEP_ALIVE_MS
+        lastKeepAlive = TimeSource.Monotonic.markNow()
+        scheduleKeepAlive(foreground)
+    }
+
+    fun scheduleKeepAlive(foreground: Boolean) {
+        keepAliveJob?.cancel()
+        val current = session() ?: return
+        if (!foreground || current.token.isEmpty()) return
+        keepAliveJob = scope.launch {
+            while (true) {
+                delay((keepAliveMs - lastKeepAlive.elapsedNow().inWholeMilliseconds).coerceAtLeast(0))
+                lastKeepAlive = TimeSource.Monotonic.markNow()
+                if (authState == AuthState.READY && route().settled) {
+                    val result = probe(current)
+                    when (result) {
+                        ProbeResult.REFUSED, ProbeResult.UNTRUSTED_REFUSAL -> start(current, AuthResource.API)
+                        ProbeResult.CERT_CHANGED, ProbeResult.CERT_UNTRUSTED -> onFinished(result, null, current.token)
+                        ProbeResult.WRONG_ACCOUNT, ProbeResult.ANONYMOUS -> authEvent("KEEP_ALIVE_${result.name}")
+                        ProbeResult.VALID -> onRenewalRetry()
+                        else -> Unit
+                    }
+                }
+            }
+        }
+    }
+
+    fun requests(original: Session, ownScope: CoroutineScope, writer: RenewalWriter, onRefusal: (AuthResource) -> Unit): ProtectedRequests {
+        val owner = ownScope.coroutineContext.job
+        return ProtectedRequests(
+            permitted = {
+                owner.isActive && when (authState) {
+                    AuthState.READY, AuthState.CHECKING -> true
+                    AuthState.VERIFYING -> onNetworkThread { verifier?.await() == true }
+                    else -> false
+                }
+            },
+            verify = { category ->
+                onNetworkThread {
+                    owner.isActive && (authState.allowsViewer || authState == AuthState.VERIFYING) &&
+                        start(original, category).await()
+                }
+            },
+            refused = { category -> ownScope.launch { onRefusal(category) } },
+            successful = { if (writer.pending) ownScope.launch { writer.retry() } },
+        )
+    }
+
+    fun start(current: Session, category: AuthResource, status: String = "401"): Deferred<Boolean> {
+        verifier?.takeIf { it.isActive }?.let { return it }
+        authEvent("${category.name} $status ${route().state}")
+        authState = if (authState.allowsViewer) AuthState.CHECKING else AuthState.VERIFYING
+        return scope.async {
+            val gate = launch {
+                delay(QUIET_VERIFY_MS)
+                if (authState == AuthState.CHECKING) authState = AuthState.VERIFYING
+            }
+            try {
+                var result: ProbeResult
+                var attempts = 0
+                var settled: VerificationRoute?
+                var token: String
+                do {
+                    settled = withTimeoutOrNull(ROUTE_WAIT_MS) { snapshotFlow { route() }.first { it.settled } }
+                    token = current.token
+                    result = if (settled == null) ProbeResult.UNREACHED else probe(current, settled, token)
+                    authEvent("PROFILE_${result.name} ${route().state}")
+                    attempts++
+                } while (result == ProbeResult.STALE && attempts < MAX_PROBE_ATTEMPTS)
+                onFinished(result, settled, token)
+                result == ProbeResult.VALID
+            } finally {
+                gate.cancel()
+            }
+        }.also { verifier = it }
+    }
+
+    suspend fun probe(
+        current: Session,
+        path: VerificationRoute = route(),
+        token: String = current.token,
+    ): ProbeResult {
+        val isolated = Session(current.settings.copy(token = token))
+        val response = remote { isolated.freshProfile() }
+        authEvent("PROFILE ${response.httpStatus()} ${path.state}")
+        val sameLogin = session()?.settings?.let(current.settings::sameSession) == true
+        if (!sameLogin || current.token != token || route() != path) {
+            return ProbeResult.STALE
+        }
+        return when (response) {
+            is Remote.Ready -> {
+                if (current.settings.username.isEmpty() || response.value.username == current.settings.username) {
+                    current.acceptRenewal(token, isolated.token)
+                    ProbeResult.VALID
+                } else if (response.value.username == "anonymous") {
+                    ProbeResult.ANONYMOUS
+                } else {
+                    ProbeResult.WRONG_ACCOUNT
+                }
+            }
+            is Remote.Failed -> response.failure.probeResult(
+                trustedRoute(current, path.state) || expiryReason(token) == SignOutReason.EXPIRED,
+            )
+            Remote.Loading -> ProbeResult.UNREACHED
+        }
+    }
+}
+
+/** Re-subscribing after unlock retries both a legacy migration and the Keystore read. */
+private class SavedSessionReader(
+    private val scope: CoroutineScope,
+    private val store: SettingsStore,
+    private val onRead: (ServerSettings) -> Unit,
+) {
+    private var job: Job? = null
+
+    suspend fun stop() = job?.cancelAndJoin()
+
+    fun start() {
+        job?.cancel()
+        job = scope.launch {
+            val migration = store.encryptLegacyToken()
+            if (migration == StorageState.TEMPORARY) {
+                onRead(ServerSettings(storage = migration))
+                return@launch
+            }
+            store.settings.distinctUntilChanged { old, new ->
+                old.generation == new.generation && old.token == new.token && old.storage == new.storage
+            }.collect { stored ->
+                onRead(if (migration == StorageState.UNREADABLE) stored.copy(storage = migration) else stored)
+            }
+        }
+    }
 }

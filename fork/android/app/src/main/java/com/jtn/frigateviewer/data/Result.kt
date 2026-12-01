@@ -29,6 +29,9 @@ fun <T, R> Remote<T>.map(transform: (T) -> R): Remote<R> = when (this) {
 sealed interface Failure {
     /** The server no longer accepts the session's token (HTTP 401). */
     data object SessionExpired : Failure
+    data class Refused(val resource: AuthResource) : Failure
+    data object Reconnecting : Failure
+    data object Cancelled : Failure
 
     /** The server's name could not be looked up. */
     data object ServerNotFound : Failure
@@ -71,8 +74,7 @@ sealed interface Failure {
 class InvalidAddressException : IllegalArgumentException("Invalid server address")
 
 /** What [e], thrown by a request, means. */
-fun failureOf(e: Exception): Failure = certificateFailure(e) ?: when {
-    e is ResourceRefused -> Failure.Http(java.net.HttpURLConnection.HTTP_UNAUTHORIZED, e.resource.name)
+fun failureOf(e: Exception): Failure = foregroundFailure(e) ?: certificateFailure(e) ?: when {
     e is AuthException -> Failure.SessionExpired
     e is UnknownHostException -> Failure.ServerNotFound
     e is ConnectException -> Failure.Offline
@@ -83,6 +85,13 @@ fun failureOf(e: Exception): Failure = certificateFailure(e) ?: when {
     // Includes SerializationException: a reply that is not what Frigate sends.
     e is IllegalArgumentException -> Failure.BadResponse
     else -> Failure.Other(e.message ?: e.javaClass.simpleName)
+}
+
+private fun foregroundFailure(e: Exception): Failure? = when (e) {
+    is ResourceRefused -> Failure.Refused(e.resource)
+    is SessionReconnecting -> Failure.Reconnecting
+    is RequestCancelled -> Failure.Cancelled
+    else -> null
 }
 
 /** The certificate problem [e] comes from, if it is one. */

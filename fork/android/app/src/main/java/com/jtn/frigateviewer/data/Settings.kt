@@ -90,8 +90,10 @@ class SettingsStore(
     private val dataStore: DataStore<Preferences>,
     private val cipher: TokenCipher,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val recoveryCipher: TokenCipher = TokenCipher.recoveredSession,
 ) {
     private object Keys {
+        val recoveredKey = booleanPreferencesKey("recovered_session_key")
         val generation = longPreferencesKey("session_generation")
         val baseUrl = stringPreferencesKey("base_url")
         val username = stringPreferencesKey("username")
@@ -116,6 +118,19 @@ class SettingsStore(
     val settings: Flow<ServerSettings> = dataStore.data.map(::read)
         .catch { if (it is IOException) emit(ServerSettings(storage = StorageState.TEMPORARY)) else throw it }
         .flowOn(io)
+
+    private fun sessionCipher(p: Preferences) = if (p[Keys.recoveredKey] == true) recoveryCipher else cipher
+
+    /** Switch only the JWT to a replacement key. The tunnel still uses its original alias. */
+    suspend fun replaceSessionKey() {
+        dataStore.edit { p ->
+            p.remove(Keys.token)
+            p[Keys.signedOut] = true
+            p[Keys.recoveredKey] = true
+            p[reasonKey] = SignOutReason.UNREADABLE.name
+        }
+        kotlinx.coroutines.withContext(io) { recoveryCipher.regenerate() }
+    }
 
     suspend fun save(settings: ServerSettings): ServerSettings {
         val saved = dataStore.edit { p ->
@@ -165,7 +180,7 @@ class SettingsStore(
         )
 
         return try {
-            val token = cipher.readToken(p[Keys.token].orEmpty())
+            val token = sessionCipher(p).readToken(p[Keys.token].orEmpty())
             if (token.isEmpty() && metadata.username.isNotEmpty() && !metadata.signedOut) {
                 metadata.copy(storage = StorageState.UNREADABLE)
             } else {
@@ -179,7 +194,7 @@ class SettingsStore(
     private fun write(p: MutablePreferences, settings: ServerSettings, token: Boolean = true) {
         p[Keys.baseUrl] = settings.baseUrl
         p[Keys.username] = settings.username
-        if (token) p[Keys.token] = cipher.encrypt(settings.token)
+        if (token) p[Keys.token] = sessionCipher(p).encrypt(settings.token)
         p[Keys.tokenCookie] = settings.tokenCookie
         p[Keys.selfSigned] = settings.selfSignedCert
         p[Keys.certificatePin] = settings.certificatePin
@@ -223,7 +238,7 @@ class SettingsStore(
     suspend fun encryptLegacyToken(): StorageState = try {
         dataStore.edit { p ->
             val stored = p[Keys.token]
-            if (stored != null && !cipher.isEncrypted(stored)) p[Keys.token] = cipher.encrypt(stored)
+            if (stored != null && !sessionCipher(p).isEncrypted(stored)) p[Keys.token] = sessionCipher(p).encrypt(stored)
         }
         StorageState.READY
     } catch (failure: StorageFailure) {
@@ -259,6 +274,8 @@ class SettingsStore(
 
     companion object {
         /** The app's settings file, with the token encrypted by a key in the Android Keystore. */
-        fun create(context: Context) = SettingsStore(context.dataStore, TokenCipher.androidKeystore())
+        fun create(
+            context: Context,
+        ) = SettingsStore(context.dataStore, TokenCipher.androidKeystore())
     }
 }

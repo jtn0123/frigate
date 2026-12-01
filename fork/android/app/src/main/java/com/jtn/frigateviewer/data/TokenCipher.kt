@@ -29,7 +29,16 @@ class StorageFailure(val state: StorageState) : IOException("Saved session: ${st
  * while locked, reports a storage failure without replacing the credential, and the
  * key is looked up again next time.
  */
-class TokenCipher(private val loadKey: () -> SecretKey) {
+class TokenCipher(private val deleteKey: () -> Unit = {}, private val loadKey: () -> SecretKey) {
+    /** Only called when the user chooses to replace the saved session. */
+    fun regenerate() = keystore {
+        synchronized(lock) {
+            cached = null
+            deleteKey()
+            cached = loadKey()
+        }
+    }
+
     @Volatile private var cached: SecretKey? = null
     private val lock = Any()
 
@@ -105,15 +114,22 @@ class TokenCipher(private val loadKey: () -> SecretKey) {
         private val keystoreLock = Any()
 
         /** A cipher whose key is created in, and never leaves, the Android Keystore. */
-        fun androidKeystore() = TokenCipher { synchronized(keystoreLock) { keystoreKey() } }
+        private fun androidCipher(alias: String) = TokenCipher(
+            deleteKey = { synchronized(keystoreLock) { KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(alias) } },
+            loadKey = { synchronized(keystoreLock) { keystoreKey(alias) } },
+        )
 
-        private fun keystoreKey(): SecretKey {
+        private val legacy by lazy { androidCipher(KEY_ALIAS) }
+        val recoveredSession by lazy { androidCipher("frigate_session") }
+        fun androidKeystore() = legacy
+
+        private fun keystoreKey(alias: String): SecretKey {
             val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-            return (keyStore.getKey(KEY_ALIAS, null) as? SecretKey) ?: KeyGenerator
+            return (keyStore.getKey(alias, null) as? SecretKey) ?: KeyGenerator
                 .getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
                 .apply {
                     init(
-                        KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                        KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                             .setKeySize(KEY_BITS)

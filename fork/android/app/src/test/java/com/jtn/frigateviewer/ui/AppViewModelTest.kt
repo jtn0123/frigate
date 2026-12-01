@@ -10,7 +10,6 @@ import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.MediaFiles
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ResourceRefused
-import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.SettingsStore
 import com.jtn.frigateviewer.data.TokenCipher
@@ -23,142 +22,34 @@ import com.jtn.frigateviewer.tunnel.Reach
 import com.jtn.frigateviewer.tunnel.RemoteAccess
 import com.jtn.frigateviewer.tunnel.TunnelStatus
 import com.jtn.frigateviewer.tunnel.tunnelFile
-import com.jtn.frigateviewer.waitUntil
 import java.io.File
 import java.io.OutputStream
 import java.security.ProviderException
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.KeyGenerator
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.setMain
-import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
-import mockwebserver3.MockWebServer
-import mockwebserver3.RecordedRequest
 import mockwebserver3.SocketEffect
-import mockwebserver3.junit4.MockWebServerRule
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
-import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.TemporaryFolder
 
-/** Sign-in, sign-out and navigation as the screens drive them, against a fake Frigate. */
-@OptIn(ExperimentalCoroutinesApi::class)
-class AppViewModelTest {
-    @get:Rule val serverRule = MockWebServerRule()
-
-    @get:Rule val temp = TemporaryFolder()
-    private val server: MockWebServer get() = serverRule.server
-
-    private val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
-    private val storeScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private lateinit var file: File
-    private lateinit var store: SettingsStore
-
-    /** Paths requested, in order; read while the app is still making requests. */
-    private val paths = CopyOnWriteArrayList<String>()
-
-    /** The Cookie header of each request, in the same order. */
-    private val cookies = CopyOnWriteArrayList<String>()
-
-    /** Status per path, for the responses that should fail. */
-    private val failing = mutableMapOf<String, Int>()
-
-    /** Body per path, in place of the default answer. */
-    private val bodies = mutableMapOf<String, String>()
-
-    /** Answers per path that come before all others; null falls through to them. */
-    private val hooks = ConcurrentHashMap<String, (RecordedRequest) -> MockResponse?>()
-
-    private val item = ReviewItem(id = "r1", camera = "driveway", startTime = 1.0, endTime = 2.0, severity = "alert", thumbPath = "/t.webp")
-
-    @Before
-    fun setUp() {
-        Dispatchers.setMain(main)
-        file = File(temp.root, "server.preferences_pb")
-        store = testSettingsStore(file, storeScope)
-        server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse {
-                val path = request.url.encodedPath
-                cookies += request.headers["Cookie"].orEmpty()
-                paths += path
-                return hooks[path]?.let { hook -> hook(request) }
-                    ?: failing[path]?.let { MockResponse.Builder().code(it).build() }
-                    ?: bodies[path]?.let { MockResponse.Builder().body(it).build() }
-                    ?: defaultAnswer(path)
-            }
-
-            private fun defaultAnswer(path: String): MockResponse = when (path) {
-                "/api/login" -> MockResponse.Builder().addHeader("Set-Cookie", "frigate_token=jwt1; Path=/").body("{}").build()
-                "/api/config" -> MockResponse.Builder().body("""{"cameras": {}}""").build()
-                "/api/review" -> MockResponse.Builder().body("[]").build()
-                "/api/version" -> MockResponse.Builder().body("0.17.0").build()
-                else -> MockResponse.Builder().code(200).body("{}").build()
-            }
-        }
-    }
-
-    /** View models made by the test, whose work must stop before the main dispatcher goes. */
-    private val viewModels = mutableListOf<AppViewModel>()
-
-    @After
-    fun tearDown() {
-        runBlocking { viewModels.forEach { it.viewModelScope.coroutineContext.job.cancelAndJoin() } }
-        Dispatchers.resetMain()
-        main.close()
-        storeScope.cancel()
-    }
-
-    private fun url() = server.url("/").toString()
-
-    private fun viewModel(saved: SavedStateHandle = SavedStateHandle(), media: MediaFiles? = null) = AppViewModel(
-        saved,
-        store,
-        media = media,
-    ).also { vm ->
-        viewModels += vm
-        await("settings load") { vm.loaded }
-    }
-
-    /** Waits for the app's background work to reach [condition]. */
-    private fun await(what: String, condition: () -> Boolean) = waitUntil(what) { runOnMain(condition) }
-
-    private fun <T> runOnMain(block: () -> T): T = runBlocking(main) { block() }
-
-    private fun signIn(vm: AppViewModel) {
-        runOnMain { vm.login(url(), "admin", "secret", selfSignedCert = false) }
-        await("session") { vm.session != null }
-    }
-
+class AppViewModelTest : ViewerSessionFixture() {
     @Test
     fun signingInStartsASessionAndSavesTheTokenEncrypted() {
         val vm = viewModel()
@@ -387,7 +278,7 @@ class AppViewModelTest {
         val payload = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString("""{"exp":1}""".toByteArray())
         runBlocking { store.save(ServerSettings(baseUrl = url(), username = "admin", token = "header.$payload.signature")) }
         failing["/api/profile"] = 401
-        val vm = viewModel()
+        val vm = AppViewModel(SavedStateHandle(), store, trustedRoute = { _, _ -> false }).also { viewModels += it }
         await("expiry confirmed") { vm.loginError == uiText(R.string.failure_session_expired) && vm.session == null }
         assertEquals(uiText(R.string.failure_session_expired), viewModel().loginError)
     }
@@ -404,14 +295,6 @@ class AppViewModelTest {
         runOnMain { vm.login(url(), "admin", "secret", selfSignedCert = true) }
         await("explicit trust required") { vm.pendingCertificate?.changed == true }
         assertFalse("/api/login" in paths)
-    }
-
-    private fun readySession(): AppViewModel {
-        bodies["/api/profile"] = """{"username":"admin","role":"admin"}"""
-        val vm = viewModel()
-        signIn(vm)
-        await("startup reads") { vm.cameras is Remote.Ready && vm.serverVersion is Remote.Ready && vm.reviews is Remote.Ready }
-        return vm
     }
 
     @Test
@@ -527,10 +410,11 @@ class AppViewModelTest {
         assertTrue(started.await(5, TimeUnit.SECONDS))
         runBlocking { store.update { it.copy(token = "renewed") } }
         await("renewal adopted") { vm.session?.token == "renewed" }
+        hooks.remove("/api/profile")
         release.countDown()
 
-        await("stale decision ignored") { vm.authState == AuthState.RECONNECT }
-        assertEquals(2, paths.count { it == "/api/profile" })
+        await("new credential confirmed") { vm.authState == AuthState.READY }
+        assertEquals(3, paths.count { it == "/api/profile" })
         assertEquals("renewed", runBlocking { store.settings.first() }.token)
     }
 
@@ -558,8 +442,16 @@ class AppViewModelTest {
         }
         await("login form") { vm.loaded }
         runOnMain { vm.login(url(), "admin", "secret", false) }
-        await("save failure") { vm.loginError == uiText(R.string.auth_save_failed) }
-        assertNull(runOnMain { vm.session })
+        await("unsaved session warning") { vm.unsavedSession && vm.session?.token == "jwt1" }
+        assertNull(runOnMain { vm.loginError })
+        assertFalse(
+            SettingsStore(
+                db,
+                TokenCipher {
+                    throw ProviderException("locked")
+                },
+            ).let { runBlocking { it.settings.first().canResume } },
+        )
     }
 
     @Test
@@ -591,11 +483,26 @@ class AppViewModelTest {
         route.reach = Reach.DIRECT
         runOnMain { remote.check() }
         await("changed route") { remote.status == TunnelStatus.Home }
+        bodies["/api/profile"] = """{"username":"admin"}"""
+        hooks.remove("/api/profile")
         release.countDown()
-        await("old route ignored") { vm.authState == AuthState.RECONNECT }
+        await("old route ignored and new route confirmed") { vm.authState == AuthState.READY }
         assertEquals("jwt1", runBlocking { store.settings.first() }.token)
-        runOnMain { vm.sessionRefused(session) }
+
+        // The prior check is done. A disconnected profile must recover when the route next settles.
+        hooks["/api/profile"] = { MockResponse.Builder().code(503).build() }
+        runOnMain {
+            vm.foreground(true)
+            vm.sessionRefused(session)
+        }
+        await("reconnecting") { vm.authState == AuthState.RECONNECT }
+        hooks["/api/profile"] = { MockResponse.Builder().code(401).build() }
+        route.reach = Reach.NOT_DIRECT
+        runOnMain { remote.check() }
+        await("connected again") { remote.status == TunnelStatus.Connected }
+        Snapshot.sendApplyNotifications()
         await("settled refusal") { vm.authState == AuthState.READY && vm.session == null }
+        assertTrue(vm.authHistory.entries.any { "API ROUTE" in it.text })
         assertEquals(uiText(R.string.auth_server_ended), runOnMain { vm.loginError })
     }
 

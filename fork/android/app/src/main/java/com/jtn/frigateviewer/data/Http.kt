@@ -232,6 +232,9 @@ internal fun Request.authResource(): AuthResource = when {
 /** Rejected resource even though the signed-in profile is valid. */
 class ResourceRefused(val resource: AuthResource) : IOException(resource.name)
 
+internal class RequestCancelled : IOException()
+internal class SessionReconnecting : IOException()
+
 /**
  * Installed only on the foreground session. The interceptor runs on the calling
  * transport's IO thread. The profile probe has an independent dispatcher.
@@ -240,6 +243,7 @@ internal class ProtectedRequests(
     private val permitted: () -> Boolean,
     private val verify: (AuthResource) -> Boolean,
     private val refused: (AuthResource) -> Unit,
+    private val successful: () -> Unit,
 ) : Interceptor {
     // Pausing the screen can cancel its request during verification. Its newly
     // opened player or snapshot then consumes the same single retry.
@@ -256,6 +260,7 @@ internal class ProtectedRequests(
         val response = chain.proceed(request)
         if (response.code != HTTP_UNAUTHORIZED) {
             synchronized(retrying) { retrying.remove(path) }
+            if (response.isSuccessful) successful()
             return response
         }
         response.close()
@@ -263,18 +268,19 @@ internal class ProtectedRequests(
         if (synchronized(retrying) { path in retrying }) reject(category)
         // A slower sibling may deliver its original 401 just after confirmation completed.
         val confirmed = before != confirmations.get() || verify(category)
-        if (!confirmed) throw ResourceRefused(category)
+        if (!confirmed) throw SessionReconnecting()
         confirmations.compareAndSet(before, before + 1)
         rememberRetry(path)
         if (request.method != "GET") reject(category)
         requireConnected()
-        if (chain.call().isCanceled()) throw IOException("Request cancelled")
+        if (chain.call().isCanceled()) throw RequestCancelled()
         val retried = chain.proceed(request)
         if (retried.code == HTTP_UNAUTHORIZED) {
             retried.close()
             reject(category)
         }
         synchronized(retrying) { retrying.remove(path) }
+        if (retried.isSuccessful) successful()
         return retried
     }
 
@@ -289,7 +295,7 @@ internal class ProtectedRequests(
     }
 
     private fun requireConnected() {
-        if (!permitted()) throw IOException("Session reconnecting")
+        if (!permitted()) throw SessionReconnecting()
     }
 
     private companion object {

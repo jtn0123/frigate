@@ -166,7 +166,11 @@
     <string name="auth_server_ended">The server ended this session. Sign in again.</string>
     <string name="auth_storage_retry">Your saved session is temporarily unavailable. Unlock your phone and retry.</string>
     <string name="auth_unreadable">The saved session could not be read. Sign in again.</string>
-    <string name="auth_save_failed">Your session could not be saved. Unlock your phone and try again.</string>
+    <string name="auth_request_cancelled">Request canceled.</string>
+    <string name="auth_replace_saved">Your saved session could not be opened. Retry or sign in again to replace it.</string>
+    <string name="auth_uncertain_refusal">The server refused this session. Sign in again or retry the connection.</string>
+    <string name="auth_sign_in_again">Sign in again</string>
+    <string name="auth_save_failed">Signed in for now. Your session could not be saved. You may need to sign in when you reopen the app.</string>
     <string name="auth_history">Session history</string>
     <string name="auth_history_detail">Recent connection and sign-in decisions</string>
     <string name="auth_reconnecting">Reconnecting to your saved session…</string>

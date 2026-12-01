@@ -1,5 +1,8 @@
 package com.jtn.frigateviewer.data
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 
@@ -42,5 +45,60 @@ class Session private constructor(val settings: ServerSettings, private val auth
             settings,
             onTokenRenewed = { token -> update { if (settings.sameSession(it)) it.copy(token = token) else it } },
         )
+    }
+}
+
+/** Main-thread writer for one foreground session. Failed writes keep the newest renewal until another success or resume. */
+internal class RenewalWriter(
+    private val scope: CoroutineScope,
+    private val store: SettingsStore,
+    private val settings: ServerSettings,
+    private val report: (StorageState) -> Unit,
+) {
+    private var persisted = settings.token
+    private var target: String? = null
+    private var write: Job? = null
+
+    @Volatile var pending = false
+        private set
+
+    fun renewed(token: String) {
+        if (settings.generation < 0) return
+        target = token
+        pending = true
+        retry()
+    }
+
+    /** Ignore notifications of our own writes, including the old value while a write is pending. */
+    fun observed(token: String): Boolean {
+        if (token == persisted || token == target || token == writing) return false
+        persisted = token
+        target = null
+        pending = false
+        return true
+    }
+
+    private var writing: String? = null
+
+    fun retry() {
+        if (!pending || write?.isActive == true) return
+        write = scope.launch {
+            while (pending) {
+                val next = checkNotNull(target)
+                val before = persisted
+                writing = next
+                val result = store.update { saved ->
+                    if (settings.sameSession(saved) && saved.token == before) saved.copy(token = next) else saved
+                }
+                report(result)
+                writing = null
+                if (result != StorageState.READY || !pending) break
+                persisted = next
+                if (target == next) {
+                    target = null
+                    pending = false
+                }
+            }
+        }
     }
 }
