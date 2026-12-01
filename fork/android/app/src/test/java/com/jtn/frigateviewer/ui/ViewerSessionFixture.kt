@@ -8,10 +8,10 @@ import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.SettingsStore
 import com.jtn.frigateviewer.waitUntil
 import java.io.File
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi

@@ -242,13 +242,7 @@ class AppViewModel(
 
     private var foreground = false
     private var wasForeground = false
-    val authHistory = TunnelLog(capacity = 40, echo = {
-        if (BuildConfig.DEBUG &&
-            android.os.Build.VERSION.SDK_INT > 0
-        ) {
-            Log.i("FrigateAuth", it)
-        }
-    })
+    val authHistory = authHistoryLog()
 
     private fun authEvent(code: String) = authHistory.add(code)
 
@@ -833,6 +827,10 @@ enum class AuthState {
 
     val allowsViewer: Boolean get() = this == READY || this == CHECKING
 }
+
+private fun authHistoryLog() = TunnelLog(capacity = 40, echo = { entry ->
+    if (BuildConfig.DEBUG && android.os.Build.VERSION.SDK_INT > 0) Log.i("FrigateAuth", entry)
+})
 
 private data class PendingEnd(val reason: SignOutReason, val expected: ServerSettings, val route: VerificationRoute?)
 
