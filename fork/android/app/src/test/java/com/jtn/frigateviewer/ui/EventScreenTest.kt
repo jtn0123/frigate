@@ -8,6 +8,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -115,9 +116,22 @@ class EventScreenTest {
         val vm = show()
         compose.runOnIdle { vm.openEvent(vm.item("middle")) }
 
-        compose.onNodeWithText("Watch Driveway live", substring = true).performClick()
+        compose.onNodeWithText("Watch Driveway live", substring = true).performScrollTo().performClick()
 
         compose.runOnIdle { assertEquals(Overlay.CameraDetail("driveway"), vm.nav.overlays.last()) }
+    }
+
+    @Test
+    fun anOlderEventOpensItsOwnTimelineAndBackReturnsToIt() {
+        val vm = show()
+        val item = vm.item("middle")
+        compose.runOnIdle { vm.openEvent(item) }
+        compose.onNodeWithText("Show before and after").performScrollTo().performClick()
+        compose.runOnIdle {
+            assertEquals(Overlay.Timeline(item.camera, item.startTime.toLong()), vm.nav.overlays.last())
+            vm.nav.back()
+            assertEquals(Overlay.Event(item.id), vm.nav.overlays.last())
+        }
     }
 
     @Test

@@ -1,0 +1,12 @@
+<resources>
+    <string name="timeline_before_after">Show before and after</string>
+    <string name="timeline_previous_day">Previous recorded day</string>
+    <string name="timeline_next_day">Next recorded day</string>
+    <string name="timeline_recorded_days">Days with recordings</string>
+    <string name="timeline_empty_day">No recordings on this day</string>
+    <string name="timeline_days_unavailable">Couldn’t load recorded days</string>
+    <string name="timeline_events_unavailable">Couldn’t load events</string>
+    <string name="timeline_day_overview">Day overview</string>
+    <string name="timeline_show_controls">Show timeline controls</string>
+    <string name="timeline_hide_controls">Hide timeline controls</string>
+</resources>

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.SkipPrevious
+import androidx.compose.material.icons.outlined.Timeline
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -44,14 +45,19 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -74,6 +80,7 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem) {
     // when opened from a camera, otherwise the current review filter.
     val list = if (vm.nav.overlays.any { it is Overlay.CameraDetail }) vm.reviewsFor(item.camera) else vm.filteredReviews
     val (older, newer) = adjacentReviews(list, item)
+    val openTimeline = { vm.nav.push(Overlay.Timeline(item.camera, item.startTime.toLong())) }
 
     PlaybackLayout(
         vm = vm,
@@ -84,6 +91,11 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem) {
         aspectRatio = camera?.aspectRatio ?: (16f / 9f),
         title = vm.cameraLabel(item.camera),
         actions = {
+            if (camera != null && isLandscape()) {
+                IconButton(onClick = openTimeline) {
+                    Icon(Icons.Outlined.Timeline, contentDescription = stringResource(R.string.timeline_before_after))
+                }
+            }
             if (vm.clips.available) {
                 IconButton(
                     onClick = { vm.clips.shareSnapshot(session.api, item, vm.cameraLabel(item.camera)) },
@@ -126,6 +138,11 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem) {
                 dot = true,
             )
             Text(eventWhen(item).resolve(), style = MaterialTheme.typography.bodyMedium.merge(Tabular), color = Palette.TextSecondary)
+        }
+        if (camera != null) {
+            OutlinedButton(onClick = openTimeline, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.timeline_before_after))
+            }
         }
         if (item.data.zones.isNotEmpty()) {
             SectionLabel(stringResource(R.string.rev_zones))
@@ -189,6 +206,7 @@ internal fun PlaybackLayout(
     steps: Steps? = null,
     playback: VodPlayback = rememberVodPlayback(session, url),
     detailsKey: String = url,
+    fullscreenDetails: Boolean = false,
     details: @Composable () -> Unit,
 ) {
     val landscape = isLandscape()
@@ -198,6 +216,7 @@ internal fun PlaybackLayout(
     FullscreenBackHandler(landscape, setFullscreen)
 
     if (landscape) {
+        var showDetails by rememberSaveable { mutableStateOf(false) }
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             VodVideo(playback, Modifier.fillMaxSize())
             // One row, so a long title ends short of the actions rather than under them. The
@@ -218,7 +237,19 @@ internal fun PlaybackLayout(
                     modifier = Modifier.weight(1f),
                 )
                 CompositionLocalProvider(LocalContentColor provides Color.White) { actions() }
+                if (fullscreenDetails) {
+                    val label = if (showDetails) R.string.timeline_hide_controls else R.string.timeline_show_controls
+                    OverlayIconButton(Icons.Outlined.Timeline, stringResource(label)) { showDetails = !showDetails }
+                }
                 OverlayIconButton(Icons.Filled.FullscreenExit, stringResource(R.string.rev_exit_fullscreen)) { setFullscreen(false) }
+            }
+            if (fullscreenDetails && showDetails) {
+                Column(
+                    Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                        .heightIn(max = LocalWindowInfo.current.containerDpSize.height * 0.65f)
+                        .background(Palette.Chrome).safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) { details() }
             }
             // Clear of the player's own controls, which sit in the middle and along the bottom.
             steps?.let {
