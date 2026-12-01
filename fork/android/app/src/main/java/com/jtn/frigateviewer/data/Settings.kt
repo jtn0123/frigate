@@ -189,7 +189,6 @@ class SettingsStore(
 
     /** Stage both secrets under an inactive alias before committing the switch. A failed edit leaves the active key intact. */
     suspend fun replaceSessionKey(): SignOutReason = lifecycleWrites.withLock {
-        blockSavedLogin()
         val saved = dataStore.edit { p ->
             val previousTunnel = p[Keys.tunnelConfig]
             val config = try {
@@ -210,6 +209,8 @@ class SettingsStore(
             p[Keys.signedOut] = true
             p[reasonKey] = if (lostTunnel) SignOutReason.TUNNEL_REIMPORT.name else SignOutReason.UNREADABLE.name
         }
+        // The primary transaction has already retired the login. A failed tunnel read leaves both stores intact.
+        blockSavedLogin()
         SignOutReason.valueOf(checkNotNull(saved[reasonKey]))
     }
 

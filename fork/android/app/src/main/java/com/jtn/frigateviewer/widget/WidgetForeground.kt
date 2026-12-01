@@ -29,7 +29,7 @@ internal suspend fun refreshOnForeground(context: Context, access: RemoteAccess?
     val ids = CameraWidget.ids(context)
     if (ids.isEmpty()) return
     access?.routeDecision?.first {
-        it.isSettled && (it.routeReady || it.status == TunnelStatus.NotSetUp || it.status == TunnelStatus.Off)
+        it.isSettled && it.status is TunnelStatus.ServerRoute
     }
     val hold = access?.holds?.hold()
     scope.launch {

@@ -63,7 +63,7 @@ internal fun showCameraRemoteHelp(vm: AppViewModel): Boolean {
     val routeBlocked = remote.unreachable && (vm.cameras == Remote.Loading || vm.cameraStatus.cachedAt != null)
     if (failure == null && !routeBlocked) return false
     if (failure != null) Text(failure.text.resolve())
-    RouteHelp(remote, cameras = true, vm::refreshCameras)
+    RouteHelp(remote)
     return cameras == null
 }
 
@@ -79,7 +79,7 @@ internal fun LoginRemoteHelp(vm: AppViewModel, retry: () -> Unit) {
     }
     val pending = NETWORK_FAILURES.any { vm.loginError == it.text } || (remote.unreachable && vm.loginError is UiText.Plain)
     if (pending || remote.unreachable) {
-        RouteHelp(remote, cameras = false) { if (pending) retry() }
+        RouteHelp(remote) { if (pending) retry() }
     }
 }
 
@@ -88,40 +88,40 @@ private val RemoteAccess.unreachable get() = status == TunnelStatus.ExternalUnav
     status is TunnelStatus.Failed
 
 @Composable
-internal fun RouteHelp(remote: RemoteAccess, cameras: Boolean, retry: () -> Unit) {
+internal fun RouteHelp(remote: RemoteAccess, retryLogin: (() -> Unit)? = null) {
     val context = LocalContext.current
     var unavailable by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    var departedGeneration by rememberSaveable { mutableStateOf<Int?>(null) }
+    var returningFromVpn by rememberSaveable { mutableStateOf(false) }
     var checking by remember { mutableStateOf(false) }
-    fun retryRoute(previous: Int) {
+    fun retryRoute() {
         if (checking) return
         checking = true
         scope.launch {
             try {
                 remote.check().join()
                 // Publishing a new route already schedules the pending camera/profile read.
-                if (!cameras || previous == remote.readyGeneration) retry()
+                retryLogin?.invoke()
             } finally {
                 checking = false
             }
         }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        departedGeneration?.let { previous ->
-            departedGeneration = null
-            retryRoute(previous)
+        if (returningFromVpn) {
+            returningFromVpn = false
+            retryRoute()
         }
     }
     Text(statusText(remote.status).resolve())
     if (remote.status == TunnelStatus.NeedsPermission || remote.status == TunnelStatus.OtherVpnInTheWay) {
         ConsentAction(remote)
     }
-    TextButton(onClick = { retryRoute(remote.readyGeneration) }, enabled = !checking) { Text(stringResource(R.string.retry)) }
+    TextButton(onClick = ::retryRoute, enabled = !checking) { Text(stringResource(R.string.retry)) }
     TextButton(onClick = {
         try {
             context.startActivity(wifiManIntent(context.packageManager::getLaunchIntentForPackage))
-            departedGeneration = remote.readyGeneration
+            returningFromVpn = true
         } catch (_: ActivityNotFoundException) {
             unavailable = true
         }

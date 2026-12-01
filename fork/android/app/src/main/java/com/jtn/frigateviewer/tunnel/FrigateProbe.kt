@@ -22,7 +22,7 @@ import okhttp3.Response
 /** Only the origin and its trust policy travel into a route check. */
 data class ProbeTarget(val baseUrl: String, val fingerprint: String? = null)
 
-enum class OriginAnswer { VERSION, SIGN_IN, UNREACHED }
+enum class OriginAnswer { VERSION, SIGN_IN, AUTHENTICATED, UNREACHED }
 
 /** The origin responded but cannot serve a trusted version. Its route is already in place. */
 internal class OriginProblem(message: String) : IOException(message)

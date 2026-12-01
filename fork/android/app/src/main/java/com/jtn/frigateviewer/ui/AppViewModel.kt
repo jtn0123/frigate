@@ -6,7 +6,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -42,6 +41,7 @@ import com.jtn.frigateviewer.data.ptzInfo
 import com.jtn.frigateviewer.data.remote
 import com.jtn.frigateviewer.data.review
 import com.jtn.frigateviewer.tunnel.RemoteAccess
+import com.jtn.frigateviewer.tunnel.RouteDecision
 import com.jtn.frigateviewer.tunnel.TunnelLog
 import com.jtn.frigateviewer.tunnel.TunnelStatus
 import java.io.IOException
@@ -58,10 +58,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -214,7 +214,7 @@ class AppViewModel(
     }
 
     private val checks =
-        SessionVerifier(sessionScope, ::route, { session }, trustedRoute, ::authEvent, ::verificationFinished, { renewal?.retry() })
+        SessionVerifier(sessionScope, remoteAccess, { session }, trustedRoute, ::authEvent, ::verificationFinished, { renewal?.retry() })
     var authState: AuthState
         get() = checks.authState
         private set(value) {
@@ -289,18 +289,15 @@ class AppViewModel(
     fun replaceSavedSession() {
         if (authState != AuthState.STORAGE_RETRY || !canReplaceKey) return
         authState = AuthState.VERIFYING
-        viewModelScope.launch {
-            reader.stop()
-            val reason = try {
-                store.replaceSessionKey()
-            } catch (_: IOException) {
+        reader.replaceKey { reason ->
+            if (reason == null) {
                 authEvent("KEY_RESET_FAILED")
-                SignOutReason.UNREADABLE
+                authState = AuthState.STORAGE_RETRY
+            } else {
+                loaded = true
+                authState = AuthState.READY
+                loginError = reason.message
             }
-            loaded = true
-            authState = AuthState.READY
-            loginError = reason.message
-            reader.start()
         }
     }
 
@@ -330,7 +327,7 @@ class AppViewModel(
             retriedPlayback = false
             protectedRequests?.reset()
             feed.newVisit()
-            if (!route().settled) remoteAccess?.check()
+            if (trigger == "RETRY" && checks.route().status !is TunnelStatus.ServerRoute) remoteAccess?.check(reusePending = true)
             session?.let { current ->
                 sessionScope.launch {
                     if (checks.start(current, AuthResource.API, trigger).await()) {
@@ -476,7 +473,7 @@ class AppViewModel(
     /** Forgets the session here, keeping the address for signing in again. */
     private fun endSession(
         reason: SignOutReason = SignOutReason.NONE,
-        checkedRoute: VerificationRoute? = null,
+        checkedRoute: RouteDecision? = null,
         checkedToken: String? = null,
     ) {
         if (pendingEnd != null) return
@@ -493,7 +490,7 @@ class AppViewModel(
         endWrite = viewModelScope.launch {
             val cleared = try {
                 expected.generation == UNSAVED_GENERATION || store.clearSession(reason, expected) {
-                    pendingEnd === ending && (checkedRoute == null || (route() == checkedRoute && session?.token == expected.token))
+                    pendingEnd === ending && (checkedRoute == null || (checks.route() == checkedRoute && session?.token == expected.token))
                 }
             } catch (_: IOException) {
                 authState = AuthState.RECONNECT
@@ -580,29 +577,30 @@ class AppViewModel(
     }
 
     private var cameraLoad: Job? = null
-    private var cameraPath: VerificationRoute? = null
+    private var cameraPath: RouteDecision? = null
 
     fun refreshCameras(): Job? {
-        val api = session?.api ?: return null
-        val path = route()
+        val api = session?.api
+        val path = checks.route()
+        if (api == null || path.status == TunnelStatus.Inactive) return null
         val waitingOnRoute = remoteAccess?.routeReady == false && path == cameraPath
         if (waitingOnRoute && authState == AuthState.READY && cameraLoad?.isActive == true) return cameraLoad
         cameraPath = path
         return startCameraRead(api, path).also { cameraLoad = it }
     }
 
-    private fun startCameraRead(api: FrigateApi, path: VerificationRoute): Job? {
+    private fun startCameraRead(api: FrigateApi, path: RouteDecision): Job? {
         val read = ++cameraRead
         cameraStatus.begin()
         if (cameras !is Remote.Ready) cameras = Remote.Loading
-        cameraRefreshPending = path.transitioning || authState != AuthState.READY
+        cameraRefreshPending = !path.isSettled || authState != AuthState.READY
         if (cameraRefreshPending) return null
         return sessionScope.launch {
             val config = remote { remoteAccess.onCameraRoute(api::config) }
             // A role limited to some cameras would only get 403s from the others.
             val allowed = if (config is Remote.Ready) (profiles.load(api).await() as? Remote.Ready)?.value?.allowedCameras else null
             if (read != cameraRead) return@launch
-            if (path != route()) {
+            if (path != checks.route()) {
                 refreshCameras()
                 return@launch
             }
@@ -763,9 +761,7 @@ class AppViewModel(
         checks.start(refused, AuthResource.PLAYBACK, "4401")
     }
 
-    private fun route() = remoteAccess.authRoute()
-
-    private fun verificationFinished(result: ProbeResult, path: VerificationRoute?, token: String) {
+    private fun verificationFinished(result: ProbeResult, path: RouteDecision?, token: String) {
         when (result) {
             ProbeResult.VALID -> {
                 authState = AuthState.READY
@@ -799,9 +795,9 @@ class AppViewModel(
                         profiles.reset()
                     }
                     session?.client?.connectionPool?.evictAll()
-                    if (foreground && path.settled && authState == AuthState.RECONNECT) retryAuth("ROUTE")
+                    if (foreground && path.status is TunnelStatus.ServerRoute && authState == AuthState.RECONNECT) retryAuth("ROUTE")
                     refreshCameras()
-                    if (!path.settled || authState != AuthState.READY) return@observeCameraRoutes
+                    if (!path.isSettled || authState != AuthState.READY) return@observeCameraRoutes
                     if (serverVersion is Remote.Failed) loadVersion()
                     refreshRecentReviews()
                 }
@@ -830,14 +826,11 @@ private fun authHistoryLog() = TunnelLog(capacity = 40, echo = { entry ->
     if (BuildConfig.DEBUG && android.os.Build.VERSION.SDK_INT > 0) Log.i("FrigateAuth", entry)
 })
 
-private data class PendingEnd(val reason: SignOutReason, val expected: ServerSettings, val route: VerificationRoute?)
+private data class PendingEnd(val reason: SignOutReason, val expected: ServerSettings, val route: RouteDecision?)
 
-private data class VerificationRoute(val generation: Int, val status: TunnelStatus, val settled: Boolean) {
-    val state get() = status.routeName()
+private val DIRECT_ROUTE = MutableStateFlow(RouteDecision(0, TunnelStatus.NotSetUp, false))
+private val RouteDecision.state get() = status?.routeName() ?: "SETTLING"
 
-    // A terminal tunnel failure can report a camera error even though it cannot confirm a login refusal.
-    val transitioning get() = status == TunnelStatus.Checking || status == TunnelStatus.Connecting
-}
 private enum class ProbeResult {
     VALID,
     REFUSED,
@@ -850,13 +843,6 @@ private enum class ProbeResult {
     CERT_UNTRUSTED,
 }
 
-private val SETTLED_ROUTES = setOf(
-    TunnelStatus.NotSetUp,
-    TunnelStatus.Off,
-    TunnelStatus.Home,
-    TunnelStatus.OtherVpn,
-    TunnelStatus.Connected,
-)
 private const val QUIET_VERIFY_MS = 2000L
 private const val MAX_PROBE_ATTEMPTS = 2
 private const val STORAGE_RECOVERY_ATTEMPTS = 3
@@ -908,21 +894,15 @@ private fun onNetworkThread(block: suspend () -> Boolean): Boolean = try {
     false
 }
 
-/** Session verification keeps its own gate. Camera requests also replay on a newly validated route. */
-private suspend fun RemoteAccess.observeCameraRoutes(update: (VerificationRoute, Boolean) -> Unit) {
+private suspend fun RemoteAccess.observeCameraRoutes(update: (RouteDecision, Boolean) -> Unit) {
     var previousReady = readyGeneration
-    snapshotFlow { authRoute() to readyGeneration }.drop(1).collect { (path, ready) ->
-        val newlyReady = ready != previousReady
-        previousReady = ready
-        update(path, newlyReady)
+    routeDecision.drop(1).collect { decision ->
+        if (decision.status == TunnelStatus.Inactive) return@collect
+        val ready = readyGeneration
+        val newlyReady = decision.routeReady && ready != previousReady
+        if (decision.routeReady) previousReady = ready
+        update(decision, newlyReady)
     }
-}
-
-/** AN23 supplies the validated managed-route generation here once the tunnel branches join. */
-private fun RemoteAccess?.authRoute(): VerificationRoute {
-    if (this == null) return VerificationRoute(0, TunnelStatus.NotSetUp, true)
-    val status = status
-    return VerificationRoute(routeChanges, status, status in SETTLED_ROUTES)
 }
 
 private fun TunnelStatus.routeName() = when (this) {
@@ -949,14 +929,17 @@ private fun Remote<Profile>.httpStatus(): String = when (this) {
 /** One foreground challenge at a time. Each decision belongs to the same credential and settled route as its profile request. */
 private class SessionVerifier(
     private val scope: CoroutineScope,
-    private val route: () -> VerificationRoute,
+    private val access: RemoteAccess?,
     private val session: () -> Session?,
     private val trustedRoute: (Session, String) -> Boolean,
     private val authEvent: (String) -> Unit,
-    private val onFinished: (ProbeResult, VerificationRoute?, String) -> Unit,
+    private val onFinished: (ProbeResult, RouteDecision?, String) -> Unit,
     private val onRenewalRetry: () -> Unit,
 ) {
     var authState by mutableStateOf(AuthState.READY)
+    private val decisions = access?.routeDecision ?: DIRECT_ROUTE
+    fun route() = decisions.value
+
     private var verifier: Deferred<Boolean>? = null
     private var keepAliveJob: Job? = null
     private var keepAliveMs = MAX_KEEP_ALIVE_MS
@@ -985,7 +968,7 @@ private class SessionVerifier(
             while (true) {
                 delay((keepAliveMs - lastKeepAlive.elapsedNow().inWholeMilliseconds).coerceAtLeast(0))
                 lastKeepAlive = TimeSource.Monotonic.markNow()
-                if (authState == AuthState.READY && route().settled) {
+                if (authState == AuthState.READY && route().status is TunnelStatus.ServerRoute) {
                     val result = probe(current)
                     when (result) {
                         ProbeResult.REFUSED, ProbeResult.UNTRUSTED_REFUSAL -> start(current, AuthResource.API)
@@ -1016,7 +999,15 @@ private class SessionVerifier(
                 }
             },
             refused = { category -> ownScope.launch { onRefusal(category) } },
-            successful = { if (writer.pending) ownScope.launch { writer.retry() } },
+            unreadyGeneration = { route().unconfirmedOrigin },
+            successful = { generation ->
+                if (generation != null || writer.pending) {
+                    ownScope.launch {
+                        if (generation != null) access?.observations?.authenticated(generation, original.settings)
+                        writer.retry()
+                    }
+                }
+            },
         )
     }
 
@@ -1032,10 +1023,10 @@ private class SessionVerifier(
             try {
                 var result: ProbeResult
                 var attempts = 0
-                var settled: VerificationRoute?
+                var settled: RouteDecision?
                 var token: String
                 do {
-                    settled = withTimeoutOrNull(ROUTE_WAIT_MS) { snapshotFlow { route() }.first { it.settled } }
+                    settled = withTimeoutOrNull(ROUTE_WAIT_MS) { decisions.first { it.isSettled && it.status != TunnelStatus.Inactive } }
                     token = current.token
                     result = if (settled == null) ProbeResult.UNREACHED else probe(current, settled, token)
                     authEvent("PROFILE_${result.name} ${route().state}")
@@ -1051,7 +1042,7 @@ private class SessionVerifier(
 
     suspend fun probe(
         current: Session,
-        path: VerificationRoute = route(),
+        path: RouteDecision = route(),
         token: String = current.token,
     ): ProbeResult {
         val isolated = Session(current.settings.copy(token = token))
@@ -1072,9 +1063,12 @@ private class SessionVerifier(
                     ProbeResult.WRONG_ACCOUNT
                 }
             }
-            is Remote.Failed -> response.failure.probeResult(
-                trustedRoute(current, path.state) || expiryReason(token) == SignOutReason.EXPIRED,
-            )
+            is Remote.Failed -> if (path.status is TunnelStatus.ServerRoute) {
+                response.failure.probeResult(trustedRoute(current, path.state) || expiryReason(token) == SignOutReason.EXPIRED)
+            } else {
+                // A failed route can end the wait, but cannot establish a refusal by the configured server.
+                ProbeResult.UNREACHED
+            }
             Remote.Loading -> ProbeResult.UNREACHED
         }
     }
@@ -1088,7 +1082,19 @@ private class SavedSessionReader(
 ) {
     private var job: Job? = null
 
-    suspend fun stop() = job?.cancelAndJoin()
+    fun replaceKey(completed: (SignOutReason?) -> Unit) {
+        scope.launch {
+            job?.cancelAndJoin()
+            val reason = try {
+                store.replaceSessionKey()
+            } catch (_: IOException) {
+                completed(null)
+                return@launch
+            }
+            completed(reason)
+            start()
+        }
+    }
 
     fun start() {
         job?.cancel()

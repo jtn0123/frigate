@@ -243,7 +243,8 @@ internal class ProtectedRequests(
     private val permitted: () -> Boolean,
     private val verify: (AuthResource) -> Boolean,
     private val refused: (AuthResource) -> Unit,
-    private val successful: () -> Unit,
+    private val unreadyGeneration: () -> Long?,
+    private val successful: (Long?) -> Unit,
 ) : Interceptor {
     // Pausing the screen can cancel its request during verification. Its newly
     // opened player or snapshot then consumes the same single retry.
@@ -257,10 +258,9 @@ internal class ProtectedRequests(
         requireConnected()
         val path = request.url.encodedPath
         val before = confirmations.get()
-        val response = chain.proceed(request)
+        val response = proceed(chain, request)
         if (response.code != HTTP_UNAUTHORIZED) {
             synchronized(retrying) { retrying.remove(path) }
-            if (response.isSuccessful) successful()
             return response
         }
         response.close()
@@ -274,14 +274,24 @@ internal class ProtectedRequests(
         if (request.method != "GET") reject(category)
         requireConnected()
         if (chain.call().isCanceled()) throw RequestCancelled()
-        val retried = chain.proceed(request)
+        val retried = proceed(chain, request)
         if (retried.code == HTTP_UNAUTHORIZED) {
             retried.close()
             reject(category)
         }
         synchronized(retrying) { retrying.remove(path) }
-        if (retried.isSuccessful) successful()
         return retried
+    }
+
+    private fun proceed(chain: Interceptor.Chain, request: Request): Response {
+        val generation = unreadyGeneration()
+        val response = chain.proceed(request)
+        if (response.isSuccessful) {
+            // Only the configured origin receives the session cookie. A cached or redirected reply cannot confirm this route.
+            val authenticated = response.priorResponse == null && response.networkResponse?.request?.header("Cookie") != null
+            successful(generation.takeIf { authenticated })
+        }
+        return response
     }
 
     private fun rememberRetry(path: String) = synchronized(retrying) {

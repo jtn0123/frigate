@@ -21,13 +21,16 @@ import kotlinx.coroutines.sync.withLock
 
 /** Where the tunnel stands, for Settings. */
 sealed interface TunnelStatus {
+    /** The route on which the viewer can contact its configured server. */
+    sealed interface ServerRoute : TunnelStatus
+
     sealed interface Idle : TunnelStatus
 
     /** No tunnel has been imported. */
-    data object NotSetUp : Idle
+    data object NotSetUp : Idle, ServerRoute
 
     /** Imported but turned off. */
-    data object Off : Idle
+    data object Off : Idle, ServerRoute
 
     /** Android has to allow the app's VPN connection first. */
     data object NeedsPermission : TunnelStatus
@@ -38,10 +41,10 @@ sealed interface TunnelStatus {
     data object Inactive : Idle
 
     /** The server answers directly, so the tunnel is not needed. */
-    data object Home : TunnelStatus
+    data object Home : ServerRoute
 
     /** The server answers through another app's VPN, such as UniFi Teleport, so the tunnel is not needed. */
-    data object OtherVpn : TunnelStatus
+    data object OtherVpn : ServerRoute
 
     /**
      * Another app's VPN is on but does not reach the server. Android runs one
@@ -61,10 +64,15 @@ sealed interface TunnelStatus {
 
     data object Connecting : TunnelStatus
 
-    data object Connected : TunnelStatus
+    data object Connected : ServerRoute
 
     /** [noAnswer]: the tunnel runs but its server never answered, so the cause is outside the phone. */
-    data class Failed(val message: String, val noAnswer: Boolean = false, val endpointLookup: Boolean = false) : TunnelStatus
+    data class Failed(
+        val message: String,
+        val noAnswer: Boolean = false,
+        val endpointLookup: Boolean = false,
+        val retryableStart: Boolean = false,
+    ) : TunnelStatus
 }
 
 /** The way the app's connections reach the server. */
@@ -271,7 +279,10 @@ class RemoteAccess(
     }
 
     /** Decides again, after [settleMs] so a burst of network changes is checked once. */
-    fun check(settleMs: Long = 0): Job {
+    fun check(settleMs: Long = 0, reusePending: Boolean = false): Job {
+        if (reusePending) {
+            listOf(checkJob, recheckJob).firstOrNull { it?.isActive == true }?.let { return it }
+        }
         checkJob?.cancel()
         recheckJob?.cancel()
         observations.checking()
@@ -287,6 +298,7 @@ class RemoteAccess(
                     recheckJob = scope.launch {
                         followRecovery {
                             changing.withLock {
+                                if (routeReady) return@followRecovery true
                                 observations.checking()
                                 !decide(recovery = true)
                             }
@@ -329,7 +341,7 @@ class RemoteAccess(
         currentCoroutineContext().ensureActive()
         if (outcome !in REACHABLE && routeReady) observations.invalidate()
         status = outcome
-        observations.settled(outcome)
+        observations.settled(outcome, target)
         return foreground && outcome.needsRecovery(routeReady)
     }
 
@@ -383,9 +395,9 @@ class RemoteAccess(
             }
         }
         if (status != next) WITHOUT_TUNNEL[next]?.let(log::add)
-        val path = PATHS[next]
+        val path = next.directPath
         if (path != null && probe.reach == Reach.DIRECT) {
-            observations.ready(probe, path)
+            observations.ready(probe.answer, path)
         } else if (routeReady) {
             observations.invalidate()
         }
@@ -419,7 +431,7 @@ class RemoteAccess(
         } catch (e: TunnelException) {
             overOtherVpn = false
             log.add(e.forLog())
-            TunnelStatus.Failed(e.message.orEmpty(), endpointLookup = e is EndpointLookupFailure)
+            TunnelStatus.Failed(e.message.orEmpty(), endpointLookup = e is EndpointLookupFailure, retryableStart = e.retryableStart)
         }
     }
 
@@ -468,9 +480,6 @@ class RemoteAccess(
                 "so it waits to be chosen in Settings",
             TunnelStatus.StoppedOutside to "The tunnel stays off until it is started in Settings",
         )
-
-        /** The way to the server with each status without the tunnel; none for the rest. */
-        val PATHS = mapOf(TunnelStatus.Home to Path.DIRECT, TunnelStatus.OtherVpn to Path.OTHER_VPN)
 
         /** What stays shown while a check runs, rather than "Checking". */
         val CACHEABLE = setOf(TunnelStatus.Connected, TunnelStatus.Home)
@@ -538,6 +547,6 @@ private fun TunnelException.forLog(): String {
 private fun TunnelStatus.needsRecovery(ready: Boolean) = when (this) {
     TunnelStatus.Home, TunnelStatus.OtherVpn -> !ready
     TunnelStatus.FrigateUnreachable -> true
-    is TunnelStatus.Failed -> noAnswer || endpointLookup
+    is TunnelStatus.Failed -> noAnswer || endpointLookup || retryableStart
     else -> false
 }
