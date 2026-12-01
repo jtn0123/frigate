@@ -1,9 +1,12 @@
 package com.jtn.frigateviewer.ui
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Looper
+import android.provider.MediaStore
 import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
@@ -16,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -37,13 +41,19 @@ import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import androidx.test.core.app.ApplicationProvider
+import com.jtn.frigateviewer.data.AndroidMediaFiles
 import com.jtn.frigateviewer.data.AuthException
+import com.jtn.frigateviewer.data.FakeMediaStore
+import com.jtn.frigateviewer.data.MediaFiles
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.runMainLooper
 import com.jtn.frigateviewer.waitOnMain
+import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.OutputStream
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.RecordedRequest
@@ -58,6 +68,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowToast
 
 /**
  * Video keeps the screen on only while it plays, shares the sound with other
@@ -134,9 +145,17 @@ class PlaybackTest {
             root = LocalView.current
             VodVideo(playback, Modifier.size(360.dp, 203.dp).testTag("recording"))
         }
-        val view = compose.runOnIdle { root.find<PlayerView>()!!.also { it.hideController() } }
+        val view = compose.runOnIdle {
+            root.find<PlayerView>()!!.apply {
+                setControllerAnimationEnabled(false)
+                controllerShowTimeoutMs = 0
+                showController()
+                assertTrue(isControllerFullyVisible)
+            }
+        }
         val video = compose.onNodeWithTag("recording")
         video.performTouchInput {
+            val center = Offset(width / 2f, height / 4f)
             val delta = Offset(width / 8f, 0f)
             down(0, center - delta)
             down(1, center + delta)
@@ -150,9 +169,9 @@ class PlaybackTest {
             assertTrue("Video zooms", view.videoSurfaceView!!.scaleX > 1f)
             assertEquals("Controls keep their size", 1f, view.scaleX)
         }
-        video.performTouchInput { swipe(center, center + Offset(width / 4f, 0f)) }
+        video.performTouchInput { swipe(Offset(width * .4f, height * .25f), Offset(width * .65f, height * .25f)) }
         compose.runOnIdle { assertTrue(view.videoSurfaceView!!.translationX > 0f) }
-        video.performTouchInput { doubleClick(center) }
+        video.performTouchInput { doubleClick(Offset(width * .5f, height * .25f)) }
         compose.runOnIdle {
             assertEquals(1f, view.videoSurfaceView!!.scaleX)
             assertEquals(0f, view.videoSurfaceView!!.translationX)
@@ -164,8 +183,8 @@ class PlaybackTest {
     fun savingAPausedFrameUsesThePositionAtTheTapAndPublishesToPictures() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val store = org.robolectric.Robolectric.setupContentProvider(
-            com.jtn.frigateviewer.data.FakeMediaStore::class.java,
-            android.provider.MediaStore.AUTHORITY,
+            FakeMediaStore::class.java,
+            MediaStore.AUTHORITY,
         )
         val url = serverRule.server.url("/vod/porch/start/100/end/105/index.m3u8").toString()
         val api = session().api
@@ -174,16 +193,70 @@ class PlaybackTest {
         serverRule.server.enqueue(json("""{"timelines":{"auto":[{"start_time":100,"end_time":105,"duration":5000}]}}"""))
         val frame = byteArrayOf(-1, -40, 1, 2, -1, -39)
         serverRule.server.enqueue(MockResponse.Builder().body(okio.Buffer().write(frame)).build())
-        compose.setContent { SavePausedFrame(api, view, player) }
+        compose.setContent {
+            SavePausedFrame(api, view.videoSurfaceView as? TextureView, player, AndroidMediaFiles(context))
+        }
         compose.onNodeWithText("Save this frame").performClick()
-        compose.awaitMain { org.robolectric.shadows.ShadowToast.getTextOfLatestToast() == "Frame saved to Pictures/Frigate" }
+        compose.awaitMain { ShadowToast.getTextOfLatestToast() == "Frame saved to Pictures/Frigate" }
         org.junit.Assert.assertArrayEquals(frame, store.file.readBytes())
         assertTrue(serverRule.server.takeRequest().url.encodedPath.endsWith("/coverage"))
         assertEquals("/api/porch/recordings/101.25/snapshot.jpg", serverRule.server.takeRequest().url.encodedPath)
-        assertEquals("Pictures/Frigate", store.values.getAsString(android.provider.MediaStore.MediaColumns.RELATIVE_PATH))
+        assertEquals("Pictures/Frigate", store.values.getAsString(MediaStore.MediaColumns.RELATIVE_PATH))
         compose.runOnIdle { player.playing = true }
         idleMain()
         compose.onNodeWithText("Save this frame").assertDoesNotExist()
+    }
+
+    @Test
+    fun failedServerFrameSavesTheFullSizeTextureAndShowsProgressUntilPublished() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val url = serverRule.server.url("/vod/porch/start/100/end/105/index.m3u8").toString()
+        serverRule.server.enqueue(json("{}", code = 503))
+        val texture = object : TextureView(context) {
+            override fun getBitmap(width: Int, height: Int): Bitmap {
+                assertEquals(320, width)
+                assertEquals(180, height)
+                return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            }
+        }
+        val release = CompletableDeferred<Unit>()
+        val bytes = ByteArrayOutputStream()
+        val media = object : MediaFiles by AndroidMediaFiles(context) {
+            override suspend fun savePicture(name: String, write: suspend (OutputStream) -> Unit): String {
+                release.await()
+                write(bytes)
+                return "content://pictures/frame"
+            }
+        }
+        val player = FakePlayer(url)
+        val api = session().api
+        compose.setContent { SavePausedFrame(api, texture, player, media) }
+        compose.onNodeWithText("Save this frame").performClick()
+        compose.onNodeWithText("Saving frame…").assertIsNotEnabled()
+        release.complete(Unit)
+        compose.awaitMain { ShadowToast.getTextOfLatestToast() == "Frame saved to Pictures/Frigate" }
+        val jpeg = bytes.toByteArray()
+        val saved = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
+        assertEquals(320 to 180, saved.width to saved.height)
+    }
+
+    @Test
+    fun mediaStoreFailuresShowTheFailureToastAndReenableSave() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        var failure: RuntimeException = SecurityException()
+        val media = object : MediaFiles by AndroidMediaFiles(context) {
+            override suspend fun savePicture(name: String, write: suspend (OutputStream) -> Unit): String = throw failure
+        }
+        val player = FakePlayer(serverRule.server.url("/export/clip.mp4").toString())
+        val api = session().api
+        compose.setContent { SavePausedFrame(api, null, player, media) }
+        for (exception in listOf(SecurityException(), IllegalStateException(), UnsupportedOperationException())) {
+            failure = exception
+            val before = ShadowToast.shownToastCount()
+            compose.onNodeWithText("Save this frame").performClick()
+            compose.awaitMain { ShadowToast.shownToastCount() == before + 1 }
+            assertEquals("Could not save this frame", ShadowToast.getTextOfLatestToast())
+        }
     }
 
     @Test

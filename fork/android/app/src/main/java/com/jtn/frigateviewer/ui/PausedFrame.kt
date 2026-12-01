@@ -20,13 +20,13 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.ui.PlayerView
 import com.jtn.frigateviewer.R
-import com.jtn.frigateviewer.data.AndroidMediaFiles
 import com.jtn.frigateviewer.data.FrigateApi
+import com.jtn.frigateviewer.data.MediaFiles
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.remote
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /** A stalled or still-seeking player may show a previous frame. Only offer a save once paused and ready. */
@@ -48,18 +48,19 @@ private fun pausedFrameReady(player: Player): Boolean {
 
 @OptIn(UnstableApi::class)
 @Composable
-internal fun SavePausedFrame(api: FrigateApi, view: PlayerView, player: Player, modifier: Modifier = Modifier) {
+internal fun SavePausedFrame(api: FrigateApi, texture: TextureView?, player: Player, media: MediaFiles, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val sessionLost = LocalSessionLost.current
     var saving by remember { mutableStateOf(false) }
-    if (!pausedFrameReady(player)) return
+    if (!pausedFrameReady(player) && !saving) return
     FilledTonalButton(onClick = {
         val position = player.currentPosition
         val duration = player.duration
         val window = FrameWindow.fromPlaylist(player.currentMediaItem?.localConfiguration?.uri?.toString())
-        // Take the fallback now, before a network round trip during which the user can play or seek.
-        val local = (view.videoSurfaceView as? TextureView)?.bitmap
+        // Capture at the video's dimensions before a network round trip can change the displayed picture.
+        val size = player.videoSize
+        val local = if (size.width > 0 && size.height > 0) texture?.getBitmap(size.width, size.height) else null
         saving = true
         scope.launch {
             try {
@@ -67,27 +68,36 @@ internal fun SavePausedFrame(api: FrigateApi, view: PlayerView, player: Player, 
                 if (fetched is Remote.Failed && fetched.failure.endsSession) {
                     sessionLost()
                 } else {
-                    val result = remote {
-                        AndroidMediaFiles(context).savePicture("Frigate-${System.currentTimeMillis()}.jpg") { out ->
-                            val bytes = (fetched as? Remote.Ready)?.value
-                            if (bytes != null) {
-                                out.write(bytes)
-                            } else if (local?.compress(Bitmap.CompressFormat.JPEG, 95, out) != true) {
-                                throw IOException("No paused frame")
-                            }
-                        }
-                    }
-                    Toast.makeText(
-                        context,
-                        if (result is Remote.Ready) R.string.frame_saved else R.string.frame_save_failed,
-                        Toast.LENGTH_SHORT,
-                    )
-                        .show()
+                    val success = publishFrame(media, (fetched as? Remote.Ready)?.value, local)
+                    Toast.makeText(context, if (success) R.string.frame_saved else R.string.frame_save_failed, Toast.LENGTH_SHORT).show()
                 }
             } finally {
                 local?.recycle()
                 saving = false
             }
         }
-    }, enabled = !saving, modifier = modifier.padding(4.dp)) { Text(stringResource(R.string.frame_save)) }
+    }, enabled = !saving, modifier = modifier.padding(4.dp)) {
+        Text(stringResource(if (saving) R.string.frame_saving else R.string.frame_save))
+    }
+}
+
+private suspend fun publishFrame(media: MediaFiles, bytes: ByteArray?, fallback: Bitmap?): Boolean = try {
+    media.savePicture("Frigate-${System.currentTimeMillis()}.jpg") { out ->
+        if (bytes != null) {
+            out.write(bytes)
+        } else if (fallback?.compress(Bitmap.CompressFormat.JPEG, 95, out) != true) {
+            throw IOException("No paused frame")
+        }
+    }
+    true
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (_: IOException) {
+    false
+} catch (_: SecurityException) {
+    false
+} catch (_: IllegalStateException) {
+    false
+} catch (_: UnsupportedOperationException) {
+    false
 }

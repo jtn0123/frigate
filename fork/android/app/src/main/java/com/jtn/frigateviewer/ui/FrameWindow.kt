@@ -11,7 +11,7 @@ internal data class FrameWindow(val camera: String, val start: Long, val end: Lo
         val clock = TimelineClock(start, end, api.recordingSpans(camera, start, end))
         // Retention can remove leading segments while an already loaded playlist is paused.
         // If the server now describes a different length, use the displayed pixels.
-        if (clock.totalMs != playlistMs) return null
+        if (!clock.matchesDuration(playlistMs)) return null
         return clock.frameTimeAt(position)?.let { api.recordingFrame(camera, it) }
     }
 

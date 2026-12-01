@@ -66,6 +66,11 @@ class EventScreenTest {
 
     /** Saving and sharing are offered only with somewhere to put the files. */
     private val media = object : MediaFiles {
+        override suspend fun savePicture(
+            name: String,
+            write: suspend (OutputStream) -> Unit,
+        ): String = error("Unexpected picture save")
+
         override suspend fun saveVideo(name: String, write: suspend (OutputStream) -> Unit) = "content://media/video/1"
 
         override suspend fun shareable(name: String, bytes: ByteArray) = "content://files/shared/$name"

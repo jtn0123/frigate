@@ -84,7 +84,11 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem, imageLoade
         session = session,
         aspectRatio = camera?.aspectRatio ?: (16f / 9f),
         title = vm.cameraLabel(item.camera),
-        missingVideo = { EventStill(session.api, item, imageLoader) },
+        missingVideo = if (item.canShowExpiredStill(LocalNow.current)) {
+            { EventStill(session.api, item, imageLoader) }
+        } else {
+            null
+        },
         actions = {
             MomentButton { vm.nav.push(Overlay.Moment(item.startTime.toLong())) }
             if (vm.clips.available) {
@@ -203,7 +207,7 @@ internal fun PlaybackLayout(
 
     if (landscape) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
-            VodVideo(playback, Modifier.fillMaxSize(), missingVideo)
+            VodVideo(playback, Modifier.fillMaxSize(), missingVideo, vm.media)
             // One row, so a long title ends short of the actions rather than under them. The
             // shade keeps white icons legible over a bright picture.
             Row(
@@ -246,7 +250,7 @@ internal fun PlaybackLayout(
                 .clip(RoundedCornerShape(20.dp))
                 .background(Color.Black),
         ) {
-            VodVideo(playback, Modifier.fillMaxSize(), missingVideo)
+            VodVideo(playback, Modifier.fillMaxSize(), missingVideo, vm.media)
             Box(Modifier.align(Alignment.TopEnd)) {
                 OverlayIconButton(Icons.Filled.Fullscreen, stringResource(R.string.rev_fullscreen)) { setFullscreen(true) }
             }

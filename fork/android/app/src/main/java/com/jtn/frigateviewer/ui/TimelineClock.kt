@@ -32,6 +32,12 @@ internal class TimelineClock(val from: Long, val to: Long, spans: List<Recording
         totalMs = offset
     }
 
+    /** Allow small segment rounding differences, bounded so a missing segment cannot masquerade as rounding. */
+    fun matchesDuration(playlistMs: Long): Boolean {
+        val tolerance = (clips.size * 50L).coerceAtMost(250L)
+        return playlistMs in (totalMs - tolerance)..(totalMs + tolerance)
+    }
+
     /** Whether no spans are known, so time is linear. */
     val isLinear: Boolean get() = clips.isEmpty()
 

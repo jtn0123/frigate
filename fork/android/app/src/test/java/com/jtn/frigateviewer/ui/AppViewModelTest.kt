@@ -176,6 +176,11 @@ class AppViewModelTest : ViewerSessionFixture() {
     fun signingOutClearsWhatWasCachedFromTheServer() {
         val cleared = AtomicInteger()
         val media = object : MediaFiles {
+            override suspend fun savePicture(
+                name: String,
+                write: suspend (OutputStream) -> Unit,
+            ): String = error("Unexpected picture save")
+
             override suspend fun saveVideo(name: String, write: suspend (OutputStream) -> Unit) = ""
 
             override suspend fun shareable(name: String, bytes: ByteArray) = ""

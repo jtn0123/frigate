@@ -84,11 +84,18 @@ internal fun Modifier.zoomGestures(state: ZoomState, onTap: (() -> Unit)? = null
             state.transform(centroid - frame.center(), pan, zoom, frame)
         }
     }
-    .pointerInput(state, onTap) {
-        detectTapGestures(onTap = onTap?.let { { _ -> it() } }, onDoubleTap = { at ->
-            val frame = size.toSize()
-            state.toggle(at - frame.center(), frame)
-        })
+    .pointerInput(state, onTap, onTap == null || state.zoomed) {
+        detectTapGestures(
+            onTap = onTap?.let { { _ -> it() } },
+            onDoubleTap = if (onTap == null || state.zoomed) {
+                { at ->
+                    val frame = size.toSize()
+                    state.toggle(at - frame.center(), frame)
+                }
+            } else {
+                null
+            },
+        )
     }
 
 private fun Size.center() = Offset(width / 2, height / 2)

@@ -21,6 +21,9 @@ class CameraControl(private val scope: CoroutineScope) {
     var isAdmin by mutableStateOf(false)
         private set
 
+    var allowedCameras by mutableStateOf<Set<String>?>(null)
+        private set
+
     /** The open feed's sender; null while it is closed. */
     var commands by mutableStateOf<FeedCommands?>(null)
         internal set
@@ -34,7 +37,9 @@ class CameraControl(private val scope: CoroutineScope) {
      * a profile that could not be read leaves the controls hidden.
      */
     fun loadRole(profile: Deferred<Remote<Profile>>): Job = scope.launch {
-        isAdmin = (profile.await() as? Remote.Ready)?.value?.isAdmin == true
+        val read = (profile.await() as? Remote.Ready)?.value
+        isAdmin = read?.isAdmin == true
+        if (read != null) allowedCameras = read.allowedCameras?.toSet()
     }
 
     /** Turns [switch] (such as `detect` or `recordings`) of [camera] on or off. */
@@ -55,6 +60,7 @@ class CameraControl(private val scope: CoroutineScope) {
 
     fun reset() {
         isAdmin = false
+        allowedCameras = null
         commands = null
         notice = null
     }

@@ -9,4 +9,7 @@
     <string name="moment_no_frame">Picture unavailable</string>
     <string name="moment_no_video">Video no longer kept</string>
     <string name="moment_no_footage">No video at this time</string>
+    <string name="moment_no_access">No access to this camera</string>
+    <string name="frame_saving">Saving frame…</string>
+    <string name="frame_reset_zoom">Reset zoom</string>
 </resources>

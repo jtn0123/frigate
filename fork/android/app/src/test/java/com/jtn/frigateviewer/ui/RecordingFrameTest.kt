@@ -33,7 +33,7 @@ class RecordingFrameTest {
         )
         server.server.enqueue(MockResponse.Builder().body(Buffer().write(jpg)).build())
         val window = checkNotNull(FrameWindow.fromPlaylist(api.vodUrl("porch", 100, 114)))
-        assertArrayEquals(jpg, window.serverFrame(api, 2375, 6000))
+        assertArrayEquals(jpg, window.serverFrame(api, 2375, 6007))
         val coverage = server.server.takeRequest().url
         assertEquals("100", coverage.queryParameter("after"))
         assertEquals("114", coverage.queryParameter("before"))

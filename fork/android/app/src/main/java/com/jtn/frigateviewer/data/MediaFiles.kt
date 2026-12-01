@@ -16,6 +16,9 @@ interface MediaFiles {
     /** Saves a video to Movies/Frigate, where the gallery finds it, and returns its `content://` URI. */
     suspend fun saveVideo(name: String, write: suspend (OutputStream) -> Unit): String
 
+    /** Saves the selected JPEG to Pictures/Frigate. */
+    suspend fun savePicture(name: String, write: suspend (OutputStream) -> Unit): String
+
     /** Puts [bytes] where other apps can be handed them to share, and returns its `content://` URI. */
     suspend fun shareable(name: String, bytes: ByteArray): String
 
@@ -27,8 +30,7 @@ class AndroidMediaFiles(private val context: Context) : MediaFiles {
     override suspend fun saveVideo(name: String, write: suspend (OutputStream) -> Unit): String =
         save(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, name, "video/mp4", "Movies/Frigate", write)
 
-    /** Saves the selected frame in Pictures without requesting storage access. */
-    suspend fun savePicture(name: String, write: suspend (OutputStream) -> Unit): String =
+    override suspend fun savePicture(name: String, write: suspend (OutputStream) -> Unit): String =
         save(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, name, "image/jpeg", "Pictures/Frigate", write)
 
     private suspend fun save(

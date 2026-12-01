@@ -32,14 +32,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
-import coil3.compose.AsyncImage
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.Camera
 import com.jtn.frigateviewer.data.FrigateApi
+import com.jtn.frigateviewer.data.MediaFiles
 import com.jtn.frigateviewer.data.RecordingSpan
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ReviewItem
@@ -49,11 +49,15 @@ import com.jtn.frigateviewer.data.recordingSpans
 import com.jtn.frigateviewer.data.remote
 import com.jtn.frigateviewer.data.thumbnailUrl
 import com.jtn.frigateviewer.data.vodUrl
+import kotlinx.coroutines.sync.Semaphore
 
 @Composable
 internal fun MomentButton(onClick: () -> Unit) {
     IconButton(onClick = onClick) { Icon(Icons.Outlined.GridView, contentDescription = stringResource(R.string.moment_cameras)) }
 }
+
+/** Fresh footage may still be arriving on the server. */
+internal fun ReviewItem.canShowExpiredStill(nowMs: Long): Boolean = !isOngoing && nowMs / 1000.0 - startTime >= 120
 
 @Composable
 internal fun EventStill(api: FrigateApi, item: ReviewItem, loader: ImageLoader) {
@@ -84,10 +88,12 @@ internal fun MomentScreen(vm: AppViewModel, session: Session, moment: Overlay.Mo
             stringResource(R.string.moment_time, dayLabel(moment.at.toDouble()).resolve(), formatClock(moment.at.toDouble())),
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
         )
-        RemoteContent(vm.cameras, onRetry = vm::refreshCameras) { cameras ->
+        RemoteContent(vm.cameras, onRetry = vm::refreshCameras) { configured ->
+            val allowed = vm.controls.allowedCameras
+            val cameras = remember(configured, allowed) { configured.filter { allowed == null || it.name in allowed } }
             when {
                 camera == null -> MomentGrid(cameras, moment.at, session.api, loader) { vm.nav.push(moment.copy(camera = it)) }
-                cameras.any { it.name == camera } -> MomentVideo(session, camera, moment.at, loader)
+                cameras.any { it.name == camera } -> MomentVideo(session, camera, moment.at, loader, vm.media)
                 else -> Text(stringResource(R.string.cam_unavailable), Modifier.padding(16.dp))
             }
         }
@@ -96,6 +102,7 @@ internal fun MomentScreen(vm: AppViewModel, session: Session, moment: Overlay.Mo
 
 @Composable
 internal fun MomentGrid(cameras: List<Camera>, at: Long, api: FrigateApi, loader: ImageLoader, open: (String) -> Unit) {
+    val permits = remember { Semaphore(3) }
     LazyVerticalGrid(
         columns = GridCells.Adaptive(154.dp),
         contentPadding = PaddingValues(12.dp),
@@ -105,9 +112,13 @@ internal fun MomentGrid(cameras: List<Camera>, at: Long, api: FrigateApi, loader
         items(cameras, key = { it.name }) { camera ->
             Box(
                 Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(12.dp))
-                    .background(Palette.Surface).clickable { open(camera.name) },
+                    .background(
+                        Palette.Surface,
+                    ).clickable(role = Role.Button, onClickLabel = stringResource(R.string.cam_open, camera.label)) {
+                        open(camera.name)
+                    },
             ) {
-                HistoricalPicture(listOf(api.recordingFrameUrl(camera.name, at.toDouble(), TILE_HEIGHT)), loader)
+                HistoricalPicture(listOf(api.recordingFrameUrl(camera.name, at.toDouble(), TILE_HEIGHT)), loader, permits)
                 OverlayTag(camera.label, Modifier.align(Alignment.BottomStart).padding(4.dp))
             }
         }
@@ -121,7 +132,7 @@ internal fun momentOffset(at: Long, end: Long, spans: List<RecordingSpan>): Long
 }
 
 @Composable
-private fun MomentVideo(session: Session, camera: String, at: Long, loader: ImageLoader) {
+internal fun MomentVideo(session: Session, camera: String, at: Long, loader: ImageLoader, media: MediaFiles? = null) {
     val end = at + MOMENT_SECONDS
     var attempt by remember { mutableIntStateOf(0) }
     var offset by remember(session, camera, at) { mutableStateOf<Remote<Long?>>(Remote.Loading) }
@@ -159,32 +170,10 @@ private fun MomentVideo(session: Session, camera: String, at: Long, loader: Imag
                             playback.retry()
                         }
                     } else {
-                        VodVideo(playback, Modifier.fillMaxSize(), missingVideo = still)
+                        VodVideo(playback, Modifier.fillMaxSize(), missingVideo = still, media = media)
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun HistoricalPicture(urls: List<String>, loader: ImageLoader) {
-    var index by remember(urls, loader) { mutableIntStateOf(0) }
-    val url = urls.getOrNull(index)
-    if (url != null) {
-        var loaded by remember(url) { mutableStateOf(false) }
-        AsyncImage(
-            model = url,
-            imageLoader = loader,
-            contentDescription = if (loaded) stringResource(R.string.moment_picture) else null,
-            contentScale = ContentScale.Fit,
-            modifier = Modifier.fillMaxSize(),
-            onSuccess = { loaded = true },
-            onError = { index++ },
-        )
-    } else {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(stringResource(R.string.moment_no_frame), color = Color.White)
         }
     }
 }

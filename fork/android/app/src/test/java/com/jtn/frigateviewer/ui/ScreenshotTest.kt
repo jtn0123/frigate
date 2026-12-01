@@ -262,11 +262,14 @@ class ScreenshotTest {
         MockWebServer().use { server ->
             server.start()
             val cameras = """{"cameras":{"driveway":{"friendly_name":"Driveway"},"garden":{"friendly_name":"Garden"},
-                "front_door":{"friendly_name":"Front door"}}}"""
+                "front_door":{"friendly_name":"Front door"},"private":{"friendly_name":"Private camera"}}}"""
             val at = screenshotMoment()
             val vm = compose.showApp(server, temp.root, storeScope, content = { FrigateTheme { App(it) } }) { request ->
                 when {
                     request.url.encodedPath == "/api/config" -> json(cameras)
+                    request.url.encodedPath == "/api/profile" -> json(
+                        """{"username":"owner","allowed_cameras":["driveway","garden","front_door"]}""",
+                    )
                     request.url.encodedPath.endsWith("snapshot.jpg") -> MockResponse.Builder().body(Buffer().write(driveway)).build()
                     else -> null
                 }
@@ -275,6 +278,7 @@ class ScreenshotTest {
             compose.awaitMain {
                 compose.onAllNodes(hasContentDescription("Recorded picture"), useUnmergedTree = true).fetchSemanticsNodes().size == 3
             }
+            compose.onNodeWithText("Private camera").assertDoesNotExist()
             compose.onRoot().captureRoboImage(roborazziOptions = options)
         }
     }

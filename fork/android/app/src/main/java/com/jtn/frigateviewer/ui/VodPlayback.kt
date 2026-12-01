@@ -1,6 +1,7 @@
 package com.jtn.frigateviewer.ui
 
 import android.view.LayoutInflater
+import android.view.TextureView
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
@@ -13,6 +14,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.ZoomIn
+import androidx.compose.material.icons.outlined.ZoomOut
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -30,6 +33,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
@@ -51,6 +56,7 @@ import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.ui.PlayerView
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.FrigateApi
+import com.jtn.frigateviewer.data.MediaFiles
 import com.jtn.frigateviewer.data.Session
 import java.net.HttpURLConnection.HTTP_BAD_GATEWAY
 import java.net.HttpURLConnection.HTTP_FORBIDDEN
@@ -60,6 +66,7 @@ import kotlinx.coroutines.delay
 
 /** A recording's player, and why it could not play when it could not. */
 internal class VodPlayback(val player: ExoPlayer, val keepFrame: Boolean = false, val api: FrigateApi? = null) {
+    val zoom = ZoomState()
     var error by mutableStateOf<UiText?>(null)
 
     /** Tries again from where it stopped. */
@@ -191,7 +198,12 @@ internal fun rememberVodPlayback(
  */
 @OptIn(UnstableApi::class)
 @Composable
-internal fun VodVideo(playback: VodPlayback, modifier: Modifier = Modifier, missingVideo: (@Composable () -> Unit)? = null) {
+internal fun VodVideo(
+    playback: VodPlayback,
+    modifier: Modifier = Modifier,
+    missingVideo: (@Composable () -> Unit)? = null,
+    media: MediaFiles? = null,
+) {
     val error = playback.error
     if (error != null && missingVideo != null && missingPlaylist(playback.player.playerError)) {
         Box(modifier) { missingVideo() }
@@ -199,7 +211,7 @@ internal fun VodVideo(playback: VodPlayback, modifier: Modifier = Modifier, miss
     }
     val playing = rememberIsPlaying(playback.player)
     key(playback) {
-        val zoom = remember { ZoomState() }
+        val zoom = playback.zoom
         var view by remember { mutableStateOf<PlayerView?>(null) }
         Box(modifier) {
             AndroidView(
@@ -236,8 +248,25 @@ internal fun VodVideo(playback: VodPlayback, modifier: Modifier = Modifier, miss
                 VodError(error, onRetry = playback::retry, Modifier.fillMaxSize())
             } else {
                 val playerView = view
-                if (playerView != null && playback.api != null) {
-                    SavePausedFrame(playback.api, playerView, playback.player, Modifier.align(Alignment.TopStart).padding(top = 48.dp))
+                if (playerView != null) {
+                    Box(Modifier.align(Alignment.TopEnd).padding(top = 48.dp)) {
+                        OverlayIconButton(
+                            if (zoom.zoomed) Icons.Outlined.ZoomOut else Icons.Outlined.ZoomIn,
+                            stringResource(if (zoom.zoomed) R.string.frame_reset_zoom else R.string.cam_zoom_in),
+                        ) {
+                            val frame = Size(playerView.width.toFloat(), playerView.height.toFloat())
+                            zoom.toggle(Offset.Zero, frame)
+                        }
+                    }
+                    if (playback.api != null && media != null) {
+                        SavePausedFrame(
+                            playback.api,
+                            playerView.videoSurfaceView as? TextureView,
+                            playback.player,
+                            media,
+                            Modifier.align(Alignment.TopStart).padding(top = 48.dp),
+                        )
+                    }
                 }
             }
         }
