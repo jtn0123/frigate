@@ -53,9 +53,9 @@ class AppContainerTest {
         val container = installTestContainer(folder.root, scope)
         val store = container.settingsStore
         val started = ServerSettings(baseUrl = serverRule.server.url("/").toString(), username = "admin", token = "old", theme = "a")
-        runBlocking { store.save(started) }
+        val savedLogin = runBlocking { store.save(started) }
         assertNull(container.resumeSession(started.copy(token = ""), scope))
-        val session = requireNotNull(container.resumeSession(started, scope))
+        val session = requireNotNull(container.resumeSession(savedLogin, scope))
         // Another part of the app changes a setting while the session runs.
         runBlocking { store.update { it.copy(theme = "b") } }
         serverRule.server.enqueue(json("""{"cameras": {}}""").newBuilder().addHeader("Set-Cookie", "frigate_token=new; Path=/").build())

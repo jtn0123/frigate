@@ -1,12 +1,15 @@
 package com.jtn.frigateviewer.data
 
 import android.annotation.SuppressLint
+import java.io.IOException
+import java.net.HttpURLConnection.HTTP_UNAUTHORIZED
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.SSLContext
@@ -17,7 +20,10 @@ import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
 
 /**
  * The session's JWT for the Frigate server at [server]. It is sent as Frigate's
@@ -41,6 +47,10 @@ class AuthToken(server: String, val cookieName: String, initial: String, private
 
     internal fun renew(token: String) {
         if (token.isNotEmpty() && value.getAndSet(token) != token) onRenewed(token)
+    }
+
+    internal fun renewIfCurrent(original: String, replacement: String) {
+        if (replacement != original && value.compareAndSet(original, replacement)) onRenewed(replacement)
     }
 
     /** Uses [token], renewed elsewhere (by the widget) and already saved, from now on. */
@@ -205,4 +215,90 @@ private class PinnedTrust(pin: CertificatePin) {
     }.socketFactory
 
     val hostnames = HostnameVerifier { _, _ -> true }
+}
+
+/** Bounded categories only. Addresses, camera names, query strings and credentials never enter auth history. */
+enum class AuthResource { API, REVIEW, FEED, SNAPSHOT, PLAYBACK, COMMAND }
+
+internal fun Request.authResource(): AuthResource = when {
+    method != "GET" -> AuthResource.COMMAND
+    url.encodedPath.endsWith(".jpg") || url.encodedPath.endsWith(".webp") -> AuthResource.SNAPSHOT
+    url.pathSegments.any { it in setOf("vod", "mse", "go2rtc") } -> AuthResource.PLAYBACK
+    url.pathSegments.last() == "ws" -> AuthResource.FEED
+    "review" in url.pathSegments -> AuthResource.REVIEW
+    else -> AuthResource.API
+}
+
+/** Rejected resource even though the signed-in profile is valid. */
+class ResourceRefused(val resource: AuthResource) : IOException(resource.name)
+
+internal class RequestCancelled : IOException()
+internal class SessionReconnecting : IOException()
+
+/**
+ * Installed only on the foreground session. The interceptor runs on the calling
+ * transport's IO thread. The profile probe has an independent dispatcher.
+ */
+internal class ProtectedRequests(
+    private val permitted: () -> Boolean,
+    private val verify: (AuthResource) -> Boolean,
+    private val refused: (AuthResource) -> Unit,
+    private val successful: () -> Unit,
+) : Interceptor {
+    // Pausing the screen can cancel its request during verification. Its newly
+    // opened player or snapshot then consumes the same single retry.
+    private val retrying = linkedSetOf<String>()
+    private val confirmations = AtomicLong()
+
+    fun reset() = synchronized(retrying) { retrying.clear() }
+
+    override fun intercept(chain: Interceptor.Chain): Response {
+        val request = chain.request()
+        requireConnected()
+        val path = request.url.encodedPath
+        val before = confirmations.get()
+        val response = chain.proceed(request)
+        if (response.code != HTTP_UNAUTHORIZED) {
+            synchronized(retrying) { retrying.remove(path) }
+            if (response.isSuccessful) successful()
+            return response
+        }
+        response.close()
+        val category = request.authResource()
+        if (synchronized(retrying) { path in retrying }) reject(category)
+        // A slower sibling may deliver its original 401 just after confirmation completed.
+        val confirmed = before != confirmations.get() || verify(category)
+        if (!confirmed) throw SessionReconnecting()
+        confirmations.compareAndSet(before, before + 1)
+        rememberRetry(path)
+        if (request.method != "GET") reject(category)
+        requireConnected()
+        if (chain.call().isCanceled()) throw RequestCancelled()
+        val retried = chain.proceed(request)
+        if (retried.code == HTTP_UNAUTHORIZED) {
+            retried.close()
+            reject(category)
+        }
+        synchronized(retrying) { retrying.remove(path) }
+        if (retried.isSuccessful) successful()
+        return retried
+    }
+
+    private fun rememberRetry(path: String) = synchronized(retrying) {
+        if (retrying.size >= MAX_PATHS) retrying.remove(retrying.first())
+        retrying.add(path)
+    }
+
+    private fun reject(category: AuthResource): Nothing {
+        refused(category)
+        throw ResourceRefused(category)
+    }
+
+    private fun requireConnected() {
+        if (!permitted()) throw SessionReconnecting()
+    }
+
+    private companion object {
+        const val MAX_PATHS = 64
+    }
 }

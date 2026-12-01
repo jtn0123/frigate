@@ -30,7 +30,7 @@
     <string name="set_live_video">Live video</string>
     <string name="set_live_video_detail">go2rtc over Frigate\'s MSE stream, with snapshots as a fallback</string>
     <string name="set_require_unlock">Require unlock</string>
-    <string name="set_require_unlock_detail">Ask for your fingerprint or screen lock when opening Frigate.</string>
+    <string name="set_require_unlock_detail">Ask for your fingerprint or screen lock when opening Frigate and after 30 seconds away.</string>
     <string name="set_require_unlock_unavailable">Set a screen lock in Android\'s settings to use this.</string>
     <!-- What tapping a settings row does, for TalkBack; %1$s is the row's label: "Show Tunnel log". -->
     <string name="set_show_row">Show %1$s</string>
@@ -161,4 +161,25 @@
     <string name="set_theme_iris">Iris</string>
     <!-- Shown for a figure Frigate did not give: a long dash. -->
     <string name="set_no_figure">\u2014</string>
+    <string name="auth_server_ended">The server ended this session. Sign in again.</string>
+    <string name="auth_storage_retry">Your saved session is temporarily unavailable. Unlock your phone and retry.</string>
+    <string name="auth_unreadable">The saved session could not be read. Sign in again.</string>
+    <string name="auth_tunnel_reimport">Sign in again, then import your WireGuard configuration in Settings. The old key could not open it.</string>
+    <string name="auth_request_cancelled">Request canceled.</string>
+    <string name="auth_replace_saved">Your saved session could not be opened. Retry or sign in again to replace it. If the WireGuard configuration cannot be recovered, you will need to import it again.</string>
+    <string name="auth_uncertain_refusal">The server refused this session. Sign in again or retry the connection.</string>
+    <string name="auth_sign_in_again">Sign in again</string>
+    <string name="auth_save_failed">Signed in for now. This session and changes to settings will be lost when the app closes.</string>
+    <string name="auth_history">Session history</string>
+    <string name="auth_history_detail">Recent connection and sign-in decisions</string>
+    <string name="auth_reconnecting">Reconnecting to your saved session…</string>
+    <string name="auth_loading">Opening your saved session…</string>
+    <string name="auth_refused_api">Signed in, but the server refused this request.</string>
+    <string name="auth_refused_review">Signed in, but the server refused this review request.</string>
+    <string name="auth_refused_feed">Signed in, but the server refused the live event feed.</string>
+    <string name="auth_refused_snapshot">Signed in, but the server refused this picture.</string>
+    <string name="auth_refused_playback">Signed in, but the server refused this video.</string>
+    <string name="auth_refused_command">Signed in, but the server refused this action.</string>
+    <string name="set_wg_save_failed">Could not save the tunnel. Unlock your phone and try again.</string>
+    <string name="widget_awaiting_storage">Unlock your phone to check the saved session</string>
 </resources>

@@ -1,5 +1,7 @@
 package com.jtn.frigateviewer.tunnel
 
+import com.jtn.frigateviewer.data.StorageFailure
+import com.jtn.frigateviewer.data.StorageState
 import com.jtn.frigateviewer.data.TunnelSettings
 import kotlinx.coroutines.launch
 
@@ -14,8 +16,9 @@ suspend fun RemoteAccess.import(name: String, text: String): String? {
         log.add("Imported file \"$name\" not used: ${e.message}")
         return e.message
     }
+    val result = store.saveTunnel(TunnelSettings(text, tunnelName(name), enabled = true))
+    if (result != StorageState.READY) throw StorageFailure(result)
     log.add("Imported file \"$name\": server is ${maskedEndpoints(text)}")
-    store.saveTunnel(TunnelSettings(text, tunnelName(name), enabled = true))
     return null
 }
 

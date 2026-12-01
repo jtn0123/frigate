@@ -1,5 +1,10 @@
 package com.jtn.frigateviewer.data
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 
 /** A connected server: its settings and the client built from them. */
@@ -19,6 +24,10 @@ class Session private constructor(val settings: ServerSettings, private val auth
 
     val api = FrigateApi(client, settings.baseUrl)
 
+    fun withInterceptor(interceptor: Interceptor) = Session(settings, auth, client.newBuilder().addInterceptor(interceptor).build())
+
+    fun acceptRenewal(original: String, replacement: String) = auth.renewIfCurrent(original, replacement)
+
     fun withSettings(settings: ServerSettings) = Session(settings, auth, client)
 
     /** The token currently sent, which renewals replace. */
@@ -35,7 +44,91 @@ class Session private constructor(val settings: ServerSettings, private val auth
          */
         fun saving(settings: ServerSettings, update: (change: (ServerSettings) -> ServerSettings) -> Unit) = Session(
             settings,
-            onTokenRenewed = { token -> update { it.copy(token = token) } },
+            onTokenRenewed = { token -> update { if (settings.sameSession(it)) it.copy(token = token) else it } },
         )
     }
 }
+
+/** Main-thread writer for one foreground session. Failed writes keep the newest renewal until another success or resume. */
+internal class RenewalWriter(
+    private val scope: CoroutineScope,
+    private val store: SettingsStore,
+    private val settings: ServerSettings,
+    private val report: (StorageState) -> Unit,
+) {
+    private var persisted = settings.token
+    private var target: String? = null
+    private var write: Job? = null
+
+    @Volatile var pending = false
+        private set
+
+    fun renewed(token: String) {
+        if (settings.generation < 0) return
+        target = token
+        pending = true
+        retry()
+    }
+
+    /** Ignore notifications of our own writes, including the old value while a write is pending. */
+    fun observed(token: String): Boolean {
+        if (token == persisted || token == target || token == writing) return false
+        persisted = token
+        target = null
+        pending = false
+        return true
+    }
+
+    private var writing: String? = null
+    private var retryTimer: Job? = null
+    private var retryRequested = false
+    private var delayMs = INITIAL_SAVE_RETRY_MS
+    private var lastResult: StorageState? = null
+
+    fun retry(onForeground: Boolean = false) {
+        if (!pending || write?.isActive == true) return
+        if (onForeground) retryTimer?.cancel()
+        if (retryTimer?.isActive == true) {
+            retryRequested = true
+            return
+        }
+        write = scope.launch {
+            while (pending) {
+                val next = checkNotNull(target)
+                val before = persisted
+                writing = next
+                val result = store.update { saved ->
+                    if (settings.sameSession(saved) && saved.token == before) saved.copy(token = next) else saved
+                }
+                if (result == StorageState.READY || result != lastResult) report(result)
+                lastResult = result
+                writing = null
+                if (result != StorageState.READY) {
+                    backOff()
+                    break
+                }
+                delayMs = INITIAL_SAVE_RETRY_MS
+                if (!pending) return@launch
+                persisted = next
+                if (target == next) {
+                    target = null
+                    pending = false
+                }
+            }
+        }
+    }
+
+    private fun backOff() {
+        retryRequested = false
+        val wait = delayMs
+        delayMs = (delayMs * 2).coerceAtMost(MAX_SAVE_RETRY_MS)
+        retryTimer = scope.launch {
+            delay(wait)
+            retryTimer = null
+            if (retryRequested) retry()
+        }
+    }
+}
+
+private const val INITIAL_SAVE_RETRY_MS = 2_000L
+private const val MAX_SAVE_RETRY_MS = 60_000L

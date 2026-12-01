@@ -135,6 +135,21 @@ class RouteDecisionTest : RemoteAccessFixture() {
     }
 
     @Test
+    fun backgroundRetiresANativeStartThatWasAlreadyInFlight() = runTest {
+        backend.upMs = 500
+        val remote = remote()
+        remote.foreground()
+        advanceUntil { remote.log.entries.any { "Endpoint family" in it.text } }
+        remote.background()
+        elapse(1_000)
+        assertEquals(1, backend.ups.size)
+        assertEquals(1, backend.downs.get())
+        assertEquals(TunnelStatus.Inactive, remote.routeDecision.value.status)
+        assertFalse(remote.routeReady)
+        assertEquals(0, route.tunnelProbes)
+    }
+
+    @Test
     fun anIntentionalDownBelongsOnlyToTheRetiredHandle() {
         var outside = 0
         val runs = WireGuardRuns { outside++ }

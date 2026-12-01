@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
@@ -12,12 +13,12 @@ import kotlinx.coroutines.flow.asStateFlow
  * [settledGeneration]. Each completed check advances that generation, including direct-only
  * operation, background deferral, and failure. [routeReady] requires a successful Frigate probe.
  */
-data class RouteDecision internal constructor(val settledGeneration: Long, val status: TunnelStatus?, val routeReady: Boolean) {
+data class RouteDecision(val settledGeneration: Long, val status: TunnelStatus?, val routeReady: Boolean) {
     val isSettled get() = status != null
 }
 
 internal class RouteObservations(private val log: TunnelLog) {
-    private val decision = kotlinx.coroutines.flow.MutableStateFlow(RouteDecision(0, null, false))
+    private val decision = MutableStateFlow(RouteDecision(0, null, false))
     val decisions = decision.asStateFlow()
 
     fun checking() {

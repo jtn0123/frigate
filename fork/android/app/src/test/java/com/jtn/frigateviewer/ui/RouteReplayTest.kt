@@ -74,11 +74,13 @@ class RouteReplayTest {
                 }
             }
             val store = testSettingsStore(File(temp.root, "prefs.preferences_pb"), scope)
-            val remote = RemoteAccess(scope, store, FakeBackend(), FakeRoute(Reach.DIRECT, true), "test.app")
+            val route = FakeRoute(Reach.NOT_DIRECT, true)
+            val remote = RemoteAccess(scope, store, FakeBackend(), route, "test.app")
             val vm = runBlocking(main) {
                 store.save(ServerSettings(baseUrl = server.url("/").toString(), token = "test-session"))
-                store.setExternalVpn(true)
-                remote.start()
+                store.tunnelPreferences.setExternalVpn(true)
+                remote.foreground()
+                remote.check().join()
                 AppViewModel(SavedStateHandle(), store, remoteAccess = remote, elapsed = {
                     TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
                 })
@@ -87,7 +89,8 @@ class RouteReplayTest {
             assertTrue(pending.await(5, TimeUnit.SECONDS))
             runBlocking(main) {
                 repeat(3) { vm.refreshCameras() }
-                remote.foreground()
+                route.reach = Reach.DIRECT
+                remote.check()
             }
             waitUntil("new route camera permissions", between = Snapshot::sendApplyNotifications) {
                 runBlocking(main) { (vm.cameras as? Remote.Ready)?.value?.map { it.name } == listOf("front") }

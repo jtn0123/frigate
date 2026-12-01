@@ -345,7 +345,7 @@ class RemoteAccessSettingsTest {
         compose.onNodeWithText("Keep the tunnel open after leaving", substring = true).performClick()
         compose.onNodeWithText("15 minutes").performClick()
         compose.awaitText("Keep the tunnel open after leaving: 15 minutes")
-        assertEquals(15, runBlocking { store.idleMinutes.first() })
+        assertEquals(15, runBlocking { store.tunnelPreferences.idleMinutes.first() })
     }
 
     @Test
@@ -354,7 +354,7 @@ class RemoteAccessSettingsTest {
         val remote = RemoteAccess(main, store, backend, route, "test.app")
         runBlocking {
             store.save(ServerSettings(baseUrl = "https://frigate.example/"))
-            store.setExternalVpn(true)
+            store.tunnelPreferences.setExternalVpn(true)
         }
         remote.start()
         remote.foreground()

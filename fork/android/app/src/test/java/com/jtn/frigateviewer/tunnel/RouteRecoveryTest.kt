@@ -203,7 +203,7 @@ class RouteRecoveryTest : RemoteAccessFixture() {
     @Test
     fun externalModeWorksWithoutAFileAndNeverClaimsTheVpnSlot() = runTest {
         val remote = remote(tunnel = null)
-        store.setExternalVpn(true)
+        store.tunnelPreferences.setExternalVpn(true)
         remote.foreground()
         advanceUntil { remote.status == TunnelStatus.ExternalUnavailable }
         route.otherVpn = true
@@ -213,7 +213,7 @@ class RouteRecoveryTest : RemoteAccessFixture() {
         assertTrue(remote.routeReady)
         assertEquals(0, backend.permissionAsks.get())
         assertTrue(backend.ups.isEmpty())
-        store.setExternalVpn(false)
+        store.tunnelPreferences.setExternalVpn(false)
         advanceUntil { remote.status == TunnelStatus.NotSetUp }
     }
 
@@ -245,7 +245,7 @@ class RouteRecoveryTest : RemoteAccessFixture() {
     @Test
     fun longerIdleGraceSurvivesReopenAndStillWaitsForTheLastClip() = runTest {
         val remote = remote()
-        store.setIdleMinutes(5)
+        store.tunnelPreferences.setIdleMinutes(5)
         remote.foreground()
         advanceUntil { remote.status == TunnelStatus.Connected && remote.idleMinutes == 5 }
         remote.background()

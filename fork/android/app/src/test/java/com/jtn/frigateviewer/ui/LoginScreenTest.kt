@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.ui
 
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -15,15 +16,18 @@ import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.SavedStateHandle
+import com.jtn.frigateviewer.data.SignOutReason
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -54,6 +58,24 @@ class LoginScreenTest {
 
     private fun typed(label: String): Int =
         compose.onNodeWithText(label).fetchSemanticsNode().config[SemanticsProperties.EditableText].text.length
+
+    @Test
+    fun theLoginFormExplainsAConfirmedRefusalAfterRestart() {
+        val store = testSettingsStore(File(temp.root, "reason.preferences_pb"), storeScope)
+        runBlocking { store.clearSession(SignOutReason.SERVER_ENDED) }
+        val vm = AppViewModel(SavedStateHandle(), store)
+        compose.setContent { App(vm) }
+        compose.awaitText("The server ended this session. Sign in again.")
+        compose.onNodeWithText("Connect").assertExists()
+    }
+
+    @Test
+    fun anUnsavedSessionExplainsThatSettingsAreTemporaryBelowTheStatusBarAndCutout() {
+        compose.setContent { UnsavedSessionNotice(WindowInsets(left = 40, top = 90)) }
+        val bounds = compose.onNodeWithText("changes to settings will be lost", substring = true).fetchSemanticsNode().boundsInRoot
+        assertTrue(bounds.top >= 90)
+        assertTrue(bounds.left >= 40)
+    }
 
     @Test
     fun thePasswordIsNotKeptInSavedStateButTheRestIs() {

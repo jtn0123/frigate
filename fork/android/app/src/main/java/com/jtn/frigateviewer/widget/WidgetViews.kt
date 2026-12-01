@@ -85,6 +85,7 @@ private fun RemoteViews.showBadge(context: Context, count: Int) {
 
 private fun Context.status(content: WidgetContent): String = when (content) {
     WidgetContent.SignedOut, WidgetContent.LoginRedirect -> getString(R.string.widget_sign_in)
+    WidgetContent.AwaitingStorage -> getString(R.string.widget_awaiting_storage)
     WidgetContent.Locked -> getString(R.string.widget_picture_locked)
     WidgetContent.Interrupted -> getString(R.string.widget_interrupted)
     WidgetContent.Requested -> getString(R.string.widget_requested)

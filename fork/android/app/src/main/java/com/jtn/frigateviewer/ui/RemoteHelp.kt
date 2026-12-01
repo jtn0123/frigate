@@ -142,10 +142,10 @@ internal fun TunnelIdlePreference(remote: RemoteAccess) {
             title = { Text(stringResource(R.string.wg_idle)) },
             text = {
                 Column {
-                    com.jtn.frigateviewer.data.SettingsStore.TUNNEL_IDLE_MINUTES.forEach { minutes ->
+                    com.jtn.frigateviewer.tunnel.TUNNEL_IDLE_MINUTES.forEach { minutes ->
                         TextButton(onClick = {
                             choosing = false
-                            scope.launch { remote.store.setIdleMinutes(minutes) }
+                            scope.launch { remote.store.tunnelPreferences.setIdleMinutes(minutes) }
                         }) {
                             Text(pluralStringResource(R.plurals.wg_minutes, minutes, minutes))
                         }

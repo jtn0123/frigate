@@ -207,7 +207,7 @@ class RemoteAccess(
             combine(
                 store.tunnel,
                 store.settings.map { ProbeTarget(it.baseUrl, it.certificatePin.takeIf { _ -> it.selfSignedCert }) },
-                store.externalVpn,
+                store.tunnelPreferences.externalVpn,
             ) { saved, origin, external -> listOf(saved?.config, saved?.enabled, origin, external) }
                 .distinctUntilChanged()
                 .collect {
@@ -219,7 +219,7 @@ class RemoteAccess(
                 }
         }
         scope.launch {
-            store.idleMinutes.collect { idleMinutes = it }
+            store.tunnelPreferences.idleMinutes.collect { idleMinutes = it }
         }
     }
 
@@ -304,7 +304,7 @@ class RemoteAccess(
         val saved = store.tunnel.first()
         val settings = store.settings.first()
         target = ProbeTarget(settings.baseUrl, settings.certificatePin.takeIf { settings.selfSignedCert })
-        externalVpn = store.externalVpn.first()
+        externalVpn = store.tunnelPreferences.externalVpn.first()
         val url = target.baseUrl
         tunnel = saved
         if (!foreground) {

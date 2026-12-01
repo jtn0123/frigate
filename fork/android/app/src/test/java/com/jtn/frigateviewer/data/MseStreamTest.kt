@@ -82,6 +82,23 @@ class MseStreamTest {
     }
 
     @Test
+    fun anUnauthorizedCloseReachesThePlaybackSessionVerifier() {
+        serverRule.server.enqueue(
+            MockResponse.Builder().webSocketUpgrade(object : WebSocketListener() {
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    webSocket.close(AUTH_CLOSURE, null)
+                }
+            }).build(),
+        )
+        val source = MseStream(client, liveUrl())
+        try {
+            assertTrue(runCatching { source.read(ByteArray(1), 0, 1) }.exceptionOrNull() is AuthException)
+        } finally {
+            source.close()
+        }
+    }
+
+    @Test
     fun go2rtcErrorBecomesIOException() {
         serverRule.server.enqueue(
             MockResponse.Builder().webSocketUpgrade(object : WebSocketListener() {

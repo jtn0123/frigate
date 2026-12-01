@@ -8,6 +8,7 @@ import com.jtn.frigateviewer.data.CameraActivity
 import com.jtn.frigateviewer.data.FeedCommands
 import com.jtn.frigateviewer.data.FeedEvent
 import com.jtn.frigateviewer.data.FrigateApi
+import com.jtn.frigateviewer.data.ResourceRefused
 import com.jtn.frigateviewer.data.ReviewItem
 import java.io.IOException
 import kotlinx.coroutines.delay
@@ -26,7 +27,15 @@ class LiveFeed(
     private val onCommands: (FeedCommands?) -> Unit,
     private val onReconnect: () -> Unit,
     private val onSessionLost: () -> Unit = {},
+    private val verifyClosure: (suspend () -> Boolean)? = null,
+    private val onRefused: () -> Unit = {},
 ) {
+    private var retriedClosure = false
+
+    fun newVisit() {
+        retriedClosure = false
+    }
+
     /** What each camera sees right now; empty until the feed connects. */
     var activity by mutableStateOf<Map<String, CameraActivity>>(emptyMap())
         private set
@@ -57,13 +66,13 @@ class LiveFeed(
                     apply(event)
                 }
             } catch (_: AuthException) {
-                // Retrying would be refused forever. Only the session this was tried with is ended;
-                // if another took its place meanwhile, that one is tried at once.
+                // Only a close from the current feed can request a profile check.
                 if (api() === api) {
-                    onSessionLost()
-                    return
+                    if (!retryClosure()) return
                 }
                 continue
+            } catch (_: ResourceRefused) {
+                return
             } catch (_: IOException) {
                 // Dropped; polling covers the gap until it reconnects.
             } finally {
@@ -74,6 +83,20 @@ class LiveFeed(
             delay(pause)
             pause = (pause * 2).coerceAtMost(RETRY_MAX_MS)
         }
+    }
+
+    private suspend fun retryClosure(): Boolean {
+        val verify = verifyClosure
+        if (verify == null) {
+            onSessionLost()
+            return false
+        }
+        if (retriedClosure) {
+            onRefused()
+            return false
+        }
+        retriedClosure = true
+        return verify()
     }
 
     private fun apply(event: FeedEvent) {

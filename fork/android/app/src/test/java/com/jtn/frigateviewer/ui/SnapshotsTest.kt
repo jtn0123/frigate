@@ -169,7 +169,7 @@ class SnapshotsTest {
     }
 
     @Test
-    fun anUnauthorizedPictureSignsOut() {
+    fun aRefusedPictureWithAValidProfileShowsAnErrorAndKeepsTheSession() {
         val vm = compose.showApp(serverRule.server, temp.root, scope, settings = { it.copy(token = "jwt1") }) { request ->
             when (request.url.encodedPath) {
                 "/api/config" -> json("""{"cameras": {"driveway": {"friendly_name": "Driveway"}}}""")
@@ -177,7 +177,8 @@ class SnapshotsTest {
                 else -> null
             }
         }
-        compose.awaitMain { vm.session == null }
+        compose.awaitMain { vm.snapshots["driveway"].failed && vm.authState == AuthState.READY }
+        compose.runOnIdle { assertEquals("jwt1", vm.session?.token) }
     }
 
     @Test
