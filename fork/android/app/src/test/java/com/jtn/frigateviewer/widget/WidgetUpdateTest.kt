@@ -13,11 +13,12 @@ import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.ServerSettings
+import com.jtn.frigateviewer.data.SnapshotTooLargeException
 import com.jtn.frigateviewer.data.buildHttpClient
 import com.jtn.frigateviewer.installTestContainer
 import com.jtn.frigateviewer.ui.json
-import com.jtn.frigateviewer.ui.text
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.util.Collections
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
@@ -33,6 +34,7 @@ import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -44,6 +46,7 @@ import org.robolectric.annotation.GraphicsMode
 
 /** One update for every placed widget: within one time limit, one alert count, the frames side by side. */
 @RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class WidgetUpdateTest {
     @get:Rule val serverRule = MockWebServerRule()
 
@@ -67,7 +70,7 @@ class WidgetUpdateTest {
                 return when {
                     request.url.encodedPath.endsWith("/latest.jpg") ->
                         MockResponse.Builder().body(
-                            Buffer().write(byteArrayOf(1, 2, 3)),
+                            Buffer().write(jpegBytes()),
                         ).headersDelay(frameDelayMs, TimeUnit.MILLISECONDS).build()
                     request.url.encodedPath == "/api/review" ->
                         json(ALERT).newBuilder().headersDelay(otherDelayMs, TimeUnit.MILLISECONDS).build()
@@ -108,8 +111,54 @@ class WidgetUpdateTest {
         val contents = runBlocking { api().widgetContents(cameras, ServerSettings(), timeoutMs = 400) }
         val tookMs = (System.nanoTime() - started) / 1_000_000
 
-        assertEquals(List(3) { WidgetContent.Failed(Failure.Offline.text) }, contents)
+        assertEquals(List(3) { WidgetContent.Failed(Failure.Timeout) }, contents)
         assertTrue("Took $tookMs ms", tookMs < 3_000)
+    }
+
+    @Test
+    fun theCameraTilesAlsoReceiveAnIoFailureForAnOversizedBody() {
+        val body = Buffer().write(ByteArray(8 * 1024 * 1024 + 1))
+        serverRule.server.enqueue(MockResponse.Builder().chunkedBody(body, 16 * 1024).build())
+        val error = assertThrows(IOException::class.java) { runBlocking { api().latestFrame("front", 180) } }
+        assertTrue(error is SnapshotTooLargeException)
+    }
+
+    @Test
+    fun truncatedJpegIsAnIoFailureEvenWithACorrectContentLength() {
+        val jpeg = jpegBytes()
+        serverRule.server.enqueue(MockResponse.Builder().body(Buffer().write(jpeg, 0, jpeg.size - 2)).build())
+        assertThrows(java.io.EOFException::class.java) { runBlocking { api().latestFrame("front", 180) } }
+    }
+
+    @Test
+    fun countErrorsAndMalformedJsonOnlyHideTheBadge() {
+        for (response in listOf(json("{}", 500), json("{broken"))) {
+            val bytes = jpegBytes()
+            serverRule.server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) =
+                    if (request.url.encodedPath == "/api/review") response else MockResponse.Builder().body(Buffer().write(bytes)).build()
+            }
+            val result = runBlocking { api().widgetContents(cameras.take(1), ServerSettings()).single() }
+            assertTrue(result is WidgetContent.Ready && result.toReview == null)
+        }
+    }
+
+    @Test
+    fun aSlowSiblingAndSlowBadgeDoNotDelayOrDiscardTheCompletedFrame() {
+        val bytes = jpegBytes()
+        serverRule.server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = when (request.url.encodedPath) {
+                "/api/front/latest.jpg" -> MockResponse.Builder().body(Buffer().write(bytes)).build()
+                else -> json("[]").newBuilder().headersDelay(4, TimeUnit.SECONDS).build()
+            }
+        }
+        val publications = mutableListOf<Pair<String, WidgetContent>>()
+        runBlocking {
+            api().widgetContents(cameras.take(2), ServerSettings(), timeoutMs = 1500) { camera, frame -> publications += camera to frame }
+        }
+        assertEquals(listOf("front", "yard"), publications.map { it.first })
+        assertTrue(publications.first().second is WidgetContent.Ready)
+        assertEquals(WidgetContent.Failed(Failure.Timeout), publications.last().second)
     }
 
     @Test
@@ -134,11 +183,19 @@ class WidgetUpdateTest {
         choices[1] = cameras[0]
         choices[2] = cameras[1]
 
-        runBlocking { CameraWidget.update(context, intArrayOf(1, 2, 3)) }
+        runBlocking {
+            WidgetUpdates(context).run {
+                local(intArrayOf(1, 2, 3))
+                refresh(intArrayOf(1, 2, 3))
+            }
+        }
 
         assertEquals(1, paths.count { it.startsWith("/api/review?") })
         assertEquals(2, paths.count { "latest.jpg" in it })
-        assertTrue(choices.shownSinceBoot(1) && choices.shownSinceBoot(2) && choices.shownSinceBoot(3))
+        assertEquals(
+            "Choose a camera",
+            shadowOf(AppWidgetManager.getInstance(context)).getViewFor(3).findViewById<TextView>(R.id.widget_message).text,
+        )
         assertTrue("A fresh picture puts the next update off", choices.updatedWithin(1, CameraWidget.FRESH_MS))
         assertFalse("Nothing chosen, nothing fresh", choices.updatedWithin(3, CameraWidget.FRESH_MS))
     }
@@ -175,10 +232,18 @@ class WidgetUpdateTest {
         placeWidgets(4)
         WidgetChoices(context)[4] = cameras[0]
 
-        runBlocking { CameraWidget.update(context, intArrayOf(4)) }
+        runBlocking {
+            WidgetUpdates(context).run {
+                local(intArrayOf(4))
+                refresh(intArrayOf(4))
+            }
+        }
 
         assertTrue(paths.isEmpty())
-        assertTrue(WidgetChoices(context).shownSinceBoot(4))
+        assertEquals(
+            "Sign in to Frigate",
+            shadowOf(AppWidgetManager.getInstance(context)).getViewFor(4).findViewById<TextView>(R.id.widget_message).text,
+        )
         assertFalse("A sign-in prompt is asked again next time", WidgetChoices(context).updatedWithin(4, CameraWidget.FRESH_MS))
     }
 
@@ -198,7 +263,6 @@ class WidgetUpdateTest {
     }
 
     @Test
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun aVeryWideFrameIsNarrowedToFitTheLaunchersParcel() {
         fun jpeg(width: Int, height: Int) = ByteArrayOutputStream().also {
             Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.JPEG, 80, it)

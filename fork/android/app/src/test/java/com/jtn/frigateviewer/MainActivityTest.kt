@@ -21,28 +21,41 @@ import androidx.datastore.preferences.preferencesDataStoreFile
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.Configuration
+import androidx.work.WorkManager
+import androidx.work.testing.SynchronousExecutor
+import androidx.work.testing.WorkManagerTestInitHelper
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.ui.json
 import com.jtn.frigateviewer.widget.CameraWidget
+import com.jtn.frigateviewer.widget.WidgetChoice
 import com.jtn.frigateviewer.widget.WidgetChoices
+import com.jtn.frigateviewer.widget.WidgetUpdates
+import com.jtn.frigateviewer.widget.jpegBytes
+import com.jtn.frigateviewer.work.WidgetWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.RecordedRequest
 import mockwebserver3.junit4.MockWebServerRule
+import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.GraphicsMode
 
 /** The app as launched from the home screen widget: a tapped camera opens straight to that camera. */
 @RunWith(RobolectricTestRunner::class)
@@ -166,6 +179,7 @@ class MainActivityTest {
     private fun placeWidget(id: Int, updatedAt: Long) {
         val info = AppWidgetProviderInfo().apply { provider = ComponentName(context, CameraWidget::class.java) }
         shadowOf(AppWidgetManager.getInstance(context)).addBoundWidget(id, info)
+        runBlocking { WidgetUpdates(context).local(intArrayOf(id)) }
         WidgetChoices(context).markUpdated(id, updatedAt)
     }
 
@@ -178,22 +192,34 @@ class MainActivityTest {
     }
 
     @Test
-    fun leavingTheAppRefreshesOnlyTheWidgetsNotUpdatedAMomentAgo() {
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun leavingTheAppRefreshesEveryBadgeEvenWhenTheVisitStartedWithAFreshPicture() {
         useServer()
-        val now = System.currentTimeMillis()
-        placeWidget(1, updatedAt = now)
-        placeWidget(2, updatedAt = now - CameraWidget.FRESH_MS)
-
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
-            widgetUpdates()
-            scenario.moveToState(Lifecycle.State.CREATED)
-            assertEquals(listOf(2), widgetUpdates())
-
-            // Back, and away again once that one has shown a fresh picture: nothing is asked.
-            scenario.moveToState(Lifecycle.State.RESUMED)
-            WidgetChoices(context).markUpdated(2)
-            scenario.moveToState(Lifecycle.State.CREATED)
-            assertEquals(emptyList<Int>(), widgetUpdates())
+        val config = Configuration.Builder().setExecutor(SynchronousExecutor()).setTaskExecutor(SynchronousExecutor()).build()
+        WorkManagerTestInitHelper.initializeTestWorkManager(context, config)
+        val frame = jpegBytes()
+        serverRule.server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = if (request.url.encodedPath.endsWith("/latest.jpg")) {
+                MockResponse.Builder().body(Buffer().write(frame)).build()
+            } else {
+                routes.dispatch(request)
+            }
+        }
+        try {
+            placeWidget(1, updatedAt = 0)
+            WidgetChoices(context)[1] = WidgetChoice("driveway", "Driveway")
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                val jobs = WorkManager.getInstance(context).getWorkInfosByTagFlow(WidgetWorker::class.java.name)
+                val queued = runBlocking { withTimeout(5_000) { jobs.first { it.isNotEmpty() }.single() } }
+                WorkManagerTestInitHelper.getTestDriver(context)!!.setAllConstraintsMet(queued.id)
+                runBlocking { withTimeout(10_000) { jobs.first { it.single().state.isFinished } } }
+                assertTrue(WidgetChoices(context).updatedWithin(1, CameraWidget.FRESH_MS))
+                widgetUpdates()
+                scenario.moveToState(Lifecycle.State.CREATED)
+                assertEquals(listOf(1), widgetUpdates())
+            }
+        } finally {
+            WorkManagerTestInitHelper.closeWorkDatabase()
         }
     }
 

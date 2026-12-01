@@ -2,9 +2,9 @@ package com.jtn.frigateviewer.widget
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.provider.Settings
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.TextView
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -18,9 +18,7 @@ import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.buildHttpClient
 import com.jtn.frigateviewer.ui.json
-import com.jtn.frigateviewer.ui.text
 import java.io.ByteArrayOutputStream
-import java.time.Instant
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.Dispatcher
@@ -28,17 +26,19 @@ import mockwebserver3.MockResponse
 import mockwebserver3.RecordedRequest
 import mockwebserver3.junit4.MockWebServerRule
 import okio.Buffer
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class WidgetTest {
     @get:Rule val compose = createComposeRule()
 
@@ -74,18 +74,20 @@ class WidgetTest {
     private fun review(id: String, reviewed: Boolean) =
         """{"id": "$id", "camera": "front", "start_time": 1, "severity": "alert", "has_been_reviewed": $reviewed, "thumb_path": "t.webp"}"""
 
+    private fun ready(count: Int?) = WidgetContent.Ready(WidgetPicture(requireNotNull(decodeFrame(jpeg)), 0, false), count)
+
     @Test
     fun loadsTheFrameAndCountsAlertsLeftToReview() {
         val content = runBlocking { api().widgetContents(listOf(choice), ServerSettings()).single() } as WidgetContent.Ready
-        assertArrayEquals(jpeg, content.frame)
+        assertEquals(16, content.picture.bitmap.width)
         assertEquals(2, content.toReview)
         assertTrue(paths.any { it.startsWith("/api/review?") && "severity=alert" in it })
     }
 
     @Test
     fun theAppLockKeepsThePictureOffTheHomeScreen() {
-        val content = runBlocking { api().widgetContents(listOf(choice), ServerSettings(appLock = true)).single() } as WidgetContent.Ready
-        assertNull(content.frame)
+        val content = runBlocking { api().widgetContents(listOf(choice), ServerSettings(appLock = true)).single() }
+        assertEquals(WidgetContent.Locked, content)
         assertTrue(paths.none { "latest.jpg" in it })
     }
 
@@ -104,14 +106,14 @@ class WidgetTest {
         assertTrue(runBlocking { api(code = 500).widgetContents(listOf(choice), ServerSettings()).single() } is WidgetContent.Failed)
     }
 
-    private fun shown(choice: WidgetChoice?, content: WidgetContent?, settings: ServerSettings = ServerSettings()): View =
-        CameraWidget.render(context, 7, choice, content, settings, Instant.ofEpochSecond(0)).apply(context, FrameLayout(context))
+    private fun shown(choice: WidgetChoice?, content: WidgetContent): View =
+        views(context, 7, choice, content, now = 0).apply(context, FrameLayout(context))
 
     private fun View.text(id: Int) = findViewById<TextView>(id)
 
     @Test
     fun showsTheCameraAndItsBadge() {
-        val view = shown(choice, WidgetContent.Ready(jpeg, 3))
+        val view = shown(choice, ready(3))
         assertEquals("Front door", view.text(R.id.widget_label).text)
         assertEquals("3", view.text(R.id.widget_badge).text)
         assertEquals(View.VISIBLE, view.text(R.id.widget_badge).visibility)
@@ -121,28 +123,27 @@ class WidgetTest {
 
     @Test
     fun capsTheBadgeAndHidesItAtZero() {
-        assertEquals("99+", shown(choice, WidgetContent.Ready(jpeg, 150)).text(R.id.widget_badge).text)
-        assertEquals(View.GONE, shown(choice, WidgetContent.Ready(jpeg, 0)).text(R.id.widget_badge).visibility)
+        assertEquals("99+", shown(choice, ready(150)).text(R.id.widget_badge).text)
+        assertEquals(View.GONE, shown(choice, ready(0)).text(R.id.widget_badge).visibility)
     }
 
     @Test
     fun explainsAMissingPicture() {
-        val locked = shown(choice, WidgetContent.Ready(null, 1), ServerSettings(appLock = true))
-        assertEquals("Picture hidden while the app is locked", locked.text(R.id.widget_message).text)
-        assertEquals("Choose a camera", shown(null, null).text(R.id.widget_message).text)
+        val locked = shown(choice, WidgetContent.Locked)
+        assertEquals("Picture hidden while Require unlock is on", locked.text(R.id.widget_message).text)
+        assertEquals("Choose a camera", shown(null, WidgetContent.Refreshing).text(R.id.widget_message).text)
         assertEquals("Sign in to Frigate", shown(choice, WidgetContent.SignedOut).text(R.id.widget_message).text)
-        val offline = shown(choice, WidgetContent.Failed(Failure.ServerNotFound.text))
-        assertEquals("Offline · Server not found", offline.text(R.id.widget_status).text)
+        val offline = shown(choice, WidgetContent.Failed(Failure.ServerNotFound))
+        assertEquals(context.getString(R.string.widget_away), offline.text(R.id.widget_message).text)
     }
 
     @Test
     fun awayFromHomeItSaysToOpenTheApp() {
-        // The widget cannot bring the tunnel up itself; the app does when opened.
-        val failed = WidgetContent.Failed(Failure.ServerNotFound.text)
-        assertEquals(failed, failed.awayIf(tunnelOn = false))
-        val away = failed.awayIf(tunnelOn = true)
-        assertEquals("Away from home · Open Frigate to connect", shown(choice, away).text(R.id.widget_status).text)
-        assertEquals(WidgetContent.SignedOut, WidgetContent.SignedOut.awayIf(tunnelOn = true))
+        val failed = WidgetContent.Failed(Failure.Offline)
+        assertEquals("Away: open Frigate to refresh", shown(choice, failed).text(R.id.widget_message).text)
+        for (reason in listOf(Failure.Forbidden, Failure.CertificateChanged, Failure.BadResponse)) {
+            assertFalse(shown(choice, WidgetContent.Failed(reason)).text(R.id.widget_message).text.contains("Away"))
+        }
     }
 
     @Test
@@ -157,22 +158,17 @@ class WidgetTest {
     }
 
     @Test
-    fun aFailureIsAFullUpdateUntilTheWidgetHasHadOne() {
-        val choices = WidgetChoices(context)
-        val failed = WidgetContent.Failed(Failure.ServerNotFound.text)
-        assertFalse(choices.shownSinceBoot(3))
-        assertFalse("Never shown: a partial update would be ignored", CameraWidget.isPartial(failed, choices.shownSinceBoot(3)))
-
-        choices.markShown(3)
-        assertTrue("Shown: the last picture is kept", CameraWidget.isPartial(failed, choices.shownSinceBoot(3)))
-        assertFalse(CameraWidget.isPartial(WidgetContent.Ready(jpeg, 0), shown = true))
-
-        // After a restart the launcher has lost the widget's views.
-        Settings.Global.putInt(context.contentResolver, Settings.Global.BOOT_COUNT, 5)
-        assertFalse(choices.shownSinceBoot(3))
-        choices.markShown(3)
-        choices.forget(intArrayOf(3))
-        assertFalse(choices.shownSinceBoot(3))
+    fun fullUpdatesRedactAnExistingLauncherViewWhenReapplied() {
+        val view = shown(choice, ready(3))
+        val image = view.findViewById<ImageView>(R.id.widget_frame)
+        assertNotNull(image.drawable)
+        for (state in listOf(WidgetContent.SignedOut, WidgetContent.Locked)) {
+            views(context, 7, choice, state).reapply(context, view)
+            assertNull(image.drawable)
+            assertEquals(View.GONE, view.text(R.id.widget_badge).visibility)
+            assertEquals("", view.text(R.id.widget_label).text)
+            assertEquals(View.VISIBLE, view.text(R.id.widget_message).visibility)
+        }
     }
 
     @Test

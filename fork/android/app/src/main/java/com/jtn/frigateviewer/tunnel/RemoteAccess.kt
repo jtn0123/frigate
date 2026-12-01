@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -109,6 +110,10 @@ class RemoteAccess(
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     var status by mutableStateOf<TunnelStatus>(TunnelStatus.NotSetUp)
+        private set
+
+    /** True once the current foreground check has confirmed a usable route. */
+    var routeReady by mutableStateOf(false)
         private set
 
     /** The imported tunnel; null until there is one. */
@@ -234,10 +239,16 @@ class RemoteAccess(
 
     /** Decides again, after [settleMs] so a burst of network changes is checked once. */
     fun check(settleMs: Long = 0) {
+        routeReady = false
         checkJob?.cancel()
         checkJob = scope.launch {
             if (settleMs > 0) delay(settleMs)
-            changing.withLock { decide() }
+            changing.withLock {
+                decide()
+                if (isActive && foreground) {
+                    routeReady = status == TunnelStatus.Home || status == TunnelStatus.OtherVpn || status == TunnelStatus.Connected
+                }
+            }
         }
     }
 

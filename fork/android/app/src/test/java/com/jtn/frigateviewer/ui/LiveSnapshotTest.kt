@@ -64,7 +64,7 @@ class LiveSnapshotTest {
     fun thePictureIsAsTallAsItShowsAndSlowsOnceTheVideoGivesUp() {
         serverRule.server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = if (request.url.encodedPath == "/api/driveway/latest.jpg") {
-                request.url.queryParameter("h")?.toIntOrNull()?.let(heights::add)
+                request.url.queryParameter("height")?.toIntOrNull()?.let(heights::add)
                 MockResponse.Builder().body(Buffer().write(jpeg)).build()
             } else {
                 // The stream is refused, so each player fails until the video gives up.
