@@ -21,6 +21,7 @@ import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.MediaFiles
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.buildHttpClient
+import com.jtn.frigateviewer.data.neverSent
 import com.jtn.frigateviewer.ui.ClipState
 import com.jtn.frigateviewer.ui.json
 import com.jtn.frigateviewer.ui.testSettingsStore
@@ -216,10 +217,30 @@ class ClipWorkerTest {
         job = """{"status":"success","request_start_time":${request.start},"request_end_time":${request.end + 1}}"""
         for (list in listOf("[]", "[$candidate]", "[$candidate,$candidate]")) {
             exportsList = list
-            assertTrue(worker(attempt = 1).doWork() is ListenableWorker.Result.Failure)
+            val id = UUID.randomUUID()
+            // An earlier attempt asked for the export and never heard back.
+            context.getSharedPreferences(ClipWorker.EXPORTS, Context.MODE_PRIVATE).edit().putBoolean("$id.posting", true).commit()
+            assertTrue(worker(id, attempt = 1).doWork() is ListenableWorker.Result.Failure)
         }
         assertTrue(saved.isEmpty())
         assertTrue(asked.none { it.startsWith("POST ") })
+    }
+
+    @Test
+    fun aRetryWhoseEarlierAttemptNeverAskedForTheExportStartsOne() = runBlocking {
+        // The first attempt failed before its request reached the server, such as while the tunnel came up.
+        assertTrue(worker(attempt = 1).doWork() is ListenableWorker.Result.Success)
+        assertEquals(1, asked.count { it.startsWith("POST /api/export/") })
+        assertTrue("GET /api/exports" !in asked)
+        assertArrayEquals(clip, saved.single().second)
+    }
+
+    @Test
+    fun onlyAFailureBeforeSendingCountsAsNeverSent() {
+        assertTrue(java.io.IOException("wrapped", java.net.ConnectException("refused")).neverSent())
+        assertTrue(java.net.UnknownHostException("nvr").neverSent())
+        assertFalse(java.net.SocketTimeoutException("read").neverSent())
+        assertFalse(java.io.EOFException("cut").neverSent())
     }
 
     @Test
