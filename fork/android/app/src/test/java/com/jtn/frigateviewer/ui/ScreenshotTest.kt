@@ -465,7 +465,10 @@ class ScreenshotTest {
     @Test
     fun eventWithDescription() = historyScreen {
         compose.onNode(hasContentDescription("Person: Alex", substring = true)).performClick()
-        compose.awaitText("This recording is not on the server.")
+        compose.awaitText("Video no longer kept")
+        compose.awaitMain {
+            compose.onAllNodes(hasContentDescription("Recorded picture"), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
         compose.awaitText("Alex is carrying a cardboard box.")
         compose.onRoot().captureRoboImage(roborazziOptions = options)
     }
