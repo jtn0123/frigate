@@ -1,0 +1,99 @@
+package com.jtn.frigateviewer.widget
+
+import android.appwidget.AppWidgetManager
+import android.content.Context
+import android.text.format.DateFormat
+import android.view.View
+import android.widget.RemoteViews
+import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.data.Failure
+import com.jtn.frigateviewer.ui.text
+import java.time.Instant
+import java.time.ZoneId
+import java.util.Date
+
+/** Always describes the entire view: launchers may reapply it to yesterday's layout. */
+internal fun views(
+    context: Context,
+    id: Int,
+    choice: WidgetChoice?,
+    content: WidgetContent,
+    cached: WidgetPicture? = null,
+    now: Long = System.currentTimeMillis(),
+): RemoteViews = RemoteViews(context.packageName, R.layout.widget_camera).apply {
+    val private = content.redacted
+    val picture = if (private || choice == null) null else (content as? WidgetContent.Ready)?.picture ?: cached
+    val status = context.status(content)
+    val message = when {
+        choice == null -> context.getString(R.string.widget_choose_camera)
+        status.isNotEmpty() -> status
+        else -> context.getString(R.string.widget_no_picture)
+    }
+    val label = choice?.label.orEmpty().takeUnless { private }.orEmpty()
+    setTextViewText(R.id.widget_label, label)
+    fitLabel(context, id, label)
+    setTextViewText(R.id.widget_status, picture?.let { context.caption(it, now, status) }.orEmpty())
+    setTextViewText(R.id.widget_message, message)
+    setViewVisibility(R.id.widget_message, if (picture == null) View.VISIBLE else View.GONE)
+    if (picture == null) setImageViewResource(R.id.widget_frame, 0) else setImageViewBitmap(R.id.widget_frame, picture.bitmap)
+    showBadge(context, (content as? WidgetContent.Ready)?.toReview.takeIf { picture != null } ?: 0)
+    setOnClickPendingIntent(R.id.widget_refresh, CameraWidget.refreshIntent(context, id))
+    setOnClickPendingIntent(android.R.id.background, bodyIntent(context, id, choice, content))
+}
+
+private const val COMPACT_WIDTH_DP = 150
+private const val COMPACT_HEIGHT_DP = 95
+
+internal fun RemoteViews.fitLabel(context: Context, id: Int, label: String) {
+    val options = AppWidgetManager.getInstance(context).getAppWidgetOptions(id)
+    val compact = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH) in 1..COMPACT_WIDTH_DP ||
+        options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT) in 1..COMPACT_HEIGHT_DP
+    setViewVisibility(R.id.widget_label, if (compact) View.GONE else View.VISIBLE)
+    setContentDescription(android.R.id.background, label.takeIf { compact && it.isNotEmpty() })
+}
+
+private fun bodyIntent(context: Context, id: Int, choice: WidgetChoice?, content: WidgetContent) =
+    if (choice == null || (content is WidgetContent.Failed && content.chooseAnother)) {
+        CameraWidget.setupIntent(context, id)
+    } else {
+        CameraWidget.openIntent(context, id, choice.camera.takeUnless { content.redacted })
+    }
+
+private fun Context.caption(picture: WidgetPicture, now: Long, status: String): String {
+    val fetched = Date(picture.fetchedAt)
+    val zone = ZoneId.systemDefault()
+    val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+    val time = DateFormat.getTimeFormat(this).format(fetched)
+    val stamp = if (fetched.toInstant().atZone(zone).toLocalDate() == today) {
+        time
+    } else {
+        getString(R.string.widget_date_time, DateFormat.getDateFormat(this).format(fetched), time)
+    }
+    return listOfNotNull(
+        status.takeIf(String::isNotEmpty),
+        if (picture.offline) getString(R.string.widget_camera_offline) else null,
+        getString(R.string.widget_updated, stamp),
+    ).joinToString(" · ")
+}
+
+private fun RemoteViews.showBadge(context: Context, count: Int) {
+    val number = if (count > MAX_BADGE) context.getString(R.string.widget_badge_more, MAX_BADGE) else count.toString()
+    setTextViewText(R.id.widget_badge, number)
+    setContentDescription(R.id.widget_badge, context.resources.getQuantityString(R.plurals.widget_account_alerts, count, count))
+    setViewVisibility(R.id.widget_badge, if (count > 0) View.VISIBLE else View.GONE)
+}
+
+private fun Context.status(content: WidgetContent): String = when (content) {
+    WidgetContent.SignedOut, WidgetContent.LoginRedirect -> getString(R.string.widget_sign_in)
+    WidgetContent.Locked -> getString(R.string.widget_picture_locked)
+    WidgetContent.Interrupted -> getString(R.string.widget_interrupted)
+    WidgetContent.Requested -> getString(R.string.widget_requested)
+    WidgetContent.Refreshing -> getString(R.string.widget_refreshing)
+    is WidgetContent.Ready -> ""
+    is WidgetContent.Failed -> when {
+        content.unreachable -> getString(R.string.widget_away)
+        content.removed -> getString(R.string.widget_removed)
+        content.reason == Failure.Forbidden -> getString(R.string.widget_access_denied)
+        else -> content.reason.text.resolve(resources)
+    }
+}

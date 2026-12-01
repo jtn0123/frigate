@@ -7,13 +7,11 @@ import android.widget.FrameLayout
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.core.app.ApplicationProvider
 import com.jtn.frigateviewer.R
-import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.tunnel.TunnelStats
-import com.jtn.frigateviewer.widget.CameraWidget
 import com.jtn.frigateviewer.widget.WidgetChoice
 import com.jtn.frigateviewer.widget.WidgetContent
-import java.io.ByteArrayOutputStream
-import java.time.Instant
+import com.jtn.frigateviewer.widget.WidgetPicture
+import com.jtn.frigateviewer.widget.views
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -78,13 +76,9 @@ class PluralsTest {
         assertEquals("12 cameras", camerasSubtitle(12, 0).english())
     }
 
-    private val jpeg: ByteArray = ByteArrayOutputStream().also {
-        Bitmap.createBitmap(16, 9, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.JPEG, 80, it)
-    }.toByteArray()
-
     private fun badgeDescription(toReview: Int): CharSequence? {
-        val content = WidgetContent.Ready(jpeg, toReview)
-        return CameraWidget.render(context, 7, WidgetChoice("front", "Front door"), content, ServerSettings(), Instant.EPOCH)
+        val picture = WidgetPicture(Bitmap.createBitmap(16, 9, Bitmap.Config.RGB_565), 0, false)
+        return views(context, 7, WidgetChoice("front", "Front door"), WidgetContent.Ready(picture, toReview))
             .apply(context, FrameLayout(context))
             .findViewById<View>(R.id.widget_badge)
             .contentDescription
@@ -92,8 +86,8 @@ class PluralsTest {
 
     @Test
     fun theWidgetBadgeSaysOneAlertOrMore() {
-        assertEquals("1 alert to review", badgeDescription(1))
-        assertEquals("2 alerts to review", badgeDescription(2))
+        assertEquals("1 alert to review across all cameras", badgeDescription(1))
+        assertEquals("2 alerts to review across all cameras", badgeDescription(2))
     }
 
     @Test

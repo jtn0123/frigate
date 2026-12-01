@@ -63,7 +63,13 @@ underlying network and tries a fresh setup, using the other address family if av
 Returning to a recently verified network within three minutes can skip the LAN check.
 The tunnel normally closes 60 seconds after leaving the viewer. **Keep the tunnel open
 after leaving** also offers 5 and 15 minutes. A clip save holds it open until the save
-finishes. The home screen widget can use the tunnel while it is up.
+finishes. Opening Frigate refreshes placed widgets once the route is usable for this
+visit. The refresh arrow also works over home Wi-Fi or an existing VPN such as Teleport.
+The widget shows the last saved picture and its local fetch time when the recorder is
+unreachable. Leaving Frigate refreshes the alert count, including after a short visit.
+Resizing a widget uses its saved picture. Require unlock hides widget images, and
+signing out clears the private thumbnails. Use a Frigate address the VPN routes to,
+such as the recorder's LAN address.
 
 **Using Teleport or another VPN app.** In **Settings > Remote access**, choose **Use
 another VPN app (such as Teleport)** for route status and retry without importing a
@@ -212,7 +218,7 @@ that a warm local cache never asks for again. Repeat the same command with
 | Login          | `POST /api/login`. The JWT arrives in `Set-Cookie` and is sent back as that cookie, so Frigate renews it before it expires. |
 | Sign out       | `GET /api/logout`, so the token stops working on the server rather than when it expires |
 | Cameras        | `GET /api/config`, which also gives the go2rtc stream names (with credentials masked) |
-| Snapshots      | `GET /api/<camera>/latest.jpg?h=<height>` |
+| Snapshots      | `GET /api/<camera>/latest.jpg?height=<height>` |
 | Review list    | `GET /api/review?after=&limit=` (filters apply on the phone) |
 | Mark reviewed, and Undo  | `POST /api/reviews/viewed` (`reviewed: false` to undo) |
 | Thumbnails     | `/clips/review/<file>` (from `thumb_path`) |

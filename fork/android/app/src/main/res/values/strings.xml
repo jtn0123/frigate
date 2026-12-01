@@ -6,20 +6,28 @@
     <string name="widget_loading">Loading…</string>
     <string name="widget_choose_camera">Choose a camera</string>
     <string name="widget_sign_in">Sign in to Frigate</string>
-    <string name="widget_away">Away from home · Open Frigate to connect</string>
-    <!-- %1$s is why the update failed. -->
-    <string name="widget_offline">Offline · %1$s</string>
-    <string name="widget_picture_failed">Could not load the picture</string>
-    <string name="widget_picture_locked">Picture hidden while the app is locked</string>
+    <string name="widget_away">Away: open Frigate to refresh</string>
+    <string name="widget_refreshing">Refreshing…</string>
+    <string name="widget_camera_offline">Camera offline</string>
+    <string name="widget_removed">Camera removed. Tap to choose another.</string>
+    <string name="widget_access_denied">Camera access denied. Tap to choose another.</string>
+    <plurals name="widget_account_alerts">
+        <item quantity="one">%d alert to review across all cameras</item>
+        <item quantity="other">%d alerts to review across all cameras</item>
+    </plurals>
+    <string name="widget_picture_locked">Picture hidden while Require unlock is on</string>
     <string name="widget_no_picture">No picture</string>
     <string name="widget_failed">Could not show this camera. Tap refresh to try again.</string>
     <string name="widget_badge_more">%1$d+</string>
-    <!-- %1$s is the time of the update. -->
+    <string name="widget_interrupted">Refresh interrupted. Tap refresh to try again.</string>
+    <string name="widget_requested">Refresh requested</string>
+    <string name="widget_date_time">%1$s %2$s</string>
     <string name="widget_updated">Updated %1$s</string>
+    <string name="widget_open_app">Open Frigate</string>
     <string name="widget_setup_title">Widget camera</string>
-    <string name="widget_setup_subtitle">Its latest picture and the alerts to review</string>
+    <string name="widget_setup_subtitle">Require unlock hides pictures on the home screen.</string>
     <string name="widget_setup_signed_out">Not signed in</string>
-    <string name="widget_setup_signed_out_detail">Open Frigate and sign in, then add the widget again.</string>
+    <string name="widget_setup_signed_out_detail">Sign in to Frigate, then return here to choose a camera.</string>
 
     <!-- Shared by several screens. -->
     <string name="cancel">Cancel</string>
