@@ -31,3 +31,14 @@ suspend fun FrigateApi.saveClip(
         }
     }
 }
+
+/** Frigate dates exports by recording start. A retained job confirms the end of the requested clip. */
+internal suspend fun FrigateApi.recoverExport(request: ClipRequest): String? {
+    val list = url("api/exports").newBuilder().addQueryParameter("cameras", request.camera)
+        .addQueryParameter("start_date", request.start.toString()).addQueryParameter("end_date", request.start.toString()).build()
+    val candidate = getJson<List<ExportInfo>>(list).singleOrNull {
+        it.camera == request.camera && it.name == request.name && it.date == request.start.toDouble()
+    } ?: return null
+    val job = exportJob(candidate.id)
+    return candidate.id.takeIf { job?.start == request.start.toDouble() && job.end == request.end.toDouble() }
+}

@@ -9,7 +9,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.RequestBody
+import okio.BufferedSink
 
 /** One entry in Frigate's Exports, from `/api/exports`. */
 @Serializable
@@ -17,6 +18,7 @@ data class ExportInfo(
     val id: String,
     val name: String = "",
     val camera: String = "",
+    val date: Double? = null,
     @SerialName("in_progress") val inProgress: Boolean = false,
     @SerialName("video_path") val videoPath: String = "",
 )
@@ -34,8 +36,17 @@ suspend fun FrigateApi.startExport(camera: String, start: Long, end: Long, name:
     val body = buildJsonObject {
         put("source", "recordings")
         put("name", name)
-    }.toString().toRequestBody(FrigateApi.JSON)
-    val request = Request.Builder().url(url("api/export/$camera/start/$start/end/$end")).post(body).build()
+    }.toString().toByteArray()
+    // Once sent, a lost response cannot tell us whether Frigate queued the export.
+    val once = object : RequestBody() {
+        override fun contentType() = FrigateApi.JSON
+        override fun contentLength() = body.size.toLong()
+        override fun isOneShot() = true
+        override fun writeTo(sink: BufferedSink) {
+            sink.write(body)
+        }
+    }
+    val request = Request.Builder().url(url("api/export/$camera/start/$start/end/$end")).post(once).build()
     val id = call(request) { frigateJson.decodeFromString<StartedExport>(it.body.string()).exportId }
     return id ?: throw IOException("The server did not start the export")
 }
@@ -55,7 +66,12 @@ private suspend fun FrigateApi.listedExport(id: String, resuming: Boolean): Expo
 
 /** Where export job [id] is, from `/api/jobs/export/<id>`; only what the app reads. */
 @Serializable
-internal data class ExportJob(val status: String = "", @SerialName("error_message") val errorMessage: String? = null) {
+internal data class ExportJob(
+    val status: String = "",
+    @SerialName("error_message") val errorMessage: String? = null,
+    @SerialName("request_start_time") val start: Double? = null,
+    @SerialName("request_end_time") val end: Double? = null,
+) {
     val failed: Boolean get() = status == "failed" || status == "cancelled"
     val succeeded: Boolean get() = status == "success"
 }
