@@ -53,6 +53,7 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.FrigateApi
@@ -139,6 +140,7 @@ internal fun rememberVodPlayback(
     url: String,
     timelineCamera: String? = null,
     initialPositionMs: Long = 0,
+    exportMp4: Boolean = false,
     onPosition: ((Long) -> Unit)? = null,
 ): VodPlayback {
     val context = LocalContext.current
@@ -154,7 +156,9 @@ internal fun rememberVodPlayback(
     }
     val player = playback.player
     LaunchedEffect(player, url) {
-        val source = HlsMediaSource.Factory(OkHttpDataSource.Factory(session.client)).createMediaSource(MediaItem.fromUri(url))
+        val data = OkHttpDataSource.Factory(session.client)
+        val factory = if (exportMp4) ProgressiveMediaSource.Factory(data) else HlsMediaSource.Factory(data)
+        val source = factory.createMediaSource(MediaItem.fromUri(url))
         val offset = if (player.currentMediaItem == null) resume.positionMs else 0L
         playback.error = null
         player.setMediaSource(source, offset)

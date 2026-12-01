@@ -7,12 +7,22 @@ import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
 import androidx.core.app.ActivityOptionsCompat
+import com.jtn.frigateviewer.data.ClipRange
 import com.jtn.frigateviewer.data.ClipRequest
+import com.jtn.frigateviewer.data.ExportInfo
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.MediaFiles
@@ -22,21 +32,24 @@ import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import mockwebserver3.MockResponse
 import mockwebserver3.junit4.MockWebServerRule
 import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -124,6 +137,7 @@ class ClipsTest {
         val vm = show()
 
         compose.onNodeWithContentDescription("Save clip").performClick()
+        compose.onNodeWithText("Save").performClick()
         compose.awaitMain(timeoutMs = 15_000) { vm.clips.states["r1"] is ClipState.Saved }
 
         assertTrue(requests.contains("POST /api/export/driveway/start/1699999995/end/1700000025"))
@@ -134,6 +148,69 @@ class ClipsTest {
 
         compose.onNodeWithText("Share").performClick()
         compose.runOnIdle { assertEquals(null, vm.clips.share) }
+    }
+
+    @Test
+    fun eventPresetsAndFineAdjustmentSubmitTheChosenSeconds() {
+        val vm = show()
+        compose.onNodeWithContentDescription("Save clip").performClick()
+        compose.onNodeWithContentDescription("Start 1 minute earlier").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("End 5 minutes later").performScrollTo().performClick()
+        compose.onNodeWithText("End offset (seconds)").performTextReplacement("302")
+        compose.onNodeWithText("Save").performClick()
+        compose.awaitMain(timeoutMs = 15_000) { vm.clips.states["r1"] is ClipState.Saved }
+        assertTrue(requests.contains("POST /api/export/driveway/start/1699999940/end/1700000322"))
+    }
+
+    @Test
+    fun anOverlongRangeAnnouncesTheErrorAndBlocksSave() {
+        show()
+        compose.onNodeWithContentDescription("Save clip").performClick()
+        val end = compose.onNodeWithText("End offset (seconds)")
+        end.performTextReplacement("3600")
+        end.assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Error))
+        compose.onNodeWithText("Choose a clip of 1 hour or less.")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+        compose.onNodeWithText("Save").assertIsNotEnabled()
+        assertTrue(requests.none { it.startsWith("POST /api/export/") })
+        end.performTextReplacement("30")
+        compose.onNodeWithText("Save").assertIsEnabled()
+    }
+
+    @Test
+    fun anOngoingEventDefaultsToRecordedFootage() {
+        var cut: ClipRange? = null
+        compose.setContent { ClipRangeDialog(500, 600, 600, ongoing = true, onDismiss = {}) { cut = it } }
+        compose.onNodeWithText("30 seconds ago", substring = true).assertExists()
+        compose.onNodeWithText("Save").performClick()
+        assertEquals(ClipRange(495, 570), cut)
+    }
+
+    @Test
+    fun aPhoneBehindTheServerKeepsTheWholeCompletedEventAndItsPadding() {
+        var cut: ClipRange? = null
+        compose.setContent { ClipRangeDialog(500, 600, 490, onDismiss = {}) { cut = it } }
+        compose.onNodeWithText("Save").performClick()
+        assertEquals(ClipRange(495, 605), cut)
+    }
+
+    @Test
+    fun timelineSavesAroundItsCurrentPosition() {
+        val vm = show()
+        val at = System.currentTimeMillis() / 1000 - 900
+        compose.runOnIdle { vm.nav.push(Overlay.Timeline("driveway", at)) }
+        compose.onNodeWithContentDescription("Save clip").performClick()
+        compose.onNodeWithContentDescription("Start 30 seconds earlier").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("End 1 minute later").performScrollTo().performClick()
+        compose.onNodeWithText("Save").performClick()
+        assertEquals("timeline/driveway", timelineClipKey("driveway"))
+        compose.awaitMain(timeoutMs = 15_000) { vm.clips.states[timelineClipKey("driveway")] is ClipState.Saved }
+        assertEquals(
+            listOf("POST /api/export/driveway/start/${at - 30}/end/${at + 60}"),
+            requests.filter {
+                it.startsWith("POST /api/export/")
+            },
+        )
     }
 
     @Test
@@ -158,6 +235,7 @@ class ClipsTest {
         assertEquals(0, prompts)
         repeat(2) { index ->
             compose.onNodeWithContentDescription("Save clip").performClick()
+            compose.onNodeWithText("Save").performClick()
             compose.awaitMain(timeoutMs = 15_000) { media.saved.size == index + 1 && vm.clips.states["r1"] is ClipState.Saved }
             compose.onNodeWithText("Saved to Movies/Frigate").assertExists()
             assertEquals(1, prompts)
@@ -169,9 +247,10 @@ class ClipsTest {
         val vm = show(exportStatus = 400)
 
         compose.onNodeWithContentDescription("Save clip").performClick()
+        compose.onNodeWithText("Save").performClick()
         compose.awaitMain { vm.clips.states["r1"] is ClipState.Failed }
 
-        compose.onNodeWithText("Could not save the clip", substring = true).assertExists()
+        compose.onNodeWithText("Could not save the clip (No recordings for this time range.)").assertExists()
         assertTrue("Nothing saved", media.saved.isEmpty())
     }
 
@@ -202,6 +281,30 @@ class ClipsTest {
         assertEquals(1, media.saved.size)
         assertTrue(clips.sharingSnapshots.isEmpty())
         assertEquals("image/jpeg", clips.share?.mime)
+    }
+
+    @Test
+    fun resetCancelsTheActiveDownloadBeforeItCanSaveOrShare() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        val files = object : MediaFiles by media {
+            override suspend fun saveVideo(name: String, write: suspend (OutputStream) -> Unit): String {
+                started.complete(Unit)
+                try {
+                    awaitCancellation()
+                } finally {
+                    cancelled.complete(Unit)
+                }
+            }
+        }
+        val clips = Clips(scope, {}, files)
+        val export = ExportInfo("old_session")
+        clips.download(api, export, sharing = true)
+        withTimeout(5_000) { started.await() }
+        clips.reset()
+        withTimeout(5_000) { cancelled.await() }
+        assertTrue(clips.states.isEmpty())
+        assertNull(clips.share)
     }
 
     /** Background jobs advanced by the test. */
@@ -245,6 +348,18 @@ class ClipsTest {
 
         clips.save(api, item, "Driveway")
         compose.awaitMain { jobs.requests.size == 2 }
+    }
+
+    @Test
+    fun anOngoingEventCanSaveAnExplicitCutEndingInThePast() {
+        val jobs = FakeJobs()
+        val clips = Clips(scope, onSessionLost = {}, media, jobs)
+        val ongoing = item.copy(endTime = null)
+        assertNull(clips.save(api, ongoing, "Driveway"))
+        clips.save(api, ongoing, "Driveway", ClipRange(70, 115))
+        compose.awaitMain { jobs.requests.isNotEmpty() }
+        assertEquals(ClipRequest("r1/70/115", "driveway", 70, 115, clipName("Driveway", ClipRange(70, 115))), jobs.requests.single())
+        assertNotEquals(jobs.requests.single().name, clipName("Driveway", ClipRange(70, 116)))
     }
 
     @Test

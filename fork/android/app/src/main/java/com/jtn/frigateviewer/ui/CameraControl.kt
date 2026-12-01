@@ -18,8 +18,9 @@ import kotlinx.coroutines.launch
  * Frigate's web UI, so they need it open.
  */
 class CameraControl(private val scope: CoroutineScope) {
-    var isAdmin by mutableStateOf(false)
+    var adminRole by mutableStateOf<Boolean?>(null)
         private set
+    val isAdmin: Boolean get() = adminRole == true
 
     var allowedCameras by mutableStateOf<Set<String>?>(null)
         private set
@@ -38,7 +39,7 @@ class CameraControl(private val scope: CoroutineScope) {
      */
     fun loadRole(profile: Deferred<Remote<Profile>>): Job = scope.launch {
         val read = (profile.await() as? Remote.Ready)?.value
-        isAdmin = read?.isAdmin == true
+        adminRole = read?.takeIf { it.role != null }?.isAdmin
         if (read != null) allowedCameras = read.allowedCameras?.toSet()
     }
 
@@ -59,7 +60,7 @@ class CameraControl(private val scope: CoroutineScope) {
     }
 
     fun reset() {
-        isAdmin = false
+        adminRole = null
         allowedCameras = null
         commands = null
         notice = null

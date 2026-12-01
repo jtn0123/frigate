@@ -9,6 +9,7 @@ import java.io.File
 import java.io.IOException
 import java.io.OutputStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /** Where clips and snapshots go on the phone; an interface so tests need no media store. */
@@ -51,6 +52,7 @@ class AndroidMediaFiles(private val context: Context) : MediaFiles {
         var published = false
         try {
             resolver.openOutputStream(uri)?.use { write(it) } ?: throw IOException("Could not write media")
+            ensureActive()
             val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
             if (resolver.update(uri, done, null, null) != 1) throw IOException("Could not publish media")
             published = true

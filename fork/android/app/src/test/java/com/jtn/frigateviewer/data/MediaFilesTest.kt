@@ -11,6 +11,8 @@ import androidx.test.core.app.ApplicationProvider
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -77,6 +79,31 @@ class MediaFilesTest {
     }
 
     @Test
+    fun failingToPublishAlsoRemovesThePendingEntry() {
+        media.allowPublish = false
+        val result = runCatching { runBlocking { files.saveVideo("clip.mp4") { it.write(1) } } }
+        assertTrue(result.exceptionOrNull() is IOException)
+        assertEquals(media.inserted, media.deleted)
+        assertTrue(media.published.isEmpty())
+    }
+
+    @Test
+    fun cancellationAfterWritingTheLastByteDiscardsTheVideo() {
+        val result = runCatching {
+            runBlocking {
+                files.saveVideo("clip.mp4") {
+                    it.write(1)
+                    currentCoroutineContext().cancel()
+                }
+            }
+        }
+        assertTrue(result.exceptionOrNull() is CancellationException)
+        assertEquals(1, media.inserted.size)
+        assertEquals(media.inserted, media.deleted)
+        assertTrue(media.published.isEmpty())
+    }
+
+    @Test
     fun aFailedDownloadIsDeleted() {
         assertTrue(failedSave(IOException("dropped")) is IOException)
         assertEquals(media.inserted, media.deleted)
@@ -96,6 +123,7 @@ class MediaFilesTest {
 class FakeMediaStore : ContentProvider() {
     lateinit var file: File
     lateinit var values: ContentValues
+    var allowPublish = true
     val inserted = mutableListOf<Uri>()
     val deleted = mutableListOf<Uri>()
 
@@ -121,6 +149,7 @@ class FakeMediaStore : ContentProvider() {
     }
 
     override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int {
+        if (!allowPublish) return 0
         published += values?.getAsInteger(MediaStore.Video.Media.IS_PENDING) ?: -1
         return 1
     }
