@@ -265,6 +265,7 @@ fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, image
 /** The camera's figures, recordings and last day of activity, under its video. */
 @Composable
 private fun CameraActivity(vm: AppViewModel, session: Session, camera: Camera, imageLoader: ImageLoader) {
+    val clock = LocalClock.current
     val events = vm.reviewsFor(camera.name)
     val pageLimit = vm.reviewStore.pageLimitNotice
     val now = LocalNow.current
@@ -304,7 +305,7 @@ private fun CameraActivity(vm: AppViewModel, session: Session, camera: Camera, i
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 AssistChip(
-                    onClick = { vm.nav.push(Overlay.Timeline(camera.name, System.currentTimeMillis() / 1000 - TIMELINE_START_SECONDS)) },
+                    onClick = { vm.nav.push(Overlay.Timeline(camera.name, clock() / 1000 - TIMELINE_START_SECONDS, rolling = true)) },
                     label = { Text(stringResource(R.string.cam_timeline)) },
                     leadingIcon = { Icon(Icons.Outlined.Timeline, null, Modifier.size(AssistChipDefaults.IconSize)) },
                 )

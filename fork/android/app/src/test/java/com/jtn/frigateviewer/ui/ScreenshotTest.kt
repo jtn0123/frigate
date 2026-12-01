@@ -20,6 +20,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -180,6 +182,32 @@ class ScreenshotTest {
             compose.awaitMain { vm.snapshots["driveway"].frame != null }
             compose.onNode(hasContentDescription("Choose cameras")).assertExists()
             compose.onRoot().captureRoboImage(roborazziOptions = options)
+        }
+    }
+
+    /** Capture the controls themselves so native video surfaces and the buffering indicator cannot change the image. */
+    @Test
+    @Config(qualifiers = "w891dp-h411dp-land-xxhdpi")
+    fun landscapeTimelineControls() {
+        val date = LocalDate.of(2023, 2, 14)
+        val at = date.atTime(12, 30).atZone(ZoneId.systemDefault()).toEpochSecond()
+        MockWebServer().use { server ->
+            server.start()
+            val vm = compose.showApp(server, temp.root, storeScope, content = { Phone(true) { FrigateTheme { App(it) } } }) { request ->
+                when (request.url.encodedPath) {
+                    "/api/config" -> json("""{"cameras":{"driveway": {"friendly_name":"Driveway"}}}""")
+                    "/api/driveway/recordings/summary" -> json("""[{"day":"$date"},{"day":"${date.minusDays(2)}"}]""")
+                    "/api/review/activity/motion", "/api/driveway/recordings" -> json("[]")
+                    else -> null
+                }
+            }
+            compose.runOnIdle { vm.nav.push(Overlay.Timeline("driveway", at)) }
+            compose.awaitMain { compose.onAllNodes(hasContentDescription("Show timeline controls")).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithContentDescription("Show timeline controls").performClick()
+            compose.awaitMain { compose.onAllNodes(hasContentDescription("Loading recorded days")).fetchSemanticsNodes().isEmpty() }
+            compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).captureRoboImage(
+                roborazziOptions = options,
+            )
         }
     }
 
