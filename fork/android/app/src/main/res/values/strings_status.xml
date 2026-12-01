@@ -1,0 +1,16 @@
+<resources>
+    <string name="status_all">All</string>
+    <string name="status_camera_preview">Snapshot of %1$s</string>
+    <string name="preview_camera_offline">Camera offline · Last available image</string>
+    <string name="preview_last_available">Last available image</string>
+    <string name="status_stream_missing">Snapshot · No live stream configured</string>
+    <string name="status_stream_ended">Snapshot · Stream ended</string>
+    <string name="status_stream_stalled">Snapshot · Stream stalled</string>
+    <string name="status_stream_denied">Snapshot · Live access denied</string>
+    <string name="status_stream_unsupported">Snapshot · Unsupported video</string>
+    <string name="status_activity_loading">Checking activity…</string>
+    <string name="status_activity_failed">Activity unavailable</string>
+    <string name="status_activity_cached">Activity update failed · Last updated %1$s</string>
+    <string name="status_cameras_cached">Camera list update failed · Last updated %1$s</string>
+    <string name="status_health_cached">Health update failed · Last updated %1$s</string>
+</resources>

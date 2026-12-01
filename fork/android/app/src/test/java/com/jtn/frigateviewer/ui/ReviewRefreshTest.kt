@@ -2,9 +2,11 @@ package com.jtn.frigateviewer.ui
 
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Remote
+import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.buildHttpClient
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -26,6 +28,7 @@ import org.junit.Test
  * the per-camera summaries the camera tiles show. Time is virtual, read by the
  * store through its clock.
  */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class ReviewRefreshTest {
     @get:Rule val serverRule = MockWebServerRule()
     private val server: MockWebServer get() = serverRule.server
@@ -137,6 +140,19 @@ class ReviewRefreshTest {
     }
 
     @Test
+    fun aPushWhileTheFirstPageIsLoadingSurvivesAnEmptyHttpReply() = runTest {
+        val store = newStore()
+        server.enqueue(MockResponse.Builder().headersDelay(300, TimeUnit.MILLISECONDS).body("[]").build())
+        val fetch = store.refresh(api)!!
+        runCurrent()
+        server.takeRequest()
+        store.upsert(ReviewItem("incoming", "front", BASE.toDouble(), severity = "alert", thumbPath = "/t.webp"))
+        fetch.join()
+        assertEquals(listOf("incoming"), store.ids())
+        assertEquals(1, store.unreviewedAlerts)
+    }
+
+    @Test
     fun aFullPageMeansMoreChangedSoTheWholeListFollows() = runTest {
         val store = loaded(recentLimit = 2)
         reply(list(review("n5", "front", "alert", BASE - 10), review("n4", "back", "alert", BASE - 20)))
@@ -216,6 +232,27 @@ class ReviewRefreshTest {
         assertTrue("Still shown as marked", store.byId("a1")!!.reviewed)
         marking.join()
         assertTrue(store.byId("a1")!!.reviewed)
+    }
+
+    @Test
+    fun dailyCountsExpireWithoutAReconnectOrAnotherRequest() = runTest {
+        val store = newStore()
+        reply(
+            list(
+                review("finished", "front", "alert", BASE - DAY, end = BASE - DAY + 10),
+                review("ongoing", "front", "alert", BASE - DAY, end = null),
+            ),
+        )
+        store.refresh(api)!!.join()
+        val ticker = backgroundScope.launch { store.followExpiry() }
+        delay(9_999)
+        assertEquals(2, store.unreviewedAlerts)
+        delay(1)
+        runCurrent()
+        assertEquals(listOf("ongoing"), store.filtered.map { it.id })
+        assertEquals(1, store.summaries["front"]?.unreviewedAlerts)
+        assertEquals(1, server.requestCount)
+        ticker.cancel()
     }
 
     @Test

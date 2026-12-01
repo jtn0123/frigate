@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,9 +13,13 @@ import androidx.compose.material.icons.outlined.NightsStay
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.unit.Density
@@ -24,6 +29,8 @@ import androidx.test.core.app.ApplicationProvider
 import coil3.ImageLoader
 import com.github.takahirom.roborazzi.RoborazziOptions
 import com.github.takahirom.roborazzi.captureRoboImage
+import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.data.Camera
 import com.jtn.frigateviewer.data.ReviewData
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.ServerSettings
@@ -33,6 +40,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Rule
 import org.junit.Test
@@ -86,6 +94,55 @@ class ScreenshotTest {
     @Test
     fun emptyState() = capture {
         Chrome { EmptyState(Icons.Outlined.NightsStay, "All quiet", detail = "Nothing happened in the last 24 hours.") }
+    }
+
+    /** The driveway example shipped with the fork's documentation. */
+    private val driveway get() = File("../../../docs/static/img/ground-plane.jpg").readBytes()
+
+    @Test
+    fun offlineCamera() {
+        val session = Session(ServerSettings(baseUrl = "http://localhost/"))
+        val snapshots = Snapshots()
+        runBlocking { snapshots.refresh("driveway", 5_000) { PreviewFrame(driveway, offline = true) } }
+        capture {
+            CompositionLocalProvider(LocalSnapshots provides snapshots) {
+                Chrome {
+                    Column(Modifier.padding(12.dp)) {
+                        CameraTile(
+                            session,
+                            Camera("driveway", "Driveway", 0, true, emptyMap(), 16, 9),
+                            CameraSummary.NONE,
+                            null,
+                            now = null,
+                            compact = false,
+                            trackReviews = true,
+                        ) {}
+                    }
+                }
+            }
+        }
+        compose.onNode(hasContentDescription("camera offline", substring = true)).assertExists()
+    }
+
+    @Test
+    fun unknownActivity() = capture {
+        Chrome {
+            Column {
+                SectionLabel(stringResource(R.string.cam_activity_24h), Modifier.padding(16.dp))
+                ActivityNotice(uiText(R.string.status_activity_failed)) {}
+            }
+        }
+    }
+
+    @Test
+    fun snapshotFallback() {
+        val image = checkNotNull(runBlocking { decodeFrame(driveway) })
+        capture {
+            Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
+                Image(image, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+                RetryLivePill(stringResource(LiveState.STALLED.label), Modifier.align(Alignment.TopStart).padding(4.dp)) {}
+            }
+        }
     }
 
     /** A recording that failed, over a bright picture so the scrim's contrast shows. */

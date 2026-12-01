@@ -5,6 +5,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Remote
@@ -14,8 +15,11 @@ import com.jtn.frigateviewer.data.Severity
 import com.jtn.frigateviewer.data.map
 import com.jtn.frigateviewer.data.markReviewed
 import com.jtn.frigateviewer.data.reviews
+import kotlin.math.ceil
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 /**
@@ -28,7 +32,7 @@ import kotlinx.coroutines.launch
 class ReviewStore(
     private val scope: CoroutineScope,
     private val limit: Int = FrigateApi.REVIEW_LIMIT,
-    private val clock: () -> Long = System::currentTimeMillis,
+    internal val clock: () -> Long = System::currentTimeMillis,
     private val recentLimit: Int = RECENT_LIMIT,
     private val onSessionLost: (UiText?) -> Unit,
 ) {
@@ -54,7 +58,7 @@ class ReviewStore(
     val unreviewedAlerts by derivedStateOf { all.count { it.isAlert && !it.reviewed } }
 
     /** The server had at least as many items as were asked for, so older ones may be missing. */
-    val capped by derivedStateOf { all.size >= limit }
+    val capped get() = fetches.capped
 
     /** Each camera's items, newest first, worked out once per change of the list rather than once per reader. */
     private val byCamera by derivedStateOf { all.groupBy { it.camera } }
@@ -84,6 +88,9 @@ class ReviewStore(
     /** Counts [reset]s, so a mark from before one leaves the new session's alone. */
     private var generation = 0
 
+    // A live update can arrive after the server sampled an in-flight full response.
+    private val pushedDuringRefresh = mutableMapOf<String, ReviewItem>()
+
     private val fetches = ReviewFetches(
         scope,
         limit = limit,
@@ -91,8 +98,36 @@ class ReviewStore(
         clock = clock,
         onSessionLost = onSessionLost,
         held = { reviews },
-        show = { reviews = it.map { list -> list.withMarks(marking) } },
+        show = { result ->
+            reviews = result.map { list -> list.withPushes(pushedDuringRefresh, clock()).withMarks(marking) }
+            pushedDuringRefresh.clear()
+        },
     )
+
+    val cachedAt get() = fetches.status.cachedAt
+
+    /** Only a complete, current list can confirm an empty camera. */
+    val activityNotice: UiText?
+        get() = when {
+            reviews is Remote.Loading || refreshing -> uiText(R.string.status_activity_loading)
+            reviews is Remote.Failed || cachedAt != null -> uiText(R.string.status_activity_failed)
+            capped -> uiText(R.string.rev_subtitle_capped)
+            else -> null
+        }
+
+    internal val nextExpiryAt: Long?
+        get() {
+            val now = clock()
+            return all.asSequence().mapNotNull { it.endTime }
+                .map { ceil((it + REVIEW_DAY_SECONDS) * 1000).toLong() }
+                .filter { it > now }.minOrNull()
+        }
+
+    /** Frigate includes ongoing items and those whose end is inside the window. */
+    fun expire() {
+        val cutoff = clock() / 1000.0 - REVIEW_DAY_SECONDS
+        reviews = reviews.map { items -> items.filter { it.endTime == null || it.endTime > cutoff } }
+    }
 
     val refreshing: Boolean get() = fetches.refreshing
 
@@ -101,6 +136,7 @@ class ReviewStore(
         generation++
         fetches.reset()
         marking.clear()
+        pushedDuringRefresh.clear()
         reviews = Remote.Loading
         // Another server may not have the camera, and a new sign-in starts from the defaults.
         severity = Severity.ALERT
@@ -118,9 +154,12 @@ class ReviewStore(
      * reviewed state shown here, since the feed's copy does not carry it.
      */
     fun upsert(item: ReviewItem) {
+        if (refreshing) pushedDuringRefresh[item.id] = item
         reviews = reviews.map { list ->
             val old = list.firstOrNull { it.id == item.id }
-            if (old == null) {
+            if (item.endTime != null && item.endTime <= clock() / 1000.0 - REVIEW_DAY_SECONDS) {
+                list.filterNot { it.id == item.id }
+            } else if (old == null) {
                 (listOf(item) + list).sortedByDescending { it.startTime }
             } else {
                 list.map { if (it.id == item.id) item.copy(reviewed = old.reviewed) else it }
@@ -162,18 +201,28 @@ class ReviewStore(
         }
     }
 
-    /**
-     * Marks [item] reviewed because it was opened, when [settings] ask for that:
-     * only with review tracking and "mark reviewed when opened" both on, so
-     * turning tracking off leaves the server alone.
-     */
-    fun opened(api: FrigateApi, item: ReviewItem, settings: ServerSettings): Job? =
-        if (settings.trackReviews && settings.markReviewedOnOpen) markReviewed(api, listOf(item)) else null
-
     fun messageShown() {
         message = null
     }
 }
+
+/** While visible, wake at the exact next event expiry, including when a push changes its end time. */
+internal suspend fun ReviewStore.followExpiry() {
+    snapshotFlow { nextExpiryAt }.collectLatest { at ->
+        if (at != null) {
+            delay((at - clock()).coerceAtLeast(0))
+            expire()
+        }
+    }
+}
+
+/**
+ * Marks [item] reviewed because it was opened, when [settings] ask for that:
+ * only with review tracking and "mark reviewed when opened" both on, so
+ * turning tracking off leaves the server alone.
+ */
+fun ReviewStore.opened(api: FrigateApi, item: ReviewItem, settings: ServerSettings): Job? =
+    if (settings.trackReviews && settings.markReviewedOnOpen) markReviewed(api, listOf(item)) else null
 
 /** "Could not mark this item reviewed (why)", or "2 items" for more than one. */
 private fun markFailed(count: Int, reviewed: Boolean, why: UiText): UiText = when {
@@ -189,6 +238,21 @@ private fun markedReviewed(count: Int): UiText =
 
 private fun List<ReviewItem>.withReviewed(ids: Set<String>, reviewed: Boolean) =
     map { if (it.id in ids) it.copy(reviewed = reviewed) else it }
+
+/** Merge pushes received during a full read, preserving the server's per-user reviewed state. */
+private fun List<ReviewItem>.withPushes(pushed: Map<String, ReviewItem>, now: Long): List<ReviewItem> {
+    if (pushed.isEmpty()) return this
+    val byId = associateByTo(mutableMapOf()) { it.id }
+    val cutoff = now / 1000.0 - REVIEW_DAY_SECONDS
+    for ((id, item) in pushed) {
+        if (item.endTime == null || item.endTime > cutoff) {
+            byId[id] = item.copy(reviewed = byId[id]?.reviewed ?: item.reviewed)
+        } else {
+            byId.remove(id)
+        }
+    }
+    return byId.values.sortedByDescending { it.startTime }
+}
 
 /** These items with each mark still on its way to the server shown as sent, not as the server last had it. */
 internal fun List<ReviewItem>.withMarks(marking: Map<String, Boolean>): List<ReviewItem> = if (marking.isEmpty()) {

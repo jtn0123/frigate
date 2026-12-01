@@ -31,8 +31,7 @@
         <item quantity="other">%1$d to review · last 24 hours</item>
     </plurals>
     <string name="rev_subtitle_caught_up">All caught up · last 24 hours</string>
-    <!-- Added to the subtitle when the list was cut short; %1$s is the formatted limit, such as "1,000". -->
-    <string name="rev_subtitle_capped">" · newest %1$s only"</string>
+    <string name="rev_subtitle_capped">Only some activity is available</string>
     <string name="rev_search_older">Search older</string>
     <string name="rev_mark_all">Mark all as reviewed</string>
     <!-- Severity filters with their counts: "Alerts 3". -->

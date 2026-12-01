@@ -49,7 +49,7 @@ fun LiveFrame(
     LaunchedEffect(snapshots, api, camera, intervalMs, height, active) {
         if (!active) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            snapshots.follow(camera, intervalMs, sessionLost) { api.latestFrame(camera, height) }
+            snapshots.follow(camera, intervalMs, sessionLost) { api.cameraPreview(camera, height) }
         }
     }
 
@@ -70,9 +70,13 @@ fun LiveFrame(
             )
             else -> CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
         }
-        // Only while the picture is meant to be refreshing: under live video it is not.
-        snapshot.staleMs?.takeIf { active }?.let { stale ->
-            OverlayTag(offlineLabel(stale).resolve(), Modifier.align(Alignment.Center), color = Palette.Alert)
+        // A cached offline frame is labeled even before the first tile measurement.
+        snapshot.label?.takeIf { current != null }?.let { label ->
+            OverlayTag(label.resolve(), Modifier.align(Alignment.Center), color = Palette.Alert)
         }
     }
 }
+
+/** The widget's shared snapshot response supplies the offline flag once integrated. */
+internal suspend fun FrigateApi.cameraPreview(camera: String, height: Int): PreviewFrame =
+    PreviewFrame(latestFrame(camera, height), offline = false)

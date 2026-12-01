@@ -211,6 +211,7 @@ class ReviewStoreTest {
         server.enqueue(MockResponse.Builder().body(sample).build())
         small.refresh(api)!!.join()
         assertTrue("4 of at most 4 may leave some out", small.capped)
+        assertEquals("Only some activity is available", small.activityNotice?.english())
         assertEquals("4", server.takeRequest().url.queryParameter("limit"))
 
         loadSample()

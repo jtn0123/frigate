@@ -34,6 +34,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -147,7 +148,8 @@ internal fun liveGridCameras(all: List<Camera>, chosen: List<String>): List<Came
 
 @Composable
 private fun LiveTile(vm: AppViewModel, session: Session, camera: Camera, covered: Boolean, modifier: Modifier, onClick: () -> Unit) {
-    var state by rememberSaveable(camera.name) { mutableStateOf(LiveState.CONNECTING) }
+    var state by remember(camera.name) { mutableStateOf(LiveState.CONNECTING) }
+    var retries by remember(camera.name) { mutableIntStateOf(0) }
     val hasLive = vm.hasLiveVideo(camera)
     val openLabel = stringResource(R.string.cam_open, camera.label)
     Box(
@@ -166,7 +168,7 @@ private fun LiveTile(vm: AppViewModel, session: Session, camera: Camera, covered
                     lightStream(camera),
                     muted = true,
                     fit,
-                    route = vm.remoteAccess?.routeChanges ?: 0,
+                    route = (vm.remoteAccess?.routeChanges ?: 0) + retries,
                     covered = covered,
                 ) {
                     state = it
@@ -178,9 +180,11 @@ private fun LiveTile(vm: AppViewModel, session: Session, camera: Camera, covered
         Row(Modifier.align(Alignment.TopStart).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             OverlayTag(camera.label)
         }
-        if (!hasLive || state != LiveState.PLAYING) {
+        if (hasLive && state.fallback) {
+            RetryLivePill(stringResource(state.label), Modifier.align(Alignment.BottomStart)) { retries++ }
+        } else if (!hasLive || state != LiveState.PLAYING) {
             LivePill(
-                stringResource(if (!hasLive || state == LiveState.FAILED) R.string.cam_status_snapshot else R.string.cam_status_connecting),
+                stringResource(if (hasLive) state.label else R.string.status_stream_missing),
                 live = false,
                 Modifier.align(Alignment.BottomStart).padding(6.dp),
             )

@@ -61,7 +61,6 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import com.jtn.frigateviewer.R
-import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.data.Severity
@@ -82,16 +81,10 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(
             title = stringResource(R.string.rev_tab_review),
-            subtitle = buildString {
-                append(
-                    when {
-                        !vm.trackReviews -> stringResource(R.string.rev_last_24_hours)
-                        unreviewed > 0 -> uiPlural(R.plurals.rev_subtitle_to_review, unreviewed).resolve()
-                        else -> stringResource(R.string.rev_subtitle_caught_up)
-                    },
-                )
-                // Counts and Mark all cover only what was fetched.
-                if (vm.reviewsCapped) append(stringResource(R.string.rev_subtitle_capped, "%,d".format(FrigateApi.REVIEW_LIMIT)))
+            subtitle = vm.reviewStore.activityNotice?.resolve() ?: when {
+                !vm.trackReviews -> stringResource(R.string.rev_last_24_hours)
+                unreviewed > 0 -> uiPlural(R.plurals.rev_subtitle_to_review, unreviewed).resolve()
+                else -> stringResource(R.string.rev_subtitle_caught_up)
             },
         ) {
             IconButton(onClick = { vm.nav.push(Overlay.Search) }) {
@@ -106,11 +99,19 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
 
         val haptics = LocalHapticFeedback.current
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-            val options = listOf(
-                Severity.ALERT to uiPlural(R.plurals.rev_filter_alerts, counts.alerts).resolve(),
-                Severity.DETECTION to uiPlural(R.plurals.rev_filter_detections, counts.detections).resolve(),
-                Severity.ALL to uiPlural(R.plurals.rev_filter_all, counts.all).resolve(),
-            )
+            val options = if (vm.reviewStore.activityNotice != null) {
+                listOf(
+                    Severity.ALERT to stringResource(R.string.cam_stat_alerts),
+                    Severity.DETECTION to stringResource(R.string.cam_stat_detections),
+                    Severity.ALL to stringResource(R.string.status_all),
+                )
+            } else {
+                listOf(
+                    Severity.ALERT to uiPlural(R.plurals.rev_filter_alerts, counts.alerts).resolve(),
+                    Severity.DETECTION to uiPlural(R.plurals.rev_filter_detections, counts.detections).resolve(),
+                    Severity.ALL to uiPlural(R.plurals.rev_filter_all, counts.all).resolve(),
+                )
+            }
             options.forEachIndexed { index, (severity, label) ->
                 SegmentedButton(
                     selected = vm.severity == severity,
@@ -166,10 +167,11 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
         }
 
         TabSheet(Modifier.padding(top = 4.dp)) {
+            if (vm.reviews is Remote.Ready) ActivityNotice(vm)
             RemoteContent(vm.reviews, onRetry = vm::refreshReviews, placeholder = { ReviewListSkeleton() }) {
                 PullToRefreshBox(isRefreshing = vm.refreshingReviews, onRefresh = vm::refreshReviews) {
                     if (items.isEmpty()) {
-                        ReviewEmpty(vm)
+                        if (vm.reviewStore.activityNotice == null) ReviewEmpty(vm)
                     } else {
                         val byDay = remember(items) { items.groupBy { localDate(it.startTime) } }
                         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {

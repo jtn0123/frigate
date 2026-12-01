@@ -49,7 +49,7 @@ import kotlinx.coroutines.delay
  * The latest snapshot shows immediately and stays underneath until the first
  * video frame renders, so the view is never an empty black box. If the
  * stream cannot start after a couple of retries the snapshot keeps refreshing
- * instead, and [onState] reports FAILED so the caller can say so. When
+ * instead, and [onState] reports the reason. When
  * [route] changes, as when the tunnel or another VPN comes up or goes down,
  * the stream starts again on the new way to the server, with every retry.
  *
@@ -123,6 +123,10 @@ fun LiveVideo(
         }
     }
 
+    LaunchedEffect(player, retry.pendingRetry, state.fallback) {
+        if (retry.pendingRetry || state.fallback) player.stop()
+    }
+
     LaunchedEffect(player, muted, silenced) {
         val audible = !muted && !silenced
         player.volume = if (audible) 1f else 0f
@@ -132,13 +136,40 @@ fun LiveVideo(
         if (silenced) player.play()
     }
 
+    var stalled by remember(player) { mutableStateOf(false) }
+    LaunchedEffect(player, stalled, covered) {
+        if (stalled && !covered) {
+            delay(LiveRetry.STALL_TIMEOUT_MS)
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) retry.failed(LiveState.STALLED)
+        }
+    }
+
     DisposableEffect(player) {
+        var rendered = false
+        fun updatePlayback() {
+            stalled = rendered && (
+                player.playbackState == Player.STATE_BUFFERING ||
+                    (player.playbackState == Player.STATE_READY && !player.isPlaying)
+                )
+            when {
+                player.playbackState == Player.STATE_ENDED -> retry.failed(LiveState.ENDED)
+                rendered && player.isPlaying -> retry.played()
+                else -> retry.waiting()
+            }
+        }
         val listener = object : Player.Listener {
-            override fun onRenderedFirstFrame() = retry.played()
+            override fun onRenderedFirstFrame() {
+                rendered = true
+                updatePlayback()
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) = updatePlayback()
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) = updatePlayback()
 
             override fun onPlayerError(error: PlaybackException) {
                 if (refusesSession(error)) sessionLost()
-                retry.failed()
+                retry.failed(liveFailure(error))
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -146,6 +177,7 @@ fun LiveVideo(
             }
         }
         player.addListener(listener)
+        updatePlayback()
         onDispose {
             player.removeListener(listener)
             player.release()
@@ -196,7 +228,7 @@ fun LiveVideo(
         FittedLiveFrame(
             api = session.api,
             camera = camera,
-            intervalMs = if (state == LiveState.FAILED) FAILED_SNAPSHOT_MS else CONNECTING_SNAPSHOT_MS,
+            intervalMs = if (state.fallback) FAILED_SNAPSHOT_MS else CONNECTING_SNAPSHOT_MS,
             modifier = Modifier.fillMaxSize(),
             active = state != LiveState.PLAYING && !covered,
         )

@@ -9,21 +9,29 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.AuthException
+import com.jtn.frigateviewer.data.HttpException
 import java.io.IOException
+import java.net.HttpURLConnection.HTTP_FORBIDDEN
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+
+/** JPEG data with the server's explicit last-available-preview flag. */
+class PreviewFrame(val bytes: ByteArray, val offline: Boolean)
 
 /** A camera's latest picture, and how old it is. */
 @Immutable
 data class Snapshot(
     val frame: ImageBitmap? = null,
-    /** When [frame] arrived, in epoch milliseconds. */
+    /** When the last online frame arrived, in epoch milliseconds. */
     val takenAt: Long = 0,
     /** When the last try ended, good or not. */
     val checkedAt: Long = 0,
     /** The last try failed. */
     val failed: Boolean = false,
+    val offlinePreview: Boolean = false,
+    /** The last online receipt was already old when polling resumed. */
+    val cached: Boolean = false,
     /** How often it is meant to refresh. */
     val intervalMs: Long = 0,
 ) {
@@ -34,6 +42,20 @@ data class Snapshot(
      */
     val staleMs: Long?
         get() = (checkedAt - takenAt).takeIf { frame != null && failed && it > STALE_INTERVALS * intervalMs }
+
+    val label: UiText?
+        get() = when {
+            offlinePreview -> uiText(R.string.preview_camera_offline)
+            failed && staleMs != null -> offlineLabel(checkedAt - takenAt)
+            cached -> uiText(R.string.preview_last_available)
+            failed && frame == null -> uiText(R.string.cam_unavailable)
+            else -> null
+        }
+
+    fun resuming(now: Long, interval: Long) = copy(
+        cached = frame != null && now - takenAt > STALE_INTERVALS * interval,
+        intervalMs = interval,
+    )
 
     private companion object {
         const val STALE_INTERVALS = 2
@@ -51,13 +73,17 @@ class Snapshots(
 ) {
     private val states = mutableStateMapOf<String, Snapshot>()
 
+    // Detail and the grid can switch polling owners before the previous decode completes.
+    private val requests = mutableMapOf<String, Any>()
+
     operator fun get(camera: String): Snapshot = states[camera] ?: Snapshot()
 
     /**
      * Fetches [camera]'s picture with [fetch] every [intervalMs] until cancelled.
      * [onSessionLost] runs each time the server refuses the login.
      */
-    suspend fun follow(camera: String, intervalMs: Long, onSessionLost: () -> Unit = {}, fetch: suspend () -> ByteArray) {
+    suspend fun follow(camera: String, intervalMs: Long, onSessionLost: () -> Unit = {}, fetch: suspend () -> PreviewFrame) {
+        states[camera]?.let { states[camera] = it.resuming(clock(), intervalMs) }
         while (true) {
             refresh(camera, intervalMs, onSessionLost, fetch)
             delay(intervalMs)
@@ -69,26 +95,39 @@ class Snapshots(
      * expired login is not one more missed picture: [onSessionLost] runs, so
      * the app can ask to sign in again.
      */
-    suspend fun refresh(camera: String, intervalMs: Long, onSessionLost: () -> Unit = {}, fetch: suspend () -> ByteArray) {
-        val bitmap = try {
-            decode(fetch())
+    suspend fun refresh(camera: String, intervalMs: Long, onSessionLost: () -> Unit = {}, fetch: suspend () -> PreviewFrame) {
+        val request = Any()
+        requests[camera] = request
+        val reply = try {
+            fetch()
         } catch (_: AuthException) {
             onSessionLost()
             null
-        } catch (_: IOException) {
+        } catch (error: IOException) {
+            if (requests[camera] === request && error is HttpException && error.code == HTTP_FORBIDDEN) states.remove(camera)
             null
         }
+        val bitmap = reply?.let { decode(it.bytes) }
+        if (requests[camera] !== request) return
+        requests.remove(camera)
         val now = clock()
         val old = get(camera)
-        states[camera] = if (bitmap != null) {
-            Snapshot(bitmap, takenAt = now, checkedAt = now, failed = false, intervalMs = intervalMs)
+        states[camera] = if (reply != null && bitmap != null) {
+            Snapshot(
+                bitmap,
+                takenAt = if (reply.offline) old.takenAt else now,
+                checkedAt = now,
+                offlinePreview = reply.offline,
+                intervalMs = intervalMs,
+            )
         } else {
-            old.copy(checkedAt = now, failed = true, intervalMs = intervalMs)
+            old.copy(checkedAt = now, failed = true, offlinePreview = old.offlinePreview || reply?.offline == true, intervalMs = intervalMs)
         }
     }
 
     /** Forgets every picture, for a new session. */
     fun reset() {
+        requests.clear()
         states.clear()
     }
 }

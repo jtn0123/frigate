@@ -173,7 +173,7 @@ class FullscreenControlsTest {
         landscape = false
         val vm = show()
         compose.runOnIdle { vm.nav.openCamera("driveway") }
-        val retryable = hasText("SNAPSHOT") and hasClickAction() and hasClickLabel("Retry live video")
+        val retryable = hasText("Snapshot · Stream unavailable") and hasClickAction() and hasClickLabel("Retry live video")
         compose.awaitMain(timeoutMs = 20_000) { compose.onAllNodes(retryable).fetchSemanticsNodes().isNotEmpty() }
         val failedPlayers = compose.runOnIdle { players.size }
         val bounds = compose.onNode(retryable).fetchSemanticsNode().boundsInRoot
