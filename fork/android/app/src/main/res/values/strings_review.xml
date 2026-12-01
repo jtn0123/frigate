@@ -31,7 +31,10 @@
         <item quantity="other">%1$d to review · last 24 hours</item>
     </plurals>
     <string name="rev_subtitle_caught_up">All caught up · last 24 hours</string>
-    <string name="rev_subtitle_capped">Partial day (%1$,d-result limit)</string>
+    <plurals name="rev_subtitle_capped">
+        <item quantity="one">Partial day (up to %1$d page per refresh)</item>
+        <item quantity="other">Partial day (up to %1$d pages per refresh)</item>
+    </plurals>
     <string name="rev_search_older">Search older</string>
     <string name="rev_mark_all">Mark all as reviewed</string>
     <!-- Severity filters with their counts: "Alerts 3". -->

@@ -43,50 +43,51 @@ internal suspend fun FrigateApi.reviewPage(
     labels: Set<String> = emptySet(),
 ): ReviewPage = readReviewPage(reviewUrl(severity, camera, after, labels = labels), limit)
 
-/** A full day is needed for accurate per-camera counts, even if the server fills the first page with alerts. */
-internal suspend fun FrigateApi.reviewDay(limit: Int): ReviewPage {
+/** Publish each page as it arrives. The mixed endpoint fills alerts before detections. */
+internal suspend fun FrigateApi.reviewDay(limit: Int, onPartial: suspend (ReviewPage) -> Unit): ReviewPage {
     val url = reviewUrl()
     val first = readReviewPage(url, limit)
     if (first.items.size < limit) return first
-    return withContext(Dispatchers.Default) { collectDay(url, first, limit) }
-}
-
-private suspend fun FrigateApi.collectDay(url: HttpUrl, first: ReviewPage, limit: Int): ReviewPage {
     val byId = first.items.associateByTo(mutableMapOf()) { it.id }
-    var complete = true
-    for (severity in listOf(Severity.ALERT, Severity.DETECTION)) {
-        val page = first.items.filter { it.severity == severity.apiValue }
-        // Seeing any detection proves that the severity-first mixed request included every alert.
-        if (severity == Severity.ALERT && page.size < limit) continue
-        val scoped = url.newBuilder().setQueryParameter("severity", severity.apiValue).build()
-        val initial = if (page.size == limit) page else readReviewPage(scoped, limit).items
-        if (!collectOlder(scoped, initial, limit, byId)) complete = false
+    val cursors = mutableListOf<ReviewCursor>()
+    val alerts = first.items.filter { it.isAlert }
+    if (alerts.size == limit) cursors += ReviewCursor(Severity.ALERT, alerts)
+    cursors += ReviewCursor(Severity.DETECTION, first.items.filterNot { it.isAlert })
+    var partial = false
+    var page = first.copy(partial = true)
+    repeat(DAY_PAGE_LIMIT - 1) {
+        onPartial(page)
+        // Follow whichever severity can still have the newest unread item.
+        val cursor = cursors.maxBy { it.before ?: Double.POSITIVE_INFINITY }
+        val requested = limit + cursor.overlap
+        val older = readReviewPage(cursor.url(url), requested).items
+        cursors.remove(cursor)
+        if (cursor.accepts(older)) {
+            older.associateByTo(byId) { it.id }
+            if (older.size == requested) cursors += ReviewCursor(cursor.severity, older)
+        } else {
+            partial = true
+        }
+        page = withContext(Dispatchers.Default) {
+            first.copy(items = byId.values.sortedByDescending { it.startTime }, partial = partial || cursors.isNotEmpty())
+        }
+        if (cursors.isEmpty()) return page
     }
-    return first.copy(items = byId.values.sortedByDescending { it.startTime }, partial = !complete)
+    return page
 }
 
-/** Include the boundary timestamp again: simultaneous events on different cameras can straddle a page. */
-private suspend fun FrigateApi.collectOlder(
-    url: HttpUrl,
-    first: List<ReviewItem>,
-    limit: Int,
-    byId: MutableMap<String, ReviewItem>,
-): Boolean {
-    var page = first
-    var before: Double? = null
-    var requested = limit
-    while (true) {
-        // Some servers or proxies ignore the cursor. Retain what is known as a partial day.
-        val severity = url.queryParameter("severity")
-        if (page.any { it.severity != severity || (before != null && it.startTime >= before) }) return false
-        page.associateByTo(byId) { it.id }
-        if (page.size < requested) return true
-        val oldest = page.last().startTime
-        before = Math.nextUp(oldest)
-        // Make room for every row at the inclusive boundary plus a new page, even when timestamps tie.
-        requested = limit + page.count { it.startTime == oldest }
-        page = readReviewPage(url.newBuilder().setQueryParameter("before", before.toString()).build(), requested).items
-    }
+internal const val DAY_PAGE_LIMIT = 8
+
+/** Repeat the boundary timestamp, making room for all ties already seen plus a new page. */
+private class ReviewCursor(val severity: Severity, rows: List<ReviewItem>) {
+    private val oldest = rows.lastOrNull()?.startTime
+    val before = oldest?.let(Math::nextUp)
+    val overlap = rows.count { it.startTime == oldest }
+
+    fun url(base: HttpUrl): HttpUrl = base.newBuilder().setQueryParameter("severity", severity.apiValue)
+        .apply { before?.let { setQueryParameter("before", it.toString()) } }.build()
+
+    fun accepts(page: List<ReviewItem>) = page.all { it.severity == severity.apiValue && (before == null || it.startTime < before) }
 }
 
 /** The mixed response already holds the newest alerts. At the limit detections need their own page. */

@@ -214,7 +214,7 @@ class ReviewStoreTest {
         small.refresh(api)!!.join()
         assertTrue("4 of at most 4 may leave some out", small.capped)
         assertNull(small.activityNotice)
-        assertEquals("Partial day (4-result limit)", small.pageLimitNotice?.english())
+        assertEquals("Partial day (up to 8 pages per refresh)", small.pageLimitNotice?.english())
         assertFalse(small.needsPoll(feedConnected = true))
         assertTrue(small.needsPoll(feedConnected = false))
         assertEquals("4", server.takeRequest().url.queryParameter("limit"))

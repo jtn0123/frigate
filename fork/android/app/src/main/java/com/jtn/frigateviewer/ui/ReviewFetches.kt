@@ -11,9 +11,11 @@ import com.jtn.frigateviewer.data.map
 import com.jtn.frigateviewer.data.reviewDay
 import com.jtn.frigateviewer.data.reviewPage
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Fetching a [ReviewStore]'s list, read with [held] and replaced with [show].
@@ -42,7 +44,7 @@ internal class ReviewFetches(
     private val elapsed: () -> Long,
     private val onSessionLost: (UiText?) -> Unit,
     private val held: () -> Remote<List<ReviewItem>>,
-    private val show: (Remote<List<ReviewItem>>) -> Unit,
+    private val show: (Remote<List<ReviewItem>>, finished: Boolean) -> Unit,
 ) {
     val status = RefreshStatus(clock)
     var capped by mutableStateOf(false)
@@ -162,8 +164,8 @@ internal class ReviewFetches(
                 }
             }
             // A failure keeps the list as it is; the next catch-up or poll tries again.
-            fresh is Remote.Ready -> show(status.finish(held(), held().map { merge(it, fresh.value) }))
-            fresh is Remote.Failed -> show(status.finish(held(), fresh))
+            fresh is Remote.Ready -> show(status.finish(held(), held().map { merge(it, fresh.value) }), true)
+            fresh is Remote.Failed -> show(status.finish(held(), fresh), true)
         }
     }
 
@@ -188,13 +190,31 @@ internal class ReviewFetches(
         try {
             val at = elapsed()
             lastFetchAt = at
-            val result = read { api.reviewDay(limit) }
+            val cached = (held() as? Remote.Ready)?.value.orEmpty()
+            val result = read {
+                api.reviewDay(limit) { page ->
+                    val visible = if (cached.isEmpty()) {
+                        page.items
+                    } else {
+                        withContext(Dispatchers.Default) {
+                            (page.items + cached).distinctBy { it.id }.sortedByDescending { it.startTime }
+                        }
+                    }
+                    if (generation == started) {
+                        capped = true
+                        val previous = held()
+                        val next = Remote.Ready(visible)
+                        // Older cached rows keep their last successful timestamp until the refresh finishes.
+                        show(if (previous is Remote.Ready) next else status.finish(previous, next), false)
+                    }
+                }
+            }
             if (started != generation) return
             if (result is Remote.Ready) {
                 lastFullAt = at
                 capped = result.value.partial
             }
-            show(status.finish(held(), result.map { it.items }))
+            show(status.finish(held(), result.map { it.items }), true)
         } finally {
             if (started == generation) refreshing = false
         }
