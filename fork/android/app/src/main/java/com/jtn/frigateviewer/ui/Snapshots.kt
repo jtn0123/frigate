@@ -14,6 +14,9 @@ import java.io.IOException
 import java.net.HttpURLConnection.HTTP_FORBIDDEN
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 
 /** JPEG data with the server's explicit last-available-preview flag. */
@@ -76,6 +79,10 @@ class Snapshots(
     // Detail and the grid can switch polling owners before the previous decode completes.
     private val requests = mutableMapOf<String, Any>()
 
+    private val routeRevision = MutableStateFlow(0L)
+
+    fun routeChanged() = routeRevision.update { it + 1 }
+
     operator fun get(camera: String): Snapshot = states[camera] ?: Snapshot()
 
     /**
@@ -84,6 +91,10 @@ class Snapshots(
      */
     suspend fun follow(camera: String, intervalMs: Long, onSessionLost: () -> Unit = {}, fetch: suspend () -> PreviewFrame?) {
         states[camera]?.let { states[camera] = it.resuming(clock(), intervalMs) }
+        routeRevision.collectLatest { poll(camera, intervalMs, onSessionLost, fetch) }
+    }
+
+    private suspend fun poll(camera: String, intervalMs: Long, onSessionLost: () -> Unit, fetch: suspend () -> PreviewFrame?) {
         var retryMs = intervalMs
         while (true) {
             refresh(camera, intervalMs, onSessionLost, fetch)
@@ -158,4 +169,4 @@ internal fun offlineLabel(staleMs: Long): UiText {
     return uiText(R.string.picture_offline, age)
 }
 
-private const val MAX_RETRY_MS = 60_000L
+private const val MAX_RETRY_MS = 15_000L

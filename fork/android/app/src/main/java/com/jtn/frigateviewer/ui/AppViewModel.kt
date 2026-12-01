@@ -773,6 +773,7 @@ class AppViewModel(
             viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
                 // Connections made before the tunnel went up or down will not work on the new route.
                 access.observeCameraRoutes { path, newlyReady ->
+                    if (path.isSettled) snapshots.routeChanged()
                     if (newlyReady) {
                         cameraLoad?.cancel()
                         profiles.reset()

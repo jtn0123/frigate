@@ -106,15 +106,23 @@ class SnapshotsTest {
             }
         }
         val first = follow()
-        advanceTimeBy(125_000)
-        assertEquals(listOf(0L, 1000L, 3000L, 7000L, 15000L, 31000L, 63000L, 123000L), attempts)
+        advanceTimeBy(46_000)
+        assertEquals(listOf(0L, 1000L, 3000L, 7000L, 15000L, 30000L, 45000L), attempts)
+        snapshots.routeChanged()
+        runCurrent()
+        assertEquals(46_000L, attempts.last())
+        advanceTimeBy(1_001)
+        assertEquals(47_000L, attempts.last())
         first.cancel()
+        snapshots.routeChanged()
+        advanceTimeBy(78_000)
+        assertEquals(47_000L, attempts.last())
         follow()
         runCurrent()
-        assertEquals(125_000L, attempts.last())
+        assertEquals(125_001L, attempts.last())
         down = false
         advanceTimeBy(2_001)
-        assertEquals(listOf(125_000L, 126_000L, 127_000L), attempts.takeLast(3))
+        assertEquals(listOf(125_001L, 126_001L, 127_001L), attempts.takeLast(3))
     }
 
     @Test
