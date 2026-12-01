@@ -5,9 +5,12 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.ReviewData
 import com.jtn.frigateviewer.data.ReviewItem
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
+import mockwebserver3.RecordedRequest
 import mockwebserver3.junit4.MockWebServerRule
 import okhttp3.Call
 import okhttp3.EventListener
@@ -27,20 +30,30 @@ class EventObjectsTest {
     @Test
     fun leavingCancelsThePendingEventReadAndSkipsRemainingIds() {
         val cancelled = AtomicBoolean()
-        val client = OkHttpClient.Builder().eventListener(object : EventListener() {
+        val client = OkHttpClient.Builder().readTimeout(0, TimeUnit.SECONDS).eventListener(object : EventListener() {
             override fun canceled(call: Call) {
-                cancelled.set(true)
+                if (call.request().url.encodedPath == "/api/events/one") cancelled.set(true)
             }
         }).build()
         val api = FrigateApi(client, server.server.url("/").toString())
         val shown = mutableStateOf(true)
-        server.server.enqueue(MockResponse.Builder().body("{}").bodyDelay(2, TimeUnit.SECONDS).build())
+        val release = CountDownLatch(1)
+        server.server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                release.await()
+                return json("{}")
+            }
+        }
         val item =
             ReviewItem("review", "yard", 1.0, severity = "alert", thumbPath = "t", data = ReviewData(detections = listOf("one", "two")))
-        compose.setContent { if (shown.value) eventObjects(api, item, null) }
-        compose.awaitMain { server.server.requestCount == 1 }
-        compose.runOnIdle { shown.value = false }
-        compose.awaitMain { cancelled.get() }
-        assertEquals(1, server.server.requestCount)
+        try {
+            compose.setContent { if (shown.value) eventObjects(api, item, null) }
+            compose.awaitMain { server.server.requestCount == 1 }
+            compose.runOnIdle { shown.value = false }
+            compose.awaitMain { cancelled.get() }
+            assertEquals(1, server.server.requestCount)
+        } finally {
+            release.countDown()
+        }
     }
 }
