@@ -43,9 +43,6 @@ sealed interface ClipState {
  * process otherwise ([ScopedClipJobs]).
  */
 interface ClipJobs {
-    /** Whether saving could tell the user how it went in a notification, once they allow notifications. */
-    val wantsNotifications: Boolean
-
     /**
      * Saves [request]'s clip, unless the same item's is already underway, and
      * follows it: the flow ends with [ClipState.Saved] or [ClipState.Failed],
@@ -59,8 +56,6 @@ interface ClipJobs {
 
 /** Saves clips in the collecting coroutine itself, so they stop with it; for tests and as a fallback. */
 class ScopedClipJobs(private val media: MediaFiles) : ClipJobs {
-    override val wantsNotifications: Boolean get() = false
-
     override fun save(api: FrigateApi, request: ClipRequest): Flow<ClipState?> = flow {
         emit(ClipState.Preparing)
         val result = remote { api.saveClip(media, request, onDownloading = { emit(ClipState.Downloading) }) }
@@ -110,19 +105,6 @@ class Clips(
     val available: Boolean get() = media != null && jobs != null
 
     /**
-     * Saving a clip asks, once, to allow notifications, which say how it went
-     * while the app is away; the activity asks and calls [notificationsAsked].
-     * Refused, clips still save, and the screen still shows how it went.
-     */
-    var asksNotifications by mutableStateOf(false)
-        private set
-    private var notificationsAsked = false
-
-    fun notificationsAsked() {
-        asksNotifications = false
-    }
-
-    /**
      * Has Frigate export [item] with a few seconds either side, then saves it
      * to Movies/Frigate. Null when it is already underway or nowhere to save.
      */
@@ -132,10 +114,6 @@ class Clips(
         val end = item.endTime
         val busy = states[item.id].let { it == ClipState.Preparing || it == ClipState.Downloading }
         if (jobs == null || end == null || busy) return null
-        if (jobs.wantsNotifications && !notificationsAsked) {
-            notificationsAsked = true
-            asksNotifications = true
-        }
         set(item.id, ClipState.Preparing)
         val name = clipName(cameraLabel, item.startTime)
         val request = ClipRequest(item.id, item.camera, item.startTime.toLong() - PADDING_SECONDS, end.toLong() + PADDING_SECONDS, name)

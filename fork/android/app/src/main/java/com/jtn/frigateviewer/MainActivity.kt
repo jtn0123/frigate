@@ -1,16 +1,13 @@
 package com.jtn.frigateviewer
 
-import android.Manifest
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -23,6 +20,9 @@ import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.jtn.frigateviewer.alerts.AlertForeground
+import com.jtn.frigateviewer.alerts.AlertTarget
+import com.jtn.frigateviewer.alerts.OpenCameraAlert
 import com.jtn.frigateviewer.ui.App
 import com.jtn.frigateviewer.ui.AppViewModel
 import com.jtn.frigateviewer.ui.FrigateTheme
@@ -56,8 +56,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Asks to post a saved clip's notifications; refused, clips still save and the screens say how it went. */
-    private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    private var alertTarget by mutableStateOf<AlertTarget?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -65,17 +64,12 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         // Once only: a recreated activity has already opened it.
         if (savedInstanceState == null) openFromWidget(intent)
+        if (savedInstanceState?.getBoolean("alert_pending") != false) alertTarget = AlertTarget.from(this, intent)
         setContent {
             FrigateTheme(vm.theme) {
                 LaunchedEffect(vm.appLock) { hideFromRecents(vm.appLock) }
-                LaunchedEffect(vm.clips.asksNotifications) {
-                    if (vm.clips.asksNotifications) {
-                        vm.clips.notificationsAsked()
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        }
-                    }
-                }
+                AlertForeground(vm)
+                OpenCameraAlert(alertTarget, vm) { alertTarget = null }
                 var reason by remember { mutableStateOf<String?>(null) }
                 // The app stays beneath the lock, so unlocking returns to every screen as it was.
                 LockGate(
@@ -96,8 +90,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("alert_pending", alertTarget != null)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
+        alertTarget = AlertTarget.from(this, intent)
         openFromWidget(intent)
     }
 

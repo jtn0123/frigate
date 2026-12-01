@@ -38,12 +38,14 @@ internal suspend fun FrigateApi.reviewPage(
     limit: Int,
     after: Long? = null,
     reviewed: Boolean? = null,
+    labels: Set<String> = emptySet(),
 ): ReviewPage {
     val url = base.newBuilder().addPathSegments("api/review")
         .addQueryParameter("limit", limit.toString())
         .apply { after?.let { addQueryParameter("after", it.toString()) } }
         .apply { severity.apiValue?.let { addQueryParameter("severity", it) } }
         .apply { camera?.let { addQueryParameter("cameras", it) } }
+        .apply { if (labels.isNotEmpty()) addQueryParameter("labels", labels.joinToString(",")) }
         .apply { reviewed?.let { addQueryParameter("reviewed", if (it) "1" else "0") } }
         .build()
     return call(Request.Builder().url(url).build()) { response ->

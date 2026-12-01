@@ -1,0 +1,86 @@
+package com.jtn.frigateviewer.alerts
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.content.ContextCompat
+import com.jtn.frigateviewer.MainActivity
+import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.WidgetLaunch
+import com.jtn.frigateviewer.data.ServerSettings
+
+internal data class AlertTarget(val generation: Long, val camera: String, val review: String) {
+    fun current(settings: ServerSettings): Boolean = settings.canResume && !settings.appLock && generation == settings.generation &&
+        settings.cameraAlerts[camera]?.latestId == review
+
+    companion object {
+        fun from(context: Context, intent: Intent): AlertTarget? {
+            if (intent.action != ALERT_ACTION || !WidgetLaunch.isFromWidget(context, intent)) return null
+            val camera = intent.getStringExtra("camera") ?: return null
+            val review = intent.getStringExtra("review")
+            return review?.let { AlertTarget(intent.getLongExtra("generation", -1), camera, it) }
+        }
+    }
+}
+
+private const val ALERT_ACTION = "com.jtn.frigateviewer.OPEN_CAMERA_ALERT"
+private const val CHANNEL = "camera_alerts"
+private const val ALERT_ID = 28
+private fun tag(generation: Long, camera: String) = "alert/$generation/$camera"
+
+internal fun hasPostPermission(context: Context): Boolean = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
+internal class AlertNotifications(private val context: Context) {
+    private val manager = context.getSystemService(NotificationManager::class.java)
+
+    val permitted: Boolean get() {
+        val granted = hasPostPermission(context)
+        return granted && manager.areNotificationsEnabled() && manager.getNotificationChannel(CHANNEL)?.importance !=
+            NotificationManager.IMPORTANCE_NONE
+    }
+
+    fun show(generation: Long, camera: String, batch: AlertBatch) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL, context.getString(R.string.alert_title), NotificationManager.IMPORTANCE_LOW).apply {
+                setShowBadge(false)
+                setSound(null, null)
+            },
+        )
+        val key = tag(generation, camera)
+        val intent = Intent(context, MainActivity::class.java).setAction(ALERT_ACTION).setIdentifier(key)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra("camera", camera).putExtra("review", batch.next.latestId).putExtra("generation", generation)
+            .putExtra(WidgetLaunch.EXTRA_TOKEN, WidgetLaunch.token(context))
+        val tap = PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val body = if (batch.capped) {
+            context.getString(R.string.alert_open_latest)
+        } else {
+            context.resources.getQuantityString(R.plurals.alert_summary, batch.count, batch.count)
+        }
+        manager.notify(
+            key,
+            ALERT_ID,
+            Notification.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_notification_camera)
+                .setContentTitle(camera).setContentText(body).setContentIntent(tap)
+                .setVisibility(Notification.VISIBILITY_SECRET).setAutoCancel(true).setOnlyAlertOnce(true).build(),
+        )
+    }
+
+    fun clearExcept(generation: Long, cameras: Set<String>) {
+        val keep = cameras.map { tag(generation, it) }.toSet()
+        manager.activeNotifications.filter { it.id == ALERT_ID && it.notification.channelId == CHANNEL && it.tag !in keep }
+            .forEach { manager.cancel(it.tag, ALERT_ID) }
+    }
+}

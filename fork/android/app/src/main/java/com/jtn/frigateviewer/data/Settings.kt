@@ -13,6 +13,10 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.preferencesOf
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.jtn.frigateviewer.alerts.AlertCursor
+import com.jtn.frigateviewer.alerts.AlertPreferences
+import com.jtn.frigateviewer.alerts.cameraAlerts
+import com.jtn.frigateviewer.alerts.writeAlerts
 import com.jtn.frigateviewer.tunnel.TunnelPreferences
 import java.io.IOException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -57,6 +61,7 @@ data class ServerSettings(
     val generation: Long = 0,
     val reason: SignOutReason = SignOutReason.NONE,
     val storage: StorageState = StorageState.READY,
+    val cameraAlerts: Map<String, AlertCursor> = emptyMap(),
 ) {
     val isConfigured: Boolean get() = baseUrl.isNotBlank()
 
@@ -143,6 +148,7 @@ class SettingsStore(
             theme = p[theme].orEmpty(),
             appLock = p[appLock] ?: false,
             signedOut = p[signedOut] ?: false,
+            cameraAlerts = p.cameraAlerts(),
         )
 
         fun removeTunnel(p: MutablePreferences) {
@@ -156,6 +162,7 @@ class SettingsStore(
     private val preferences: Flow<Preferences> = dataStore.data.catch { if (it is IOException) emit(emptyPreferences()) else throw it }
 
     private val lifecycleWrites = Mutex()
+    internal val alerts = AlertPreferences(lifecycleWrites, ::update)
     private val generationFloor = marker.data.map { it[allowedGeneration] }
     private val readable = dataStore.data.map<Preferences, Preferences?> { it }
         .catch { if (it is IOException) emit(null) else throw it }
@@ -218,13 +225,13 @@ class SettingsStore(
         // Retire the previous login first. Even a failed replacement or process death cannot expose its pictures.
         val retired = blockSavedLogin()
         val saved = dataStore.edit { p ->
-            write(p, settings)
+            write(p, settings.copy(cameraAlerts = emptyMap()))
             p[Keys.generation] = maxOf(retired, p[Keys.generation] ?: 0) + 1
             p.remove(reasonKey)
         }
         val generation = checkNotNull(saved[Keys.generation])
         marker.edit { it[allowedGeneration] = generation }
-        settings.copy(generation = generation, reason = SignOutReason.NONE, storage = StorageState.READY)
+        settings.copy(cameraAlerts = emptyMap(), generation = generation, reason = SignOutReason.NONE, storage = StorageState.READY)
     }
 
     /**
@@ -274,6 +281,7 @@ class SettingsStore(
         p[Keys.markReviewed] = settings.markReviewedOnOpen
         p[Keys.trackReviews] = settings.trackReviews
         p[Keys.theme] = settings.theme
+        p.writeAlerts(settings.cameraAlerts)
         p[Keys.appLock] = settings.appLock
         p[Keys.signedOut] = settings.signedOut
     }
@@ -341,6 +349,7 @@ class SettingsStore(
             }
             if (!stillCurrent()) return@edit
             cleared = true
+            p.writeAlerts(emptyMap())
             p[reasonKey] = reason.name
             p.remove(Keys.token)
             p[Keys.signedOut] = true

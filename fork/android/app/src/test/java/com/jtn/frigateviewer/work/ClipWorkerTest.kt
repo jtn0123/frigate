@@ -164,9 +164,6 @@ class ClipWorkerTest {
         assertTrue(result is ListenableWorker.Result.Success)
         assertEquals(1, saved.size)
         assertEquals("Nothing posted without the permission", emptyList<String>(), posted())
-        assertTrue(ClipNotifications(context).askable)
-        allowNotifications()
-        assertFalse(ClipNotifications(context).askable)
     }
 
     @Test

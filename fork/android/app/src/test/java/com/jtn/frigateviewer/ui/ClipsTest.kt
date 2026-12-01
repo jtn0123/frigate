@@ -163,8 +163,8 @@ class ClipsTest {
         assertEquals("image/jpeg", clips.share?.mime)
     }
 
-    /** Background jobs as the test tells them to go; [wantsNotifications] as on Android 13 without the permission. */
-    private class FakeJobs(override val wantsNotifications: Boolean = true) : ClipJobs {
+    /** Background jobs advanced by the test. */
+    private class FakeJobs : ClipJobs {
         val states = MutableSharedFlow<ClipState?>(replay = 8)
         val requests = CopyOnWriteArrayList<ClipRequest>()
         var cancelled = 0
@@ -187,15 +187,13 @@ class ClipsTest {
     private val api get() = FrigateApi(buildHttpClient(null, pin = null), serverRule.server.url("/").toString())
 
     @Test
-    fun aClipSavedInTheBackgroundIsFollowedAndAsksForNotificationsOnce() {
+    fun aClipSavedInTheBackgroundIsFollowedWithoutInterruptingTheSave() {
         val jobs = FakeJobs()
         val clips = Clips(scope, onSessionLost = {}, media, jobs)
 
         clips.save(api, item, "Driveway")
         compose.awaitMain { jobs.requests.isNotEmpty() }
         assertEquals(ClipRequest("r1", "driveway", 95, 125, clipName("Driveway", 100.0)), jobs.requests.single())
-        assertTrue(clips.asksNotifications)
-        clips.notificationsAsked()
         assertNull("A second tap waits for the first", clips.save(api, item, "Driveway"))
 
         runBlocking {
@@ -205,17 +203,16 @@ class ClipsTest {
         awaitState(clips) { it == ClipState.Saved("content://media/video/9") }
 
         clips.save(api, item, "Driveway")
-        assertFalse("Asked once only", clips.asksNotifications)
+        compose.awaitMain { jobs.requests.size == 2 }
     }
 
     @Test
     fun aJobThatEndsTheSessionSignsOutAndCancelledWorkLeavesNoState() {
         val lost = CopyOnWriteArrayList<UiText?>()
-        val jobs = FakeJobs(wantsNotifications = false)
+        val jobs = FakeJobs()
         val clips = Clips(scope, onSessionLost = { lost += it }, media, jobs)
 
         clips.save(api, item, "Driveway")
-        assertFalse("Allowed already, so not asked", clips.asksNotifications)
         runBlocking { jobs.states.emit(ClipState.Failed(Failure.SessionExpired)) }
         awaitState(clips) { it is ClipState.Failed }
         assertEquals(listOf<UiText?>(null), lost)
