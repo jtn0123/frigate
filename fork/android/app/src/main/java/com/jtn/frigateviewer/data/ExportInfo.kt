@@ -47,8 +47,11 @@ internal suspend fun FrigateApi.exportInfo(id: String): ExportInfo? = orNullIfNo
  * Export [id] from the whole list, for a server without job status: the
  * only way such a server says how an export is going.
  */
-private suspend fun FrigateApi.listedExport(id: String): ExportInfo? =
-    getBody(url("api/exports")) { reply -> frigateJson.decodeFromString<List<ExportInfo>>(reply).firstOrNull { it.id == id } }
+private suspend fun FrigateApi.listedExport(id: String, resuming: Boolean): ExportInfo? {
+    val listed = getBody(url("api/exports")) { reply -> frigateJson.decodeFromString<List<ExportInfo>>(reply).firstOrNull { it.id == id } }
+    if (resuming && listed == null) throw ExportExpired()
+    return listed
+}
 
 /** Where export job [id] is, from `/api/jobs/export/<id>`; only what the app reads. */
 @Serializable
@@ -84,13 +87,17 @@ suspend fun FrigateApi.awaitExport(
     intervalMs: Long = EXPORT_POLL_MS,
     timeoutMs: Long = EXPORT_TIMEOUT_MS,
     clock: () -> Long = System::currentTimeMillis,
+    resuming: Boolean = false,
 ): ExportInfo {
     val deadline = clock() + timeoutMs
     var jobSeen = false
     while (clock() < deadline) {
         val job = exportJob(id)
         when {
-            job == null && !jobSeen -> listedExport(id).takeIf { it.isDone() }?.let { return it }
+            job == null && !jobSeen -> {
+                val listed = listedExport(id, resuming)
+                if (listed != null && listed.isDone()) return listed
+            }
             // A finished job is dropped a few seconds after it ends, so its export says how it went.
             job == null || job.succeeded -> return finishedExport(id)
             job.failed -> throw IOException(exportFailure(job))
@@ -102,8 +109,12 @@ suspend fun FrigateApi.awaitExport(
 }
 
 /** Export [id], read once its job has ended; one that is not there, or not finished, did not work. */
-private suspend fun FrigateApi.finishedExport(id: String): ExportInfo =
-    exportInfo(id).takeIf { it.isDone() } ?: throw IOException(EXPORT_GONE)
+private suspend fun FrigateApi.finishedExport(id: String): ExportInfo {
+    val info = exportInfo(id) ?: throw ExportExpired()
+    return info.takeIf { it.isDone() } ?: throw IOException(EXPORT_GONE)
+}
+
+internal class ExportExpired : IOException(EXPORT_GONE)
 
 private fun exportFailure(job: ExportJob) =
     "The server could not make the clip" + (job.errorMessage?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: "")

@@ -20,7 +20,14 @@ suspend fun FrigateApi.saveClip(
     onDownloading: suspend () -> Unit = {},
 ): String {
     val id = exportId ?: startExport(request.camera, request.start, request.end, request.name).also { onStarted(it) }
-    val info = awaitExport(id)
+    val info = awaitExport(id, resuming = exportId != null)
     onDownloading()
-    return media.saveVideo("${request.name}.mp4") { out -> downloadExport(info, out) }
+    return media.saveVideo("${request.name}.mp4") { out ->
+        try {
+            downloadExport(info, out)
+        } catch (e: HttpException) {
+            if (e.code == java.net.HttpURLConnection.HTTP_NOT_FOUND || e.code == java.net.HttpURLConnection.HTTP_GONE) throw ExportExpired()
+            throw e
+        }
+    }
 }
