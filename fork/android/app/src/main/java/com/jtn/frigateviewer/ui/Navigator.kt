@@ -1,6 +1,7 @@
 package com.jtn.frigateviewer.ui
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -13,12 +14,16 @@ enum class Tab { CAMERAS, REVIEW, SETTINGS }
  * returns to the same screen after Android stops the app in the background.
  */
 class Navigator(private val saved: SavedStateHandle) {
+    internal var revision by mutableLongStateOf(0L)
+        private set
+
     private var tabState by mutableStateOf(
         saved.get<String>(TAB_KEY)?.let { name -> Tab.entries.firstOrNull { it.name == name } } ?: Tab.CAMERAS,
     )
     var tab: Tab
         get() = tabState
         set(value) {
+            if (tabState != value) revision++
             tabState = value
             saved[TAB_KEY] = value.name
         }
@@ -55,6 +60,7 @@ class Navigator(private val saved: SavedStateHandle) {
 
     private fun update(change: MutableList<Overlay>.() -> Unit) {
         stack.change()
+        revision++
         saved[OVERLAYS_KEY] = encodeOverlays(stack)
     }
 

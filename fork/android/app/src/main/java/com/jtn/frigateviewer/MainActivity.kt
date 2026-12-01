@@ -67,7 +67,9 @@ class MainActivity : ComponentActivity() {
         // Once only: a recreated activity has already opened it.
         if (savedInstanceState == null) openFromWidget(intent)
         if (savedInstanceState?.getBoolean("alert_pending") != false) alertTarget = AlertTarget.from(this, intent)
-        shortcut = if (savedInstanceState == null) {
+        shortcut = if (intent.fromHistory) {
+            null
+        } else if (savedInstanceState == null) {
             ShortcutTarget.from(intent)
         } else {
             savedInstanceState.getString("shortcut_action")?.let {

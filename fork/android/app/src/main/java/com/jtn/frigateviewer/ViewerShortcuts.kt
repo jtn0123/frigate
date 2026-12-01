@@ -19,20 +19,29 @@ import com.jtn.frigateviewer.ui.Overlay
 import com.jtn.frigateviewer.ui.Tab
 import com.jtn.frigateviewer.widget.widgetKey
 import java.time.Instant
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val REVIEW = "com.jtn.frigateviewer.REVIEW"
 private const val SEARCH = "com.jtn.frigateviewer.SEARCH"
 private const val TIMELINE = "com.jtn.frigateviewer.RECENT_TIMELINE"
 private const val RECENT_ID = "recent_timeline"
+private const val REFRESH_TIMEOUT_MS = 10_000L
 private const val LOOKBACK_SECONDS = 300L
 
 internal data class ShortcutTarget(val action: String, val key: String? = null) {
     companion object {
-        fun from(intent: Intent?): ShortcutTarget? = when (val action = intent?.action) {
-            REVIEW, SEARCH -> ShortcutTarget(action)
-            TIMELINE -> intent.identifier?.let { ShortcutTarget(action, it) }
-            else -> null
+        fun from(intent: Intent?): ShortcutTarget? {
+            if (intent == null || intent.fromHistory) return null
+            return when (val action = intent.action) {
+                REVIEW, SEARCH -> ShortcutTarget(action)
+                TIMELINE -> intent.identifier?.let { ShortcutTarget(action, it) }
+                else -> null
+            }
         }
     }
 
@@ -53,12 +62,18 @@ internal data class ShortcutTarget(val action: String, val key: String? = null) 
     val needsCameras get() = action == TIMELINE
 }
 
+internal val Intent.fromHistory get() = flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+
 /** Keep the launcher's camera reference opaque, including in shortcuts pinned before sign-out. */
 internal class RecentTimeline(private val context: Context) {
-    private val launcher = context.getSystemService(ShortcutManager::class.java)
+    private val launcher get() = context.getSystemService(ShortcutManager::class.java)
     private val published get() = launcher.dynamicShortcuts.firstOrNull { it.id == RECENT_ID }
 
-    fun update(viewed: String?, cameras: Set<String>?) {
+    suspend fun publish(viewed: String?, cameras: Set<String>?) = withContext(Dispatchers.IO) {
+        publications.withLock { update(viewed, cameras) }
+    }
+
+    private fun update(viewed: String?, cameras: Set<String>?) {
         val previous = published
         if (viewed != null && viewed in cameras.orEmpty()) {
             if (previous?.intent?.identifier == viewed) return
@@ -73,6 +88,10 @@ internal class RecentTimeline(private val context: Context) {
         } else if (previous != null && cameras != null && previous.intent?.identifier !in cameras) {
             launcher.removeDynamicShortcuts(listOf(RECENT_ID))
         }
+    }
+
+    private companion object {
+        val publications = Mutex()
     }
 }
 
@@ -94,25 +113,41 @@ internal fun ViewerShortcuts(vm: AppViewModel, target: ShortcutTarget?, consumed
     LaunchedEffect(allowed, vm.loaded, settings == null, vm.unsavedSession, viewed, names) {
         val recent = RecentTimeline(context)
         if (vm.loaded && (settings == null || vm.unsavedSession)) {
-            recent.update(null, emptySet())
+            recent.publish(null, emptySet())
         } else if (allowed && names != null) {
-            recent.update(viewed?.let { widgetKey(owner.orEmpty(), it) }, names.keys)
+            recent.publish(viewed?.let { widgetKey(owner.orEmpty(), it) }, names.keys)
         }
     }
+    val revision = remember(target) { vm.nav.revision }
     LaunchedEffect(target, allowed, owner) {
         if (target == null || !allowed) return@LaunchedEffect
-        val current = if (target.needsCameras) {
-            // A warm activity's previous config can still contain a camera that was deleted.
-            if (!vm.cameraStatus.refreshing) vm.refreshCameras()
-            snapshotFlow { vm.cameras !is Remote.Loading && !vm.cameraStatus.refreshing }.first { it }
-            vm.startup.confirmed?.takeIf { vm.cameraStatus.cachedAt == null }
-                ?.associate { widgetKey(owner.orEmpty(), it.name) to it.name }.orEmpty()
+        val notice = if (target.needsCameras) {
+            openTimelineShortcut(vm, target, owner.orEmpty(), revision)
         } else {
-            emptyMap()
+            target.open(vm.nav, emptyMap(), Instant.now().epochSecond)
+            null
         }
-        if (!target.open(vm.nav, current, Instant.now().epochSecond)) {
-            Toast.makeText(context, R.string.cam_unavailable, Toast.LENGTH_SHORT).show()
-        }
+        notice?.let { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
         consumed()
     }
 }
+
+private suspend fun openTimelineShortcut(vm: AppViewModel, target: ShortcutTarget, owner: String, revision: Long): Int? {
+    if (vm.nav.revision != revision) return null
+    if (!vm.cameraStatus.refreshing) vm.refreshCameras()
+    val ready = awaitShortcutRefresh(vm.nav, revision) { vm.cameras !is Remote.Loading && !vm.cameraStatus.refreshing }
+    if (vm.nav.revision != revision) return null
+    val cameras = vm.startup.confirmed?.takeIf { ready && vm.cameraStatus.cachedAt == null }
+    val names = cameras.orEmpty().associate { widgetKey(owner, it.name) to it.name }
+    val opened = target.open(vm.nav, names, Instant.now().epochSecond)
+    return when {
+        opened -> null
+        cameras == null -> R.string.shortcut_camera_offline
+        else -> R.string.cam_unavailable
+    }
+}
+
+internal suspend fun awaitShortcutRefresh(nav: Navigator, revision: Long, ready: () -> Boolean): Boolean =
+    withTimeoutOrNull(REFRESH_TIMEOUT_MS) {
+        snapshotFlow { nav.revision != revision || ready() }.first { it }
+    } == true

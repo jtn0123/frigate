@@ -22,6 +22,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
@@ -32,6 +33,7 @@ import androidx.work.testing.WorkManagerTestInitHelper
 import com.jtn.frigateviewer.alerts.AlertCursor
 import com.jtn.frigateviewer.alerts.AlertTarget
 import com.jtn.frigateviewer.data.ServerSettings
+import com.jtn.frigateviewer.ui.AppViewModel
 import com.jtn.frigateviewer.ui.json
 import com.jtn.frigateviewer.widget.CameraWidget
 import com.jtn.frigateviewer.widget.WidgetChoice
@@ -39,6 +41,8 @@ import com.jtn.frigateviewer.widget.WidgetChoices
 import com.jtn.frigateviewer.widget.WidgetUpdates
 import com.jtn.frigateviewer.widget.jpegBytes
 import com.jtn.frigateviewer.work.WidgetWorker
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -219,11 +223,70 @@ class MainActivityTest {
                 awaitText("No cameras")
                 assertEquals("Camera unavailable", ShadowToast.getTextOfLatestToast())
                 compose.onNodeWithContentDescription("Back").assertDoesNotExist()
-                assertTrue(launcher.dynamicShortcuts.isEmpty())
+                awaitLooper(what = "removed launcher shortcut") { launcher.dynamicShortcuts.isEmpty() }
             } finally {
                 // ActivityScenario identifies its activity at teardown by its original launch intent.
                 activity.intent = launch
             }
+        }
+    }
+
+    private fun timelineIntent() = Intent(context, MainActivity::class.java)
+        .setAction("com.jtn.frigateviewer.RECENT_TIMELINE").setIdentifier("old")
+
+    @Test
+    fun reopeningFromRecentsDoesNotReplaySearch() {
+        useServer()
+        val history = Intent(context, MainActivity::class.java).setAction("com.jtn.frigateviewer.SEARCH")
+            .addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+        ActivityScenario.launch<MainActivity>(history).use {
+            awaitLooper(what = "camera list from Recents") {
+                compose.onAllNodes(hasContentDescription("Driveway", substring = true)).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithContentDescription("Back").assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun timelineShortcutReportsAnUnreachableRecorder() {
+        useServer()
+        serverRule.server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) =
+                if (request.url.encodedPath == "/api/config") json("{}", 503) else routes.dispatch(request)
+        }
+        ActivityScenario.launch<MainActivity>(timelineIntent()).use {
+            awaitLooper(what = "offline timeline notice") {
+                compose.mainClock.advanceTimeByFrame()
+                ShadowToast.getTextOfLatestToast() == context.getString(R.string.shortcut_camera_offline)
+            }
+            compose.onNodeWithContentDescription("Back").assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun openingSettingsCancelsAPendingTimelineShortcut() {
+        useServer()
+        val release = CountDownLatch(1)
+        serverRule.server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.url.encodedPath == "/api/config") check(release.await(15, TimeUnit.SECONDS))
+                return routes.dispatch(request)
+            }
+        }
+        ActivityScenario.launch<MainActivity>(timelineIntent()).use { scenario ->
+            lateinit var vm: AppViewModel
+            scenario.onActivity { vm = ViewModelProvider(it)[AppViewModel::class.java] }
+            try {
+                awaitText("Settings")
+                compose.onNodeWithText("Settings").performClick()
+                awaitText("Appearance")
+            } finally {
+                release.countDown()
+            }
+            awaitLooper(what = "fresh camera list after leaving") { vm.startup.confirmed != null }
+            compose.waitForIdle()
+            compose.onNodeWithText("Appearance").assertExists()
+            assertEquals(null, ShadowToast.getTextOfLatestToast())
         }
     }
 
