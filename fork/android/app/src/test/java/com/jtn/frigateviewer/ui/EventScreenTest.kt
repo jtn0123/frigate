@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.ui
 
+import android.content.Context
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsEnabled
@@ -8,10 +9,12 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.SavedStateHandle
+import androidx.test.core.app.ApplicationProvider
 import com.jtn.frigateviewer.data.MediaFiles
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ReviewItem
@@ -115,9 +118,26 @@ class EventScreenTest {
         val vm = show()
         compose.runOnIdle { vm.openEvent(vm.item("middle")) }
 
-        compose.onNodeWithText("Watch Driveway live", substring = true).performClick()
+        compose.onNodeWithText("Watch Driveway live", substring = true).performScrollTo().performClick()
 
         compose.runOnIdle { assertEquals(Overlay.CameraDetail("driveway"), vm.nav.overlays.last()) }
+    }
+
+    @Test
+    fun anOlderEventOpensItsOwnTimelineAndBackReturnsToIt() {
+        val vm = show()
+        val item = vm.item("middle")
+        compose.runOnIdle { vm.openEvent(item) }
+        compose.onNodeWithText("Show before and after").performScrollTo().performClick()
+        compose.awaitText(formatClock(item.startTime - 5))
+        val res = ApplicationProvider.getApplicationContext<Context>().resources
+        compose.onNodeWithText(dayLabel(item.startTime).resolve(res)).assertExists()
+        compose.onNodeWithContentDescription("Timeline").assertExists()
+        compose.runOnIdle {
+            assertEquals(Overlay.Timeline(item.camera, item.startTime.toLong(), eventEnd = item.endTime?.toLong()), vm.nav.overlays.last())
+            vm.nav.back()
+            assertEquals(Overlay.Event(item.id), vm.nav.overlays.last())
+        }
     }
 
     @Test
@@ -138,7 +158,7 @@ class EventScreenTest {
         compose.runOnIdle { vm.openEvent(vm.item("middle")) }
         compose.onNodeWithContentDescription("Exit fullscreen").assertExists()
 
-        listOf("Older", "Newer", "Share snapshot", "Save clip", "Mark reviewed").forEach { action ->
+        listOf("Older", "Newer", "Share snapshot", "Save clip", "Mark reviewed", "Show before and after").forEach { action ->
             compose.onNodeWithContentDescription(action)
                 .assertIsEnabled()
                 .assertHasClickAction()
@@ -152,6 +172,9 @@ class EventScreenTest {
         compose.onNodeWithContentDescription("Older").performClick()
         compose.runOnIdle { assertEquals("old", vm.openEventId()) }
         compose.onNodeWithContentDescription("Older").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Show before and after").performClick()
+        compose.onNodeWithContentDescription("Show timeline controls").performClick()
+        compose.awaitText(formatClock(vm.item("old").startTime - 5))
         compose.onNodeWithContentDescription("Exit fullscreen").assertExists()
     }
 

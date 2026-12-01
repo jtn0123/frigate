@@ -282,7 +282,7 @@ private fun OverlayScreen(vm: AppViewModel, session: Session, imageLoader: Image
             ?.let { RecordingScreen(vm, session, it, overlay.minutes, overlay.end) }
             ?: Unavailable(vm, vm.cameras, onRetry = vm::refreshCameras)
         is Overlay.Timeline -> vm.cameraByName(overlay.camera)
-            ?.let { TimelineScreen(vm, session, it, overlay.start) }
+            ?.let { TimelineScreen(vm, session, it, overlay) }
             ?: Unavailable(vm, vm.cameras, onRetry = vm::refreshCameras)
         is Overlay.LiveGrid -> LiveGridScreen(vm, session, overlay.cameras, covered)
         Overlay.Health -> HealthScreen(
