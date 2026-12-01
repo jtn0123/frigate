@@ -10,7 +10,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.SkipPrevious
@@ -63,16 +65,26 @@ import com.jtn.frigateviewer.data.recordingSpans
 import com.jtn.frigateviewer.data.remote
 import com.jtn.frigateviewer.data.timelineEvents
 import com.jtn.frigateviewer.data.vodUrl
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
 /** Open on the requested moment, including an event on a day whose footage has expired. */
 @Composable
-fun TimelineScreen(vm: AppViewModel, session: Session, camera: Camera, start: Long) {
+fun TimelineScreen(vm: AppViewModel, session: Session, camera: Camera, entry: Overlay.Timeline) {
     val zone = ZoneId.systemDefault()
-    val now by rememberSaveable { mutableLongStateOf(System.currentTimeMillis() / 1000) }
-    var selected by rememberSaveable { mutableLongStateOf(start) }
-    val day = remember(selected, now, zone) { TimelineDay.containing(selected, now, zone) }
+    val clock = LocalClock.current
+    val now by rememberSaveable { mutableLongStateOf(clock() / 1000) }
+    var picked by rememberSaveable { mutableStateOf<Long?>(null) }
+    val rolling = entry.rolling && picked == null
+    val day = remember(entry, picked, now, zone) {
+        when {
+            rolling -> TimelineDay.rolling(now, zone)
+            picked != null -> TimelineDay.containing(checkNotNull(picked), now, zone)
+            else -> TimelineDay.containing(entry.start, now, zone, entry.eventEnd)
+        }
+    }
+    val start = picked ?: if (entry.eventEnd != null) entry.start - EVENT_LEAD_SECONDS else entry.start
     val sessionLost = LocalSessionLost.current
     var attempt by remember { mutableIntStateOf(0) }
     var summary by remember(session.api, camera.name, zone) { mutableStateOf<Remote<List<LocalDate>>>(Remote.Loading) }
@@ -81,24 +93,44 @@ fun TimelineScreen(vm: AppViewModel, session: Session, camera: Camera, start: Lo
     }
     val days = (summary as? Remote.Ready)?.value
     val picker: @Composable () -> Unit = {
-        RecordingDayPicker(day.date, days.orEmpty()) { selected = it.atStartOfDay(zone).toEpochSecond() }
+        RecordingDayPicker(day.date, days.orEmpty(), rolling) { date, previous ->
+            picked = if (previous) {
+                date.plusDays(1).atStartOfDay(zone).toEpochSecond() - FIVE_MINUTES
+            } else {
+                date.atStartOfDay(zone).toEpochSecond()
+            }
+        }
+        if (summary == Remote.Loading) {
+            val loading = stringResource(R.string.timeline_loading_days)
+            CircularProgressIndicator(Modifier.height(24.dp).semantics { contentDescription = loading })
+        }
         if (summary is Remote.Failed) {
             RetryLine(stringResource(R.string.timeline_days_unavailable), RetryGroup) { attempt++ }
         }
     }
-    val noRecordings = days?.contains(day.date) == false
-    if (summary == Remote.Loading || day.end <= day.from || noRecordings) {
-        Column {
+    val missing = remember(day, zone, days) {
+        val first = Instant.ofEpochSecond(day.from).atZone(zone).toLocalDate()
+        val last = Instant.ofEpochSecond(day.end - 1).atZone(zone).toLocalDate()
+        days?.none { it in first..last } == true
+    }
+    // A server can silently group the summary in UTC for an unfamiliar phone zone.
+    // Absolute coverage is authoritative when none of the reported dates match.
+    var confirmedEmpty by remember(session.api, camera.name, day, missing) { mutableStateOf(false) }
+    LaunchedEffect(session.api, camera.name, day, missing) {
+        if (missing && !days.isNullOrEmpty() && day.end > day.from) {
+            val spans = loadRemote({ sessionLost() }) { session.api.recordingSpans(camera.name, day.from, day.end) }
+            confirmedEmpty = spans is Remote.Ready && spans.value.isEmpty()
+        }
+    }
+    if (day.end <= day.from || days?.isEmpty() == true || confirmedEmpty) {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
             DetailHeader(camera.label, onBack = { vm.nav.back() })
-            if (summary == Remote.Loading) {
-                CircularProgressIndicator(Modifier.padding(16.dp))
-            } else {
-                picker()
-                Text(stringResource(R.string.timeline_empty_day), Modifier.padding(16.dp))
-            }
+            picker()
+            val message = if (day.end <= day.from) R.string.timeline_still_recording else R.string.timeline_empty_day
+            Text(stringResource(message), Modifier.padding(16.dp))
         }
     } else {
-        TimelinePlayback(vm, session, camera, selected, day, picker)
+        TimelinePlayback(vm, session, camera, start, day, rolling, picker)
     }
 }
 
@@ -110,14 +142,15 @@ private fun TimelinePlayback(
     camera: Camera,
     start: Long,
     day: TimelineDay,
+    rolling: Boolean,
     picker: @Composable () -> Unit,
 ) {
     val from = day.from
     val end = day.end
     val latest = end - 1
-    val at = rememberSaveable(from) { mutableLongStateOf(start.coerceIn(from, latest)) }
-    var playFrom by rememberSaveable(from) { mutableLongStateOf(at.longValue) }
-    var scrubbing by remember(from) { mutableStateOf(false) }
+    val at = rememberSaveable(day) { mutableLongStateOf(start.coerceIn(from, latest)) }
+    var playFrom by rememberSaveable(day) { mutableLongStateOf(at.longValue) }
+    var scrubbing by remember(day) { mutableStateOf(false) }
     // How far into the playlist each moment is; read where the playhead moves, so arriving composes nothing again.
     val clock = remember { mutableStateOf<TimelineClock?>(null) }
     LaunchedEffect(session.api, camera.name, playFrom, end) {
@@ -180,11 +213,11 @@ private fun TimelinePlayback(
         if (compact) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) { picker() }
-                PlayheadClock(position)
+                PlayheadClock(position, day.date.takeUnless { rolling })
             }
         } else {
             picker()
-            PlayheadClock(position)
+            PlayheadClock(position, day.date.takeUnless { rolling })
         }
         TimelineStrip(
             compact = compact,
@@ -229,8 +262,13 @@ internal fun clockFor(known: TimelineClock?, playFrom: Long, end: Long): Timelin
 
 /** The time under the playhead; the only text that follows it, so the only part composed again as it moves. */
 @Composable
-private fun PlayheadClock(at: () -> Long) {
-    Text(formatClock(at().toDouble()), style = MaterialTheme.typography.headlineSmall.merge(Tabular))
+private fun PlayheadClock(at: () -> Long, pickerDate: LocalDate?) {
+    val time = at().toDouble()
+    Column {
+        Text(formatClock(time), style = MaterialTheme.typography.headlineSmall.merge(Tabular))
+        val date = localDate(time)
+        if (date != pickerDate) Text(dayLabel(date).resolve(), style = MaterialTheme.typography.bodyMedium, color = Palette.TextSecondary)
+    }
 }
 
 /** The latest item in [sorted] (oldest first) that started before [at], with a moment's leeway so it does not find the one playing. */

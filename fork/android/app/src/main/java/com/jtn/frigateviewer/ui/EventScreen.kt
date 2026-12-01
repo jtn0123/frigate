@@ -38,6 +38,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -80,7 +81,10 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem) {
     // when opened from a camera, otherwise the current review filter.
     val list = if (vm.nav.overlays.any { it is Overlay.CameraDetail }) vm.reviewsFor(item.camera) else vm.filteredReviews
     val (older, newer) = adjacentReviews(list, item)
-    val openTimeline = { vm.nav.push(Overlay.Timeline(item.camera, item.startTime.toLong())) }
+    val clock = LocalClock.current
+    val openTimeline = {
+        vm.nav.push(Overlay.Timeline(item.camera, item.startTime.toLong(), eventEnd = item.endTime?.toLong() ?: clock() / 1000))
+    }
 
     PlaybackLayout(
         vm = vm,
@@ -215,46 +219,55 @@ internal fun PlaybackLayout(
     // Back leaves fullscreen before it leaves the recording.
     FullscreenBackHandler(landscape, setFullscreen)
 
+    var showDetails by rememberSaveable { mutableStateOf(false) }
     if (landscape) {
-        var showDetails by rememberSaveable { mutableStateOf(false) }
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
-            VodVideo(playback, Modifier.fillMaxSize())
-            // One row, so a long title ends short of the actions rather than under them. The
-            // shade keeps white icons legible over a bright picture.
-            Row(
-                Modifier.fillMaxWidth().background(TopShade).safeDrawingPadding().padding(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = { vm.nav.back() }) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.rev_back), tint = Color.White)
+        Column(Modifier.fillMaxSize().background(Color.Black)) {
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                VodVideo(playback, Modifier.fillMaxSize())
+                // One row, so a long title ends short of the actions rather than under them. The
+                // shade keeps white icons legible over a bright picture.
+                Row(
+                    Modifier.fillMaxWidth().background(TopShade).safeDrawingPadding().padding(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = { vm.nav.back() }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.rev_back), tint = Color.White)
+                    }
+                    Text(
+                        title,
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    CompositionLocalProvider(LocalContentColor provides Color.White) { actions() }
+                    if (fullscreenDetails) {
+                        val label = if (showDetails) R.string.timeline_hide_controls else R.string.timeline_show_controls
+                        IconToggleButton(checked = showDetails, onCheckedChange = { showDetails = it }) {
+                            Icon(Icons.Outlined.Timeline, stringResource(label), tint = Color.White)
+                        }
+                    }
+                    OverlayIconButton(Icons.Filled.FullscreenExit, stringResource(R.string.rev_exit_fullscreen)) { setFullscreen(false) }
                 }
-                Text(
-                    title,
-                    color = Color.White,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                CompositionLocalProvider(LocalContentColor provides Color.White) { actions() }
-                if (fullscreenDetails) {
-                    val label = if (showDetails) R.string.timeline_hide_controls else R.string.timeline_show_controls
-                    OverlayIconButton(Icons.Outlined.Timeline, stringResource(label)) { showDetails = !showDetails }
+                // Clear of the player's own controls, which sit in the middle and along the bottom.
+                steps?.let {
+                    StepButton(
+                        Icons.Outlined.SkipPrevious,
+                        stringResource(R.string.rev_older),
+                        it.older,
+                        Modifier.align(Alignment.CenterStart),
+                    )
+                    StepButton(Icons.Outlined.SkipNext, stringResource(R.string.rev_newer), it.newer, Modifier.align(Alignment.CenterEnd))
                 }
-                OverlayIconButton(Icons.Filled.FullscreenExit, stringResource(R.string.rev_exit_fullscreen)) { setFullscreen(false) }
             }
             if (fullscreenDetails && showDetails) {
                 Column(
-                    Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                        .heightIn(max = LocalWindowInfo.current.containerDpSize.height * 0.65f)
+                    Modifier.fillMaxWidth()
+                        .heightIn(max = LocalWindowInfo.current.containerDpSize.height * 0.5f)
                         .background(Palette.Chrome).safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) { details() }
-            }
-            // Clear of the player's own controls, which sit in the middle and along the bottom.
-            steps?.let {
-                StepButton(Icons.Outlined.SkipPrevious, stringResource(R.string.rev_older), it.older, Modifier.align(Alignment.CenterStart))
-                StepButton(Icons.Outlined.SkipNext, stringResource(R.string.rev_newer), it.newer, Modifier.align(Alignment.CenterEnd))
             }
         }
         return

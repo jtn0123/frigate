@@ -23,8 +23,20 @@ class TimelineDayTest {
     @Test
     fun todayStopsAtTheOpeningTimeEvenWhenTheEventIsAheadOfThePhone() {
         val date = LocalDate.of(2026, 12, 1)
-        val expected = TimelineDay(date, date.atStartOfDay(zone).toEpochSecond(), now)
+        val expected = TimelineDay(date, date.atStartOfDay(zone).toEpochSecond(), now - 30)
         assertEquals(expected, TimelineDay.containing(now - 10, now, zone))
         assertEquals(expected, TimelineDay.containing(now + 86400, now, zone))
+    }
+
+    @Test
+    fun eventsAtEitherMidnightKeepAnHourOnBothSidesOfTheEvent() {
+        val midnight = LocalDate.of(2025, 3, 9).atStartOfDay(zone).toEpochSecond()
+        val next = LocalDate.of(2025, 3, 10).atStartOfDay(zone).toEpochSecond()
+        val early = TimelineDay.containing(midnight + 3, now, zone, eventEnd = midnight + 20)
+        assertEquals(midnight + 3 - 3600, early.from)
+        assertEquals(next, early.end)
+        val late = TimelineDay.containing(next - 10, now, zone, eventEnd = next + 12)
+        assertEquals(midnight, late.from)
+        assertEquals(next + 12 + 3600, late.end)
     }
 }

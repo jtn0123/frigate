@@ -24,10 +24,10 @@ sealed interface Overlay {
     @SerialName("recording")
     data class Recording(val camera: String, val minutes: Int, val end: Long) : Overlay
 
-    /** A camera's last 24 hours, playing from [start] (epoch seconds). */
+    /** [start] is an epoch second. Camera shortcuts roll back 24 hours; events include their surroundings. */
     @Serializable
     @SerialName("timeline")
-    data class Timeline(val camera: String, val start: Long) : Overlay
+    data class Timeline(val camera: String, val start: Long, val rolling: Boolean = false, val eventEnd: Long? = null) : Overlay
 
     /** Several cameras live at once; empty means the first four. */
     @Serializable

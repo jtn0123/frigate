@@ -204,6 +204,7 @@ class ScreenshotTest {
             compose.runOnIdle { vm.nav.push(Overlay.Timeline("driveway", at)) }
             compose.awaitMain { compose.onAllNodes(hasContentDescription("Show timeline controls")).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithContentDescription("Show timeline controls").performClick()
+            compose.awaitMain { compose.onAllNodes(hasContentDescription("Loading recorded days")).fetchSemanticsNodes().isEmpty() }
             compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).captureRoboImage(
                 roborazziOptions = options,
             )

@@ -9,4 +9,7 @@
     <string name="timeline_day_overview">Day overview</string>
     <string name="timeline_show_controls">Show timeline controls</string>
     <string name="timeline_hide_controls">Hide timeline controls</string>
+    <string name="timeline_choose_day">Choose a recorded day</string>
+    <string name="timeline_loading_days">Loading recorded days</string>
+    <string name="timeline_still_recording">Recordings for this day are still being written</string>
 </resources>
