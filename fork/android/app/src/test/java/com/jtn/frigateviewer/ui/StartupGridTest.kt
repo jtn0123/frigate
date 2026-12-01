@@ -1,0 +1,46 @@
+package com.jtn.frigateviewer.ui
+
+import com.jtn.frigateviewer.data.Camera
+import com.jtn.frigateviewer.data.Remote
+import com.jtn.frigateviewer.data.ServerSettings
+import com.jtn.frigateviewer.data.StartupGrid
+import com.jtn.frigateviewer.data.pictureOwner
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class StartupGridTest : ViewerSessionFixture() {
+    @Test
+    fun savedGridAndColumnsAppearBeforeConfigAndOnlyAuthorizedFreshCamerasReplaceThem() {
+        val saved = runBlocking { store.save(ServerSettings(baseUrl = url(), gridColumns = 2, username = "viewer", token = "jwt")) }
+        val old = Camera("old", "Last visit", 1, true, emptyMap(), 4, 3)
+        val grid = StartupGrid(saved.pictureOwner, 1234, listOf(old))
+        runBlocking { store.startup.save(saved, grid) }
+
+        val releaseConfig = CountDownLatch(1)
+        hooks["/api/config"] = {
+            check(releaseConfig.await(10, TimeUnit.SECONDS))
+            null
+        }
+        bodies["/api/config"] = """{"cameras":{"new":{},"restricted":{}}}"""
+        bodies["/api/profile"] = """{"username":"viewer","allowed_cameras":["new"]}"""
+        val vm = viewModel()
+        try {
+            assertEquals(listOf(old), (runOnMain { vm.cameras } as Remote.Ready).value)
+            assertEquals(2, runOnMain { vm.session?.settings?.gridColumns })
+            assertEquals(1234L, runOnMain { vm.cameraStatus.cachedAt })
+            assertNull(runOnMain { vm.startup.confirmed })
+        } finally {
+            releaseConfig.countDown()
+        }
+        await("fresh cameras") { vm.startup.confirmed?.singleOrNull()?.name == "new" }
+        assertNull(runOnMain { vm.cameraStatus.cachedAt })
+        assertEquals("new", runBlocking { store.startup.restore(saved) }?.cameras?.singleOrNull()?.name)
+        assertTrue(runBlocking { store.clearSession() })
+        assertNull(runBlocking { store.startup.restore(saved) })
+    }
+}

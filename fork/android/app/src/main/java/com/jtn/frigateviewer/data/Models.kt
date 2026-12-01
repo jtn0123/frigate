@@ -4,6 +4,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
 /** A camera as described by Frigate's `/api/config`. */
+@Serializable
 data class Camera(
     val name: String,
     val label: String,

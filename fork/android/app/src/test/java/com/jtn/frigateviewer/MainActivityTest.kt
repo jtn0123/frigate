@@ -8,11 +8,14 @@ import android.appwidget.AppWidgetProviderInfo
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ShortcutManager
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.core.view.WindowCompat
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.edit
@@ -21,6 +24,7 @@ import androidx.datastore.preferences.preferencesDataStoreFile
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.Configuration
 import androidx.work.WorkManager
 import androidx.work.testing.SynchronousExecutor
@@ -58,6 +62,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowToast
 
 /** The app as launched from the home screen widget: a tapped camera opens straight to that camera. */
 @RunWith(RobolectricTestRunner::class)
@@ -191,6 +196,63 @@ class MainActivityTest {
 
             awaitText("Activity · last 24 hours")
             compose.onNodeWithText("Frigate is locked").assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun viewingACameraPublishesItsTimelineAndAWarmLaunchRechecksADeletedCamera() {
+        useServer()
+        val launcher = context.getSystemService(ShortcutManager::class.java)
+        ActivityScenario.launch<MainActivity>(widgetIntent()).use { scenario ->
+            awaitText("Activity · last 24 hours")
+            awaitLooper(what = "recent camera shortcut") { launcher.dynamicShortcuts.size == 1 }
+            val intent = requireNotNull(launcher.dynamicShortcuts.single().intent)
+            serverRule.server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) =
+                    if (request.url.encodedPath == "/api/config") json("""{"cameras":{}}""") else routes.dispatch(request)
+            }
+            lateinit var activity: MainActivity
+            scenario.onActivity { activity = it }
+            val launch = activity.intent
+            try {
+                InstrumentationRegistry.getInstrumentation().callActivityOnNewIntent(activity, intent)
+                awaitText("No cameras")
+                assertEquals("Camera unavailable", ShadowToast.getTextOfLatestToast())
+                compose.onNodeWithContentDescription("Back").assertDoesNotExist()
+                assertTrue(launcher.dynamicShortcuts.isEmpty())
+            } finally {
+                // ActivityScenario identifies its activity at teardown by its original launch intent.
+                activity.intent = launch
+            }
+        }
+    }
+
+    @Test
+    fun signedOutShortcutWaitsAtSignInThenOpensSearch() {
+        useServer()
+        runBlocking { context.container.settingsStore.clearSession() }
+        val intent = Intent(context, MainActivity::class.java).setAction("com.jtn.frigateviewer.SEARCH")
+        ActivityScenario.launch<MainActivity>(intent).use {
+            awaitText("Connect")
+            compose.onNodeWithText("Search").assertDoesNotExist()
+            compose.onNodeWithText("Connect").performScrollTo().performClick()
+            awaitText("Search")
+            compose.onNodeWithContentDescription("Back").assertExists()
+        }
+    }
+
+    @Test
+    fun searchShortcutWaitsForUnlock() {
+        var answer: ((Boolean, String?) -> Unit)? = null
+        useServer(appLock = true) { answer = it }
+        val intent = Intent(context, MainActivity::class.java).setAction("com.jtn.frigateviewer.SEARCH")
+        ActivityScenario.launch<MainActivity>(intent).use {
+            awaitText("Frigate is locked")
+            awaitLooper { answer != null }
+            compose.onNodeWithContentDescription("Back").assertDoesNotExist()
+            answer?.invoke(true, null)
+            awaitText("Search")
+            compose.onNodeWithContentDescription("Back").assertExists()
         }
     }
 

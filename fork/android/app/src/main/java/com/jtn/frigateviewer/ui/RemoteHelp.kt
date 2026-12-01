@@ -49,7 +49,7 @@ internal fun showCameraRemoteHelp(vm: AppViewModel): Boolean {
             val previous = cameras.associate { it.name to vm.snapshots[it.name].frame }
             snapshotFlow {
                 cameras.any {
-                    val frame = vm.snapshots[it.name].frame
+                    val frame = vm.snapshots[it.name].takeUnless { snapshot -> snapshot.cached }?.frame
                     frame != null && frame !== previous[it.name]
                 }
             }
