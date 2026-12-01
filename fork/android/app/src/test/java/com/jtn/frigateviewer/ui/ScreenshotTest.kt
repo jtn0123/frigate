@@ -25,6 +25,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.Density
@@ -255,6 +256,69 @@ class ScreenshotTest {
             VodError(UiText.Plain("The server could not send this recording."), onRetry = {}, Modifier.fillMaxSize())
         }
     }
+
+    @Test
+    fun deletedEvent() {
+        MockWebServer().use { server ->
+            server.start()
+            val at = screenshotMoment()
+            val item = """[{"id":"old","camera":"driveway","start_time":$at,"end_time":${at + 10},"severity":"alert",
+                "has_been_reviewed":true,"thumb_path":"/clips/review/old.webp","data":{"objects":["person"],"detections":["object"]}}]"""
+            var player: androidx.media3.exoplayer.ExoPlayer? = null
+            val vm = compose.showApp(server, temp.root, storeScope, content = { model ->
+                CompositionLocalProvider(LocalPlayerFactory provides { it.build().also { opened -> player = opened } }) {
+                    FrigateTheme { App(model) }
+                }
+            }) { request ->
+                when {
+                    request.url.encodedPath == "/api/config" -> json("""{"cameras":{"driveway":{"friendly_name":"Driveway"}}}""")
+                    request.url.encodedPath == "/api/review" -> json(item)
+                    request.url.encodedPath == "/api/events/object/snapshot.jpg" -> MockResponse.Builder().code(404).build()
+                    request.url.encodedPath == "/clips/review/old.webp" -> MockResponse.Builder().body(Buffer().write(driveway)).build()
+                    request.url.encodedPath.endsWith(".m3u8") -> MockResponse.Builder().code(404).build()
+                    else -> null
+                }
+            }
+            compose.runOnIdle { vm.openEvent(vm.reviewById("old")!!) }
+            compose.awaitMain { player != null }
+            // Media3 schedules playlist retries against the main looper's clock.
+            com.jtn.frigateviewer.waitOnMain("the missing playlist", stepMs = 250) { player?.playerError != null }
+            compose.awaitText("Video no longer kept")
+            compose.awaitMain { compose.onAllNodes(hasContentDescription("Recorded picture")).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Retry").assertDoesNotExist()
+            compose.onRoot().captureRoboImage(roborazziOptions = options)
+        }
+    }
+
+    @Test
+    fun camerasAtMoment() {
+        MockWebServer().use { server ->
+            server.start()
+            val cameras = """{"cameras":{"driveway":{"friendly_name":"Driveway"},"garden":{"friendly_name":"Garden"},
+                "front_door":{"friendly_name":"Front door"},"private":{"friendly_name":"Private camera"}}}"""
+            val at = screenshotMoment()
+            val vm = compose.showApp(server, temp.root, storeScope, content = { FrigateTheme { App(it) } }) { request ->
+                when {
+                    request.url.encodedPath == "/api/config" -> json(cameras)
+                    request.url.encodedPath == "/api/profile" -> json(
+                        """{"username":"owner","allowed_cameras":["driveway","garden","front_door"]}""",
+                    )
+                    request.url.encodedPath.endsWith("snapshot.jpg") -> MockResponse.Builder().body(Buffer().write(driveway)).build()
+                    else -> null
+                }
+            }
+            compose.runOnIdle { vm.nav.push(Overlay.Moment(at)) }
+            compose.awaitMain {
+                compose.onAllNodes(hasContentDescription("Recorded picture"), useUnmergedTree = true).fetchSemanticsNodes().size == 3
+            }
+            compose.onNodeWithText("Private camera").assertDoesNotExist()
+            compose.onRoot().captureRoboImage(roborazziOptions = options)
+        }
+    }
+
+    /** Keep the displayed date and clock identical across host time zones. */
+    private fun screenshotMoment() = java.time.LocalDateTime.of(2020, 1, 3, 12, 30)
+        .atZone(java.time.ZoneId.systemDefault()).toEpochSecond()
 
     @Test
     fun cameraAlerts() = capture {

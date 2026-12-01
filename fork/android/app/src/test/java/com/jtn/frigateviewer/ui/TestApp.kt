@@ -42,6 +42,7 @@ fun ComposeContentTestRule.showApp(
     snapshots: Snapshots = Snapshots(),
     content: @Composable (AppViewModel) -> Unit = { App(it) },
     restoration: StateRestorationTester? = null,
+    waitForReviews: Boolean = true,
     routes: (RecordedRequest) -> MockResponse? = { null },
 ): AppViewModel {
     server.dispatcher = object : Dispatcher() {
@@ -56,7 +57,7 @@ fun ComposeContentTestRule.showApp(
     runBlocking { settingsStore.save(settings(ServerSettings(baseUrl = server.url("/").toString()))) }
     val vm = AppViewModel(saved, settingsStore, media = media, snapshots = snapshots)
     if (restoration == null) setContent { content(vm) } else restoration.setContent { content(vm) }
-    awaitMain { vm.cameras !is Remote.Loading && vm.reviews !is Remote.Loading }
+    awaitMain { vm.cameras !is Remote.Loading && (!waitForReviews || vm.reviews !is Remote.Loading) }
     return vm
 }
 

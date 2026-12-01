@@ -17,6 +17,9 @@ interface MediaFiles {
     /** Saves a video to Movies/Frigate, where the gallery finds it, and returns its `content://` URI. */
     suspend fun saveVideo(name: String, write: suspend (OutputStream) -> Unit): String
 
+    /** Saves the selected JPEG to Pictures/Frigate. */
+    suspend fun savePicture(name: String, write: suspend (OutputStream) -> Unit): String
+
     /** Puts [bytes] where other apps can be handed them to share, and returns its `content://` URI. */
     suspend fun shareable(name: String, bytes: ByteArray): String
 
@@ -25,33 +28,38 @@ interface MediaFiles {
 }
 
 class AndroidMediaFiles(private val context: Context) : MediaFiles {
-    override suspend fun saveVideo(name: String, write: suspend (OutputStream) -> Unit): String = withContext(Dispatchers.IO) {
+    override suspend fun saveVideo(name: String, write: suspend (OutputStream) -> Unit): String =
+        save(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, name, "video/mp4", "Movies/Frigate", write)
+
+    override suspend fun savePicture(name: String, write: suspend (OutputStream) -> Unit): String =
+        save(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, name, "image/jpeg", "Pictures/Frigate", write)
+
+    private suspend fun save(
+        collection: Uri,
+        name: String,
+        type: String,
+        directory: String,
+        write: suspend (OutputStream) -> Unit,
+    ): String = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
-        val uri = newPendingVideo(name)
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, type)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, directory)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(collection, values) ?: throw IOException("Could not create media")
         var published = false
         try {
-            resolver.openOutputStream(uri)?.use { write(it) } ?: throw IOException("Could not save to Movies")
+            resolver.openOutputStream(uri)?.use { write(it) } ?: throw IOException("Could not write media")
             ensureActive()
-            val done = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
-            if (resolver.update(uri, done, null, null) == 0) throw IOException("Could not save to Movies")
+            val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+            if (resolver.update(uri, done, null, null) != 1) throw IOException("Could not publish media")
             published = true
             uri.toString()
         } finally {
-            // Keep ownership of the pending entry until it has been published, including during cancellation.
             if (!published) resolver.delete(uri, null, null)
         }
-    }
-
-    /** An empty video in Movies/Frigate, hidden from the gallery until it is written. */
-    private fun newPendingVideo(name: String): Uri {
-        val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, name)
-            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/Frigate")
-            put(MediaStore.Video.Media.IS_PENDING, 1)
-        }
-        return context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-            ?: throw IOException("Could not save to Movies")
     }
 
     override suspend fun shareable(name: String, bytes: ByteArray): String = withContext(Dispatchers.IO) {

@@ -108,7 +108,7 @@ class AppViewModel(
     saved: SavedStateHandle,
     private val store: SettingsStore,
     private val signIn: SignIn = SignIn(),
-    private val media: MediaFiles? = null,
+    internal val media: MediaFiles? = null,
     /** The WireGuard tunnel used away from home; null where there is none, as in tests. */
     val remoteAccess: RemoteAccess? = null,
     /** Each camera's latest picture. */

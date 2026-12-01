@@ -96,6 +96,11 @@ class ClipWorkerTest {
     private val saved = CopyOnWriteArrayList<Pair<String, ByteArray>>()
 
     private val media = object : MediaFiles {
+        override suspend fun savePicture(
+            name: String,
+            write: suspend (OutputStream) -> Unit,
+        ): String = error("Unexpected picture save")
+
         override suspend fun saveVideo(name: String, write: suspend (OutputStream) -> Unit): String {
             val out = ByteArrayOutputStream()
             write(out)
