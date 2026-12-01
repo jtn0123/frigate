@@ -34,6 +34,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.data.StorageFailure
 import com.jtn.frigateviewer.tunnel.RemoteAccess
 import com.jtn.frigateviewer.tunnel.TUNNEL_FILE_MAX_BYTES
 import com.jtn.frigateviewer.tunnel.TunnelStatus
@@ -76,11 +77,16 @@ fun RemoteAccessSettings(remote: RemoteAccess, onShowLog: () -> Unit) {
         if (request != null) allow.launch(request) else remote.check()
     }
 
+    val saveFailed = stringResource(R.string.set_wg_save_failed)
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             problem = when (val file = readTunnelFile(context, uri)) {
-                is PickedFile.Read -> remote.import(file.name, file.text)
+                is PickedFile.Read -> try {
+                    remote.import(file.name, file.text)
+                } catch (_: StorageFailure) {
+                    saveFailed
+                }
                 is PickedFile.Unreadable -> file.problem
             }
             if (problem == null) askForPermission()

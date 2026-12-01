@@ -1,0 +1,219 @@
+package com.jtn.frigateviewer.ui
+
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
+import androidx.lifecycle.SavedStateHandle
+import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.data.ServerSettings
+import com.jtn.frigateviewer.data.SettingsStore
+import com.jtn.frigateviewer.data.TokenCipher
+import com.jtn.frigateviewer.data.TunnelSettings
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.KeyGenerator
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import mockwebserver3.MockResponse
+import mockwebserver3.SocketEffect
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SessionRecoveryTest : ViewerSessionFixture() {
+    @Test
+    fun untrustedHttpRefusalOffersAnotherSignInOrRetry() {
+        runBlocking { store.save(ServerSettings(baseUrl = url(), username = "admin", token = "valid")) }
+        failing["/api/profile"] = 401
+        val vm = AppViewModel(SavedStateHandle(), store, trustedRoute = { _, _ -> false }, elapsed = elapsed).also { viewModels += it }
+        await("ask before clearing") { vm.authState == AuthState.REFUSED }
+        assertEquals("valid", runBlocking { store.settings.first().token })
+        failing.remove("/api/profile")
+        bodies["/api/profile"] = """{"username":"admin"}"""
+        runOnMain { vm.retryAuth() }
+        await("retry succeeded") { vm.authState == AuthState.READY && vm.session != null }
+        runOnMain { vm.leaveReconnectingSession() }
+        await("explicit sign-in choice") { vm.session == null }
+        assertTrue(runBlocking { store.settings.first().signedOut })
+    }
+
+    @Test
+    fun foregroundAndBackoffEachRecoverAnUnreachableSession() {
+        val vm = readySession()
+        for (trigger in listOf("FOREGROUND", "BACKOFF")) {
+            hooks["/api/profile"] = { MockResponse.Builder().code(503).build() }
+            runOnMain { vm.sessionRefused(vm.session!!) }
+            await("awaiting reconnection") { vm.authState == AuthState.RECONNECT }
+            hooks.remove("/api/profile")
+            if (trigger == "FOREGROUND") runOnMain { vm.foreground(true) }
+            await("automatic recovery") { vm.authState == AuthState.READY && vm.session != null }
+            assertTrue(vm.authHistory.entries.any { "API $trigger " in it.text })
+        }
+    }
+
+    @Test
+    fun aSlowVerificationLetsOtherRequestsThroughBeforeShowingTheGate() {
+        val vm = readySession()
+        val started = CountDownLatch(1)
+        val answer = CountDownLatch(1)
+        hooks["/api/profile"] = {
+            started.countDown()
+            answer.await(5, TimeUnit.SECONDS)
+            null
+        }
+        val session = runOnMain { vm.session!! }
+        runOnMain { vm.sessionRefused(session) }
+        assertTrue(started.await(5, TimeUnit.SECONDS))
+        assertTrue(runOnMain { vm.authState.allowsViewer })
+        assertEquals("0.17.0", runBlocking { session.api.version() })
+        await("slow verifier gates the viewer") { vm.authState == AuthState.VERIFYING }
+        answer.countDown()
+        await("viewer resumes") { vm.authState == AuthState.READY }
+    }
+
+    @Test
+    fun replacingAnUnreadableTunnelKeyExplainsTheReimportAndAcceptsANewTunnel() {
+        val db = PreferenceDataStoreFactory.create(scope = storeScope) { File(temp.root, "broken.preferences_pb") }
+        val aes = KeyGenerator.getInstance("AES").apply { init(256) }
+        val key = aes.generateKey()
+        val original = SettingsStore(db, TokenCipher { key }, marker)
+        runBlocking {
+            original.save(ServerSettings(baseUrl = url(), username = "admin", token = "old"))
+            original.saveTunnel(TunnelSettings("config", "home", true))
+        }
+        val resets = AtomicInteger()
+        val replacement = TokenCipher(deleteKey = { resets.incrementAndGet() }) { aes.generateKey() }
+        val wrongKey = aes.generateKey()
+        val broken = SettingsStore(db, TokenCipher { wrongKey }, marker, recoveryCipher = replacement)
+        val vm = AppViewModel(SavedStateHandle(), broken, elapsed = elapsed).also { viewModels += it }
+        await("first failure") { vm.authState == AuthState.STORAGE_RETRY }
+        repeat(2) {
+            runOnMain { vm.retryAuth() }
+            await("failed reread") { vm.authState == AuthState.STORAGE_RETRY }
+        }
+        assertTrue(runOnMain { vm.canReplaceKey })
+        runOnMain { vm.replaceSavedSession() }
+        await("replacement completed") { vm.loaded && vm.loginError == uiText(R.string.auth_tunnel_reimport) }
+        signIn(vm)
+        assertEquals(1, resets.get())
+        assertEquals(null, runBlocking { broken.tunnel.first() })
+        runBlocking { broken.saveTunnel(TunnelSettings("replacement-config", "home", true)) }
+        assertEquals("replacement-config", runBlocking { broken.tunnel.first() }?.config)
+        assertEquals("jwt1", runBlocking { broken.settings.first() }.token)
+    }
+
+    /** Refuse writes while keeping the real preferences and encryption readable. */
+    private fun interruptibleStorage(afterWrite: suspend () -> Unit = {}): AtomicBoolean {
+        val db = PreferenceDataStoreFactory.create(scope = storeScope) { File(temp.root, "fault.preferences_pb") }
+        val failed = AtomicBoolean(false)
+        val intermittent = object : DataStore<Preferences> by db {
+            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
+                if (failed.get()) throw IOException()
+                return db.updateData(transform).also { afterWrite() }
+            }
+        }
+        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        store = SettingsStore(intermittent, TokenCipher { key }, marker)
+        return failed
+    }
+
+    @Test
+    fun explicitSignOutReplacesAnUnwritableConditionalClearAndRetriesLater() {
+        val failed = interruptibleStorage()
+        val vm = readySession()
+        failed.set(true)
+        hooks["/api/profile"] = { MockResponse.Builder().code(401).build() }
+        runOnMain { vm.sessionRefused(vm.session!!) }
+        await("conditional clear failed") { vm.authState == AuthState.RECONNECT }
+        runOnMain { vm.leaveReconnectingSession() }
+        await("sign-in available offline") { vm.session == null && vm.authState == AuthState.READY }
+        assertTrue(runBlocking { store.settings.first().signedOut })
+        assertEquals("", runBlocking { store.settings.first() }.token)
+        val reopened = viewModel()
+        assertTrue(runOnMain { reopened.loaded && reopened.session == null })
+        failed.set(false)
+        runOnMain { vm.foreground(true) }
+        await("sign-out saved") { runBlocking { store.settings.first().signedOut } }
+        assertFalse(runBlocking { store.settings.first().canResume })
+    }
+
+    @Test
+    fun aPendingSignOutCannotClearANewLoginEvenDuringItsSave() {
+        val blockNext = AtomicBoolean(false)
+        val committed = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val failed = interruptibleStorage {
+            if (blockNext.getAndSet(false)) {
+                committed.complete(Unit)
+                resume.await()
+            }
+        }
+        val vm = readySession()
+        failed.set(true)
+        runOnMain { vm.leaveReconnectingSession() }
+        await("local sign-out") { vm.session == null }
+        failed.set(false)
+        blockNext.set(true)
+        runOnMain { vm.login(url(), "other", "secret", false) }
+        await("new generation committed") { committed.isCompleted }
+        runOnMain { vm.foreground(true) }
+        resume.complete(Unit)
+        await("new login opened") { vm.session?.settings?.username == "other" }
+        assertTrue(runBlocking { store.settings.first().canResume })
+        assertEquals(2L, runBlocking { store.settings.first().generation })
+    }
+
+    @Test
+    fun anIdleConnectionLostDuringProfileIsRetriedByTheHttpClient() {
+        val vm = readySession()
+        val attempts = AtomicInteger()
+        hooks["/api/profile"] = {
+            if (attempts.incrementAndGet() == 1) MockResponse.Builder().onResponseStart(SocketEffect.ShutdownConnection).build() else null
+        }
+        runOnMain { vm.sessionRefused(vm.session!!) }
+        await("profile on a fresh connection") { attempts.get() == 2 && vm.authState == AuthState.READY }
+        assertEquals("jwt1", runBlocking { store.settings.first().token })
+    }
+
+    @Test
+    fun foregroundAndSuccessfulRequestsRetryAFailedRenewalWrite() {
+        val failed = interruptibleStorage()
+        val vm = readySession()
+        val session = runOnMain { vm.session!! }
+        for ((index, next) in listOf("first", "second").withIndex()) {
+            vm.authHistory.clear()
+            failed.set(true)
+            hooks["/api/version"] = {
+                MockResponse.Builder().addHeader("Set-Cookie", "frigate_token=$next; Path=/").body("version").build()
+            }
+            runBlocking { session.api.version() }
+            await("failed renewal") { vm.authHistory.entries.any { "RENEWAL_TEMPORARY" in it.text } && session.token == next }
+            assertTrue(runBlocking { store.settings.first().token } != next)
+            failed.set(false)
+            hooks.remove("/api/version")
+            if (index == 0) runOnMain { vm.foreground(true) } else runBlocking { session.api.version() }
+            await("retried renewal saved") { runBlocking { store.settings.first().token == next } }
+        }
+    }
+
+    @Test
+    fun keepAliveDisregardsAnonymousAndDifferentProfilesAndTheirCookies() {
+        bodies["/api/config"] = """{"cameras":{},"auth":{"refresh_time":1}}"""
+        val vm = readySession()
+        for ((name, result) in listOf("anonymous" to "ANONYMOUS", "someone" to "WRONG_ACCOUNT")) {
+            hooks["/api/profile"] = {
+                MockResponse.Builder().addHeader("Set-Cookie", "frigate_token=other; Path=/").body("""{"username":"$name"}""").build()
+            }
+            runOnMain { vm.foreground(true) }
+            await("history without blocking the viewer") { vm.authHistory.entries.any { "KEEP_ALIVE_$result" in it.text } }
+            assertEquals(AuthState.READY, runOnMain { vm.authState })
+            assertEquals("jwt1", runBlocking { store.settings.first().token })
+        }
+    }
+}

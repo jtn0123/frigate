@@ -1,14 +1,19 @@
 package com.jtn.frigateviewer.widget
 
 import android.appwidget.AppWidgetManager
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.util.Log
 import android.widget.RemoteViews
+import androidx.core.content.ContextCompat
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.container
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.ServerSettings
+import com.jtn.frigateviewer.data.StorageState
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -20,7 +25,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -34,29 +39,50 @@ internal class WidgetUpdates(private val context: Context) {
     private suspend fun <T> current(block: (ServerSettings) -> T): T = settingsLock.withLock {
         val settings = context.container.settingsStore.settings.first()
         synchronized(WidgetChoices.lock) {
-            if (choices.owner != settings.widgetOwner) {
-                choices.changeOwner(settings.widgetOwner)
-                CameraWidget.ids(context).forEach { show(it, settings.localContent()) }
+            val recovering = choices.awaitingStorage
+            if (choices.updateOwner(settings.widgetOwner)) {
+                val ids = CameraWidget.ids(context)
+                ids.forEach { show(it, settings.localContent()) }
+                if (recovering && settings.canResume && !settings.appLock) CameraWidget.requestUpdate(context, ids)
             }
             block(settings)
         }
     }
 
     suspend fun observePrivacy(settings: Flow<ServerSettings>) {
+        val unlock = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (choices.awaitingStorage) CameraWidget.requestUpdate(context)
+            }
+        }
+        val filter = IntentFilter(Intent.ACTION_USER_PRESENT).apply { addAction(Intent.ACTION_USER_UNLOCKED) }
+        ContextCompat.registerReceiver(context, unlock, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        try {
+            observeOwner(settings)
+        } finally {
+            context.unregisterReceiver(unlock)
+        }
+    }
+
+    private suspend fun observeOwner(settings: Flow<ServerSettings>) {
+        var wait = PRIVACY_RETRY_MS
         while (true) {
             settings.map { it.widgetOwner }.distinctUntilChanged()
-                .onEach { current {} }
+                // Unlocking a Keystore key does not emit new DataStore preferences.
+                .takeWhile { current { latest -> latest.storage != StorageState.TEMPORARY } }
                 .catch { error ->
                     if (error !is Exception || error is CancellationException) throw error
                     Log.w("FrigateWidget", "Privacy observation interrupted: ${error.javaClass.simpleName}")
                 }
                 .collect()
             // The settings flow can also complete after recovering from a storage read error.
-            delay(PRIVACY_RETRY_MS)
+            delay(wait)
+            wait = if (choices.awaitingStorage) (wait * 2).coerceAtMost(MAX_PRIVACY_RETRY_MS) else PRIVACY_RETRY_MS
         }
     }
 
     private fun ServerSettings.localContent() = when {
+        storage == StorageState.TEMPORARY -> WidgetContent.AwaitingStorage
         !canResume -> WidgetContent.SignedOut
         appLock -> WidgetContent.Locked
         else -> WidgetContent.Requested
@@ -72,13 +98,17 @@ internal class WidgetUpdates(private val context: Context) {
         }
         ids.filter { id ->
             val choice = choices[id]
-            val cached = if (onlyMissing && choice != null && !local.redacted) pictures.read(settings.widgetOwner, choice.camera) else null
+            val cached = if (onlyMissing && choice != null && !local.redacted) {
+                choices.owner?.let { pictures.read(it, choice.camera) }
+            } else {
+                null
+            }
             if (cached != null && choice != null) {
                 resize(id, choice, cached)
                 false
             } else {
                 show(id, state)
-                choice != null && local == WidgetContent.Requested
+                choice != null && (local == WidgetContent.Requested || local == WidgetContent.AwaitingStorage)
             }
         }.toIntArray()
     }
@@ -117,6 +147,7 @@ internal class WidgetUpdates(private val context: Context) {
             val targets = ids.asList().mapNotNull { id -> choices[id]?.let { Target(id, it, choices.revision(id)) } }
             Batch(settings, choices.epoch, targets)
         }
+        if (batch.settings.storage == StorageState.TEMPORARY) return@coroutineScope batch.targets.map { it.id }.toSet()
         val session = try {
             if (!batch.settings.appLock) context.container.resumeSession(batch.settings, this) else null
         } catch (_: IllegalArgumentException) {
@@ -191,6 +222,7 @@ internal class WidgetUpdates(private val context: Context) {
     private data class Batch(val settings: ServerSettings, val epoch: Long, val targets: List<Target>)
 
     private companion object {
+        const val MAX_PRIVACY_RETRY_MS = 30_000L
         const val PRIVACY_RETRY_MS = 1_000L
         val settingsLock = Mutex()
     }

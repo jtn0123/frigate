@@ -32,15 +32,22 @@ class SettingsStoreDeviceTest {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val file: File = context.preferencesDataStoreFile("smoke-test")
 
+    private val marker = context.preferencesDataStoreFile("smoke-session-access")
+
     @After
     fun tearDown() {
         scope.cancel()
         file.delete()
+        marker.delete()
     }
 
     @Test
     fun aTokenIsSavedEncryptedAndReadBack() = runBlocking {
-        val store = SettingsStore(PreferenceDataStoreFactory.create(scope = scope) { file }, TokenCipher.androidKeystore())
+        val store = SettingsStore(
+            PreferenceDataStoreFactory.create(scope = scope) { file },
+            TokenCipher.androidKeystore(),
+            PreferenceDataStoreFactory.create(scope = scope) { marker },
+        )
         val token = "a session token saved by the smoke test"
         store.save(ServerSettings(baseUrl = "https://frigate.example.com:8971/", username = "viewer", token = token))
 

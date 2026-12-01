@@ -1,11 +1,15 @@
 package com.jtn.frigateviewer.ui
 
 import com.jtn.frigateviewer.data.AuthException
+import com.jtn.frigateviewer.data.AuthResource
 import com.jtn.frigateviewer.data.CertificateUntrustedException
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.InvalidAddressException
 import com.jtn.frigateviewer.data.Remote
+import com.jtn.frigateviewer.data.RequestCancelled
+import com.jtn.frigateviewer.data.ResourceRefused
+import com.jtn.frigateviewer.data.SessionReconnecting
 import javax.net.ssl.SSLHandshakeException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.SerializationException
@@ -49,6 +53,15 @@ class FailureTextTest {
         )
         assertEquals(true, Failure.CertificateRejected.text.english().startsWith("Certificate not trusted"))
         assertEquals("odd", Remote.Failed("odd").text.english())
+    }
+
+    @Test
+    fun foregroundTransportFailuresUseStringResources() {
+        assertEquals(uiText(com.jtn.frigateviewer.R.string.auth_request_cancelled), describeError(RequestCancelled()))
+        assertEquals(uiText(com.jtn.frigateviewer.R.string.auth_reconnecting), describeError(SessionReconnecting()))
+        for (resource in AuthResource.entries) {
+            assertEquals(uiText(resource.message), describeError(ResourceRefused(resource)))
+        }
     }
 
     @Test

@@ -10,10 +10,18 @@ import android.text.format.DateFormat
 import android.view.View
 import android.widget.ImageView
 import android.widget.TextView
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
 import androidx.test.core.app.ApplicationProvider
+import com.jtn.frigateviewer.AppContainer
+import com.jtn.frigateviewer.FrigateApp
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.ServerSettings
+import com.jtn.frigateviewer.data.SettingsStore
+import com.jtn.frigateviewer.data.TokenCipher
 import com.jtn.frigateviewer.installTestContainer
+import com.jtn.frigateviewer.ui.testSessionMarker
 import java.io.File
 import java.io.IOException
 import java.time.LocalDateTime
@@ -21,6 +29,8 @@ import java.time.ZoneId
 import java.util.Date
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.crypto.KeyGenerator
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +41,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -64,7 +75,8 @@ class WidgetCacheTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val scope = CoroutineScope(Dispatchers.IO + Job())
     private val pictures = WidgetPictures(context)
-    private val settings get() = ServerSettings(baseUrl = server.server.url("/").toString(), trackReviews = false)
+    private lateinit var settings: ServerSettings
+    private val owner get() = checkNotNull(settings.widgetOwner)
     private val manager = AppWidgetManager.getInstance(context)
     private val updates = WidgetUpdates(context)
     private val ids = intArrayOf(7, 9)
@@ -72,7 +84,7 @@ class WidgetCacheTest {
 
     @Before
     fun prepare() {
-        runBlocking { store.save(settings) }
+        settings = runBlocking { store.save(ServerSettings(baseUrl = server.server.url("/").toString(), trackReviews = false)) }
         ids.forEach {
             shadowOf(manager).addBoundWidget(
                 it,
@@ -98,7 +110,7 @@ class WidgetCacheTest {
     fun firstRunOfflineAndColdLauncherAfterUpdateAndReboot() {
         assertNull(image())
         val picture = picture()
-        pictures.save(settings.widgetOwner, "yard", picture)
+        pictures.save(owner, "yard", picture)
         for (boot in listOf(0, 21)) {
             Settings.Global.putInt(context.contentResolver, Settings.Global.BOOT_COUNT, boot)
             runBlocking { WidgetUpdates(context).local(ids) }
@@ -107,7 +119,7 @@ class WidgetCacheTest {
                 text(7, R.id.widget_status),
                 text(7, R.id.widget_status).contains(DateFormat.getTimeFormat(context).format(Date(picture.fetchedAt))),
             )
-            assertEquals(picture.fetchedAt, WidgetPictures(context).read(settings.widgetOwner, "yard")?.fetchedAt)
+            assertEquals(picture.fetchedAt, WidgetPictures(context).read(owner, "yard")?.fetchedAt)
         }
         assertEquals(0, server.server.requestCount)
     }
@@ -148,7 +160,7 @@ class WidgetCacheTest {
 
     @Test
     fun privacyObservationResubscribesAfterAReadErrorAndClearsBothWidgets() = runBlocking {
-        pictures.save(settings.widgetOwner, "yard", picture())
+        pictures.save(owner, "yard", picture())
         updates.local(ids)
         val retry = CompletableDeferred<Unit>()
         var first = true
@@ -164,13 +176,114 @@ class WidgetCacheTest {
         withTimeout(5_000) { retry.await() }
         store.save(settings.copy(appLock = true))
         withTimeout(5_000) { while (ids.any { image(it) != null }) delay(10) }
-        assertNull(pictures.read(settings.widgetOwner, "yard"))
+        assertNull(pictures.read(owner, "yard"))
         observer.cancel()
     }
 
     @Test
+    fun theSameAccountSigningInAgainCannotUseItsPreviousThumbnail() = runBlocking {
+        pictures.save(owner, "yard", picture())
+        updates.local(ids)
+        assertNotNull(image())
+        // The observer need not see the intermediate sign-out. The new login has a different generation.
+        store.clearSession()
+        val next = store.save(settings)
+        assertTrue(next.widgetOwner != owner)
+        WidgetUpdates(context).local(ids, onlyMissing = true)
+        assertNull(image())
+        assertNull(pictures.read(owner, "yard"))
+    }
+
+    @Test
+    fun signOutRedactsTheLauncherAndStopsFetchingEvenWhenTheTokenFileCannotBeCleared() = runBlocking {
+        val primary = PreferenceDataStoreFactory.create(scope = scope) { File(folder.root, "readonly.preferences_pb") }
+        val marker = testSessionMarker(folder.newFolder(), scope)
+        val key = KeyGenerator.getInstance("AES").generateKey()
+        val cipher = TokenCipher { key }
+        settings = SettingsStore(primary, cipher, marker).save(settings.copy(username = "viewer", token = "old"))
+        val unwritable = object : DataStore<Preferences> by primary {
+            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences = throw IOException()
+        }
+        val held = SettingsStore(unwritable, cipher, marker)
+        (context.applicationContext as FrigateApp).container = AppContainer(held, null, { null })
+        updates.local(ids)
+        pictures.save(owner, "yard", picture())
+        updates.local(ids)
+        assertNotNull(image())
+        val observer = scope.launch { updates.observePrivacy(held.settings) }
+        try {
+            assertTrue(runCatching { held.clearSession() }.exceptionOrNull() is IOException)
+            withTimeout(5_000) { while (ids.any { image(it) != null }) delay(10) }
+            assertNull(pictures.read(owner, "yard"))
+            assertTrue(updates.local(ids).isEmpty())
+            assertTrue(updates.refresh(ids).isEmpty())
+            assertEquals(0, server.server.requestCount)
+            assertEquals(context.getString(R.string.widget_sign_in), text(7, R.id.widget_message))
+        } finally {
+            observer.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun unreadableStorageHidesEveryWidgetUntilTheSameOwnerCanBeVerifiedAgain() = runBlocking {
+        val db = PreferenceDataStoreFactory.create(scope = scope) { File(folder.root, "temporary.preferences_pb") }
+        val locked = AtomicBoolean(false)
+        val gate = object : DataStore<Preferences> by db {
+            override val data = flow {
+                if (locked.get()) throw IOException()
+                emitAll(db.data)
+            }
+        }
+        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val intermittent = SettingsStore(gate, TokenCipher { key }, testSessionMarker(folder.newFolder(), scope))
+        settings = intermittent.save(settings)
+        (context.applicationContext as FrigateApp).container = AppContainer(intermittent, null, { null })
+        val saved = picture()
+        pictures.save(owner, "yard", saved)
+        updates.local(ids)
+        val epoch = WidgetChoices(context).epoch
+        val requested = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val bytes = jpegBytes()
+        server.server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                requested.countDown()
+                check(release.await(10, TimeUnit.SECONDS))
+                return MockResponse.Builder().body(Buffer().write(bytes)).build()
+            }
+        }
+        val earlier = async(Dispatchers.IO) { updates.refresh(ids) }
+        assertTrue(requested.await(5, TimeUnit.SECONDS))
+        locked.set(true)
+        try {
+            assertEquals(ids.toList(), updates.local(ids, onlyMissing = true).toList())
+            assertEquals(ids.toSet(), updates.refresh(ids))
+            assertTrue(WidgetChoices(context).epoch > epoch)
+            ids.forEach {
+                assertNull(image(it))
+                assertEquals("", text(it, R.id.widget_label))
+                assertEquals(context.getString(R.string.widget_awaiting_storage), text(it, R.id.widget_message))
+            }
+        } finally {
+            release.countDown()
+        }
+        earlier.await()
+        assertNull(image())
+        assertEquals(saved.fetchedAt, pictures.read(owner, "yard")?.fetchedAt)
+        val unavailable = CompletableDeferred<Unit>()
+        val observer = scope.launch {
+            updates.observePrivacy(intermittent.settings.onCompletion { unavailable.complete(Unit) })
+        }
+        // A successful re-read after unlock needs no preference change or launcher tap.
+        withTimeout(5_000) { unavailable.await() }
+        locked.set(false)
+        withTimeout(5_000) { while (ids.any { image(it) == null }) delay(10) }
+        assertEquals(saved.fetchedAt, pictures.read(owner, "yard")?.fetchedAt)
+        observer.cancelAndJoin()
+    }
+
+    @Test
     fun corruptThumbnailIsDiscardedAndTheTotalStoreIsBounded() {
-        val owner = settings.widgetOwner
         val thumbnail = picture()
         val directory = File(context.noBackupFilesDir, "widget-pictures")
         repeat(40) { pictures.save(owner, it.toString(), thumbnail) }
@@ -194,7 +307,7 @@ class WidgetCacheTest {
     @Test
     fun stoppingARunningRequestRestoresTheCachedPictureWithATerminalMessage() = runBlocking {
         val saved = picture()
-        pictures.save(settings.widgetOwner, "yard", saved)
+        pictures.save(owner, "yard", saved)
         server.server.enqueue(MockResponse.Builder().body(Buffer().write(jpegBytes())).bodyDelay(2, TimeUnit.SECONDS).build())
         val fetch = launch(Dispatchers.IO) { updates.refresh(ids) }
         assertNotNull(server.server.takeRequest(5, TimeUnit.SECONDS))
@@ -206,20 +319,20 @@ class WidgetCacheTest {
             assertNotNull(image(id))
             assertTrue(text(id, R.id.widget_status).contains(terminal))
         }
-        assertEquals(saved.fetchedAt, pictures.read(settings.widgetOwner, "yard")?.fetchedAt)
+        assertEquals(saved.fetchedAt, pictures.read(owner, "yard")?.fetchedAt)
     }
 
     @Test
     fun invalidEmptyAndRedirectedResponsesPreserveThePictureAndItsTimestamp() {
         val picture = picture()
-        pictures.save(settings.widgetOwner, "yard", picture)
+        pictures.save(owner, "yard", picture)
         for (body in listOf("invalid", "", "redirect")) {
             if (body == "redirect") {
                 server.server.enqueue(MockResponse.Builder().code(302).addHeader("Location", "/login").build())
             }
             server.server.enqueue(MockResponse.Builder().addHeader("Content-Type", "text/html").body(body).build())
             runBlocking { updates.refresh(ids) }
-            assertEquals(picture.fetchedAt, pictures.read(settings.widgetOwner, "yard")?.fetchedAt)
+            assertEquals(picture.fetchedAt, pictures.read(owner, "yard")?.fetchedAt)
             assertNotNull(image(9))
             assertFalse(WidgetChoices(context).updatedWithin(7, CameraWidget.FRESH_MS))
             if (body == "redirect") assertTrue(text(7, R.id.widget_status).contains("Sign in"))
@@ -229,11 +342,11 @@ class WidgetCacheTest {
     @Test
     fun oversizedChunkedJpegCannotReplaceTheSavedFrame() {
         val picture = picture()
-        pictures.save(settings.widgetOwner, "yard", picture)
+        pictures.save(owner, "yard", picture)
         val body = Buffer().write(jpegBytes()).write(ByteArray(8 * 1024 * 1024))
         server.server.enqueue(MockResponse.Builder().chunkedBody(body, 16 * 1024).build())
         runBlocking { updates.refresh(ids) }
-        assertEquals(picture.fetchedAt, pictures.read(settings.widgetOwner, "yard")?.fetchedAt)
+        assertEquals(picture.fetchedAt, pictures.read(owner, "yard")?.fetchedAt)
         assertFalse(WidgetChoices(context).updatedWithin(7, CameraWidget.FRESH_MS))
         assertTrue(text(7, R.id.widget_status).contains("cannot read"))
     }
@@ -250,7 +363,7 @@ class WidgetCacheTest {
         server.server.enqueue(MockResponse.Builder().code(403).build())
         runBlocking { updates.refresh(intArrayOf(7)) }
         assertNull(image(9))
-        assertNull(pictures.read(settings.widgetOwner, "yard"))
+        assertNull(pictures.read(owner, "yard"))
         assertTrue(text(9, R.id.widget_message).contains("denied"))
     }
 
@@ -262,9 +375,9 @@ class WidgetCacheTest {
             settings.copy(signedOut = true),
             settings.copy(username = "other", token = "other"),
         )) {
-            store.save(settings)
+            settings = store.save(settings)
             updates.local(ids)
-            pictures.save(settings.widgetOwner, "yard", picture())
+            pictures.save(owner, "yard", picture())
             updates.local(ids)
             assertNotNull(image())
             val requested = CountDownLatch(1)
@@ -288,7 +401,7 @@ class WidgetCacheTest {
             fetch.await()
             assertNull(image())
             assertNull(image(9))
-            assertNull(pictures.read(settings.widgetOwner, "yard"))
+            assertNull(pictures.read(owner, "yard"))
             assertEquals(View.VISIBLE, shadowOf(manager).getViewFor(9).findViewById<View>(R.id.widget_message).visibility)
         }
         observer.cancel()
@@ -305,7 +418,7 @@ class WidgetCacheTest {
         updates.local(requestIds)
         fetch.await()
         assertNull(image())
-        assertNull(pictures.read(settings.widgetOwner, "yard"))
+        assertNull(pictures.read(owner, "yard"))
     }
 
     @Test
@@ -316,7 +429,7 @@ class WidgetCacheTest {
         }
         manager.updateAppWidgetOptions(7, options)
         val picture = picture()
-        pictures.save(settings.widgetOwner, "yard", picture)
+        pictures.save(owner, "yard", picture)
         runBlocking { updates.local(ids) }
         val view = shadowOf(manager).getViewFor(7)
         assertEquals(View.GONE, view.findViewById<View>(R.id.widget_label).visibility)
@@ -326,13 +439,13 @@ class WidgetCacheTest {
 
     @Test
     fun switchingCamerasAndDeletingTheLastWidgetExpireTheOldPicture() {
-        pictures.save(settings.widgetOwner, "yard", picture())
+        pictures.save(owner, "yard", picture())
         val choices = WidgetChoices(context)
         choices[7] = WidgetChoice("door", "Door")
         runBlocking { updates.local(ids) }
         assertNull(image(7))
         assertNotNull(image(9))
         choices.forget(intArrayOf(9))
-        assertNull(pictures.read(settings.widgetOwner, "yard"))
+        assertNull(pictures.read(owner, "yard"))
     }
 }

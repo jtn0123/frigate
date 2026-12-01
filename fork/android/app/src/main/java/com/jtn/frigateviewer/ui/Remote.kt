@@ -1,6 +1,7 @@
 package com.jtn.frigateviewer.ui
 
 import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.data.AuthResource
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.failureOf
@@ -46,8 +47,21 @@ val Failure.text: UiText
         Failure.CertificateChanged -> uiText(R.string.failure_certificate_changed)
         Failure.CertificateUntrusted -> uiText(R.string.failure_certificate_untrusted)
         Failure.CertificateRejected -> uiText(R.string.failure_certificate_rejected)
+        Failure.Cancelled -> uiText(R.string.auth_request_cancelled)
+        Failure.Reconnecting -> uiText(R.string.auth_reconnecting)
+        is Failure.Refused -> uiText(resource.message)
         is Failure.Other -> UiText.Plain(detail)
     }
 
 /** A short, user-facing reason for a failed request. */
 fun describeError(e: Exception): UiText = failureOf(e).text
+
+internal val AuthResource.message: Int
+    get() = when (this) {
+        AuthResource.API -> R.string.auth_refused_api
+        AuthResource.REVIEW -> R.string.auth_refused_review
+        AuthResource.FEED -> R.string.auth_refused_feed
+        AuthResource.SNAPSHOT -> R.string.auth_refused_snapshot
+        AuthResource.PLAYBACK -> R.string.auth_refused_playback
+        AuthResource.COMMAND -> R.string.auth_refused_command
+    }

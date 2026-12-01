@@ -23,7 +23,7 @@ class AppLockTest {
     fun aQuickSwitchAwayDoesNotLockAgain() {
         lock.unlocked()
 
-        away(29_000)
+        away(30_000)
 
         assertFalse(lock.locked)
     }
@@ -32,7 +32,7 @@ class AppLockTest {
     fun comingBackAfterTheGraceLocksAgain() {
         lock.unlocked()
 
-        away(31_000)
+        away(30_001)
 
         assertTrue(lock.locked)
     }

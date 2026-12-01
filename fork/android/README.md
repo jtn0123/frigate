@@ -41,6 +41,24 @@ The app reopens on the same screen after Android stops it in the background.
 
 The phone has to reach the server, so use your home network or a VPN when away.
 
+### Staying signed in
+
+By default, a login lasts 24 hours and Frigate renews it only during the last
+30 minutes. A phone opened about once a day can miss that window. For a 90-day
+login, set these values in the server's Frigate configuration:
+
+```yaml
+auth:
+  session_length: 7776000   # 90 days
+  refresh_time: 7689600     # any use after the first day renews it to 90 days
+```
+
+Once a login is a day old, using the app or web UI renews that session for
+another 90 days. An unused session expires 90 days after sign-in or its last
+renewal. Someone using a copied cookie can keep renewing it until it is revoked.
+In this fork, signing out while connected, changing the password, or ending the
+session in Settings revokes it immediately (E26).
+
 ### Away from home: the built-in WireGuard tunnel
 
 The app can carry its own WireGuard tunnel, used only when the server does not answer

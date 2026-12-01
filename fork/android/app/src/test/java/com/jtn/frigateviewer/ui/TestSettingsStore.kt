@@ -18,5 +18,9 @@ import kotlinx.coroutines.Dispatchers
 fun testSettingsStore(file: File, scope: CoroutineScope, io: CoroutineDispatcher = Dispatchers.IO): SettingsStore {
     val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
     val dataStore = PreferenceDataStoreFactory.create(settingsCorruptionHandler(), scope = scope) { file }
-    return SettingsStore(dataStore, TokenCipher { key }, io)
+    return SettingsStore(dataStore, TokenCipher { key }, testSessionMarker(file.parentFile!!, scope), io)
+}
+
+fun testSessionMarker(folder: File, scope: CoroutineScope) = PreferenceDataStoreFactory.create(scope = scope) {
+    File(folder, "session-access.preferences_pb")
 }

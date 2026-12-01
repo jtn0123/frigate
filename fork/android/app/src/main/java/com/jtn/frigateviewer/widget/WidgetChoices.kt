@@ -10,13 +10,20 @@ class WidgetChoices(private val context: Context) {
     internal val epoch get() = prefs.getLong("epoch", 0)
     internal fun revision(id: Int) = prefs.getLong("revision_$id", 0)
 
-    internal fun changeOwner(next: String) {
-        WidgetPictures(context).clear()
+    internal val awaitingStorage get() = prefs.getBoolean("awaiting_storage", false)
+
+    /** An unknown owner hides every widget and retires outstanding work, preserving the last verified owner's files. */
+    internal fun updateOwner(next: String?): Boolean {
+        val paused = next == null
+        if (paused == awaitingStorage && (paused || next == owner)) return false
+        if (next != null && next != owner) WidgetPictures(context).clear()
         prefs.edit {
-            putString("owner", next)
+            putBoolean("awaiting_storage", paused)
+            if (next != null) putString("owner", next)
             putLong("epoch", epoch + 1)
             prefs.all.keys.filter { it.startsWith("updated_") }.forEach(::remove)
         }
+        return true
     }
 
     internal fun hasPublished(id: Int) = prefs.contains("updated_$id")

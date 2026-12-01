@@ -35,6 +35,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,6 +52,8 @@ import com.jtn.frigateviewer.BuildConfig
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.Session
+import java.text.DateFormat
+import java.util.Date
 
 @Composable
 fun SettingsScreen(vm: AppViewModel, session: Session) {
@@ -92,6 +95,7 @@ fun SettingsScreen(vm: AppViewModel, session: Session) {
                 vm.remoteAccess?.let { remote ->
                     Group(stringResource(R.string.set_group_remote_access)) {
                         RemoteAccessSettings(remote, onShowLog = { vm.nav.push(Overlay.TunnelLog) })
+                        AuthHistory(vm)
                     }
                 }
                 Group(stringResource(R.string.set_group_review)) {
@@ -177,6 +181,30 @@ fun SettingsScreen(vm: AppViewModel, session: Session) {
                 }
             },
             confirmButton = { TextButton(onClick = { showCertificate = false }) { Text(stringResource(R.string.set_done)) } },
+        )
+    }
+}
+
+@Composable
+private fun AuthHistory(vm: AppViewModel) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    Info(
+        Icons.Outlined.Info,
+        stringResource(R.string.auth_history),
+        stringResource(R.string.auth_history_detail),
+        onClick = { open = true },
+    )
+    if (open) {
+        AlertDialog(
+            onDismissRequest = { open = false },
+            title = { Text(stringResource(R.string.auth_history)) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    val clock = remember { DateFormat.getTimeInstance() }
+                    vm.authHistory.entries.forEach { Text("${clock.format(Date(it.at))}  ${it.text}", style = MonoSmall) }
+                }
+            },
+            confirmButton = { TextButton(onClick = { open = false }) { Text(stringResource(R.string.set_done)) } },
         )
     }
 }

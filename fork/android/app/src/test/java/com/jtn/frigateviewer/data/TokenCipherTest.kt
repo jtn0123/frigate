@@ -77,7 +77,7 @@ class TokenCipherTest {
     }
 
     @Test
-    fun aFailingKeystoreReadsAndSavesAsSignedOutAndIsAskedAgain() {
+    fun aFailingKeystoreReportsTemporaryFailureAndIsAskedAgain() {
         listOf(ProviderException("Keystore operation failed"), IllegalStateException("Keystore locked")).forEach { failure ->
             val loads = AtomicInteger()
             val failing = TokenCipher {
@@ -86,7 +86,8 @@ class TokenCipherTest {
             }
             val stored = cipher.encrypt(token)
 
-            assertEquals("Saved as signed out, not a crash", "", failing.encrypt(token))
+            val error = runCatching { failing.encrypt(token) }.exceptionOrNull() as StorageFailure
+            assertEquals(StorageState.TEMPORARY, error.state)
             assertEquals("Recovered: looked up again", token, failing.decrypt(stored))
             assertEquals(2, loads.get())
         }
