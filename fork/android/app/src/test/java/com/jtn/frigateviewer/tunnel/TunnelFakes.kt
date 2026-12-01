@@ -1,3 +1,5 @@
+@file:OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+
 package com.jtn.frigateviewer.tunnel
 
 import com.wireguard.config.Config
@@ -56,7 +58,7 @@ internal class FakeBackend : TunnelBackend {
 
     /** Whether the VPN server answers the tunnel's handshake. */
     @Volatile var answers = true
-    var handshakeTime = 1L
+    var handshakeTime = System.currentTimeMillis()
 
     override fun hasPermission(): Boolean {
         permissionAsks.incrementAndGet()
@@ -73,8 +75,6 @@ internal class FakeBackend : TunnelBackend {
         // As on return from the library's own thread: a caller cancelled meanwhile sees it here.
         currentCoroutineContext().ensureActive()
     }
-
-    override suspend fun isUp() = ups.size > downs.get()
 
     override suspend fun down() {
         downs.incrementAndGet()
@@ -112,11 +112,13 @@ internal class FakeRoute(@Volatile var reach: Reach, @Volatile var otherVpn: Boo
 
     var network: Any? = null
     var tunnelProblem: Probe? = null
+    var tunnelProbes = 0
     var packet: () -> OriginAnswer = { OriginAnswer.VERSION }
     var resolve: suspend (Config, Boolean) -> Config = { config, _ -> config }
     override fun networkKey(ownTunnelUp: Boolean) = network
     override suspend fun endpoints(config: Config, preferIpv6: Boolean) = resolve(config, preferIpv6)
     override suspend fun throughTunnel(target: ProbeTarget): Probe {
+        tunnelProbes++
         tunnelProblem?.let { return it }
         val result = packet()
         return Probe(if (result == OriginAnswer.UNREACHED) Reach.NOT_DIRECT else Reach.DIRECT, result.name, answer = result)

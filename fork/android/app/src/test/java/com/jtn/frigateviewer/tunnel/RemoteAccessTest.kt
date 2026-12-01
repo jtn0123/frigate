@@ -246,7 +246,7 @@ class RemoteAccessTest : RemoteAccessFixture() {
         assertTrue("not deleted, re-created or left unsaved" in NO_ANSWER)
         assertTrue("the VPN server is on" in NO_ANSWER)
         assertTrue("does not block UDP" in NO_ANSWER)
-        assertTrue("While the viewer is open, it watches for a peer reply" in NO_ANSWER)
+        assertTrue("up to five times while open" in NO_ANSWER)
     }
 
     @Test
@@ -469,7 +469,7 @@ class RemoteAccessTest : RemoteAccessFixture() {
         advanceUntil { remote.status == TunnelStatus.Connected }
         remote.background()
         advanceUntil { backend.downs.get() == 1 }
-        advanceUntil { remote.status == TunnelStatus.Checking }
+        assertEquals(TunnelStatus.Inactive, remote.status)
     }
 
     @Test

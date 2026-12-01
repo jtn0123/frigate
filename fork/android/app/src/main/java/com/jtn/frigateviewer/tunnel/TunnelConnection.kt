@@ -5,10 +5,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.wireguard.config.Config
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -37,11 +40,7 @@ internal class TunnelConnection(
     private var lastWorkingProfile: String? = null
     private var lastWorkedOnIpv6 = false
 
-    @Volatile private var restarting = false
-
-    @Volatile private var restartSettlesAt = Long.MIN_VALUE
-
-    val withinRestart get() = restarting || clock() < restartSettlesAt
+    private var restartSettlesAt = Long.MIN_VALUE
 
     fun stopped() {
         config = null
@@ -62,15 +61,9 @@ internal class TunnelConnection(
         if (config == null) return
         log.add("Closing the tunnel: $reason")
         withContext(NonCancellable) {
-            val replacing = restarting
-            restarting = true
-            try {
-                backend.down()
-                stopped()
-            } finally {
-                restartSettlesAt = clock() + SERVICE_SETTLE_MS
-                restarting = replacing
-            }
+            backend.down()
+            stopped()
+            restartSettlesAt = clock() + SERVICE_SETTLE_MS
         }
     }
 
@@ -85,27 +78,36 @@ internal class TunnelConnection(
         val hosts = resolved.peers.map { it.endpoint.get().host }
         if (skipUnchanged && hosts == endpoints) return false
         log.add("Endpoint family: ${hosts.map(::endpointFamily).distinct().joinToString()}")
-        if (!mayStart()) throw TakeoverPrevented()
-        restarting = config != null || withinRestart
+        requireStartAllowed(mayStart)
+        close("validating a fresh VPN endpoint")
+        val now = clock()
+        if (now < restartSettlesAt) delay(restartSettlesAt - now)
+        requireStartAllowed(mayStart)
         try {
-            close("validating a fresh VPN endpoint")
-            val settleUntil = restartSettlesAt
-            if (clock() < settleUntil) delay(settleUntil - clock())
-            if (!mayStart()) throw TakeoverPrevented()
+            starting = true
+            backend.up(resolved)
+            currentCoroutineContext().ensureActive()
+            config = text
+            endpoints = hosts
+            resetWait()
+            beginWait()
+        } catch (cancelled: CancellationException) {
+            // Native UP can finish after cancellation. Retire that exact run before releasing the decision lock.
             withContext(NonCancellable) {
-                starting = true
-                backend.up(resolved)
-                config = text
-                endpoints = hosts
-                if (restarting) restartSettlesAt = clock() + SERVICE_SETTLE_MS
-                resetWait()
-                beginWait()
+                backend.down()
+                stopped()
+                restartSettlesAt = clock() + SERVICE_SETTLE_MS
             }
+            throw cancelled
         } finally {
             starting = false
-            restarting = false
         }
         return true
+    }
+
+    private suspend fun requireStartAllowed(mayStart: () -> Boolean) {
+        currentCoroutineContext().ensureActive()
+        if (!mayStart()) throw TakeoverPrevented()
     }
 
     private suspend fun resolved(text: String, preferIpv6: Boolean): Config = try {
@@ -161,30 +163,21 @@ internal class TunnelConnection(
     }
 }
 
-/** One timed origin recheck, then watch for new peer evidence without restarting or sending periodic requests. */
-internal suspend fun TunnelConnection.followRecovery(recheck: suspend () -> Boolean) {
-    delay(RECOVERY_POLL_MS)
-    if (recheck()) return
-    var seen = stats
-    var interval = RECOVERY_POLL_MS
-    while (true) {
-        delay(interval)
-        val now = refresh()
-        if (now?.lastHandshakeMs != null &&
-            (now.lastHandshakeMs != seen?.lastHandshakeMs || now.receivedBytes != seen.receivedBytes)
-        ) {
-            if (recheck()) return
-            // Exclude traffic caused by the recheck itself.
-            seen = refresh()
-        } else {
-            seen = now
-        }
-        interval = (interval * 2).coerceAtMost(MAX_RECOVERY_POLL_MS)
+/** WireGuard exposes handshake timestamps as Unix time, independently of our monotonic retry clock. */
+internal suspend fun TunnelConnection.hasRecentHandshake(): Boolean = refresh()?.lastHandshakeMs?.let {
+    System.currentTimeMillis() - it in 0..RECENT_HANDSHAKE_MS
+} == true
+
+/** Each attempt generates traffic even on an idle sign-in screen. Retry and foreground visits start a new budget. */
+internal suspend fun followRecovery(recheck: suspend () -> Boolean) {
+    for (waitMs in RECOVERY_DELAYS_MS) {
+        delay(waitMs)
+        if (recheck()) return
     }
 }
 
-private const val RECOVERY_POLL_MS = 5_000L
-private const val MAX_RECOVERY_POLL_MS = 30_000L
+private const val RECENT_HANDSHAKE_MS = 180_000L
+private val RECOVERY_DELAYS_MS = longArrayOf(5_000, 10_000, 20_000, 40_000, 40_000)
 
 internal class EndpointLookupFailure : TunnelException("Could not look up the VPN server's address.")
 

@@ -289,7 +289,7 @@ internal fun noAnswerChecks(server: Pair<String, Int>?): List<UiText> {
 }
 
 internal fun statusText(status: TunnelStatus): UiText = when (status) {
-    TunnelStatus.NotSetUp, TunnelStatus.Off -> uiText(R.string.set_status_off)
+    is TunnelStatus.Idle -> status.label
     TunnelStatus.NeedsPermission -> uiText(R.string.set_status_needs_permission)
     TunnelStatus.Checking -> uiText(R.string.set_status_checking)
     TunnelStatus.Home -> uiText(R.string.set_status_home)
@@ -303,6 +303,12 @@ internal fun statusText(status: TunnelStatus): UiText = when (status) {
     TunnelStatus.Connected -> uiText(R.string.set_status_connected)
     is TunnelStatus.Failed -> status.description()
 }
+
+private val TunnelStatus.Idle.label: UiText
+    get() = when (this) {
+        TunnelStatus.NotSetUp, TunnelStatus.Off -> uiText(R.string.set_status_off)
+        TunnelStatus.Inactive -> uiText(R.string.wg_inactive)
+    }
 
 private fun TunnelStatus.Failed.description() =
     if (noAnswer) uiText(R.string.wg_no_handshake) else uiText(R.string.set_status_failed, message)

@@ -174,7 +174,7 @@ class WidgetDeliveryTest {
         access.background()
         access.foreground()
         withTimeout(5_000) { probing.await() }
-        assertEquals(TunnelStatus.Home, access.status)
+        assertFalse(access.routeDecision.value.isSettled)
         assertFalse(access.routeReady)
         val handoff = async(start = CoroutineStart.UNDISPATCHED) { refreshOnForeground(context, access) }
         val jobs = manager.getWorkInfosByTagFlow(WidgetWorker::class.java.name)

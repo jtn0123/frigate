@@ -91,11 +91,12 @@ loaded camera picture. Route generations identify which observations belong toge
 A 5xx response over verified HTTPS can identify the configured origin during an outage.
 A working tunnel stays up in that case. A rejected certificate or a generic HTTP proxy
 error lets the viewer try WireGuard.
-After a failed tunnel check, the app resolves the endpoint again on the last working
-address family, then tries the other family if available. If the peer answers but
-Frigate is still unavailable, the app checks the origin again after five seconds.
-While the viewer remains open, it polls peer statistics with a backoff of up to
-30 seconds. A new handshake or newly received traffic triggers another Frigate check.
+After a failed tunnel check, the viewer looks up the endpoint again. A recent peer
+handshake keeps the service running on an unchanged endpoint. A changed endpoint or
+an unresponsive peer can trigger a fresh setup and an alternate address family.
+While the viewer is open, it retries a failed endpoint lookup or sends another
+Frigate probe after waits of 5, 10, 20, 40 and 40 seconds. This also generates
+handshake traffic on an idle sign-in screen. Retry starts a fresh round.
 The sign-in screen also has a **Tunnel log** button. **Copy** or **Share**
 gives a report with WireGuard's own log lines added. It never contains the keys, and
 addresses in it, IPv4 and IPv6, are cut to their kind and last number (`public …14`); host

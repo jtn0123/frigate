@@ -21,8 +21,6 @@ interface TunnelBackend {
 
     suspend fun down()
 
-    suspend fun isUp(): Boolean
-
     /** The running tunnel's traffic, and when its server last answered a handshake. */
     suspend fun stats(): TunnelStats
 
@@ -45,18 +43,8 @@ class WireGuardBackend(context: Context) : TunnelBackend {
     private val context = context.applicationContext
     private val backend by lazy { GoBackend(this.context) }
 
-    /** Set while the app itself changes the tunnel, whose own DOWN is not news. */
-    @Volatile private var changing = false
-
     @Volatile private var onStopped: () -> Unit = {}
-
-    private val tunnel = object : Tunnel {
-        override fun getName() = TUNNEL_NAME
-
-        override fun onStateChange(newState: Tunnel.State) {
-            if (newState == Tunnel.State.DOWN && !changing) onStopped()
-        }
-    }
+    private val runs = WireGuardRuns { onStopped() }
 
     override fun watchStops(onStopped: () -> Unit) {
         this.onStopped = onStopped
@@ -66,8 +54,8 @@ class WireGuardBackend(context: Context) : TunnelBackend {
 
     override suspend fun up(config: Config) {
         val failure = withContext(Dispatchers.IO) {
+            val tunnel = runs.begin()
             try {
-                changing = true
                 backend.setState(tunnel, Tunnel.State.UP, config)
                 null
             } catch (e: BackendException) {
@@ -79,19 +67,16 @@ class WireGuardBackend(context: Context) : TunnelBackend {
             } catch (e: IllegalStateException) {
                 // Android refuses to start a service while the app is in the background.
                 TunnelException("The tunnel can only start while the app is open.", e)
-            } finally {
-                changing = false
-            }
+            }.also { if (it != null) runs.retire(tunnel) }
         }
         if (failure != null) throw failure
     }
 
-    override suspend fun isUp(): Boolean = withContext(Dispatchers.IO) { backend.getState(tunnel) == Tunnel.State.UP }
-
     override suspend fun down() {
         withContext(Dispatchers.IO) {
+            val tunnel = runs.current ?: return@withContext
+            runs.retire(tunnel)
             try {
-                changing = true
                 backend.setState(tunnel, Tunnel.State.DOWN, null)
             } catch (_: BackendException) {
                 // Already down: nothing is running.
@@ -101,13 +86,12 @@ class WireGuardBackend(context: Context) : TunnelBackend {
                 // As above.
             } catch (_: IllegalStateException) {
                 // As above.
-            } finally {
-                changing = false
             }
         }
     }
 
     override suspend fun stats(): TunnelStats = withContext(Dispatchers.IO) {
+        val tunnel = runs.current ?: return@withContext TunnelStats(0, 0, null)
         val stats = backend.getStatistics(tunnel)
         val handshake = stats.peers().maxOfOrNull { stats.peer(it)?.latestHandshakeEpochMillis() ?: 0L }?.takeIf { it > 0 }
         TunnelStats(sentBytes = stats.totalTx(), receivedBytes = stats.totalRx(), lastHandshakeMs = handshake)
@@ -120,8 +104,21 @@ class WireGuardBackend(context: Context) : TunnelBackend {
             "Android did not start the VPN. Another VPN app may be on."
         else -> "The tunnel did not start."
     }
+}
 
-    private companion object {
-        const val TUNNEL_NAME = "frigate"
+/** GoBackend delivers DOWN to the Tunnel object it stopped. Each UP gets its own identity. */
+internal class WireGuardRuns(private val onStopped: () -> Unit) {
+    private val active = java.util.concurrent.atomic.AtomicReference<Tunnel?>()
+    val current get() = active.get()
+
+    fun begin(): Tunnel = object : Tunnel {
+        override fun getName() = "frigate"
+        override fun onStateChange(newState: Tunnel.State) {
+            if (newState == Tunnel.State.DOWN && active.compareAndSet(this, null)) onStopped()
+        }
+    }.also(active::set)
+
+    fun retire(tunnel: Tunnel) {
+        active.compareAndSet(tunnel, null)
     }
 }

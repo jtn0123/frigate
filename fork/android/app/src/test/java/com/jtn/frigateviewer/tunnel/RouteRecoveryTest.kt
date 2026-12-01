@@ -32,17 +32,15 @@ class RouteRecoveryTest : RemoteAccessFixture() {
     }
 
     @Test
-    fun newHandshakeAfterTheBoundedRecheckPromotesARecoveredOrigin() = runTest {
+    fun aThirtySecondServerRestartRecoversWithoutANewHandshake() = runTest {
         route.tunnelProblem = Probe(Reach.ORIGIN_ERROR, "HTTP 502")
         val remote = remote()
         remote.foreground()
         advanceUntil { remote.status == TunnelStatus.FrigateUnreachable }
-        elapse(45_000)
+        elapse(30_000)
+        assertEquals(TunnelStatus.FrigateUnreachable, remote.routeDecision.value.status)
         route.tunnelProblem = null
-        elapse(45_000)
-        assertEquals(TunnelStatus.FrigateUnreachable, remote.status)
-        backend.handshakeTime++
-        advanceUntil(31_000) { remote.status == TunnelStatus.Connected }
+        advanceUntil(6_000) { remote.status == TunnelStatus.Connected }
         assertTrue(remote.routeReady)
         assertEquals(1, backend.ups.size)
     }
@@ -61,8 +59,9 @@ class RouteRecoveryTest : RemoteAccessFixture() {
         assertEquals(1, backend.ups.size)
         advanceUntil { backend.ups.size == 2 && remote.status == TunnelStatus.Connected }
         backend.stopOutside()
-        advanceUntil { backend.ups.size == 3 && remote.status == TunnelStatus.Connected }
-        assertFalse(remote.stoppedOutside)
+        advanceUntil { remote.status == TunnelStatus.StoppedOutside }
+        assertTrue(remote.stoppedOutside)
+        assertEquals(2, backend.ups.size)
     }
 
     @Test
@@ -92,11 +91,18 @@ class RouteRecoveryTest : RemoteAccessFixture() {
         advanceUntil { remote.status == TunnelStatus.Home }
         assertEquals(0, backend.permissionAsks.get())
         assertTrue(backend.ups.isEmpty())
-        assertFalse(remote.routeReady)
+        val outage = remote.routeDecision.value
+        assertEquals(TunnelStatus.Home, outage.status)
+        assertFalse(outage.routeReady)
+        elapse(30_000)
+        route.reach = Reach.DIRECT
+        advanceUntil(6_000) { remote.routeDecision.value.routeReady }
+        assertEquals(0, backend.permissionAsks.get())
+        assertTrue(remote.routeDecision.value.settledGeneration > outage.settledGeneration)
     }
 
     @Test
-    fun badGatewayInTunnelRechecksOnceWithoutRestarting() = runTest {
+    fun badGatewayInTunnelRechecksWithoutRestarting() = runTest {
         route.tunnelProblem = Probe(Reach.ORIGIN_ERROR, "HTTP 502")
         val remote = remote()
         remote.foreground()
@@ -123,24 +129,20 @@ class RouteRecoveryTest : RemoteAccessFixture() {
     }
 
     @Test
-    fun delayedServiceDestructionDuringRestartDoesNotDisableRecovery() = runTest {
+    fun revokeImmediatelyAfterADeadPeerRestartStaysStopped() = runTest {
         val remote = remote()
         remote.foreground()
         advanceUntil { remote.status == TunnelStatus.Connected }
+        backend.handshakeTime = 1L
         route.packet = { if (backend.ups.size == 1) OriginAnswer.UNREACHED else OriginAnswer.VERSION }
         remote.check()
         advanceUntil { backend.downs.get() == 1 }
         elapse(900)
         assertEquals(1, backend.ups.size)
         advanceUntil { backend.ups.size == 2 && remote.status == TunnelStatus.Connected }
-        // onDestroy shut down the replacement handle just after UP.
-        backend.stopOutside()
-        advanceUntil { backend.ups.size == 3 && remote.status == TunnelStatus.Connected }
-        assertFalse(remote.stoppedOutside)
-        elapse(1_100)
         backend.stopOutside()
         advanceUntil { remote.status == TunnelStatus.StoppedOutside }
-        assertEquals(3, backend.ups.size)
+        assertEquals(2, backend.ups.size)
     }
 
     @Test

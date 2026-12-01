@@ -18,6 +18,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
 /** What the tunnel costs while nothing is looking: how often it is read, and what keeps it up. */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 class RemoteAccessBackgroundTest {
     @get:Rule val temp = TemporaryFolder()
@@ -56,29 +57,21 @@ class RemoteAccessBackgroundTest {
         var requests = 0
         route.packet = {
             requests++
-            OriginAnswer.UNREACHED
+            backend.answers = testScheduler.currentTime >= 90_000
+            if (backend.answers) OriginAnswer.VERSION else OriginAnswer.UNREACHED
         }
         val remote = remote(handshakeMs = 2_000)
         remote.foreground()
         advanceUntil { remote.status is TunnelStatus.Failed }
-        assertTrue("Read every half second while trying: ${reads.get()}", reads.get() >= 4)
-
-        elapse(60_000)
-        val probes = requests
-        reads.set(0)
-        elapse(60_000)
-        assertEquals("Backoff settles at one stats read per 30 seconds", 2, reads.get())
-        assertEquals("No traffic sent on a silent tunnel", probes, requests)
+        assertTrue("Read every half second while trying", reads.get() >= 4)
+        elapse(88_000)
+        assertTrue(requests > 2)
+        advanceUntil(60_000) { remote.status == TunnelStatus.Connected }
+        val atRecovery = requests
+        elapse(180_000)
+        assertEquals(atRecovery, requests)
         assertEquals(1, backend.ups.size)
         assertEquals(0, backend.downs.get())
-
-        backend.answers = true
-        route.packet = {
-            requests++
-            OriginAnswer.VERSION
-        }
-        advanceUntil(31_000) { remote.status == TunnelStatus.Connected }
-        assertEquals(probes + 1, requests)
         assertTrue(remote.routeReady)
     }
 
@@ -95,7 +88,7 @@ class RemoteAccessBackgroundTest {
         elapse(45_000)
         assertEquals(0, backend.downs.get())
         assertEquals(0, reads.get())
-        assertTrue(remote.status is TunnelStatus.Failed)
+        assertEquals(TunnelStatus.Inactive, remote.status)
     }
 
     @Test
