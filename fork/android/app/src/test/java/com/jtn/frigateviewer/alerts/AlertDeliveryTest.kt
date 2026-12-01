@@ -15,6 +15,7 @@ import androidx.work.testing.WorkManagerTestInitHelper
 import com.jtn.frigateviewer.AppContainer
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.ServerSettings
+import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.ui.json
 import com.jtn.frigateviewer.ui.testSettingsStore
 import java.io.File
@@ -26,7 +27,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import mockwebserver3.MockResponse
@@ -43,6 +46,7 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowLog
 
 @RunWith(RobolectricTestRunner::class)
 class AlertDeliveryTest {
@@ -122,6 +126,9 @@ class AlertDeliveryTest {
         val target = AlertTarget.from(app, intent)!!
         assertEquals(AlertTarget(saved.generation, "yard", "newer"), target)
         assertTrue(target.current(saved))
+        val advanced = saved.cameraAlerts.getValue("yard").copy(latestId = "another-review")
+        assertTrue(target.current(saved.copy(cameraAlerts = mapOf("yard" to advanced))))
+        assertFalse(target.current(saved.copy(cameraAlerts = emptyMap())))
         assertFalse(target.current(saved.copy(appLock = true)))
         assertFalse(target.current(saved.copy(signedOut = true)))
         assertFalse(target.current(saved.copy(generation = saved.generation + 1)))
@@ -198,18 +205,80 @@ class AlertDeliveryTest {
     }
 
     @Test
+    fun firstPollUsesTheRecorderTimeAtOptInAfterADeviceClockJump() = runBlocking {
+        allow()
+        val saved = store.settings.first()
+        server.server.enqueue(
+            MockResponse.Builder().addHeader("Date", "Thu, 01 Jan 1970 00:01:40 GMT")
+                .body("""{"allowed_cameras":["yard"]}""").build(),
+        )
+        val sample = Session(saved).api.alertAccess(saved)
+        store.alerts.setEnabled(saved, "yard", true, sample.serverNowMs())
+        val cursor = store.settings.first().cameraAlerts.getValue("yard")
+        assertEquals(100L, cursor.enabledServerMs!! / 1000)
+        // Before this first poll the device clock was corrected to match the recorder.
+        profile()
+        reviews(yard.copy(id = "old", startTime = 99.0), yard)
+        check.run()
+        val query = List(3) { server.server.takeRequest() }.last().url
+        assertEquals("100", query.queryParameter("after"))
+        assertEquals("New alert. Tap to review.", manager.activeNotifications.single().notification.extras.getCharSequence("android.text"))
+    }
+
+    @Test
+    fun observerFailuresAreContainedAndOnlyLogTheExceptionType() = runBlocking {
+        AlertWork.start(scope, app, flow { throw IllegalStateException("private details") }).join()
+        assertTrue(scope.isActive)
+        assertEquals("Alert scheduler failed: IllegalStateException", ShadowLog.getLogsForTag("FrigateAlerts").last().msg)
+    }
+
+    @Test
+    fun foregroundPermissionRefreshCancelsAndRestoresThePeriodicCheck() = runBlocking {
+        val config = Configuration.Builder().setExecutor(SynchronousExecutor()).setTaskExecutor(SynchronousExecutor()).build()
+        WorkManagerTestInitHelper.initializeTestWorkManager(app, config)
+        allow()
+        optIn("yard")
+        val observer = AlertWork.start(scope, app, store.settings)
+        try {
+            val first = awaitScheduled(true).single()
+            shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+            AlertWork.refreshPermission()
+            awaitScheduled(false)
+            assertEquals(WorkInfo.State.CANCELLED, work.getWorkInfoById(first.id).get()?.state)
+            allow()
+            AlertWork.refreshPermission()
+            assertTrue(awaitScheduled(true).single().id != first.id)
+            assertTrue("The subscription survives revocation", "yard" in store.settings.first().cameraAlerts)
+        } finally {
+            observer.cancel()
+            observer.join()
+            WorkManagerTestInitHelper.closeWorkDatabase()
+        }
+    }
+
+    private suspend fun awaitScheduled(active: Boolean): List<WorkInfo> = kotlinx.coroutines.withTimeout(10_000) {
+        var jobs = work.getWorkInfosForUniqueWork(AlertWork.PERIODIC).get().filterNot { it.state.isFinished }
+        while (jobs.isNotEmpty() != active) {
+            kotlinx.coroutines.delay(10)
+            jobs = work.getWorkInfosForUniqueWork(AlertWork.PERIODIC).get().filterNot { it.state.isFinished }
+        }
+        jobs
+    }
+
+    @Test
     fun schedulerUsesOneNetworkConstrainedJobAndCancelsOnSignOut() = runBlocking {
         val config = Configuration.Builder().setExecutor(SynchronousExecutor()).setTaskExecutor(SynchronousExecutor()).build()
         WorkManagerTestInitHelper.initializeTestWorkManager(app, config)
         try {
             val empty = store.settings.first()
-            AlertWork.observe(app, flowOf(empty))
+            AlertWork.observe(app, flowOf(empty), flowOf(0L))
             AlertWork.foreground(app, empty)
             assertTrue(work.getWorkInfosForUniqueWork(AlertWork.FOREGROUND).get().isEmpty())
             assertTrue(work.getWorkInfosForUniqueWork(AlertWork.PERIODIC).get().isEmpty())
+            allow()
             optIn("yard")
             val saved = store.settings.first()
-            AlertWork.observe(app, flowOf(saved, saved))
+            AlertWork.observe(app, flowOf(saved, saved), flowOf(0L))
             repeat(2) { AlertWork.foreground(app, saved) }
             val periodic = work.getWorkInfosForUniqueWork(AlertWork.PERIODIC).get().single()
             assertEquals(TimeUnit.MINUTES.toMillis(15), periodic.periodicityInfo?.repeatIntervalMillis)
@@ -217,7 +286,7 @@ class AlertDeliveryTest {
                 assertEquals(NetworkType.CONNECTED, job.constraints.requiredNetworkType)
             }
             // Recreated process: the observer never saw the old login in memory.
-            AlertWork.observe(app, flowOf(saved.copy(signedOut = true)))
+            AlertWork.observe(app, flowOf(saved.copy(signedOut = true)), flowOf(0L))
             assertEquals(WorkInfo.State.CANCELLED, work.getWorkInfoById(periodic.id).get()?.state)
         } finally {
             WorkManagerTestInitHelper.closeWorkDatabase()

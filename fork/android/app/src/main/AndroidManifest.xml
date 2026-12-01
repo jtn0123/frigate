@@ -9,7 +9,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Telling the home network from elsewhere, for the tunnel (tunnel/DirectRoute.kt). -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <!-- Requested only when enabling a camera alert. Clip results can use an existing grant. -->
+    <!-- Requested when enabling a camera alert or first saving a clip. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- A clip saving runs on as a data sync foreground service once the app is left. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

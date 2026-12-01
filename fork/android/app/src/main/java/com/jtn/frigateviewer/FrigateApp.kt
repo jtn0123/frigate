@@ -38,7 +38,7 @@ class FrigateApp : Application() {
         val privacyErrors =
             CoroutineExceptionHandler { _, error -> Log.w("FrigateWidget", "Privacy observer failed: ${error.javaClass.simpleName}") }
         MainScope().launch(Dispatchers.IO + privacyErrors) { WidgetUpdates(this@FrigateApp).observePrivacy(store.settings) }
-        MainScope().launch(Dispatchers.IO) { AlertWork.observe(this@FrigateApp, store.settings) }
+        AlertWork.start(MainScope(), this, store.settings)
         return AppContainer(store, AndroidMediaFiles(this), remoteAccess = {
             RemoteAccess(
                 MainScope(),

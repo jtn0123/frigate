@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.alerts
 
+import android.os.SystemClock
 import com.jtn.frigateviewer.AppContainer
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Profile
@@ -26,8 +27,8 @@ internal class AlertCheck(
         if (saved.appLock || saved.cameraAlerts.isEmpty() || !permitted()) return@coroutineScope
         // resumeSession uses the stored client configuration. It never obtains RemoteAccess or a tunnel hold.
         val session = container.resumeSession(saved, this) ?: return@coroutineScope
-        val access = (remote { session.api.alertAccess() } as? Remote.Ready)?.value ?: return@coroutineScope
-        val allowed = access.profile.alertCameras(saved) ?: return@coroutineScope
+        val access = (remote { session.api.alertAccess(saved) } as? Remote.Ready)?.value ?: return@coroutineScope
+        val allowed = access.cameras
         store.alerts.update(saved) { current ->
             current.copy(cameraAlerts = current.cameraAlerts.filterKeys { it in allowed || it !in saved.cameraAlerts })
         }
@@ -38,7 +39,7 @@ internal class AlertCheck(
 
     private suspend fun checkCamera(api: FrigateApi, saved: ServerSettings, camera: String, cursor: AlertCursor, offsetMs: Long) {
         val now = clock()
-        val since = cursor.after ?: TimeUnit.MILLISECONDS.toSeconds(cursor.enabledAtMs + offsetMs)
+        val since = cursor.after ?: TimeUnit.MILLISECONDS.toSeconds(cursor.enabledServerMs ?: (cursor.enabledAtMs + offsetMs))
         val page = remote { api.reviewPage(Severity.ALERT, camera, PAGE_SIZE, after = since, labels = cursor.objects) }
         if (page !is Remote.Ready) return
         val batch = cursor.advance(camera, page.value.items, now, page.value.serverOffsetMs ?: offsetMs)
@@ -61,13 +62,19 @@ internal class AlertCheck(
     }
 }
 
-/** A named login must still resolve to the same account on the recorder. */
-internal fun Profile.alertCameras(settings: ServerSettings): List<String>? =
-    allowedCameras?.takeIf { settings.username.isEmpty() || username == settings.username }
+internal class AlertAccess(val cameras: List<String>, private val serverMs: Long?, receivedMs: Long) {
+    val offsetMs = serverMs?.minus(receivedMs) ?: 0L
+    private val receivedElapsed = SystemClock.elapsedRealtime()
 
-private data class AlertAccess(val profile: Profile, val offsetMs: Long)
+    // Settings can stay open through a device clock adjustment before the user opts in.
+    fun serverNowMs() = serverMs?.plus(SystemClock.elapsedRealtime() - receivedElapsed)
+}
 
-private suspend fun FrigateApi.alertAccess() = call(Request.Builder().url(url("api/profile")).build()) { response ->
-    val offset = response.headers.getDate("Date")?.time?.minus(response.receivedResponseAtMillis) ?: 0L
-    AlertAccess(json.decodeFromString<Profile>(response.body.string()), offset)
+internal suspend fun FrigateApi.alertAccess(settings: ServerSettings) = call(
+    Request.Builder().url(url("api/profile")).build(),
+) { response ->
+    val profile = json.decodeFromString<Profile>(response.body.string())
+    // A named login must still resolve to the same account on the recorder.
+    require(settings.username.isEmpty() || profile.username == settings.username)
+    AlertAccess(requireNotNull(profile.allowedCameras).sorted(), response.headers.getDate("Date")?.time, response.receivedResponseAtMillis)
 }

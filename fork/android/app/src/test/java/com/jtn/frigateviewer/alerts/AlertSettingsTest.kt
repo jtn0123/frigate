@@ -96,7 +96,10 @@ class AlertSettingsTest {
         }
         compose.onNodeWithText("Choose cameras").assertExists()
         assertEquals(0, server.server.requestCount)
-        server.server.enqueue(json("""{"allowed_cameras":["yard"]}"""))
+        server.server.enqueue(
+            MockResponse.Builder().addHeader("Date", "Thu, 01 Jan 1970 00:01:40 GMT")
+                .body("""{"allowed_cameras":["yard"]}""").build(),
+        )
         compose.onNodeWithText("Choose cameras").performClick()
         compose.awaitText("YARD")
         val toggle = compose.onNodeWithText("YARD")
@@ -113,22 +116,48 @@ class AlertSettingsTest {
         compose.runOnIdle { registry.dispatchResult(code, true) }
         compose.awaitText("Alert notifications on")
         toggle.assertIsOn()
+        val enabled = runBlocking { store.settings.first().cameraAlerts.getValue("yard") }
+        assertTrue(enabled.enabledServerMs!! in 100_000L..160_000L)
         compose.onNodeWithText("Objects: All").performClick()
         compose.onNodeWithText("Object labels").performTextInput("person, car")
         compose.onNodeWithText("Done").performClick()
         compose.awaitText("Objects: person, car")
         val cursor = runBlocking { store.settings.first().cameraAlerts.getValue("yard") }
         assertEquals(setOf("person", "car"), cursor.objects)
-        val person = yard.copy(startTime = cursor.enabledAtMs / 1000.0 + 1, data = ReviewData(objects = listOf("person-verified")))
+        val enabledAt = requireNotNull(cursor.enabledServerMs)
+        val person = yard.copy(startTime = enabledAt / 1000.0 + 1, data = ReviewData(objects = listOf("person-verified")))
         val page = listOf(person, person.copy(id = "dog", data = ReviewData(objects = listOf("dog"))))
-        assertEquals(1, cursor.advance("yard", page, cursor.enabledAtMs + 2000, 0).count)
+        assertEquals(1, cursor.advance("yard", page, enabledAt + 2000, 0).count)
         toggle.performClick()
         compose.awaitText("Alert notifications off")
         assertEquals(2, requests)
     }
 
     @Test
-    fun notificationOpensTheHistoricalReviewWithTheFilteredCameraListBehindIt() {
+    fun blockedChannelShowsPausedSelectionsAndAndroidSettings() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val manager = app.getSystemService(android.app.NotificationManager::class.java)
+        manager.createNotificationChannel(
+            android.app.NotificationChannel("camera_alerts", "Alerts", android.app.NotificationManager.IMPORTANCE_NONE),
+        )
+        val session = runBlocking {
+            val saved = store.save(ServerSettings(baseUrl = server.server.url("/").toString()))
+            store.alerts.setEnabled(saved, "yard", true, 100_000)
+            Session(store.settings.first())
+        }
+        server.server.enqueue(json("""{"allowed_cameras":["yard"]}"""))
+        compose.setContent { AlertSettings(session, String::uppercase) }
+        compose.onNodeWithText("Choose cameras").performClick()
+        compose.awaitText("Paused by Android notification settings")
+        compose.onNodeWithText("YARD").assertIsOff()
+        compose.onNodeWithText("Allow notifications in Android settings").assertExists()
+        compose.onNodeWithText("Turn off alerts for YARD").performClick()
+        compose.awaitText("Alert notifications off")
+    }
+
+    @Test
+    fun notificationStillOpensTheHistoricalReviewAfterChangingItsObjectFilter() {
         server.server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
                 "/api/review/event-1" -> json(Json.encodeToString(yard))
@@ -141,6 +170,7 @@ class AlertSettingsTest {
         val saved = runBlocking {
             store.save(ServerSettings(baseUrl = server.server.url("/").toString())).also {
                 store.update { it.copy(cameraAlerts = mapOf("yard" to AlertCursor(0, latestId = yard.id))) }
+                store.alerts.setObjects(it, "yard", setOf("car"), 200_000L)
             }
         }
         val vm = AppViewModel(SavedStateHandle(), store).also { model = it }

@@ -9,6 +9,8 @@
     <string name="alert_labels">Object labels</string>
     <string name="alert_labels_detail">Enter labels such as person, car. Leave blank for all alerts.</string>
     <string name="alert_on">Alert notifications on</string>
+    <string name="alert_paused">Paused by Android notification settings</string>
+    <string name="alert_unsubscribe">Turn off alerts for %1$s</string>
     <string name="alert_off">Alert notifications off</string>
     <string name="alert_loading">Checking camera access…</string>
     <string name="alert_retry">Could not check camera access. Try again</string>

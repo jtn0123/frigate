@@ -64,6 +64,7 @@ import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.data.reviewVodUrl
 import com.jtn.frigateviewer.data.vodUrl
+import com.jtn.frigateviewer.work.rememberClipPermissionRequest
 
 /** A review item's recording, with what happened and previous/next navigation. */
 @Composable
@@ -92,9 +93,12 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem) {
                     Icon(Icons.Outlined.Share, contentDescription = stringResource(R.string.rev_share_snapshot))
                 }
                 val busy = vm.clips.states[item.id].let { it == ClipState.Preparing || it == ClipState.Downloading }
+                val requestPermission = rememberClipPermissionRequest()
                 // An ongoing item has no end to cut the clip at yet.
                 IconButton(
-                    onClick = { vm.clips.save(session.api, item, vm.cameraLabel(item.camera)) },
+                    onClick = {
+                        if (vm.clips.save(session.api, item, vm.cameraLabel(item.camera)) != null) requestPermission()
+                    },
                     enabled = !item.isOngoing && !busy,
                 ) {
                     Icon(Icons.Outlined.Download, contentDescription = stringResource(R.string.rev_save_clip))

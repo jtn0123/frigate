@@ -22,6 +22,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.jtn.frigateviewer.alerts.AlertForeground
 import com.jtn.frigateviewer.alerts.AlertTarget
+import com.jtn.frigateviewer.alerts.AlertWork
 import com.jtn.frigateviewer.alerts.OpenCameraAlert
 import com.jtn.frigateviewer.ui.App
 import com.jtn.frigateviewer.ui.AppViewModel
@@ -69,7 +70,10 @@ class MainActivity : ComponentActivity() {
             FrigateTheme(vm.theme) {
                 LaunchedEffect(vm.appLock) { hideFromRecents(vm.appLock) }
                 AlertForeground(vm)
-                OpenCameraAlert(alertTarget, vm) { alertTarget = null }
+                OpenCameraAlert(alertTarget, vm) {
+                    alertTarget = null
+                    setIntent(Intent(intent).replaceExtras(null as Bundle?).setIdentifier(null))
+                }
                 var reason by remember { mutableStateOf<String?>(null) }
                 // The app stays beneath the lock, so unlocking returns to every screen as it was.
                 LockGate(
@@ -124,6 +128,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private var widgetRoute: Job? = null
+
+    override fun onResume() {
+        super.onResume()
+        AlertWork.refreshPermission()
+    }
 
     override fun onStart() {
         // Before super, which tells the screens they started: a lock due now holds them paused.

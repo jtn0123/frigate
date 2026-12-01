@@ -27,11 +27,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.container
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.Session
-import com.jtn.frigateviewer.data.profile
 import com.jtn.frigateviewer.data.remote
 import com.jtn.frigateviewer.ui.Group
 import com.jtn.frigateviewer.ui.Info
@@ -69,37 +70,47 @@ private fun AlertChoices(session: Session, label: (String) -> String) {
     val saved by store.settings.collectAsState(initial = session.settings)
     val scope = rememberCoroutineScope()
     val notifications = remember(context) { AlertNotifications(context) }
-    var allowed by remember { mutableStateOf<Remote<List<String>>>(Remote.Loading) }
+    var access by remember(session.client) { mutableStateOf<Remote<AlertAccess>>(Remote.Loading) }
+    val recorder = (access as? Remote.Ready)?.value
+    var permitted by remember { mutableStateOf(notifications.permitted) }
     var attempt by remember { mutableStateOf(0) }
     var pending by rememberSaveable { mutableStateOf<String?>(null) }
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
     var blocked by rememberSaveable { mutableStateOf(false) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        permitted = notifications.permitted
+        if (permitted) blocked = false
+    }
     LaunchedEffect(session.client, attempt) {
-        allowed = remote { requireNotNull(session.api.profile().alertCameras(session.settings)).sorted() }
+        access = remote { session.api.alertAccess(session.settings) }
     }
     fun select(camera: String, enabled: Boolean) {
         scope.launch {
-            if (!enabled || notifications.permitted) store.alerts.setEnabled(session.settings, camera, enabled)
+            if (!enabled || notifications.permitted) store.alerts.setEnabled(session.settings, camera, enabled, recorder?.serverNowMs())
         }
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        blocked = !granted || !notifications.permitted
+        permitted = granted && notifications.permitted
+        blocked = !permitted
+        AlertWork.refreshPermission()
         if (!blocked) pending?.let { select(it, true) }
         pending = null
     }
-    when (val cameras = allowed) {
+    when (val result = access) {
         Remote.Loading -> AlertText(R.string.alert_loading)
         is Remote.Failed -> TextButton(onClick = { attempt++ }) { Text(stringResource(R.string.alert_retry)) }
         is Remote.Ready -> {
-            if (cameras.value.isEmpty()) AlertText(R.string.alert_no_cameras)
+            val cameras = result.value.cameras
+            if (cameras.isEmpty()) AlertText(R.string.alert_no_cameras)
             if (saved.appLock) AlertText(R.string.alert_lock)
             if (session.settings.generation < 0) AlertText(R.string.alert_unsaved)
             AlertCameraRows(
-                cameras.value.associateWith(label),
+                cameras.associateWith(label),
                 saved.cameraAlerts,
                 !saved.appLock && saved.canResume &&
                     session.settings.generation >= 0,
                 edit = { editing = it },
+                permitted = permitted,
             ) { camera, enable ->
                 when {
                     !enable || notifications.permitted -> select(camera, enable)
@@ -114,18 +125,17 @@ private fun AlertChoices(session: Session, label: (String) -> String) {
     }
     editing?.let { camera ->
         val cursor = saved.cameraAlerts[camera]
-        if (cursor != null && (allowed as? Remote.Ready)?.value?.contains(camera) == true) {
+        if (cursor != null && recorder?.cameras?.contains(camera) == true) {
             ObjectFilter(label(camera), cursor.objects, dismiss = { editing = null }) { labels ->
-                scope.launch { store.alerts.setObjects(session.settings, camera, labels) }
+                scope.launch { store.alerts.setObjects(session.settings, camera, labels, recorder?.serverNowMs()) }
                 editing = null
             }
         }
     }
-    if (blocked) {
+    if (blocked || (!permitted && saved.cameraAlerts.isNotEmpty())) {
         TextButton(onClick = {
             val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
             context.startActivity(intent)
-            blocked = false
         }) { Text(stringResource(R.string.alert_permission_settings)) }
     }
 }
@@ -140,17 +150,28 @@ internal fun AlertCameraRows(
     selected: Map<String, AlertCursor>,
     enabled: Boolean,
     edit: (String) -> Unit,
+    permitted: Boolean = true,
     select: (String, Boolean) -> Unit,
 ) {
     Column {
         cameras.forEach { (name, label) ->
+            val subscribed = name in selected
+            val paused = subscribed && !permitted
+            val description = when {
+                paused -> R.string.alert_paused
+                subscribed -> R.string.alert_on
+                else -> R.string.alert_off
+            }
             Toggle(
                 label,
-                stringResource(if (name in selected) R.string.alert_on else R.string.alert_off),
-                name in selected,
+                stringResource(description),
+                subscribed && permitted,
                 { select(name, it) },
-                enabled = enabled || name in selected,
+                enabled = !paused && (enabled || subscribed),
             )
+            if (paused) {
+                TextButton(onClick = { select(name, false) }) { Text(stringResource(R.string.alert_unsubscribe, label)) }
+            }
             selected[name]?.let { cursor ->
                 TextButton(onClick = { edit(name) }, enabled = enabled) {
                     val labels = cursor.objects.joinToString(", ").ifEmpty { stringResource(R.string.alert_all) }

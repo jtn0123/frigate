@@ -722,7 +722,7 @@ class AppViewModel(
      * Fetches the events of screens restored after Android stopped the app. Only
      * the last 24 hours are listed, so one opened from Search would be missing.
      */
-    internal fun restoreEvents() {
+    private fun restoreEvents() {
         val api = session?.api ?: return
         val missing = nav.overlays.filterIsInstance<Overlay.Event>().map { it.reviewId }.filter { it !in openedEvents }.toSet()
         restoringEvents = missing

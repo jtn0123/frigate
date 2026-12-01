@@ -17,11 +17,15 @@ import com.jtn.frigateviewer.data.ServerSettings
 
 internal data class AlertTarget(val generation: Long, val camera: String, val review: String) {
     fun current(settings: ServerSettings): Boolean = settings.canResume && !settings.appLock && generation == settings.generation &&
-        settings.cameraAlerts[camera]?.latestId == review
+        camera in settings.cameraAlerts
 
     companion object {
         fun from(context: Context, intent: Intent): AlertTarget? {
-            if (intent.action != ALERT_ACTION || !WidgetLaunch.isFromWidget(context, intent)) return null
+            if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0 || intent.action != ALERT_ACTION ||
+                !WidgetLaunch.isFromWidget(context, intent)
+            ) {
+                return null
+            }
             val camera = intent.getStringExtra("camera") ?: return null
             val review = intent.getStringExtra("review")
             return review?.let { AlertTarget(intent.getLongExtra("generation", -1), camera, it) }

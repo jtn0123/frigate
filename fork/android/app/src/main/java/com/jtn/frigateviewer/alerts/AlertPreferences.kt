@@ -14,21 +14,31 @@ internal class AlertPreferences(
         write { if (it.canResume && expected.sameSession(it)) change(it) else it }
     }
 
-    suspend fun setEnabled(expected: ServerSettings, camera: String, enabled: Boolean) = update(expected) { current ->
+    suspend fun setEnabled(expected: ServerSettings, camera: String, enabled: Boolean, serverNowMs: Long?) = update(expected) { current ->
         val choices = current.cameraAlerts
         when {
             !enabled -> current.copy(cameraAlerts = choices - camera)
             current.appLock || camera in choices -> current
-            else -> current.copy(cameraAlerts = choices + (camera to AlertCursor(System.currentTimeMillis())))
+            else -> current.copy(
+                cameraAlerts = choices + (camera to AlertCursor(System.currentTimeMillis(), enabledServerMs = serverNowMs)),
+            )
         }
     }
 
-    suspend fun setObjects(expected: ServerSettings, camera: String, objects: Set<String>) = update(expected) { current ->
+    suspend fun setObjects(expected: ServerSettings, camera: String, objects: Set<String>, serverNowMs: Long?) = update(
+        expected,
+    ) { current ->
         val prior = current.cameraAlerts[camera]
         if (prior == null || prior.objects == objects || current.appLock) {
             current
         } else {
-            val next = AlertCursor(System.currentTimeMillis(), objects, postedAtMs = prior.postedAtMs)
+            val next = AlertCursor(
+                System.currentTimeMillis(),
+                objects,
+                enabledServerMs = serverNowMs,
+                postedAtMs = prior.postedAtMs,
+                latestId = prior.latestId,
+            )
             current.copy(cameraAlerts = current.cameraAlerts + (camera to next))
         }
     }
