@@ -120,6 +120,7 @@ class TokenCipher(private val deleteKey: () -> Unit = {}, private val loadKey: (
         )
 
         private val legacy by lazy { androidCipher(KEY_ALIAS) }
+        val spareSession by lazy { androidCipher("frigate_session_spare") }
         val recoveredSession by lazy { androidCipher("frigate_session") }
         fun androidKeystore() = legacy
 

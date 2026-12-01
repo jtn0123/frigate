@@ -43,6 +43,7 @@ abstract class ViewerSessionFixture {
     protected val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     protected val storeScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     protected lateinit var file: File
+    protected val marker by lazy { testSessionMarker(temp.newFolder(), storeScope) }
     protected lateinit var store: SettingsStore
 
     /** Paths requested, in order; read while the app is still making requests. */

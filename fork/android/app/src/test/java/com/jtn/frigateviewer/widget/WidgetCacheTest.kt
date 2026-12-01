@@ -21,6 +21,7 @@ import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.SettingsStore
 import com.jtn.frigateviewer.data.TokenCipher
 import com.jtn.frigateviewer.installTestContainer
+import com.jtn.frigateviewer.ui.testSessionMarker
 import java.io.File
 import java.io.IOException
 import java.time.LocalDateTime
@@ -194,6 +195,36 @@ class WidgetCacheTest {
     }
 
     @Test
+    fun signOutRedactsTheLauncherAndStopsFetchingEvenWhenTheTokenFileCannotBeCleared() = runBlocking {
+        val primary = PreferenceDataStoreFactory.create(scope = scope) { File(folder.root, "readonly.preferences_pb") }
+        val marker = testSessionMarker(folder.newFolder(), scope)
+        val key = KeyGenerator.getInstance("AES").generateKey()
+        val cipher = TokenCipher { key }
+        settings = SettingsStore(primary, cipher, marker).save(settings.copy(username = "viewer", token = "old"))
+        val unwritable = object : DataStore<Preferences> by primary {
+            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences = throw IOException()
+        }
+        val held = SettingsStore(unwritable, cipher, marker)
+        (context.applicationContext as FrigateApp).container = AppContainer(held, null, { null })
+        updates.local(ids)
+        pictures.save(owner, "yard", picture())
+        updates.local(ids)
+        assertNotNull(image())
+        val observer = scope.launch { updates.observePrivacy(held.settings) }
+        try {
+            assertTrue(runCatching { held.clearSession() }.exceptionOrNull() is IOException)
+            withTimeout(5_000) { while (ids.any { image(it) != null }) delay(10) }
+            assertNull(pictures.read(owner, "yard"))
+            assertTrue(updates.local(ids).isEmpty())
+            assertTrue(updates.refresh(ids).isEmpty())
+            assertEquals(0, server.server.requestCount)
+            assertEquals(context.getString(R.string.widget_sign_in), text(7, R.id.widget_message))
+        } finally {
+            observer.cancelAndJoin()
+        }
+    }
+
+    @Test
     fun unreadableStorageHidesEveryWidgetUntilTheSameOwnerCanBeVerifiedAgain() = runBlocking {
         val db = PreferenceDataStoreFactory.create(scope = scope) { File(folder.root, "temporary.preferences_pb") }
         val locked = AtomicBoolean(false)
@@ -204,7 +235,7 @@ class WidgetCacheTest {
             }
         }
         val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
-        val intermittent = SettingsStore(gate, TokenCipher { key })
+        val intermittent = SettingsStore(gate, TokenCipher { key }, testSessionMarker(folder.newFolder(), scope))
         settings = intermittent.save(settings)
         (context.applicationContext as FrigateApp).container = AppContainer(intermittent, null, { null })
         val saved = picture()

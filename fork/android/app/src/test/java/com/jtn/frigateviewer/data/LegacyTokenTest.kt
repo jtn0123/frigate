@@ -3,6 +3,7 @@ package com.jtn.frigateviewer.data
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.jtn.frigateviewer.ui.testSessionMarker
 import java.io.File
 import javax.crypto.KeyGenerator
 import kotlinx.coroutines.flow.first
@@ -36,7 +37,7 @@ class LegacyTokenTest {
             it[stringPreferencesKey("base_url")] = "http://nvr:5000/"
             it[tokenKey] = "jwt-from-an-old-version"
         }
-        val store = SettingsStore(dataStore, cipher)
+        val store = SettingsStore(dataStore, cipher, testSessionMarker(temp.root, backgroundScope))
 
         store.encryptLegacyToken()
 
@@ -52,7 +53,7 @@ class LegacyTokenTest {
     @Test
     fun anEncryptedTokenIsLeftAsItIs() = runTest {
         val dataStore = dataStore()
-        val store = SettingsStore(dataStore, cipher)
+        val store = SettingsStore(dataStore, cipher, testSessionMarker(temp.root, backgroundScope))
         store.save(ServerSettings(baseUrl = "http://nvr:5000/", username = "viewer", token = "jwt1"))
         val before = dataStore.data.first()[tokenKey]
 
@@ -67,7 +68,7 @@ class LegacyTokenTest {
     fun noTokenStaysNoToken() = runTest {
         val dataStore = dataStore()
         dataStore.edit { it[stringPreferencesKey("base_url")] = "http://nvr:5000/" }
-        val store = SettingsStore(dataStore, cipher)
+        val store = SettingsStore(dataStore, cipher, testSessionMarker(temp.root, backgroundScope))
 
         store.encryptLegacyToken()
 

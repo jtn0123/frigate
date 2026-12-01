@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.ui
 
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -26,6 +27,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -65,6 +67,14 @@ class LoginScreenTest {
         compose.setContent { App(vm) }
         compose.awaitText("The server ended this session. Sign in again.")
         compose.onNodeWithText("Connect").assertExists()
+    }
+
+    @Test
+    fun anUnsavedSessionExplainsThatSettingsAreTemporaryBelowTheStatusBarAndCutout() {
+        compose.setContent { UnsavedSessionNotice(WindowInsets(left = 40, top = 90)) }
+        val bounds = compose.onNodeWithText("changes to settings will be lost", substring = true).fetchSemanticsNode().boundsInRoot
+        assertTrue(bounds.top >= 90)
+        assertTrue(bounds.left >= 40)
     }
 
     @Test

@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.jtn.frigateviewer.ui.testSessionMarker
 import com.jtn.frigateviewer.ui.testSettingsStore
 import java.io.File
 import java.io.IOException
@@ -33,7 +34,7 @@ class SettingsStoreTest {
     private fun TestScope.store() = testSettingsStore(file, backgroundScope, StandardTestDispatcher(testScheduler))
 
     /** A store over [data], as when the file cannot be read at all. */
-    private fun failing(data: Flow<Preferences>): SettingsStore {
+    private fun TestScope.failing(data: Flow<Preferences>): SettingsStore {
         val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
         val dataStore = object : DataStore<Preferences> {
             override val data = data
@@ -41,7 +42,7 @@ class SettingsStoreTest {
             override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences =
                 throw IOException("Not writable")
         }
-        return SettingsStore(dataStore, TokenCipher { key })
+        return SettingsStore(dataStore, TokenCipher { key }, testSessionMarker(temp.root, backgroundScope))
     }
 
     @Test
@@ -69,18 +70,23 @@ class SettingsStoreTest {
     fun failedEncryptionAbortsLoginRenewalAndLegacyMigration() = runTest {
         val db = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
         val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
-        val working = SettingsStore(db, TokenCipher { key })
-        val locked = SettingsStore(db, TokenCipher { throw ProviderException("locked") })
+        val marker = testSessionMarker(temp.root, backgroundScope)
+        val working = SettingsStore(db, TokenCipher { key }, marker)
+        val locked = SettingsStore(db, TokenCipher { throw ProviderException("locked") }, marker)
         val saved = working.save(ServerSettings(baseUrl = "http://nvr", username = "viewer", token = "original"))
         val tokenKey = stringPreferencesKey("token")
         val ciphertext = db.data.first()[tokenKey]
         assertEquals(StorageState.TEMPORARY, locked.settings.first().storage)
-        val failure = runCatching { locked.save(saved.copy(token = "replacement")) }.exceptionOrNull() as StorageFailure
-        assertEquals(StorageState.TEMPORARY, failure.state)
         assertEquals(StorageState.TEMPORARY, locked.update { it.copy(token = "renewal") })
         assertEquals(ciphertext, db.data.first()[tokenKey])
-        assertEquals(saved, working.settings.first())
+        val failure = runCatching { locked.save(saved.copy(token = "replacement")) }.exceptionOrNull() as StorageFailure
+        assertEquals(StorageState.TEMPORARY, failure.state)
+        assertFalse(working.settings.first().canResume)
+        assertTrue(locked.settings.first().signedOut)
+        assertEquals(ciphertext, db.data.first()[tokenKey])
+        assertEquals(saved.generation, working.settings.first().generation)
         db.edit { it[tokenKey] = "legacy" }
+        marker.edit { it.clear() } // Simulate a previous installation with no sign-out marker.
         assertEquals(StorageState.TEMPORARY, locked.encryptLegacyToken())
         assertEquals("legacy", db.data.first()[tokenKey])
     }

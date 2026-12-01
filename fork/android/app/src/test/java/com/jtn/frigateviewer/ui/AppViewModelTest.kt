@@ -426,10 +426,12 @@ class AppViewModelTest : ViewerSessionFixture() {
     fun aTransientKeystoreReadWaitsForUnlockOrTheNextForeground() {
         val db = PreferenceDataStoreFactory.create(scope = storeScope) { File(temp.root, "locked.preferences_pb") }
         val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
-        runBlocking { SettingsStore(db, TokenCipher { key }).save(ServerSettings(baseUrl = url(), token = "saved", username = "admin")) }
+        runBlocking {
+            SettingsStore(db, TokenCipher { key }, marker).save(ServerSettings(baseUrl = url(), token = "saved", username = "admin"))
+        }
         val locked = AtomicBoolean(true)
         val cipher = TokenCipher { if (locked.get()) throw ProviderException("locked") else key }
-        val vm = AppViewModel(SavedStateHandle(), SettingsStore(db, cipher)).also { viewModels += it }
+        val vm = AppViewModel(SavedStateHandle(), SettingsStore(db, cipher, marker)).also { viewModels += it }
         await("retry instead of login") { vm.authState == AuthState.STORAGE_RETRY }
         assertFalse(runOnMain { vm.loaded })
         locked.set(false)
@@ -441,7 +443,7 @@ class AppViewModelTest : ViewerSessionFixture() {
     @Test
     fun anUnsavedLoginReportsTheSaveFailure() {
         val db = PreferenceDataStoreFactory.create(scope = storeScope) { File(temp.root, "locked.preferences_pb") }
-        val vm = AppViewModel(SavedStateHandle(), SettingsStore(db, TokenCipher { throw ProviderException("locked") })).also {
+        val vm = AppViewModel(SavedStateHandle(), SettingsStore(db, TokenCipher { throw ProviderException("locked") }, marker)).also {
             viewModels += it
         }
         await("login form") { vm.loaded }
@@ -454,8 +456,33 @@ class AppViewModelTest : ViewerSessionFixture() {
                 TokenCipher {
                     throw ProviderException("locked")
                 },
+                marker,
             ).let { runBlocking { it.settings.first().canResume } },
         )
+    }
+
+    @Test
+    fun anOlderCameraFailureCannotReplaceTheNewerList() {
+        val vm = readySession()
+        val waiting = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        hooks["/api/config"] = {
+            waiting.countDown()
+            check(finish.await(5, TimeUnit.SECONDS))
+            MockResponse.Builder().code(503).build()
+        }
+        val old = runOnMain { vm.refreshCameras()!! }
+        assertTrue(waiting.await(5, TimeUnit.SECONDS))
+        hooks["/api/config"] = { json("""{"cameras":{"front":{}}}""") }
+        try {
+            val newer = runOnMain { vm.refreshCameras()!! }
+            runBlocking { newer.join() }
+            assertNotNull(runOnMain { vm.cameraByName("front") })
+        } finally {
+            finish.countDown()
+        }
+        runBlocking { old.join() }
+        assertNotNull(runOnMain { vm.cameraByName("front") })
     }
 
     @Test
@@ -468,6 +495,7 @@ class AppViewModelTest : ViewerSessionFixture() {
         signIn(vm)
         await("initial reads") { vm.cameras is Remote.Ready }
         runBlocking { store.saveTunnel(TunnelSettings(tunnelFile(), "test", true)) }
+        val initialReads = paths.count { it == "/api/config" }
         runOnMain { remote.foreground() }
         await("unsettled tunnel") { remote.status == TunnelStatus.Connecting }
         val session = runOnMain { vm.session!! }
@@ -479,7 +507,10 @@ class AppViewModelTest : ViewerSessionFixture() {
             MockResponse.Builder().code(401).build()
         }
         runOnMain { vm.sessionRefused(session) }
+        Snapshot.sendApplyNotifications()
+        assertNull(runOnMain { vm.refreshCameras() })
         assertFalse("No probe until routing has finished", started.await(150, TimeUnit.MILLISECONDS))
+        assertEquals(initialReads, paths.count { it == "/api/config" })
         backend.answers = true
         await("new route settled") { remote.status == TunnelStatus.Connected }
         Snapshot.sendApplyNotifications()

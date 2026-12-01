@@ -274,6 +274,7 @@ class AppViewModel(
     }
 
     fun foreground(active: Boolean) {
+        val wasActive = foreground
         foreground = active
         if (active) {
             authEvent(if (wasForeground) "WARM_START" else "FIRST_FOREGROUND")
@@ -281,7 +282,7 @@ class AppViewModel(
             protectedRequests?.reset()
             feed.newVisit()
             retriedPlayback = false
-            renewal?.retry()
+            renewal?.retry(onForeground = !wasActive)
             if (clearOutstanding) clearExplicitly()
             if (pendingEnd != null || authState == AuthState.STORAGE_RETRY || authState == AuthState.RECONNECT) retryAuth("FOREGROUND")
         } else {
@@ -295,14 +296,15 @@ class AppViewModel(
         authState = AuthState.VERIFYING
         viewModelScope.launch {
             reader.stop()
-            try {
+            val reason = try {
                 store.replaceSessionKey()
             } catch (_: IOException) {
                 authEvent("KEY_RESET_FAILED")
+                SignOutReason.UNREADABLE
             }
             loaded = true
             authState = AuthState.READY
-            loginError = SignOutReason.UNREADABLE.message
+            loginError = reason.message
             reader.start()
         }
     }
@@ -582,18 +584,25 @@ class AppViewModel(
         if (!unsavedSession) sessionScope.launch { store.update(change) }
     }
 
-    fun refreshCameras() {
-        val api = session?.api ?: return
-        sessionScope.launch {
+    private var cameraRefresh = 0L
+
+    fun refreshCameras(): Job? {
+        val api = session?.api ?: return null
+        val path = route()
+        if (!path.settled) return null
+        val request = ++cameraRefresh
+        return sessionScope.launch {
             if (cameras !is Remote.Ready) cameras = Remote.Loading
-            val config = load(api::config)
+            val config = remote(api::config)
+            // A role limited to some cameras would only get 403s from the others.
+            val allowed = if (config is Remote.Ready) (profile(api).await() as? Remote.Ready)?.value?.allowedCameras else null
+            if (request != cameraRefresh || path != route()) return@launch
+            if (config is Remote.Failed && config.failure.endsSession) sessionLost(config.failure.signInReason)
             if (config is Remote.Ready) {
                 checks.refreshWindow(config.value.refreshSeconds, foreground)
                 liveStreams = config.value.liveStreams
                 semanticSearch = config.value.semanticSearch
             }
-            // A role limited to some cameras would only get 403s from the others.
-            val allowed = if (config is Remote.Ready) (profile(api).await() as? Remote.Ready)?.value?.allowedCameras else null
             cameras = config.map { it.cameras.filter { camera -> allowed == null || camera.name in allowed } }
         }
     }
@@ -788,7 +797,7 @@ class AppViewModel(
                 snapshotFlow { route() }.drop(1).collect { path ->
                     session?.client?.connectionPool?.evictAll()
                     if (foreground && path.settled && authState == AuthState.RECONNECT) retryAuth("ROUTE")
-                    if (authState != AuthState.READY) return@collect
+                    if (!path.settled || authState != AuthState.READY) return@collect
                     if (serverVersion is Remote.Failed) loadVersion()
                     refreshCameras()
                     refreshRecentReviews()
@@ -869,6 +878,7 @@ private val SignOutReason.message: UiText?
     get() = when (this) {
         SignOutReason.SERVER_ENDED -> uiText(R.string.auth_server_ended)
         SignOutReason.EXPIRED -> uiText(R.string.failure_session_expired)
+        SignOutReason.TUNNEL_REIMPORT -> uiText(R.string.auth_tunnel_reimport)
         SignOutReason.UNREADABLE -> uiText(R.string.auth_unreadable)
         SignOutReason.CERTIFICATE_CHANGED -> Failure.CertificateChanged.text
         SignOutReason.CERTIFICATE_UNTRUSTED -> Failure.CertificateUntrusted.text

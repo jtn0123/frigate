@@ -81,7 +81,7 @@ fun App(vm: AppViewModel) {
             session == null -> LoginScreen(vm)
             else -> LockGate(isLocked = { !vm.authState.allowsViewer }, lock = { SessionProgress(vm) }) {
                 Column {
-                    if (vm.unsavedSession) Text(stringResource(R.string.auth_save_failed), Modifier.padding(12.dp))
+                    if (vm.unsavedSession) UnsavedSessionNotice()
                     SignedIn(vm, session)
                 }
             }

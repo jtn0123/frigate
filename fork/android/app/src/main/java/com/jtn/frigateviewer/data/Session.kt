@@ -2,6 +2,7 @@ package com.jtn.frigateviewer.data
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -79,9 +80,18 @@ internal class RenewalWriter(
     }
 
     private var writing: String? = null
+    private var retryTimer: Job? = null
+    private var retryRequested = false
+    private var delayMs = INITIAL_SAVE_RETRY_MS
+    private var lastResult: StorageState? = null
 
-    fun retry() {
+    fun retry(onForeground: Boolean = false) {
         if (!pending || write?.isActive == true) return
+        if (onForeground) retryTimer?.cancel()
+        if (retryTimer?.isActive == true) {
+            retryRequested = true
+            return
+        }
         write = scope.launch {
             while (pending) {
                 val next = checkNotNull(target)
@@ -90,9 +100,15 @@ internal class RenewalWriter(
                 val result = store.update { saved ->
                     if (settings.sameSession(saved) && saved.token == before) saved.copy(token = next) else saved
                 }
-                report(result)
+                if (result == StorageState.READY || result != lastResult) report(result)
+                lastResult = result
                 writing = null
-                if (result != StorageState.READY || !pending) break
+                if (result != StorageState.READY) {
+                    backOff()
+                    break
+                }
+                delayMs = INITIAL_SAVE_RETRY_MS
+                if (!pending) return@launch
                 persisted = next
                 if (target == next) {
                     target = null
@@ -101,4 +117,18 @@ internal class RenewalWriter(
             }
         }
     }
+
+    private fun backOff() {
+        retryRequested = false
+        val wait = delayMs
+        delayMs = (delayMs * 2).coerceAtMost(MAX_SAVE_RETRY_MS)
+        retryTimer = scope.launch {
+            delay(wait)
+            retryTimer = null
+            if (retryRequested) retry()
+        }
+    }
 }
+
+private const val INITIAL_SAVE_RETRY_MS = 2_000L
+private const val MAX_SAVE_RETRY_MS = 60_000L

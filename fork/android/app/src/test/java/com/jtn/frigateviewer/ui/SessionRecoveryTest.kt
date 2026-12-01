@@ -79,18 +79,18 @@ class SessionRecoveryTest : ViewerSessionFixture() {
     }
 
     @Test
-    fun repeatedStorageFailuresAllowAReplacementKeyWithoutLosingTheTunnel() {
+    fun replacingAnUnreadableTunnelKeyExplainsTheReimportAndAcceptsANewTunnel() {
         val db = PreferenceDataStoreFactory.create(scope = storeScope) { File(temp.root, "broken.preferences_pb") }
         val aes = KeyGenerator.getInstance("AES").apply { init(256) }
         val key = aes.generateKey()
-        val original = SettingsStore(db, TokenCipher { key })
+        val original = SettingsStore(db, TokenCipher { key }, marker)
         runBlocking {
             original.save(ServerSettings(baseUrl = url(), username = "admin", token = "old"))
             original.saveTunnel(TunnelSettings("config", "home", true))
         }
         val resets = AtomicInteger()
         val replacement = TokenCipher(deleteKey = { resets.incrementAndGet() }) { aes.generateKey() }
-        val broken = SettingsStore(db, TokenCipher { throw ProviderException("invalid") }, recoveryCipher = replacement)
+        val broken = SettingsStore(db, TokenCipher { throw ProviderException("invalid") }, marker, recoveryCipher = replacement)
         val vm = AppViewModel(SavedStateHandle(), broken).also { viewModels += it }
         await("first failure") { vm.authState == AuthState.STORAGE_RETRY }
         repeat(2) {
@@ -99,10 +99,12 @@ class SessionRecoveryTest : ViewerSessionFixture() {
         }
         assertTrue(runOnMain { vm.canReplaceKey })
         runOnMain { vm.replaceSavedSession() }
-        await("replacement completed") { vm.loaded && vm.loginError == uiText(R.string.auth_unreadable) }
+        await("replacement completed") { vm.loaded && vm.loginError == uiText(R.string.auth_tunnel_reimport) }
         signIn(vm)
         assertEquals(1, resets.get())
-        assertEquals("config", runBlocking { original.tunnel.first() }?.config)
+        assertEquals(null, runBlocking { broken.tunnel.first() })
+        runBlocking { broken.saveTunnel(TunnelSettings("replacement-config", "home", true)) }
+        assertEquals("replacement-config", runBlocking { broken.tunnel.first() }?.config)
         assertEquals("jwt1", runBlocking { broken.settings.first() }.token)
     }
 
@@ -117,7 +119,7 @@ class SessionRecoveryTest : ViewerSessionFixture() {
             }
         }
         val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
-        store = SettingsStore(intermittent, TokenCipher { key })
+        store = SettingsStore(intermittent, TokenCipher { key }, marker)
         return failed
     }
 
@@ -131,7 +133,10 @@ class SessionRecoveryTest : ViewerSessionFixture() {
         await("conditional clear failed") { vm.authState == AuthState.RECONNECT }
         runOnMain { vm.leaveReconnectingSession() }
         await("sign-in available offline") { vm.session == null && vm.authState == AuthState.READY }
-        assertEquals("jwt1", runBlocking { store.settings.first() }.token)
+        assertTrue(runBlocking { store.settings.first().signedOut })
+        assertEquals("", runBlocking { store.settings.first() }.token)
+        val reopened = viewModel()
+        assertTrue(runOnMain { reopened.loaded && reopened.session == null })
         failed.set(false)
         runOnMain { vm.foreground(true) }
         await("sign-out saved") { runBlocking { store.settings.first().signedOut } }
