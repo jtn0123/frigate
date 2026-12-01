@@ -2,6 +2,8 @@ package com.jtn.frigateviewer.tunnel
 
 import com.jtn.frigateviewer.data.CertificatePin
 import com.jtn.frigateviewer.data.buildHttpClient
+import com.jtn.frigateviewer.data.certificateChange
+import com.jtn.frigateviewer.data.untrustedCertificate
 import java.io.IOException
 import java.net.HttpURLConnection.HTTP_UNAUTHORIZED
 import java.net.InetAddress
@@ -24,6 +26,12 @@ data class ProbeTarget(val baseUrl: String, val fingerprint: String? = null)
 
 enum class OriginAnswer { VERSION, SIGN_IN, UNREACHED }
 
+/** The origin responded but cannot serve a trusted version. Its route is already in place. */
+internal class OriginProblem(message: String) : IOException(message)
+
+private const val LAST_HTTP_ERROR = 599
+private val probeDispatcher = okhttp3.Dispatcher()
+
 /** Each attempt uses a new socket on the chosen network and never follows redirects or sends cookies. */
 internal suspend fun requestVersion(
     url: HttpUrl,
@@ -33,6 +41,7 @@ internal suspend fun requestVersion(
     budgetMs: Int,
 ): OriginAnswer {
     val client = buildHttpClient(null, fingerprint?.let(::CertificatePin)).newBuilder()
+        .dispatcher(probeDispatcher)
         .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
         .socketFactory(sockets)
         .proxy(Proxy.NO_PROXY)
@@ -40,6 +49,7 @@ internal suspend fun requestVersion(
             override fun lookup(hostname: String) = listOf(address)
         })
         .followRedirects(false)
+        .connectTimeout(budgetMs.toLong(), TimeUnit.MILLISECONDS)
         .callTimeout(budgetMs.toLong(), TimeUnit.MILLISECONDS)
         .build()
     val version = url.newBuilder().username("").password("").query(null).fragment(null).addPathSegments("api/version").build()
@@ -47,7 +57,11 @@ internal suspend fun requestVersion(
     return suspendCancellableCoroutine { result ->
         result.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) = result.resumeWithException(e)
+            override fun onFailure(call: Call, e: IOException) {
+                val untrusted = e.certificateChange() != null || e.untrustedCertificate() != null ||
+                    e is javax.net.ssl.SSLHandshakeException || e is javax.net.ssl.SSLPeerUnverifiedException
+                result.resumeWithException(if (untrusted) OriginProblem("TLS handshake or trust check failed") else e)
+            }
 
             override fun onResponse(call: Call, response: Response) {
                 try {
@@ -63,6 +77,7 @@ internal suspend fun requestVersion(
 private fun versionAnswer(response: Response): OriginAnswer = when {
     response.code == HTTP_UNAUTHORIZED -> OriginAnswer.SIGN_IN
     response.isSuccessful && response.hasVersion() -> OriginAnswer.VERSION
+    response.code in java.net.HttpURLConnection.HTTP_BAD_REQUEST..LAST_HTTP_ERROR -> throw OriginProblem("HTTP ${response.code}")
     else -> throw IOException("Unexpected version response (HTTP ${response.code})")
 }
 

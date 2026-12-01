@@ -374,23 +374,25 @@ class AppViewModel(
 
     private var cameraLoad: Job? = null
 
-    private suspend fun <T> routeLoad(read: suspend () -> T) = load { onCurrentRoute({ remoteAccess?.routeGeneration }, read) }
+    private suspend fun <T> routeLoad(read: suspend () -> T) = load {
+        onCurrentRoute({ remoteAccess?.readyGeneration }, { remoteAccess?.routeGeneration }, read)
+    }
 
     fun refreshCameras() {
         val api = session?.api ?: return
         if (cameraLoad?.isActive == true && remoteAccess?.routeReady == false) return
-        val generation = remoteAccess?.routeGeneration
+        val generation = remoteAccess?.readyGeneration
         cameraLoad = sessionScope.launch {
             if (cameras !is Remote.Ready) cameras = Remote.Loading
             val config = routeLoad(api::config)
-            if (generation != remoteAccess?.routeGeneration) return@launch
+            if (generation != remoteAccess?.readyGeneration) return@launch
             if (config is Remote.Ready) {
                 liveStreams = config.value.liveStreams
                 semanticSearch = config.value.semanticSearch
             }
             // A role limited to some cameras would only get 403s from the others.
             val allowed = if (config is Remote.Ready) (profile(api).await() as? Remote.Ready)?.value?.allowedCameras else null
-            if (generation != remoteAccess?.routeGeneration) return@launch
+            if (generation != remoteAccess?.readyGeneration) return@launch
             cameras = config.map { it.cameras.filter { camera -> allowed == null || camera.name in allowed } }
         }
     }

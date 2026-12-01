@@ -34,9 +34,50 @@ class OriginProbeTest {
             assertEquals(OriginAnswer.SIGN_IN, probe(base.toString(), way, fingerprint = pin).answer)
             assertNotEquals(first.connectionIndex, server.takeRequest().connectionIndex)
             val wrong = certificateFingerprint(HeldCertificate.Builder().build().certificate)
-            assertEquals(Reach.NOT_DIRECT, probe(base.toString(), way, fingerprint = wrong).reach)
-            assertEquals(Reach.NOT_DIRECT, probe(base.toString(), way, fingerprint = "").reach)
+            assertEquals(Reach.ORIGIN_ERROR, probe(base.toString(), way, fingerprint = wrong).reach)
+            assertEquals(Reach.ORIGIN_ERROR, probe(base.toString(), way, fingerprint = "").reach)
             assertEquals(2, server.requestCount)
+        }
+    }
+
+    @Test
+    fun badGatewayIsAnOriginResponse() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse.Builder().code(502).build())
+            val result = probe(server.url("/").toString(), way)
+            assertEquals(Reach.ORIGIN_ERROR, result.reach)
+            org.junit.Assert.assertTrue(result.detail.contains("502"))
+        }
+    }
+
+    @Test
+    fun queuedMediaCallsCannotDelayTheProbe() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            val base = server.url("/").newBuilder().host("cameras.example").build()
+            val media = com.jtn.frigateviewer.data.baseHttpClient
+            val occupied = java.util.concurrent.CountDownLatch(media.dispatcher.maxRequestsPerHost)
+            val release = java.util.concurrent.CountDownLatch(1)
+            val client = media.newBuilder().addInterceptor {
+                occupied.countDown()
+                release.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                throw java.io.IOException("Media request finished")
+            }.build()
+            val callback = object : okhttp3.Callback {
+                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) = response.close()
+                override fun onFailure(call: okhttp3.Call, e: java.io.IOException) = Unit
+            }
+            try {
+                repeat(media.dispatcher.maxRequestsPerHost) {
+                    client.newCall(okhttp3.Request.Builder().url(base).build()).enqueue(callback)
+                }
+                org.junit.Assert.assertTrue(occupied.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                server.enqueue(MockResponse.Builder().body("0.17.0").build())
+                assertEquals(OriginAnswer.VERSION, probe(base.toString(), way).answer)
+            } finally {
+                release.countDown()
+            }
         }
     }
 

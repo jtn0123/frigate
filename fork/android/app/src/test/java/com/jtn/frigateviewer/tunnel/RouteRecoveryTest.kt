@@ -11,6 +11,66 @@ import org.robolectric.RobolectricTestRunner
 @RunWith(RobolectricTestRunner::class)
 class RouteRecoveryTest : RemoteAccessFixture() {
     @Test
+    fun originErrorAtHomeKeepsTheVpnOffWithoutConsent() = runTest {
+        route.reach = Reach.ORIGIN_ERROR
+        backend.permitted = false
+        val remote = remote()
+        remote.foreground()
+        advanceUntil { remote.status == TunnelStatus.Home }
+        assertEquals(0, backend.permissionAsks.get())
+        assertTrue(backend.ups.isEmpty())
+        assertFalse(remote.routeReady)
+    }
+
+    @Test
+    fun badGatewayInTunnelRechecksOnceWithoutRestarting() = runTest {
+        route.tunnelProblem = Probe(Reach.ORIGIN_ERROR, "HTTP 502")
+        val remote = remote()
+        remote.foreground()
+        advanceUntil { remote.status == TunnelStatus.FrigateUnreachable }
+        assertFalse(remote.routeReady)
+        route.tunnelProblem = null
+        advanceUntil { remote.status == TunnelStatus.Connected }
+        assertEquals(1, backend.ups.size)
+    }
+
+    @Test
+    fun lossOfNetworkConsumesTakeoverChoice() = runTest {
+        route.otherVpn = true
+        val remote = remote()
+        remote.foreground()
+        advanceUntil { remote.status == TunnelStatus.OtherVpnInTheWay }
+        route.reach = Reach.NO_NETWORK
+        remote.startTunnel()
+        advanceUntil { remote.status == TunnelStatus.NoNetwork }
+        route.reach = Reach.NOT_DIRECT
+        remote.check()
+        advanceUntil { remote.status == TunnelStatus.OtherVpnInTheWay }
+        assertTrue(backend.ups.isEmpty())
+    }
+
+    @Test
+    fun delayedServiceDestructionDuringRestartDoesNotDisableRecovery() = runTest {
+        val remote = remote()
+        remote.foreground()
+        advanceUntil { remote.status == TunnelStatus.Connected }
+        route.packet = { if (backend.ups.size == 1) OriginAnswer.UNREACHED else OriginAnswer.VERSION }
+        remote.check()
+        advanceUntil { backend.downs.get() == 1 }
+        elapse(900)
+        assertEquals(1, backend.ups.size)
+        advanceUntil { backend.ups.size == 2 && remote.status == TunnelStatus.Connected }
+        // onDestroy shut down the replacement handle just after UP.
+        backend.stopOutside()
+        advanceUntil { backend.ups.size == 3 && remote.status == TunnelStatus.Connected }
+        assertFalse(remote.stoppedOutside)
+        elapse(1_100)
+        backend.stopOutside()
+        advanceUntil { remote.status == TunnelStatus.StoppedOutside }
+        assertEquals(3, backend.ups.size)
+    }
+
+    @Test
     fun cachedHomeDoesNotHideAManualRetryOrAChangeOfTrust() = runTest {
         route.network = "wifi"
         route.reach = Reach.DIRECT

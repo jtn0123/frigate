@@ -17,6 +17,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.TunnelSettings
@@ -89,6 +90,26 @@ class RemoteAccessSettingsTest {
         remote.foreground()
         compose.setContent { Column { RemoteAccessSettings(remote, onShowLog = {}) } }
         return remote
+    }
+
+    @Test
+    fun cameraHelpOffersRetryAndWiFimanWhilePermissionIsBlockingTheLoad() {
+        runBlocking {
+            store.save(ServerSettings(baseUrl = "http://192.0.2.1/", signedOut = true))
+            store.saveTunnel(TunnelSettings(tunnelFile(), "home", enabled = true))
+        }
+        backend.permitted = false
+        val remote = RemoteAccess(main, store, backend, FakeRoute(Reach.NOT_DIRECT), "test.app")
+        val vm = AppViewModel(androidx.lifecycle.SavedStateHandle(), store, remoteAccess = remote)
+        try {
+            remote.foreground()
+            compose.setContent { Column { showCameraRemoteHelp(vm) } }
+            compose.awaitText("Open WiFiman")
+            compose.onNodeWithText("Retry").assertExists()
+            assertEquals(com.jtn.frigateviewer.data.Remote.Loading, vm.cameras)
+        } finally {
+            vm.viewModelScope.cancel()
+        }
     }
 
     @Test

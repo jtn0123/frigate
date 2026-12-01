@@ -21,6 +21,8 @@ interface TunnelBackend {
 
     suspend fun down()
 
+    suspend fun isUp(): Boolean
+
     /** The running tunnel's traffic, and when its server last answered a handshake. */
     suspend fun stats(): TunnelStats
 
@@ -83,6 +85,8 @@ class WireGuardBackend(context: Context) : TunnelBackend {
         }
         if (failure != null) throw failure
     }
+
+    override suspend fun isUp(): Boolean = withContext(Dispatchers.IO) { backend.getState(tunnel) == Tunnel.State.UP }
 
     override suspend fun down() {
         withContext(Dispatchers.IO) {

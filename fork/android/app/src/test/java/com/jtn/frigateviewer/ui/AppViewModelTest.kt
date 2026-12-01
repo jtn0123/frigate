@@ -151,6 +151,36 @@ class AppViewModelTest {
     }
 
     @Test
+    fun cameraFailureIsPublishedWhenGenerationMovesButNeverBecomesReady() {
+        val remote = com.jtn.frigateviewer.tunnel.RemoteAccess(
+            storeScope,
+            store,
+            com.jtn.frigateviewer.tunnel.FakeBackend(),
+            com.jtn.frigateviewer.tunnel.FakeRoute(com.jtn.frigateviewer.tunnel.Reach.NO_NETWORK),
+            "test.app",
+        )
+        val blocked = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        hooks["/api/config"] = {
+            blocked.countDown()
+            check(finish.await(5, TimeUnit.SECONDS))
+            MockResponse.Builder().code(503).build()
+        }
+        runBlocking { store.save(ServerSettings(baseUrl = url(), token = "stored")) }
+        val vm = runOnMain { AppViewModel(SavedStateHandle(), store, remoteAccess = remote) }
+        viewModels += vm
+        await("settings") { vm.loaded }
+        try {
+            assertTrue(blocked.await(5, TimeUnit.SECONDS))
+            runOnMain { remote.observations.invalidate() }
+        } finally {
+            finish.countDown()
+        }
+        await("camera failure") { vm.cameras is Remote.Failed }
+        assertFalse(remote.routeReady)
+    }
+
+    @Test
     fun aWrongPasswordSaysSo() {
         failing["/api/login"] = 401
         val vm = viewModel()

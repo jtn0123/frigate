@@ -19,8 +19,10 @@ internal class TunnelConnection(
     private val packageName: String,
     private val log: TunnelLog,
     private val clock: () -> Long,
+    private val handshakeMs: Long,
+    private val reportMs: Long,
 ) {
-    var starting = false
+    @Volatile var starting = false
         private set
     var config: String? = null
         private set
@@ -31,8 +33,19 @@ internal class TunnelConnection(
     private var started: Long? = null
     private var answered = false
 
+    private var endpoints = emptyList<String>()
+    private var lastWorkingProfile: String? = null
+    private var lastWorkedOnIpv6 = false
+
+    @Volatile private var restarting = false
+
+    @Volatile private var restartSettlesAt = Long.MIN_VALUE
+
+    val withinRestart get() = restarting || clock() < restartSettlesAt
+
     fun stopped() {
         config = null
+        endpoints = emptyList()
         stats = null
         resetWait()
     }
@@ -54,28 +67,43 @@ internal class TunnelConnection(
         }
     }
 
-    suspend fun start(text: String, alternate: Boolean, mayStart: () -> Boolean) {
-        if (config == text && !alternate) return
-        val resolved = resolved(text, alternate)
-        val families = resolved.peers.mapNotNull { it.endpoint.orElse(null)?.host }.map(::endpointFamily).distinct()
-        log.add("Endpoint family: ${families.joinToString()}")
-        withContext(NonCancellable) {
-            if (!mayStart()) throw TakeoverPrevented()
-            if (alternate) close("validating a fresh VPN endpoint")
-            starting = true
-            try {
-                backend.up(resolved)
-            } finally {
-                starting = false
-            }
-            config = text
-            resetWait()
-            beginWait()
-        }
+    suspend fun start(text: String, mayStart: () -> Boolean) {
+        if (config != text) setup(text, otherFamily = false, mayStart)
     }
 
-    private suspend fun resolved(text: String, alternate: Boolean): Config = try {
-        route.endpoints(appOnlyTunnel(text, packageName), alternate)
+    /** Always re-resolve the preferred family first. Skip an alternate that resolves to the same endpoints. */
+    suspend fun setup(text: String, otherFamily: Boolean, mayStart: () -> Boolean): Boolean {
+        val preferIpv6 = (lastWorkingProfile == text && lastWorkedOnIpv6) != otherFamily
+        val resolved = resolved(text, preferIpv6)
+        val hosts = resolved.peers.map { it.endpoint.get().host }
+        if (otherFamily && hosts == endpoints) return false
+        log.add("Endpoint family: ${hosts.map(::endpointFamily).distinct().joinToString()}")
+        if (!mayStart()) throw TakeoverPrevented()
+        restarting = config != null
+        try {
+            if (restarting) {
+                close("validating a fresh VPN endpoint")
+                delay(SERVICE_SETTLE_MS)
+            }
+            if (!mayStart()) throw TakeoverPrevented()
+            withContext(NonCancellable) {
+                starting = true
+                backend.up(resolved)
+                config = text
+                endpoints = hosts
+                if (restarting) restartSettlesAt = clock() + SERVICE_SETTLE_MS
+                resetWait()
+                beginWait()
+            }
+        } finally {
+            starting = false
+            restarting = false
+        }
+        return true
+    }
+
+    private suspend fun resolved(text: String, preferIpv6: Boolean): Config = try {
+        route.endpoints(appOnlyTunnel(text, packageName), preferIpv6)
     } catch (_: IOException) {
         throw TunnelException("Could not look up the VPN server's address.")
     } catch (e: TunnelConfigException) {
@@ -88,32 +116,38 @@ internal class TunnelConnection(
     }
 
     /** Observe the peer while the independent Frigate request is in flight. */
-    suspend fun verify(handshakeMs: Long, reportMs: Long, onSilent: () -> Unit, request: suspend () -> Probe): Probe = coroutineScope {
-        val peer = launch(start = CoroutineStart.UNDISPATCHED) { awaitPeer(handshakeMs, reportMs, onSilent) }
-        val probe = request()
-        if (probe.reach != Reach.DIRECT) peer.cancel()
-        probe
+    suspend fun probe(target: ProbeTarget, generation: Int, since: Long, onSilent: () -> Unit): Probe = coroutineScope {
+        suspend fun request() = route.probeTunnel(target, log, { clock() - since }, generation)
+        val peer = launch(start = CoroutineStart.UNDISPATCHED) { awaitPeer(onSilent) }
+        val first = request()
+        val waiting = peer.isActive
+        peer.join()
+        val result = if (first.reach == Reach.NOT_DIRECT && waiting && answered) request() else first
+        if (result.reach == Reach.DIRECT && answered) {
+            lastWorkingProfile = config
+            lastWorkedOnIpv6 = endpoints.firstOrNull()?.contains(':') == true
+        }
+        result
     }
 
-    suspend fun awaitPeer(handshakeMs: Long, reportMs: Long, noAnswer: () -> Unit) {
+    private suspend fun awaitPeer(noAnswer: () -> Unit) {
         if (answered) return
         val since = beginWait()
-        val attempt = clock()
         var reported = clock()
+        val deadline = clock() + handshakeMs
         while (refresh()?.lastHandshakeMs == null) {
             val now = clock()
             val waited = (now - since) / MS_PER_S
-            val every = if (gaveUp) reportMs * QUIET_FACTOR else reportMs
-            if (!gaveUp && now - since > handshakeMs) {
+            if (!gaveUp && now - since >= handshakeMs) {
                 gaveUp = true
                 noAnswer()
                 log.add("Gave up waiting after $waited s: ${stats.describe()}. WireGuard keeps trying")
-                reported = now
-            } else if (now - reported >= every) {
+            } else if (!gaveUp && now - reported >= reportMs) {
                 log.add("No answer yet after $waited s: ${stats.describe()}")
                 reported = now
             }
-            delay(if (gaveUp && now - attempt > handshakeMs) GAVE_UP_POLL_MS else POLL_MS)
+            if (now >= deadline) return
+            delay(minOf(POLL_MS, deadline - now))
         }
         log.add("VPN server answered after ${clock() - since} ms: ${stats.describe()}")
         answered = true
@@ -134,5 +168,4 @@ private fun TunnelStats?.describe(): String =
 
 private const val MS_PER_S = 1_000L
 private const val POLL_MS = 500L
-private const val GAVE_UP_POLL_MS = 5_000L
-private const val QUIET_FACTOR = 12
+private const val SERVICE_SETTLE_MS = 1_000L

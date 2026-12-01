@@ -31,6 +31,28 @@ class AndroidDirectRouteTest {
         }
 
     @Test
+    @org.robolectric.annotation.Config(shadows = [LocalNamesNetwork::class])
+    fun shortAndMulticastNamesUseTheSelectedNetworksSystemLookup() = runBlocking {
+        val network = ShadowNetwork.newInstance(WIFI_ID)
+        for (name in listOf("frigate", "frigate.local")) {
+            assertEquals(LocalNamesNetwork.address, networkAddresses(network, name).single())
+        }
+    }
+
+    @org.robolectric.annotation.Implements(android.net.Network::class)
+    class LocalNamesNetwork {
+        @org.robolectric.annotation.Implementation
+        fun getAllByName(host: String): Array<java.net.InetAddress> {
+            check(host == "frigate" || host == "frigate.local")
+            return arrayOf(address)
+        }
+
+        companion object {
+            val address = java.net.InetAddress.getByName("192.0.2.50")
+        }
+    }
+
+    @Test
     fun anotherAppsVpnAsTheWayTheAppGoesIsSeen() {
         val route = AndroidDirectRoute(context)
         val default = connectivity.activeNetwork!!

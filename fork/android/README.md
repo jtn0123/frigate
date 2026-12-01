@@ -82,6 +82,10 @@ direct check (which network, how long, what failed), the tunnel starting, and th
 sent and received while it waits for the VPN peer. The log distinguishes a peer
 handshake, an answer from Frigate, an anonymous request that requires sign-in, and a
 loaded camera picture. Route generations identify which observations belong together.
+An HTTP server error or a rejected certificate on the home network keeps the VPN off.
+After a failed tunnel check, the app resolves the endpoint again on the last working
+address family, then tries the other family if available. If the peer answers but
+Frigate is still unavailable, the app checks the origin once more after five seconds.
 The sign-in screen also has a **Tunnel log** button. **Copy** or **Share**
 gives a report with WireGuard's own log lines added. It never contains the keys, and
 addresses in it, IPv4 and IPv6, are cut to their kind and last number (`public …14`); host

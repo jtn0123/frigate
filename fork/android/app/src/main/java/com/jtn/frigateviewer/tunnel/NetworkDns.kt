@@ -8,19 +8,32 @@ import java.net.InetAddress
 import java.net.UnknownHostException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.suspendCancellableCoroutine
 
 /** A DNS lookup that can be cancelled at the network switch or at the probe deadline. */
 internal suspend fun networkAddresses(network: Network?, host: String, fresh: Boolean = false): Array<InetAddress> {
     if (InetAddresses.isNumericAddress(host)) return arrayOf(InetAddresses.parseNumericAddress(host))
+    if (!fresh) {
+        // Match session lookup semantics, including search domains and Android multicast DNS.
+        // Android's blocking resolver has no cancellation API. A late result cannot outlive the probe deadline.
+        return suspendCancellableCoroutine { result ->
+            kotlinx.coroutines.Dispatchers.IO.asExecutor().execute {
+                try {
+                    result.resume(network?.getAllByName(host) ?: InetAddress.getAllByName(host))
+                } catch (e: UnknownHostException) {
+                    result.resumeWithException(e)
+                }
+            }
+        }
+    }
     return suspendCancellableCoroutine { result ->
         val signal = CancellationSignal()
         result.invokeOnCancellation { signal.cancel() }
-        val flags = if (fresh) DnsResolver.FLAG_NO_CACHE_LOOKUP else DnsResolver.FLAG_EMPTY
         DnsResolver.getInstance().query(
             network,
             host,
-            flags,
+            DnsResolver.FLAG_NO_CACHE_LOOKUP,
             Runnable::run,
             signal,
             object : DnsResolver.Callback<List<InetAddress>> {

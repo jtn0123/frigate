@@ -50,7 +50,7 @@ class RemoteAccessBackgroundTest {
     }
 
     @Test
-    fun aWaitGivenUpOnReadsTheTunnelLessOftenUntilANewCheck() = runTest {
+    fun aSilentPeerGetsOneBoundedRecheckAndCanBeRetried() = runTest {
         backend.answers = false
         val remote = remote(handshakeMs = 2_000)
         remote.foreground()
@@ -59,7 +59,9 @@ class RemoteAccessBackgroundTest {
 
         reads.set(0)
         elapse(60_000)
-        assertEquals("Read every 5 s once given up", 12, reads.get())
+        assertEquals("One bounded two-second recheck", 5, reads.get())
+        elapse(60_000)
+        assertEquals("The exhausted check has stopped polling", 5, reads.get())
 
         // A new check, as on a network change, is a new attempt: read closely again.
         reads.set(0)

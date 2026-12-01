@@ -131,17 +131,21 @@ class RemoteCache<K, T>(
 }
 
 /** Check before either a response or its error can affect a session on a newer route. */
-internal suspend fun <T> onCurrentRoute(generation: () -> Int?, read: suspend () -> T): T {
+internal suspend fun <T> onCurrentRoute(ready: () -> Int?, generation: () -> Int? = ready, read: suspend () -> T): T {
     val started = generation()
+    val previousReady = ready()
     val context = kotlinx.coroutines.currentCoroutineContext()
     fun ensureCurrent() {
         context.ensureActive()
-        if (generation() != started) throw kotlinx.coroutines.CancellationException("Route changed")
+        if (ready() != previousReady) throw kotlinx.coroutines.CancellationException("Route changed")
     }
     val value = try {
         read()
     } catch (e: java.io.IOException) {
         ensureCurrent()
+        if (e is com.jtn.frigateviewer.data.AuthException && generation() != started) {
+            throw java.net.SocketException("Route changed before sign-in could be verified")
+        }
         throw e
     }
     ensureCurrent()

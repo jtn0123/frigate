@@ -7,7 +7,9 @@ internal class RouteEvidence(private val clock: () -> Long) {
 
     fun remember(key: Any?, probe: Probe) {
         working.entries.removeAll { clock() - it.value.at !in 0 until MAX_AGE_MS }
-        if (key != null) working[key] = Entry(clock(), probe)
+        if (key != null) {
+            if (probe.reach == Reach.ORIGIN_ERROR) forget(key) else working[key] = Entry(clock(), probe)
+        }
     }
 
     fun recent(key: Any?): Probe? = working[key]?.takeIf { clock() - it.at in 0 until MAX_AGE_MS }?.probe

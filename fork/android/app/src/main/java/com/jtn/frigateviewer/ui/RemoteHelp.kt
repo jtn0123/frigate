@@ -58,9 +58,10 @@ internal fun showCameraRemoteHelp(vm: AppViewModel): Boolean {
         }
     }
     val failure = (vm.cameras as? Remote.Failed)?.takeIf {
-        it.failure in NETWORK_FAILURES || (it.failure is Failure.Other && remote.unreachable)
-    } ?: return false
-    Text(failure.text.resolve())
+        it.failure in NETWORK_FAILURES || remote.unreachable
+    }
+    if (failure == null && !(vm.cameras == Remote.Loading && remote.unreachable)) return false
+    if (failure != null) Text(failure.text.resolve())
     RouteHelp(remote, cameras = true, vm::refreshCameras)
     return true
 }
@@ -76,13 +77,14 @@ internal fun LoginRemoteHelp(vm: AppViewModel, retry: () -> Unit) {
         }
     }
     val pending = NETWORK_FAILURES.any { vm.loginError == it.text } || (remote.unreachable && vm.loginError is UiText.Plain)
-    if (pending || remote.unreachable || remote.status == TunnelStatus.NeedsPermission) {
+    if (pending || remote.unreachable) {
         RouteHelp(remote, cameras = false) { if (pending) retry() }
     }
 }
 
 private val RemoteAccess.unreachable get() = status == TunnelStatus.ExternalUnavailable || status == TunnelStatus.FrigateUnreachable ||
-    status == TunnelStatus.OtherVpnInTheWay || status == TunnelStatus.NoNetwork || status is TunnelStatus.Failed
+    status == TunnelStatus.OtherVpnInTheWay || status == TunnelStatus.NeedsPermission || status == TunnelStatus.NoNetwork ||
+    status is TunnelStatus.Failed
 
 @Composable
 internal fun RouteHelp(remote: RemoteAccess, cameras: Boolean, retry: () -> Unit) {

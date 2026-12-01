@@ -26,6 +26,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
  */
 internal inline fun connectToAny(addresses: List<InetAddress>, budgetMs: Int, connect: (InetAddress, timeoutMs: Int) -> Unit) {
     val deadline = System.nanoTime() + budgetMs * NANOS_PER_MS
+    var originProblem: OriginProblem? = null
     var failure: IOException = UnknownHostException("No address found")
     for ((index, address) in addresses.withIndex()) {
         val leftMs = (deadline - System.nanoTime()) / NANOS_PER_MS
@@ -34,10 +35,11 @@ internal inline fun connectToAny(addresses: List<InetAddress>, budgetMs: Int, co
             connect(address, (leftMs / (addresses.size - index)).toInt().coerceAtLeast(1))
             return
         } catch (e: IOException) {
+            if (e is OriginProblem) originProblem = e
             failure = e
         }
     }
-    throw failure
+    throw originProblem ?: failure
 }
 
 private const val NANOS_PER_MS = 1_000_000L
@@ -55,7 +57,7 @@ internal fun failureDetail(e: IOException, host: String): String {
 }
 
 /** Whether the server answers without the tunnel, as it does on the home network. */
-enum class Reach { DIRECT, NOT_DIRECT, NO_NETWORK }
+enum class Reach { DIRECT, ORIGIN_ERROR, NOT_DIRECT, NO_NETWORK }
 
 /**
  * A direct check's result, with what happened in words for the tunnel log.
@@ -74,7 +76,7 @@ interface DirectRoute {
 
     fun networkKey(ownTunnelUp: Boolean): Any?
 
-    suspend fun endpoints(config: Config, alternate: Boolean): Config
+    suspend fun endpoints(config: Config, preferIpv6: Boolean): Config
 
     /**
      * Whether another app's VPN carries this app's connections now. It is
@@ -153,6 +155,7 @@ internal suspend fun probe(baseUrl: String, way: ProbeWay, budgetMs: Int = PROBE
     val via = "${way.description} to ${url.scheme} port ${url.port} at ${describeHost(url.host)}"
     val started = System.nanoTime()
     var answer = OriginAnswer.UNREACHED
+    var reach = Reach.NOT_DIRECT
     val failure = withTimeoutOrNull(budgetMs.toLong()) {
         kotlinx.coroutines.withContext(Dispatchers.IO) {
             try {
@@ -162,6 +165,7 @@ internal suspend fun probe(baseUrl: String, way: ProbeWay, budgetMs: Int = PROBE
                 }
                 ""
             } catch (e: IOException) {
+                if (e is OriginProblem) reach = Reach.ORIGIN_ERROR
                 failureDetail(e, url.host)
             }
         }
@@ -170,13 +174,14 @@ internal suspend fun probe(baseUrl: String, way: ProbeWay, budgetMs: Int = PROBE
     return if (failure.isEmpty()) {
         Probe(Reach.DIRECT, "answered $via in $ms ms", way.otherVpn, answer)
     } else {
-        Probe(Reach.NOT_DIRECT, "not reached $via ($failure)", way.otherVpn)
+        val detail = if (reach == Reach.ORIGIN_ERROR) "origin answered" else "not reached"
+        Probe(reach, "$detail $via ($failure)", way.otherVpn)
     }
 }
 
 internal const val PROBE_MS = 2_500
 private const val VPN_PUBLISH_POLL_MS = 50L
-private const val TUNNEL_PROBE_MS = 4_000
+private const val TUNNEL_PROBE_MS = 15_000
 internal const val WIFI = "Wi-Fi"
 internal const val ETHERNET = "Ethernet"
 
@@ -256,13 +261,13 @@ class AndroidDirectRoute(context: Context) : DirectRoute {
         else -> null
     }
 
-    override suspend fun endpoints(config: Config, alternate: Boolean): Config {
+    override suspend fun endpoints(config: Config, preferIpv6: Boolean): Config {
         val physical = (plan(true) as? ProbePlan.Over)?.network
             ?: physicalDefault
             ?: (planProbe(null, networks.mapValues { view(it.value) }, true) as? ProbePlan.Over)?.network
             ?: throw UnknownHostException("No underlying network")
         return withTimeoutOrNull(PROBE_MS.toLong()) {
-            resolvePeers(config, alternate) { host -> networkAddresses(physical, host, fresh = true) }
+            resolvePeers(config, preferIpv6) { host -> networkAddresses(physical, host, fresh = true) }
         } ?: throw UnknownHostException("VPN endpoint lookup timed out")
     }
 

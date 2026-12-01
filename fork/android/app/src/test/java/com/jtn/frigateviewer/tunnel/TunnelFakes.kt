@@ -73,6 +73,8 @@ internal class FakeBackend : TunnelBackend {
         currentCoroutineContext().ensureActive()
     }
 
+    override suspend fun isUp() = ups.size > downs.get()
+
     override suspend fun down() {
         downs.incrementAndGet()
     }
@@ -108,11 +110,13 @@ internal class FakeRoute(@Volatile var reach: Reach, @Volatile var otherVpn: Boo
     val checkedWithTunnel = CopyOnWriteArrayList<Boolean>()
 
     var network: Any? = null
+    var tunnelProblem: Probe? = null
     var packet: () -> OriginAnswer = { OriginAnswer.VERSION }
     var resolve: suspend (Config, Boolean) -> Config = { config, _ -> config }
     override fun networkKey(ownTunnelUp: Boolean) = network
-    override suspend fun endpoints(config: Config, alternate: Boolean) = resolve(config, alternate)
+    override suspend fun endpoints(config: Config, preferIpv6: Boolean) = resolve(config, preferIpv6)
     override suspend fun throughTunnel(target: ProbeTarget): Probe {
+        tunnelProblem?.let { return it }
         val result = packet()
         return Probe(if (result == OriginAnswer.UNREACHED) Reach.NOT_DIRECT else Reach.DIRECT, result.name, answer = result)
     }

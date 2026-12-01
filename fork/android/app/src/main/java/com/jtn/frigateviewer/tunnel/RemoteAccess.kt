@@ -102,9 +102,9 @@ class RemoteAccess(
     private val route: DirectRoute,
     internal val packageName: String,
     private val idleMs: Long = IDLE_MS,
-    private val handshakeMs: Long = HANDSHAKE_MS,
+    handshakeMs: Long = HANDSHAKE_MS,
     /** How often the wait for the server's answer is logged; less often once it has given up. */
-    private val reportMs: Long = REPORT_MS,
+    reportMs: Long = REPORT_MS,
     /** What it did and why, to show and share when it does not work. */
     val log: TunnelLog = TunnelLog(),
     /** The time in milliseconds, for how long the server's answer has been awaited; tests pass virtual time. */
@@ -117,7 +117,7 @@ class RemoteAccess(
     var tunnel by mutableStateOf<TunnelSettings?>(null)
         private set
 
-    private val connection = TunnelConnection(backend, route, packageName, log, clock)
+    private val connection = TunnelConnection(backend, route, packageName, log, clock, handshakeMs, reportMs)
     private val paths = PathChanges()
     private val evidence = RouteEvidence(clock)
     private var reopening = false
@@ -161,6 +161,8 @@ class RemoteAccess(
 
     private var checkJob: Job? = null
     private var idleJob: Job? = null
+    private var recheckJob: Job? = null
+    private var networkChanged = false
     private var watching: AutoCloseable? = null
     private val changing = Mutex()
 
@@ -168,18 +170,25 @@ class RemoteAccess(
     fun start() {
         // Stopped outside the app: forget it was up, so it is not shown connected, and decide again.
         backend.watchStops {
+            val duringRestart = connection.withinRestart
             scope.launch {
-                checkJob?.cancel()
+                if (!duringRestart) checkJob?.cancel()
                 changing.withLock {
-                    if (connection.config == null) return@withLock
+                    if (connection.config == null || (duringRestart && backend.isUp())) return@launch
                     // Asked as if the tunnel were down, which it is: a VPN on now is another app's.
                     val takenOver = route.otherVpnOn(ownTunnelUp = false)
-                    log.add(if (takenOver) "Another VPN took over from the tunnel" else "The VPN was turned off outside the app")
+                    log.add(
+                        when {
+                            takenOver -> "Another VPN took over from the tunnel"
+                            duringRestart -> "The VPN service stopped during restart"
+                            else -> "The VPN was turned off outside the app"
+                        },
+                    )
                     observations.invalidate()
                     evidence.clear()
                     connection.stopped()
                     overOtherVpn = false
-                    stoppedOutside = true
+                    stoppedOutside = !duringRestart
                     paths.moveTo(Path.NONE)
                     status = TunnelStatus.Checking
                 }
@@ -208,6 +217,7 @@ class RemoteAccess(
 
     fun foreground() {
         reopening = !foreground
+        if (reopening && routeReady) observations.invalidate()
         foreground = true
         idleJob?.cancel()
         if (watching == null) {
@@ -216,8 +226,7 @@ class RemoteAccess(
             watching = route.watch({ connection.starting || connection.config != null }) {
                 scope.launch {
                     reopening = false
-                    if (connection.config != null || externalVpn || tunnel?.enabled == true) observations.invalidate()
-                    log.add("Networks changed")
+                    networkChanged = true
                     check(settleMs = SETTLE_MS)
                 }
             }
@@ -227,6 +236,7 @@ class RemoteAccess(
 
     fun background() {
         foreground = false
+        recheckJob?.cancel()
         watching?.close()
         watching = null
         idleJob?.cancel()
@@ -252,9 +262,17 @@ class RemoteAccess(
     /** Decides again, after [settleMs] so a burst of network changes is checked once. */
     fun check(settleMs: Long = 0): Job {
         checkJob?.cancel()
+        recheckJob?.cancel()
         return scope.launch {
             if (settleMs > 0) delay(settleMs)
-            changing.withLock { decide() }
+            changing.withLock {
+                if (networkChanged) {
+                    networkChanged = false
+                    if (connection.config != null || externalVpn || tunnel?.enabled == true) observations.invalidate()
+                    log.add("Networks changed")
+                }
+                decide()
+            }
         }.also { checkJob = it }
     }
 
@@ -328,13 +346,14 @@ class RemoteAccess(
             }
             TunnelStatus.OtherVpnInTheWay -> connection.close("another VPN is on")
             else -> {
+                overOtherVpn = false
                 // Nothing could answer without a network, so the wait starts again with one.
                 connection.resetWait()
             }
         }
         if (status != next) WITHOUT_TUNNEL[next]?.let(log::add)
         val path = PATHS[next]
-        if (path != null) {
+        if (path != null && probe.reach == Reach.DIRECT) {
             observations.ready(probe, path)
         } else if (routeReady) {
             observations.invalidate()
@@ -357,7 +376,7 @@ class RemoteAccess(
         val fresh = connection.config != saved.config
         if (fresh || (!routeReady && !connection.gaveUp)) status = TunnelStatus.Connecting
         if (fresh) {
-            observations.invalidate()
+            if (routeReady || routeGeneration == 0) observations.invalidate()
             paths.moveTo(Path.NONE)
             log.add("Starting the tunnel to ${maskedEndpoints(saved.config)}")
         }
@@ -375,29 +394,35 @@ class RemoteAccess(
     private suspend fun validate(saved: TunnelSettings): TunnelStatus {
         val mayStart = { !otherVpnOn || overOtherVpn }
         val started = clock()
-        connection.start(saved.config, alternate = false, mayStart)
+        connection.start(saved.config, mayStart)
         overOtherVpn = false
-        val silent = { status = TunnelStatus.Failed(NO_ANSWER, true) }
-        suspend fun probePeer() = connection.verify(handshakeMs, reportMs, silent) {
-            route.probeTunnel(target, log, { clock() - started }, routeGeneration)
+        suspend fun probePeer(since: Long) = connection.probe(target, routeGeneration, since) {
+            status = TunnelStatus.Failed(NO_ANSWER, true)
         }
-        var probe = probePeer()
-        if (probe.reach != Reach.DIRECT) {
-            observations.invalidate()
+        fun publish(probe: Probe) = observations.publishTunnel(probe, paths, connection.stats?.lastHandshakeMs != null)
+        var probe = probePeer(started)
+        if (probe.reach == Reach.NOT_DIRECT) {
+            if (routeReady) observations.invalidate()
             paths.moveTo(Path.NONE)
             status = TunnelStatus.Connecting
-            delay(SETTLE_MS)
-            connection.start(saved.config, alternate = true, mayStart)
-            probe = probePeer()
+            // DDNS may have rotated on the working family. Only switch families if that fails too.
+            connection.setup(saved.config, otherFamily = false, mayStart)
+            probe = probePeer(started)
+            if (probe.reach == Reach.NOT_DIRECT && connection.setup(saved.config, otherFamily = true, mayStart)) {
+                probe = probePeer(started)
+            }
         }
-        if (probe.reach != Reach.DIRECT) {
-            connection.awaitPeer(handshakeMs, reportMs, silent)
-            probe = route.probeTunnel(target, log, { clock() - started }, routeGeneration)
+        val next = publish(probe)
+        if (next != TunnelStatus.Connected && foreground) {
+            // Give a restarting NVR or a slow peer one later chance without cycling the VPN service.
+            recheckJob = scope.launch {
+                delay(RECHECK_MS)
+                changing.withLock {
+                    if (foreground && connection.config == saved.config) status = publish(probePeer(clock()))
+                }
+            }
         }
-        if (probe.reach != Reach.DIRECT) return TunnelStatus.FrigateUnreachable
-        observations.ready(probe, Path.TUNNEL)
-        paths.moveTo(Path.TUNNEL)
-        return TunnelStatus.Connected
+        return next
     }
 
     private companion object {
@@ -405,6 +430,7 @@ class RemoteAccess(
         const val SETTLE_MS = 1_000L
         const val HANDSHAKE_MS = 15_000L
 
+        const val RECHECK_MS = 5_000L
         const val REPORT_MS = 5_000L
         const val MS_PER_S = 1_000L
 
@@ -459,7 +485,7 @@ private fun blocked(saved: TunnelSettings, url: String): TunnelStatus? = if (!sa
 
 private fun Probe.withoutTunnelStatus(externalVpn: Boolean) = when {
     reach == Reach.NO_NETWORK -> TunnelStatus.NoNetwork
-    reach == Reach.DIRECT -> if (otherVpn) TunnelStatus.OtherVpn else TunnelStatus.Home
+    reach == Reach.DIRECT || reach == Reach.ORIGIN_ERROR -> if (otherVpn) TunnelStatus.OtherVpn else TunnelStatus.Home
     externalVpn -> TunnelStatus.ExternalUnavailable
     otherVpn -> TunnelStatus.OtherVpnInTheWay
     else -> TunnelStatus.StoppedOutside

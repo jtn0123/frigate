@@ -40,9 +40,20 @@ internal class RouteObservations(private val log: TunnelLog) {
         signInRequired = false
     }
 
+    fun publishTunnel(probe: Probe, paths: PathChanges, peerAnswered: Boolean): TunnelStatus {
+        if (peerAnswered && probe.reach == Reach.DIRECT) {
+            ready(probe, Path.TUNNEL)
+            paths.moveTo(Path.TUNNEL)
+            return TunnelStatus.Connected
+        }
+        if (routeReady) invalidate()
+        paths.moveTo(Path.NONE)
+        return if (peerAnswered) TunnelStatus.FrigateUnreachable else TunnelStatus.Failed(NO_ANSWER, true)
+    }
+
     fun ready(probe: Probe, path: Path) {
-        if (lastPath != path || readyGeneration != routeGeneration || !routeReady) {
-            invalidate()
+        if (lastPath != path || !routeReady) {
+            if (readyGeneration == routeGeneration) invalidate()
             readyGeneration = routeGeneration
             log.add("Frigate reached, route $routeGeneration")
         }
