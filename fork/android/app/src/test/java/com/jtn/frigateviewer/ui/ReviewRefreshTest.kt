@@ -54,7 +54,9 @@ class ReviewRefreshTest {
     private fun reply(body: String) = server.enqueue(MockResponse.Builder().body(body).build())
 
     private fun TestScope.newStore(recentLimit: Int = RECENT_LIMIT) =
-        ReviewStore(backgroundScope, clock = { BASE * 1000 + testScheduler.currentTime }, recentLimit = recentLimit) {}
+        ReviewStore(backgroundScope, clock = {
+            BASE * 1000 + testScheduler.currentTime
+        }, recentLimit = recentLimit, elapsed = { testScheduler.currentTime }) {}
 
     /** A store holding [sample], fetched whole at virtual time zero. */
     private suspend fun TestScope.loaded(recentLimit: Int = RECENT_LIMIT): ReviewStore {
@@ -284,6 +286,35 @@ class ReviewRefreshTest {
     }
 
     @Test
+    fun aForegroundClockCorrectionKeepsTheDayAndItsDeadlineWhileRecheckingOneItem() = runTest {
+        var phoneOffset = -3_600_000L
+        val wall = { BASE * 1000 + testScheduler.currentTime + phoneOffset }
+        val store = ReviewStore(backgroundScope, clock = wall, elapsed = { testScheduler.currentTime }) {}
+        val datedApi = apiAtLocalTime(wall)
+        val end = BASE - DAY + 10
+        val held = list(review("ending", "front", "alert", end - 10, end), review("ongoing", "front", "alert", end, null))
+        server.enqueue(MockResponse.Builder().addHeader("Date", httpDate(BASE)).body(held).build())
+        store.refresh(datedApi)!!.join()
+        server.takeRequest()
+        delay(4_000)
+        phoneOffset = 0
+        store.expire()
+        assertEquals(2, store.unreviewedAlerts)
+        // The one-item probe provides only the clock. It must never replace or merge review rows.
+        server.enqueue(MockResponse.Builder().addHeader("Date", httpDate(BASE + 6)).body("[]").build())
+        store.fetches.recheckClock(datedApi)
+        assertEquals("1", server.takeRequest().param("limit"))
+        val ticker = backgroundScope.launch { store.followExpiry() }
+        delay(3_999)
+        assertEquals(2, store.unreviewedAlerts)
+        delay(1)
+        runCurrent()
+        assertEquals(listOf("ongoing"), store.ids())
+        assertEquals(2, server.requestCount)
+        ticker.cancel()
+    }
+
+    @Test
     fun recentReadsUpdateTheClockAndUnusableDatesKeepTheLastObservationUntilReset() = runTest {
         val store = newStore()
         val datedApi = apiAtLocalTime { BASE * 1000 + testScheduler.currentTime }
@@ -291,7 +322,7 @@ class ReviewRefreshTest {
         val body = list(review("edge", "front", "alert", start = end - 60, end = end))
         reply(body)
         store.refresh(datedApi)!!.join()
-        assertEquals((BASE + 100) * 1000, store.nextExpiryAt)
+        assertEquals(100_000L, store.nextExpiryElapsed)
         delay(MIN_GAP_MS)
         server.enqueue(MockResponse.Builder().addHeader("Date", httpDate(BASE + 150)).body("[]").build())
         store.refreshRecent(datedApi)!!.join()

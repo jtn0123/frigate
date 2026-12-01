@@ -47,11 +47,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -76,6 +74,7 @@ import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.Camera
 import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.data.Severity
+import kotlinx.coroutines.delay
 
 @Composable
 fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, imageLoader: ImageLoader) {
@@ -107,7 +106,15 @@ fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, image
     // Leaving the app while live video plays keeps it going in a floating window.
     val pip = LocalPip.current
     val inPip = pip?.inPip == true
-    val canFloat = hasLive && liveState == LiveState.PLAYING
+    val canFloat = hasLive && liveState.showsVideo
+    // Short refills still show their status to anyone who focuses the badge.
+    var announceStatus by remember(liveState) { mutableStateOf(liveState != LiveState.BUFFERING) }
+    LaunchedEffect(liveState) {
+        if (liveState == LiveState.BUFFERING) {
+            delay(BUFFERING_ANNOUNCEMENT_MS - LiveRetry.REFILL_GRACE_MS)
+            announceStatus = true
+        }
+    }
     DisposableEffect(pip, camera.name, canFloat) {
         pip?.offer(if (canFloat) camera.aspectRatio else null)
         onDispose { pip?.offer(null) }
@@ -129,7 +136,7 @@ fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, image
                 Modifier.clickable(interactionSource = null, indication = null, onClickLabel = showLarger) { expanded = true }
             }
             val viewLabel = when {
-                canFloat -> R.string.cam_live_view
+                hasLive && liveState == LiveState.PLAYING -> R.string.cam_live_view
                 hasLive && liveState == LiveState.BUFFERING -> R.string.status_camera_buffering
                 else -> R.string.status_camera_preview
             }
@@ -151,7 +158,7 @@ fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, image
                 }
             }
             // The floating window is too small for controls; it has its own.
-            if (inPip && canFloat) return@Box
+            if (inPip && canFloat && liveState == LiveState.PLAYING) return@Box
             val status = if (hasLive) liveState.label else R.string.status_stream_missing
             // Landscape puts the back button top-left, so the status moves out of its way.
             val place = Modifier
@@ -161,7 +168,7 @@ fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, image
             if (hasLive && liveState.fallback && !inPip) {
                 RetryLivePill(stringResource(status), place.padding(4.dp)) { liveRetries++ }
             } else {
-                LivePill(stringResource(status), live = status == R.string.cam_status_live, place.padding(10.dp), announce = true)
+                LivePill(stringResource(status), live = status == R.string.cam_status_live, place.padding(10.dp), announce = announceStatus)
             }
             if (inPip) return@Box
             Row(
@@ -190,22 +197,8 @@ fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, image
         }
     }
 
-    // The video moves between the layouts below rather than being made anew in each, so
-    // turning the phone or entering the floating window does not reconnect the stream.
-    val currentVideo by rememberUpdatedState(videoContent)
-    val video = remember(camera.name) { movableContentOf { modifier: Modifier -> currentVideo(modifier) } }
-
-    // The player fills its box, so the box takes the camera's shape, as large as fits and
-    // centered on black, rather than stretching the picture to the screen's shape.
-    if (inPip) {
-        Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-            video(Modifier.aspectRatio(camera.aspectRatio))
-        }
-        return
-    }
-
     // Over either layout, so an open sheet stays open when the phone turns.
-    if (showSettings) {
+    if (showSettings && !inPip) {
         CameraSettingsSheet(
             vm,
             camera,
@@ -216,24 +209,11 @@ fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, image
         )
     }
 
-    if (landscape) {
-        Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-            video(Modifier.aspectRatio(camera.aspectRatio))
-            IconButton(
-                onClick = { vm.nav.back() },
-                modifier = Modifier.align(Alignment.TopStart).safeDrawingPadding().padding(4.dp),
-            ) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cam_back), tint = Color.White)
-            }
-        }
-        return
-    }
-
-    // The header band and sheet of the tabs, with the video set into the band. Expanded,
-    // the video fills the screen alone; it stays in the same place in the layout, so the
-    // stream plays on rather than reconnecting.
-    Column(Modifier.fillMaxSize().background(if (expanded) Color.Black else Palette.Chrome)) {
-        if (!expanded) {
+    // Keep the player and its effects in the same composition when Home opens PiP during a refill.
+    val videoOnly = inPip || landscape
+    val full = videoOnly || expanded
+    Column(Modifier.fillMaxSize().background(if (full) Color.Black else Palette.Chrome)) {
+        if (!full) {
             DetailHeader(camera.label, onBack = { vm.nav.back() }) {
                 if (hasSettings) {
                     IconButton(onClick = { showSettings = true }) {
@@ -243,20 +223,29 @@ fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, image
             }
         }
         BoxWithConstraints(
-            Modifier.fillMaxWidth().then(if (expanded) Modifier.weight(1f) else Modifier.padding(horizontal = 12.dp)),
+            Modifier.fillMaxWidth().then(if (full) Modifier.weight(1f) else Modifier.padding(horizontal = 12.dp)),
             contentAlignment = Alignment.Center,
         ) {
             // Portrait cameras would push everything else off screen, so cap the height.
             // Expanded, the video is as large as fits the screen, whichever side limits it.
             val heightFirst = camera.aspectRatio < 1f || (expanded && maxHeight < maxWidth / camera.aspectRatio)
-            video(
-                Modifier
-                    .fillMaxWidth()
+            val fit = if (videoOnly) {
+                Modifier.aspectRatio(camera.aspectRatio)
+            } else {
+                Modifier.fillMaxWidth()
                     .then(if (expanded) Modifier else Modifier.heightIn(max = maxWidth * 1.1f))
                     .aspectRatio(camera.aspectRatio, matchHeightConstraintsFirst = heightFirst)
-                    .then(if (expanded) Modifier else Modifier.clip(RoundedCornerShape(20.dp))),
-            )
-            if (expanded) {
+                    .then(if (expanded) Modifier else Modifier.clip(RoundedCornerShape(20.dp)))
+            }
+            videoContent(fit)
+            if (landscape && !inPip) {
+                IconButton(
+                    onClick = { vm.nav.back() },
+                    modifier = Modifier.align(Alignment.TopStart).safeDrawingPadding().padding(4.dp),
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cam_back), tint = Color.White)
+                }
+            } else if (expanded && !inPip) {
                 IconButton(
                     onClick = { expanded = false },
                     modifier = Modifier.align(Alignment.TopStart).safeDrawingPadding().padding(4.dp),
@@ -265,7 +254,7 @@ fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, image
                 }
             }
         }
-        if (!expanded) {
+        if (!full) {
             TabSheet(Modifier.padding(top = 12.dp)) {
                 CameraActivity(vm, session, camera, imageLoader)
             }
@@ -458,3 +447,6 @@ fun OverlayIconButton(icon: ImageVector, description: String, state: String? = n
 
 /** The timeline opens a few minutes back, where there is something recorded to play. */
 private const val TIMELINE_START_SECONDS = 300L
+
+/** Total time without playback before a refill becomes a TalkBack live region. */
+internal const val BUFFERING_ANNOUNCEMENT_MS = 3_000L

@@ -94,7 +94,7 @@ fun LiveVideo(
 
     LaunchedEffect(state) { onState(state) }
 
-    val player = remember(stream, retry.attempt, retry.restarts) {
+    val player = remember(stream, retry.playerGeneration) {
         val extractors = ExtractorsFactory { arrayOf(FragmentedMp4Extractor(SubtitleParser.Factory.UNSUPPORTED, 0)) }
         val source = ProgressiveMediaSource.Factory(MseDataSource.Factory(session.client), extractors)
             .createMediaSource(MediaItem.fromUri(session.api.liveUrl(stream)))

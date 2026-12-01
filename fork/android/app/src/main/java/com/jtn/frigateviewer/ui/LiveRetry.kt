@@ -37,7 +37,7 @@ internal fun liveFailure(error: PlaybackException): LiveState = when {
 
 /**
  * When the live video reconnects and when it gives up. Each attempt gets a
- * new player, keyed on [attempt] and [restarts]. Only failures since video
+ * new player, keyed on [playerGeneration]. Only failures since video
  * last played steadily count, so blips during a long viewing session do not use up
  * the retries.
  */
@@ -45,12 +45,12 @@ class LiveRetry(private val maxRetries: Int = MAX_RETRIES) {
     var state by mutableStateOf(LiveState.CONNECTING)
         private set
 
-    /** Bumped for each reconnect after a failure. */
+    /** Automatic attempts still waiting for a rendered frame. */
     var attempt by mutableIntStateOf(0)
         private set
 
-    /** Bumped when the app returns to the foreground, for a fresh connection. */
-    var restarts by mutableIntStateOf(0)
+    /** A new player for every automatic reconnect, manual retry, route change or foreground return. */
+    var playerGeneration by mutableIntStateOf(0)
         private set
 
     /** A reconnect is due after [RETRY_DELAY_MS]; see [retry]. */
@@ -61,6 +61,7 @@ class LiveRetry(private val maxRetries: Int = MAX_RETRIES) {
 
     fun played() {
         if (pendingRetry || state.fallback) return
+        attempt = 0
         state = LiveState.PLAYING
     }
 
@@ -92,6 +93,7 @@ class LiveRetry(private val maxRetries: Int = MAX_RETRIES) {
         if (!pendingRetry) return
         pendingRetry = false
         attempt++
+        playerGeneration++
     }
 
     /** Back from the background: start again with every retry available. */
@@ -99,7 +101,8 @@ class LiveRetry(private val maxRetries: Int = MAX_RETRIES) {
         failures = 0
         pendingRetry = false
         state = LiveState.CONNECTING
-        restarts++
+        attempt = 0
+        playerGeneration++
     }
 
     companion object {
