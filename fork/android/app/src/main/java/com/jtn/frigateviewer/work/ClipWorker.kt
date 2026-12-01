@@ -60,6 +60,7 @@ class ClipWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
 
     private val exportKey get() = id.toString()
     private val replacementKey get() = "$id.replaced"
+    private val postingKey get() = "$id.posting"
 
     override suspend fun doWork(): Result {
         val request = clipRequestOf(inputData) ?: return Result.failure()
@@ -86,6 +87,7 @@ class ClipWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         exports.edit {
             remove(exportKey)
             remove(replacementKey)
+            remove(postingKey)
         }
         return finished(request, outcome)
     }
@@ -105,7 +107,9 @@ class ClipWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
 
     private suspend fun resumeSave(api: FrigateApi, media: MediaFiles, request: ClipRequest): String {
         val checkpoint = exports.getString(exportKey, null)
-        val export = if (runAttemptCount > 0 && checkpoint == null) {
+        // Only a request that may have reached the server can have started an export
+        // whose reply was lost. Any other earlier attempt is safe to start afresh.
+        val export = if (checkpoint == null && exports.getBoolean(postingKey, false)) {
             val recovered = api.recoverExport(request) ?: throw IOException(applicationContext.getString(R.string.clip_export_unconfirmed))
             rememberExport(recovered)
             recovered
@@ -126,10 +130,22 @@ class ClipWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     }
 
     // WorkManager clears progress between attempts, so keep the ID in a durable per-work checkpoint.
-    private fun rememberExport(export: String) = exports.edit(commit = true) { putString(exportKey, export) }
+    private fun rememberExport(export: String) = exports.edit(commit = true) {
+        putString(exportKey, export)
+        remove(postingKey)
+    }
+
+    private fun posting(sent: Boolean) = exports.edit(commit = true) { if (sent) putBoolean(postingKey, true) else remove(postingKey) }
 
     private suspend fun save(api: FrigateApi, media: MediaFiles, request: ClipRequest, export: String?) =
-        api.saveClip(media, request, exportId = export, onStarted = ::rememberExport) {
+        api.saveClip(
+            media,
+            request,
+            exportId = export,
+            onPosting = { posting(sent = true) },
+            onNotSent = { posting(sent = false) },
+            onStarted = ::rememberExport,
+        ) {
             setProgress(workDataOf(KEY_STAGE to STAGE_DOWNLOADING))
             promote(request, downloading = true)
         }
