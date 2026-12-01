@@ -1,0 +1,142 @@
+package com.jtn.frigateviewer.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.data.Camera
+import com.jtn.frigateviewer.data.ClipRange
+import com.jtn.frigateviewer.data.ClipRequest
+import com.jtn.frigateviewer.data.ReviewItem
+import com.jtn.frigateviewer.data.Session
+import com.jtn.frigateviewer.work.rememberClipPermissionRequest
+
+@Composable
+internal fun EventClipAction(vm: AppViewModel, session: Session, item: ReviewItem) {
+    var openedAt by rememberSaveable(item.id) { mutableStateOf<Long?>(null) }
+    val requestPermission = rememberClipPermissionRequest()
+    SaveClipButton(enabled = !vm.clips.states[item.id].busy) { openedAt = System.currentTimeMillis() / 1000 }
+    openedAt?.let { now ->
+        ClipRangeDialog(item.startTime.toLong(), item.endTime?.toLong() ?: now, now, onDismiss = { openedAt = null }) { range ->
+            openedAt = null
+            if (vm.clips.save(session.api, item, vm.cameraLabel(item.camera), range) != null) requestPermission()
+        }
+    }
+}
+
+@Composable
+internal fun TimelineClipAction(vm: AppViewModel, session: Session, camera: Camera, position: () -> Long) {
+    if (!vm.clips.available) return
+    var anchor by rememberSaveable(camera.name) { mutableStateOf<Long?>(null) }
+    var now by rememberSaveable { mutableStateOf(0L) }
+    val requestPermission = rememberClipPermissionRequest()
+    val key = "timeline/${camera.name}"
+    SaveClipButton(enabled = !vm.clips.states[key].busy) {
+        now = System.currentTimeMillis() / 1000
+        anchor = position()
+    }
+    anchor?.let { at ->
+        ClipRangeDialog(at, at, now, onDismiss = { anchor = null }) { range ->
+            anchor = null
+            val name = clipName(camera.label, range.start.toDouble())
+            val request = ClipRequest("$key/${range.start}/${range.end}", camera.name, range.start, range.end, name)
+            if (vm.clips.save(session.api, key, request) != null) requestPermission()
+        }
+    }
+}
+
+@Composable
+private fun SaveClipButton(enabled: Boolean, onClick: () -> Unit) {
+    IconButton(onClick = onClick, enabled = enabled) {
+        Icon(Icons.Outlined.Download, contentDescription = stringResource(R.string.rev_save_clip))
+    }
+}
+
+/** Signed offsets can trim past an event edge as well as extend it. */
+internal fun selectedRange(start: Long, end: Long, startOffset: String, endOffset: String, now: Long): ClipRange? {
+    val from = start + (startOffset.toIntOrNull() ?: return null)
+    val to = end + (endOffset.toIntOrNull() ?: return null)
+    return ClipRange(from, to).takeIf { it.valid && it.end <= now }
+}
+
+@Composable
+internal fun ClipRangeDialog(start: Long, end: Long, now: Long, onDismiss: () -> Unit, onSave: (ClipRange) -> Unit) {
+    Dialog(onDismissRequest = onDismiss) { ClipRangeForm(start, end, now, onDismiss, onSave) }
+}
+
+@Composable
+internal fun ClipRangeForm(start: Long, end: Long, now: Long, onDismiss: () -> Unit, onSave: (ClipRange) -> Unit) {
+    var from by rememberSaveable(start) { mutableStateOf((-minOf(PADDING_SECONDS, start)).toString()) }
+    var to by rememberSaveable(end) { mutableStateOf(minOf(PADDING_SECONDS, now - end).toString()) }
+    val range = selectedRange(start, end, from, to, now)
+    Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Text(stringResource(R.string.rev_save_clip), style = MaterialTheme.typography.headlineSmall)
+            Column(
+                Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(stringResource(R.string.clip_offset_hint), style = MaterialTheme.typography.bodyMedium)
+                RangeEdge(start, from, true) { from = it }
+                RangeEdge(end, to, false) { to = it }
+                if (range == null) Text(stringResource(R.string.clip_invalid_range), color = Palette.Alert)
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+                TextButton(enabled = range != null, onClick = { range?.let(onSave) }) { Text(stringResource(R.string.clip_confirm_save)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RangeEdge(anchor: Long, offset: String, start: Boolean, onChange: (String) -> Unit) {
+    Column {
+        val label = stringResource(if (start) R.string.clip_start_offset else R.string.clip_end_offset)
+        OutlinedTextField(
+            value = offset,
+            onValueChange = onChange,
+            label = { Text(label) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
+            supportingText = {
+                offset.toIntOrNull()?.let {
+                    val time = (anchor + it).toDouble()
+                    Text(stringResource(R.string.clip_date_time, dayLabel(time).resolve(), formatClock(time)))
+                }
+            },
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf(30 to R.string.clip_30s, 60 to R.string.clip_1m, 300 to R.string.clip_5m).forEach { (seconds, title) ->
+                AssistChip(onClick = { onChange((if (start) -seconds else seconds).toString()) }, label = { Text(stringResource(title)) })
+            }
+        }
+    }
+}

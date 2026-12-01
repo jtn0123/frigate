@@ -8,10 +8,14 @@ import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
 import androidx.core.app.ActivityOptionsCompat
+import com.jtn.frigateviewer.data.ClipRange
 import com.jtn.frigateviewer.data.ClipRequest
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
@@ -119,6 +123,7 @@ class ClipsTest {
         val vm = show()
 
         compose.onNodeWithContentDescription("Save clip").performClick()
+        compose.onNodeWithText("Save").performClick()
         compose.awaitMain(timeoutMs = 15_000) { vm.clips.states["r1"] is ClipState.Saved }
 
         assertTrue(requests.contains("POST /api/export/driveway/start/1699999995/end/1700000025"))
@@ -129,6 +134,36 @@ class ClipsTest {
 
         compose.onNodeWithText("Share").performClick()
         compose.runOnIdle { assertEquals(null, vm.clips.share) }
+    }
+
+    @Test
+    fun eventPresetsAndFineAdjustmentSubmitTheChosenSeconds() {
+        val vm = show()
+        compose.onNodeWithContentDescription("Save clip").performClick()
+        compose.onAllNodesWithText("1 min")[0].performScrollTo().performClick()
+        compose.onAllNodesWithText("5 min")[1].performScrollTo().performClick()
+        compose.onNodeWithText("End offset (seconds)").performTextReplacement("302")
+        compose.onNodeWithText("Save").performClick()
+        compose.awaitMain(timeoutMs = 15_000) { vm.clips.states["r1"] is ClipState.Saved }
+        assertTrue(requests.contains("POST /api/export/driveway/start/1699999940/end/1700000322"))
+    }
+
+    @Test
+    fun timelineSavesAroundItsCurrentPosition() {
+        val vm = show()
+        val at = System.currentTimeMillis() / 1000 - 900
+        compose.runOnIdle { vm.nav.push(Overlay.Timeline("driveway", at)) }
+        compose.onNodeWithContentDescription("Save clip").performClick()
+        compose.onAllNodesWithText("30 s")[0].performScrollTo().performClick()
+        compose.onAllNodesWithText("1 min")[1].performScrollTo().performClick()
+        compose.onNodeWithText("Save").performClick()
+        compose.awaitMain(timeoutMs = 15_000) { vm.clips.states["timeline/driveway"] is ClipState.Saved }
+        assertEquals(
+            listOf("POST /api/export/driveway/start/${at - 30}/end/${at + 60}"),
+            requests.filter {
+                it.startsWith("POST /api/export/")
+            },
+        )
     }
 
     @Test
@@ -153,6 +188,7 @@ class ClipsTest {
         assertEquals(0, prompts)
         repeat(2) { index ->
             compose.onNodeWithContentDescription("Save clip").performClick()
+            compose.onNodeWithText("Save").performClick()
             compose.awaitMain(timeoutMs = 15_000) { media.saved.size == index + 1 && vm.clips.states["r1"] is ClipState.Saved }
             compose.onNodeWithText("Saved to Movies/Frigate").assertExists()
             assertEquals(1, prompts)
@@ -164,6 +200,7 @@ class ClipsTest {
         val vm = show(exportStatus = 400)
 
         compose.onNodeWithContentDescription("Save clip").performClick()
+        compose.onNodeWithText("Save").performClick()
         compose.awaitMain { vm.clips.states["r1"] is ClipState.Failed }
 
         compose.onNodeWithText("Could not save the clip", substring = true).assertExists()
@@ -240,6 +277,17 @@ class ClipsTest {
 
         clips.save(api, item, "Driveway")
         compose.awaitMain { jobs.requests.size == 2 }
+    }
+
+    @Test
+    fun anOngoingEventCanSaveAnExplicitCutEndingInThePast() {
+        val jobs = FakeJobs()
+        val clips = Clips(scope, onSessionLost = {}, media, jobs)
+        val ongoing = item.copy(endTime = null)
+        assertNull(clips.save(api, ongoing, "Driveway"))
+        clips.save(api, ongoing, "Driveway", ClipRange(70, 115))
+        compose.awaitMain { jobs.requests.isNotEmpty() }
+        assertEquals(ClipRequest("r1/70/115", "driveway", 70, 115, clipName("Driveway", 70.0)), jobs.requests.single())
     }
 
     @Test

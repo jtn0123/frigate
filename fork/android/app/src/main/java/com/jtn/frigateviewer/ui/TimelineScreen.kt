@@ -127,9 +127,11 @@ fun TimelineScreen(vm: AppViewModel, session: Session, camera: Camera, start: Lo
         aspectRatio = camera.aspectRatio,
         title = camera.label,
         playback = playback,
+        actions = { TimelineClipAction(vm, session, camera, position) },
         detailsKey = camera.name,
     ) {
         PlayheadClock(position)
+        vm.clips.states["timeline/${camera.name}"]?.let { ClipStatus(it) { vm.clips.shareClip("timeline/${camera.name}") } }
         TimelineStrip(
             from = from,
             to = end,

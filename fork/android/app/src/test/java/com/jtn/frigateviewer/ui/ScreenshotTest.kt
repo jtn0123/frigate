@@ -35,6 +35,7 @@ import com.jtn.frigateviewer.alerts.AlertCameraRows
 import com.jtn.frigateviewer.alerts.AlertCursor
 import com.jtn.frigateviewer.alerts.AlertSection
 import com.jtn.frigateviewer.data.Camera
+import com.jtn.frigateviewer.data.ExportInfo
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.ReviewData
 import com.jtn.frigateviewer.data.ReviewItem
@@ -235,6 +236,34 @@ class ScreenshotTest {
                         {},
                     ) { _, _ -> }
                 }
+            }
+        }
+    }
+
+    @Test
+    fun savedClips() {
+        val at = java.time.LocalDateTime.of(2024, 10, 28, 15, 30).atZone(java.time.ZoneId.systemDefault()).toEpochSecond()
+        val clip = ExportInfo("one", "Front door delivery", "porch", videoPath = "exports/one.mp4", date = at.toDouble())
+        capture {
+            Chrome {
+                Column {
+                    DetailHeader("Saved clips", onBack = {})
+                    TabSheet {
+                        listOf(clip, clip.copy(name = "Visitor at the gate", inProgress = true)).forEach {
+                            SavedClipRow(it, "Front door", null, {}, {}, {}, true)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun clipRange() {
+        val at = java.time.LocalDateTime.of(2024, 10, 28, 15, 30).atZone(java.time.ZoneId.systemDefault()).toEpochSecond()
+        capture {
+            Box(Modifier.fillMaxSize().padding(26.dp), contentAlignment = Alignment.Center) {
+                ClipRangeForm(at, at + 20, at + 500, {}) {}
             }
         }
     }

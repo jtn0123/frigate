@@ -132,8 +132,8 @@ class ClipWorkerTest {
         shadowOf(context as Application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
     }
 
-    private fun worker(id: UUID = UUID.randomUUID(), attempt: Int = 0) =
-        TestListenableWorkerBuilder<ClipWorker>(context).setRunAttemptCount(attempt).setId(id).setInputData(request.toData()).build()
+    private fun worker(id: UUID = UUID.randomUUID(), attempt: Int = 0, cut: ClipRequest = request) =
+        TestListenableWorkerBuilder<ClipWorker>(context).setRunAttemptCount(attempt).setId(id).setInputData(cut.toData()).build()
 
     /** The notification posted for the item, as its text. */
     private fun posted(): List<String> = shadowOf(context.getSystemService(NotificationManager::class.java)).allNotifications
@@ -190,13 +190,15 @@ class ClipWorkerTest {
     @Test
     fun interruptedDownloadRetriesTheSameExportWithoutPostingAFailure() = runBlocking {
         allowNotifications()
+        val cut = request.copy(itemId = "r1/1699999900/1700000300", start = 1_699_999_900, end = 1_700_000_300)
         val id = UUID.randomUUID()
         cutDownload = true
-        assertEquals(ListenableWorker.Result.retry(), worker(id).doWork())
+        assertEquals(ListenableWorker.Result.retry(), worker(id, cut = cut).doWork())
         assertTrue(posted().isEmpty())
         assertTrue(saved.isEmpty())
         cutDownload = false
-        assertTrue(worker(id, 1).doWork() is ListenableWorker.Result.Success)
+        assertTrue(worker(id, 1, cut).doWork() is ListenableWorker.Result.Success)
+        assertTrue(asked.contains("POST /api/export/driveway/start/1699999900/end/1700000300"))
         assertEquals(1, asked.count { it.startsWith("POST ") })
         assertEquals(2, asked.count { it == "GET /api/jobs/export/driveway_abc" })
         assertEquals(1, saved.size)

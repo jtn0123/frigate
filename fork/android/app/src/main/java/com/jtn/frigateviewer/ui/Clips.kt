@@ -4,12 +4,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.data.ClipRange
 import com.jtn.frigateviewer.data.ClipRequest
+import com.jtn.frigateviewer.data.ExportInfo
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.MediaFiles
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ReviewItem
+import com.jtn.frigateviewer.data.downloadExport
 import com.jtn.frigateviewer.data.remote
 import com.jtn.frigateviewer.data.reviewSnapshot
 import com.jtn.frigateviewer.data.saveClip
@@ -33,7 +36,14 @@ sealed interface ClipState {
 
     /** Saving stopped with [message]; [failure] says why, so one that ends the session can sign out. */
     data class Failed(val message: UiText, val failure: Failure? = null) : ClipState {
-        constructor(failure: Failure) : this(failure.text, failure)
+        constructor(failure: Failure) : this(
+            if (failure is Failure.Http && failure.code == 400 && failure.path?.contains("/api/export/") == true) {
+                uiText(R.string.clips_no_recordings)
+            } else {
+                failure.text
+            },
+            failure,
+        )
     }
 }
 
@@ -104,31 +114,51 @@ class Clips(
 
     val available: Boolean get() = media != null && jobs != null
 
-    /**
-     * Has Frigate export [item] with a few seconds either side, then saves it
-     * to Movies/Frigate. Null when it is already underway or nowhere to save.
-     */
-    fun save(api: FrigateApi, item: ReviewItem, cameraLabel: String): Job? {
-        // Clips go to the device's files, so without them there is no job to run.
-        val jobs = jobs.takeIf { media != null }
-        val end = item.endTime
-        val busy = states[item.id].let { it == ClipState.Preparing || it == ClipState.Downloading }
-        if (jobs == null || end == null || busy) return null
-        set(item.id, ClipState.Preparing)
-        val name = clipName(cameraLabel, item.startTime)
-        val request = ClipRequest(item.id, item.camera, item.startTime.toLong() - PADDING_SECONDS, end.toLong() + PADDING_SECONDS, name)
+    fun save(api: FrigateApi, item: ReviewItem, cameraLabel: String, range: ClipRange? = null): Job? {
+        val default = item.endTime?.let { end -> ClipRange(item.startTime.toLong() - PADDING_SECONDS, end.toLong() + PADDING_SECONDS) }
+        val selected = range ?: default ?: return null
+        val name = clipName(cameraLabel, if (selected == default) item.startTime else selected.start.toDouble())
+        // Older default-range work keeps its name. Distinct cuts cannot attach to one another after a restart.
+        val workKey = if (selected == default) item.id else "${item.id}/${selected.start}/${selected.end}"
+        return save(api, item.id, ClipRequest(workKey, item.camera, selected.start, selected.end, name))
+    }
+
+    internal fun save(api: FrigateApi, stateKey: String, request: ClipRequest): Job? {
+        val jobs = jobs.takeIf { media != null } ?: return null
+        if (states[stateKey].busy || !ClipRange(request.start, request.end).valid) return null
+        set(stateKey, ClipState.Preparing)
         return scope.launch {
             jobs.save(api, request).collect { state ->
                 val failure = (state as? ClipState.Failed)?.failure
                 if (failure?.endsSession == true) onSessionLost(failure.signInReason)
-                states = if (state == null) states - item.id else states + (item.id to state)
+                states = if (state == null) states - stateKey else states + (stateKey to state)
             }
         }
     }
 
-    /** Shares the saved clip of [item], if there is one. */
-    fun shareClip(item: ReviewItem) {
-        (states[item.id] as? ClipState.Saved)?.let { share = ShareRequest(it.uri, "video/mp4") }
+    fun shareClip(item: ReviewItem) = shareClip(item.id)
+
+    internal fun shareClip(key: String) {
+        (states[key] as? ClipState.Saved)?.let { share = ShareRequest(it.uri, "video/mp4") }
+    }
+
+    /** Streams an existing server export to Movies/Frigate, optionally handing the URI to the share sheet. */
+    internal fun download(api: FrigateApi, info: ExportInfo, sharing: Boolean) {
+        val files = media ?: return
+        val key = info.downloadKey
+        if (states[key].busy) return
+        if (sharing && states[key] is ClipState.Saved) {
+            shareClip(key)
+            return
+        }
+        set(key, ClipState.Downloading)
+        scope.launch {
+            val result = loadRemote(onSessionLost) {
+                files.saveVideo(info.fileName) { out -> api.downloadExport(info, out) }
+            }
+            set(key, result.clipState)
+            if (result is Remote.Ready && sharing) shareClip(key)
+        }
     }
 
     /** Shares [item]'s snapshot; null when it is already being fetched (a double tap) or there is nowhere to put it. */
@@ -172,11 +202,6 @@ class Clips(
     private fun set(id: String, state: ClipState) {
         states = states + (id to state)
     }
-
-    private companion object {
-        /** Seconds kept before and after the item, as when it plays. */
-        const val PADDING_SECONDS = 5L
-    }
 }
 
 private val nameFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss")
@@ -186,3 +211,6 @@ internal fun clipName(cameraLabel: String, start: Double): String {
     val label = cameraLabel.replace(Regex("[^A-Za-z0-9 _-]"), "").trim().ifEmpty { "Camera" }
     return "$label ${Instant.ofEpochSecond(start.toLong()).atZone(ZoneId.systemDefault()).format(nameFormat)}"
 }
+
+internal const val PADDING_SECONDS = 5L
+internal val ClipState?.busy get() = this == ClipState.Preparing || this == ClipState.Downloading

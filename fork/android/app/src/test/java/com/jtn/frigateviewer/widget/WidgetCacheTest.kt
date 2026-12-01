@@ -37,13 +37,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -101,8 +101,9 @@ class WidgetCacheTest {
     }
 
     @After
-    fun close() {
-        scope.cancel()
+    fun close() = runBlocking {
+        // The privacy observer unregisters its receiver before Robolectric releases the application.
+        scope.coroutineContext.job.cancelAndJoin()
     }
 
     private fun image(id: Int = 7) = shadowOf(manager).getViewFor(id).findViewById<ImageView>(R.id.widget_frame).drawable

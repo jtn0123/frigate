@@ -6,6 +6,11 @@ package com.jtn.frigateviewer.data
  */
 data class ClipRequest(val itemId: String, val camera: String, val start: Long, val end: Long, val name: String)
 
+/** Whole seconds are what the server puts in the export job. */
+data class ClipRange(val start: Long, val end: Long) {
+    val valid get() = start >= 0 && start < end
+}
+
 /**
  * Saves [request]'s clip to [media] and returns where: has Frigate export it,
  * unless [exportId] says it already started (as before the work was stopped

@@ -38,6 +38,10 @@ sealed interface Overlay {
     @SerialName("health")
     data object Health : Overlay
 
+    @Serializable
+    @SerialName("saved_clips")
+    data class SavedClips(val playingId: String? = null) : Overlay
+
     /** What the WireGuard tunnel did, to share when it does not work. */
     @Serializable
     @SerialName("tunnel_log")
