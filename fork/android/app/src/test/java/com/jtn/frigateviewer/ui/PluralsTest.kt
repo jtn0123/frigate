@@ -100,8 +100,8 @@ class PluralsTest {
 
     @Test
     fun reviewCountsHaveAFormForOne() {
-        assertEquals("1 to review · last 24 hours", uiPlural(R.plurals.rev_subtitle_to_review, 1).english())
-        assertEquals("4 to review · last 24 hours", uiPlural(R.plurals.rev_subtitle_to_review, 4).english())
+        assertEquals("1 to review", uiPlural(R.plurals.rev_subtitle_to_review, 1).english())
+        assertEquals("4 to review", uiPlural(R.plurals.rev_subtitle_to_review, 4).english())
         assertEquals("Mark 1 item as reviewed?", uiPlural(R.plurals.rev_mark_all_title, 1).english())
         assertEquals("Mark 3 items as reviewed?", uiPlural(R.plurals.rev_mark_all_title, 3).english())
         assertEquals("Alerts 1", uiPlural(R.plurals.rev_filter_alerts, 1).english())

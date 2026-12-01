@@ -17,7 +17,10 @@ import com.jtn.frigateviewer.waitUntil
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
 import org.junit.Assert.assertEquals
@@ -116,6 +119,35 @@ class CameraRouteTest : ViewerSessionFixture() {
         await("cameras after recheck") {
             remote.routeDecision.value.settledGeneration > previous.settledGeneration &&
                 paths.count { it == "/api/config" } > count && !vm.cameraStatus.refreshing
+        }
+    }
+
+    @Test
+    fun aVisibleTileRestartsOnceWhenAnUnavailableRouteBecomesReady() = runBlocking {
+        val route = FakeRoute(Reach.NO_NETWORK)
+        val remote = tunnel(FakeBackend(), route)
+        await("no network") { remote.status == TunnelStatus.NoNetwork }
+        val vm = viewModel(remoteAccess = remote)
+        val reads = AtomicInteger()
+        val tile = launch(kotlinx.coroutines.Dispatchers.Unconfined) {
+            vm.snapshots.follow("front", 60_000) {
+                reads.incrementAndGet()
+                awaitCancellation()
+            }
+        }
+        try {
+            await("tile started") { reads.get() == 1 }
+            runOnMain { remote.check() }.join()
+            runOnMain {
+                assertEquals(TunnelStatus.NoNetwork, remote.status)
+                assertEquals(1, reads.get())
+            }
+            route.reach = Reach.DIRECT
+            runOnMain { remote.check() }.join()
+            await("one new read on the ready route") { remote.routeReady && reads.get() >= 2 }
+            assertEquals(2, reads.get())
+        } finally {
+            tile.cancel()
         }
     }
 

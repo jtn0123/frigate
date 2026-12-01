@@ -103,6 +103,8 @@ class ReviewStore(
     private val marksDuringRefresh = mutableMapOf<String, Boolean>()
     private val pushedDuringRefresh = mutableMapOf<String, ReviewItem>()
 
+    private var expiryDuringRefresh: Double? = null
+
     internal val fetches = ReviewFetches(
         scope,
         limit = limit,
@@ -115,11 +117,13 @@ class ReviewStore(
             if (result is Remote.Failed) calendar.denied(result)
             val cutoff = serverNow / 1000.0 - REVIEW_DAY_SECONDS
             reviews = result.map { list ->
-                list.withPushes(pushedDuringRefresh) {
+                val current = expiryDuringRefresh?.let { list.activeAfter(it) } ?: list
+                current.withPushes(pushedDuringRefresh) {
                     it.endTime == null || it.endTime > cutoff
                 }.withMarks(marksDuringRefresh).withMarks(marking)
             }
             if (finished) {
+                expiryDuringRefresh = null
                 pushedDuringRefresh.clear()
                 marksDuringRefresh.clear()
             }
@@ -148,7 +152,8 @@ class ReviewStore(
     /** Frigate includes ongoing items and those whose end is inside the window. */
     fun expire() {
         val cutoff = serverNow / 1000.0 - REVIEW_DAY_SECONDS
-        reviews = reviews.map { items -> items.filter { it.endTime == null || it.endTime > cutoff } }
+        if (refreshing) expiryDuringRefresh = cutoff
+        reviews = reviews.map { it.activeAfter(cutoff) }
     }
 
     val refreshing: Boolean get() = fetches.refreshing
@@ -158,6 +163,7 @@ class ReviewStore(
         generation++
         fetches.reset()
         calendar.reset()
+        expiryDuringRefresh = null
         marking.clear()
         marksDuringRefresh.clear()
         pushedDuringRefresh.clear()
@@ -278,6 +284,8 @@ private fun markedReviewed(count: Int): UiText =
 internal fun List<ReviewItem>.withReviewed(ids: Set<String>, reviewed: Boolean) =
     map { if (it.id in ids) it.copy(reviewed = reviewed) else it }
 
+private fun List<ReviewItem>.activeAfter(cutoff: Double) = filter { it.endTime == null || it.endTime > cutoff }
+
 /** Merge pushes received during a full read, preserving the server's per-user reviewed state. */
 internal fun List<ReviewItem>.withPushes(pushed: Map<String, ReviewItem>, inWindow: (ReviewItem) -> Boolean): List<ReviewItem> {
     if (pushed.isEmpty()) return this
@@ -330,7 +338,11 @@ fun adjacentReviews(list: List<ReviewItem>, item: ReviewItem): Pair<ReviewItem?,
     return list.getOrNull(index + 1) to list.getOrNull(index - 1)
 }
 
-internal fun ReviewFetches.limitNotice() = if (capped) uiPlural(R.plurals.rev_subtitle_capped, DAY_PAGE_LIMIT) else null
+internal fun ReviewFetches.limitNotice() = when {
+    pageLimitReached -> uiPlural(R.plurals.rev_subtitle_capped, DAY_PAGE_LIMIT)
+    capped -> uiText(R.string.rev_partial_day)
+    else -> null
+}
 
 private fun activityNotice(rows: Remote<List<ReviewItem>>, source: ReviewFetches): UiText? = when {
     rows is Remote.Loading || (source.refreshing && rows !is Remote.Ready) -> uiText(R.string.status_activity_loading)

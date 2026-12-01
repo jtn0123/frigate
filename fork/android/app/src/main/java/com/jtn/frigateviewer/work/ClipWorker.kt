@@ -17,6 +17,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.await
 import androidx.work.workDataOf
+import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.container
 import com.jtn.frigateviewer.data.ClipRequest
 import com.jtn.frigateviewer.data.ExportExpired
@@ -25,6 +26,7 @@ import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.MediaFiles
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.failureOf
+import com.jtn.frigateviewer.data.recoverExport
 import com.jtn.frigateviewer.data.saveClip
 import com.jtn.frigateviewer.ui.ClipJobs
 import com.jtn.frigateviewer.ui.ClipState
@@ -101,38 +103,36 @@ class ClipWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         Remote.Failed(failureOf(e))
     }
 
-    private suspend fun resumeSave(api: FrigateApi, media: MediaFiles, request: ClipRequest): String = try {
-        save(api, media, request)
-    } catch (e: ExportExpired) {
-        if (exports.getBoolean(replacementKey, false)) throw e
-        exports.edit(commit = true) {
-            remove(exportKey)
-            putBoolean(replacementKey, true)
+    private suspend fun resumeSave(api: FrigateApi, media: MediaFiles, request: ClipRequest): String {
+        val checkpoint = exports.getString(exportKey, null)
+        val export = if (runAttemptCount > 0 && checkpoint == null) {
+            val recovered = api.recoverExport(request) ?: throw IOException(applicationContext.getString(R.string.clip_export_unconfirmed))
+            rememberExport(recovered)
+            recovered
+        } else {
+            checkpoint
         }
-        promote(request, downloading = false)
-        save(api, media, request)
+        return try {
+            save(api, media, request, export)
+        } catch (e: ExportExpired) {
+            if (checkpoint == null || exports.getBoolean(replacementKey, false)) throw e
+            exports.edit(commit = true) {
+                remove(exportKey)
+                putBoolean(replacementKey, true)
+            }
+            promote(request, downloading = false)
+            save(api, media, request, null)
+        }
     }
 
-    private suspend fun save(api: FrigateApi, media: MediaFiles, request: ClipRequest): String {
-        // WorkManager clears progress when an attempt ends. The work ID also keys
-        // a durable checkpoint so retries and process restarts resume the same export.
-        var export = exports.getString(exportKey, null)
-        if (export != null) setProgress(workDataOf(KEY_EXPORT to export))
-        return api.saveClip(
-            media,
-            request,
-            exportId = export,
-            onStarted = { started ->
-                export = started
-                exports.edit(commit = true) { putString(exportKey, started) }
-                setProgress(workDataOf(KEY_EXPORT to started))
-            },
-            onDownloading = {
-                setProgress(workDataOf(KEY_EXPORT to export, KEY_STAGE to STAGE_DOWNLOADING))
-                promote(request, downloading = true)
-            },
-        )
-    }
+    // WorkManager clears progress between attempts, so keep the ID in a durable per-work checkpoint.
+    private fun rememberExport(export: String) = exports.edit(commit = true) { putString(exportKey, export) }
+
+    private suspend fun save(api: FrigateApi, media: MediaFiles, request: ClipRequest, export: String?) =
+        api.saveClip(media, request, exportId = export, onStarted = ::rememberExport) {
+            setProgress(workDataOf(KEY_STAGE to STAGE_DOWNLOADING))
+            promote(request, downloading = true)
+        }
 
     /** Says how it went, and gives the clip's URI, or the failure, to the screens. */
     private fun finished(request: ClipRequest, outcome: Remote<String>): Result = when (outcome) {
@@ -169,7 +169,6 @@ class ClipWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         const val TAG = "clip"
         const val KEY_URI = "uri"
         const val KEY_STAGE = "stage"
-        const val KEY_EXPORT = "export"
         const val MAX_RETRIES = 5
         const val STAGE_DOWNLOADING = "downloading"
         const val EXPORTS = "clip_exports"

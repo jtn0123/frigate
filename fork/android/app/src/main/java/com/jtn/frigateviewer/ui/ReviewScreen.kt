@@ -99,9 +99,9 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
                     unreviewed > 0 -> stringResource(
                         R.string.review_day_status,
                         selectedDay,
-                        uiPlural(R.plurals.review_day_to_review, unreviewed).resolve(),
+                        uiPlural(R.plurals.rev_subtitle_to_review, unreviewed).resolve(),
                     )
-                    else -> stringResource(R.string.review_day_status, selectedDay, stringResource(R.string.review_day_caught_up))
+                    else -> stringResource(R.string.review_day_status, selectedDay, stringResource(R.string.rev_subtitle_caught_up))
                 },
             ),
         ) {
@@ -325,7 +325,7 @@ private fun ReviewEmpty(vm: AppViewModel) {
         } else {
             what
         },
-        detail = source.limitNotice()?.resolve() ?: stringResource(R.string.review_day_empty),
+        detail = source.limitNotice()?.resolve() ?: stringResource(R.string.rev_empty_detail),
         tint = Palette.Ok,
         action = when {
             camera != null -> EmptyAction(stringResource(R.string.rev_show_all_cameras)) { vm.cameraFilter = null }

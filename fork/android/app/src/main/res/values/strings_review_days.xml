@@ -3,13 +3,7 @@
     <string name="review_day_status">%1$s · %2$s</string>
     <string name="review_pick_day">Choose day</string>
     <string name="review_other_day">Choose another date</string>
-    <string name="review_day_caught_up">All caught up</string>
-    <string name="review_day_empty">Nothing here for this day.</string>
     <string name="review_day_summary_failed">Counts unavailable</string>
-    <plurals name="review_day_to_review">
-        <item quantity="one">%1$d to review</item>
-        <item quantity="other">%1$d to review</item>
-    </plurals>
     <string name="search_show_more">Show more</string>
     <string name="review_quick_peek">Preview</string>
     <string name="review_preview_failed">Preview unavailable</string>

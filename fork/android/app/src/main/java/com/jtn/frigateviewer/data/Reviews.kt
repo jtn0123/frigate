@@ -32,7 +32,12 @@ suspend fun FrigateApi.reviews(
     return newestReviews(reviewUrl(severity, camera, since, reviewed), limit).items
 }
 
-internal data class ReviewPage(val items: List<ReviewItem>, val serverOffsetMs: Long?, val partial: Boolean = false)
+internal data class ReviewPage(
+    val items: List<ReviewItem>,
+    val serverOffsetMs: Long?,
+    val unreadBefore: Map<String, Double> = emptyMap(),
+    val pageLimitReached: Boolean = false,
+)
 
 /** Omitting [after] lets Frigate select its own 24-hour window, even on the first request. */
 internal suspend fun FrigateApi.reviewPage(
@@ -55,8 +60,8 @@ internal suspend fun FrigateApi.reviewDay(limit: Int, window: DayWindow? = null,
     val alerts = first.items.filter { it.isAlert }
     if (alerts.size == limit) cursors += ReviewCursor(Severity.ALERT, alerts)
     cursors += ReviewCursor(Severity.DETECTION, first.items.filterNot { it.isAlert })
-    var partial = false
-    var page = first.copy(partial = true)
+    val refused = mutableListOf<ReviewCursor>()
+    var page = first
     repeat(DAY_PAGE_LIMIT - 1) {
         onPartial(page)
         // Follow whichever severity can still have the newest unread item.
@@ -68,14 +73,17 @@ internal suspend fun FrigateApi.reviewDay(limit: Int, window: DayWindow? = null,
             older.associateByTo(byId) { it.id }
             if (older.size == requested) cursors += ReviewCursor(cursor.severity, older)
         } else {
-            partial = true
+            refused += cursor
         }
         page = withContext(Dispatchers.Default) {
-            first.copy(items = byId.values.sortedByDescending { it.startTime }, partial = partial || cursors.isNotEmpty())
+            first.copy(
+                items = byId.values.sortedByDescending { it.startTime },
+                unreadBefore = (cursors + refused).associate { it.severity.apiValue!! to (it.before ?: Double.POSITIVE_INFINITY) },
+            )
         }
         if (cursors.isEmpty()) return page
     }
-    return page
+    return page.copy(pageLimitReached = true)
 }
 
 internal const val DAY_PAGE_LIMIT = 8
