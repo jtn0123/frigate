@@ -23,6 +23,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.FrigateApi
+import com.jtn.frigateviewer.data.snapshot
 
 /**
  * A camera's current view, refreshed from `latest.jpg` every [intervalMs]
@@ -77,6 +78,6 @@ fun LiveFrame(
     }
 }
 
-/** The widget's shared snapshot response supplies the offline flag once integrated. */
+/** A picture and the server's explicit offline flag from the same response. */
 internal suspend fun FrigateApi.cameraPreview(camera: String, height: Int): PreviewFrame =
-    PreviewFrame(latestFrame(camera, height), offline = false)
+    snapshot(camera, height).let { PreviewFrame(it.bytes, it.offline) }

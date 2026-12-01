@@ -3,8 +3,10 @@ package com.jtn.frigateviewer.ui
 import android.graphics.Bitmap
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
 import com.jtn.frigateviewer.data.AuthException
 import com.jtn.frigateviewer.data.HttpException
 import java.io.ByteArrayOutputStream
@@ -23,6 +25,7 @@ import mockwebserver3.junit4.MockWebServerRule
 import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -209,6 +212,43 @@ class SnapshotsTest {
     private val png: ByteArray = ByteArrayOutputStream().also {
         Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it)
     }.toByteArray()
+
+    @Test
+    fun repeatedHttp200OfflinePreviewsRemainLabeledUntilTheSameBytesArriveOnline() {
+        val down = AtomicBoolean(false)
+        val vm = compose.showApp(serverRule.server, temp.root, scope, snapshots = Snapshots(clock = { now })) { request ->
+            when (request.url.encodedPath) {
+                "/api/config" -> json("""{"cameras": {"driveway": {"friendly_name": "Driveway"}}}""")
+                "/api/driveway/latest.jpg" -> MockResponse.Builder().apply {
+                    if (down.get()) addHeader("X-Frigate-Offline", "true")
+                }.body(Buffer().write(png)).build()
+                else -> null
+            }
+        }
+        val offlineTag = compose.onNodeWithText("Camera offline · Last available image", useUnmergedTree = true)
+        fun snapshot() = vm.snapshots["driveway"]
+        compose.awaitMain { snapshot().frame != null }
+        val liveAt = now
+        down.set(true)
+        repeat(2) {
+            now += 5_000
+            compose.mainClock.advanceTimeBy(5_100)
+            compose.awaitMain { snapshot().checkedAt == now }
+            assertFalse(snapshot().failed)
+            assertEquals(liveAt, snapshot().takenAt)
+            compose.onNode(hasContentDescription("camera offline", substring = true)).assertExists()
+            offlineTag.assertIsDisplayed()
+        }
+        down.set(false)
+        repeat(2) {
+            now += 5_000
+            compose.mainClock.advanceTimeBy(5_100)
+            compose.awaitMain { snapshot().takenAt == now }
+            compose.onNode(hasContentDescription("Driveway", substring = true)).assertIsDisplayed()
+            compose.onNode(hasContentDescription("camera offline", substring = true)).assertDoesNotExist()
+            offlineTag.assertDoesNotExist()
+        }
+    }
 
     @Test
     fun aCameraTileSaysItsPictureIsOffline() {
