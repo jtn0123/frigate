@@ -105,11 +105,6 @@ internal class TunnelConnection(
         return true
     }
 
-    private suspend fun requireStartAllowed(mayStart: () -> Boolean) {
-        currentCoroutineContext().ensureActive()
-        if (!mayStart()) throw TakeoverPrevented()
-    }
-
     private suspend fun resolved(text: String, preferIpv6: Boolean): Config = try {
         route.endpoints(appOnlyTunnel(text, packageName), preferIpv6)
     } catch (_: IOException) {
@@ -121,6 +116,14 @@ internal class TunnelConnection(
     private fun beginWait(): Long = started ?: clock().also {
         started = it
         log.add("Tunnel up, waiting for the VPN server to answer")
+    }
+
+    suspend fun directProbe(target: ProbeTarget, generation: Int): Probe {
+        val started = clock()
+        val probe = route.check(target.baseUrl, config != null, target.fingerprint)
+        log.add("Direct check: ${probe.detail}")
+        log.add("Direct check took ${clock() - started} ms, route $generation")
+        return probe
     }
 
     /** Observe the peer while the independent Frigate request is in flight. */
@@ -163,21 +166,17 @@ internal class TunnelConnection(
     }
 }
 
+private suspend fun requireStartAllowed(mayStart: () -> Boolean) {
+    currentCoroutineContext().ensureActive()
+    if (!mayStart()) throw TakeoverPrevented()
+}
+
 /** WireGuard exposes handshake timestamps as Unix time, independently of our monotonic retry clock. */
 internal suspend fun TunnelConnection.hasRecentHandshake(): Boolean = refresh()?.lastHandshakeMs?.let {
     System.currentTimeMillis() - it in 0..RECENT_HANDSHAKE_MS
 } == true
 
-/** Each attempt generates traffic even on an idle sign-in screen. Retry and foreground visits start a new budget. */
-internal suspend fun followRecovery(recheck: suspend () -> Boolean) {
-    for (waitMs in RECOVERY_DELAYS_MS) {
-        delay(waitMs)
-        if (recheck()) return
-    }
-}
-
 private const val RECENT_HANDSHAKE_MS = 180_000L
-private val RECOVERY_DELAYS_MS = longArrayOf(5_000, 10_000, 20_000, 40_000, 40_000)
 
 internal class EndpointLookupFailure : TunnelException("Could not look up the VPN server's address.")
 

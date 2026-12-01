@@ -57,6 +57,8 @@ class AppViewModelTest : ViewerSessionFixture() {
         signIn(vm)
 
         assertEquals("jwt1", runBlocking { store.settings.first() }.token)
+        await("cameras after sign-in") { vm.cameras is Remote.Ready }
+        assertEquals("Reuse the verified config", 1, paths.count { it == "/api/config" })
         assertTrue("Stored encrypted", file.readBytes().decodeToString().contains("v1:"))
         assertFalse("Not stored in plain text", file.readBytes().decodeToString().contains("jwt1"))
     }
@@ -637,8 +639,9 @@ class AppViewModelTest : ViewerSessionFixture() {
 
         val vm = viewModel()
         await("cameras and role") { vm.cameras is Remote.Ready && vm.controls.isAdmin }
-        runOnMain { vm.refreshCameras() }
-        // A camera added to the config shows once the second refresh has filtered it.
+        val firstRefresh = runOnMain { requireNotNull(vm.refreshCameras()) }
+        runBlocking { firstRefresh.join() }
+        // Change the response only after the preceding refresh has consumed its own fixture.
         bodies["/api/config"] = """{"cameras": {"front": {}, "back": {}, "side": {}}}"""
         runOnMain { vm.refreshCameras() }
         await("the last refresh") { (vm.cameras as? Remote.Ready)?.value?.map { it.name } == listOf("front", "side") }

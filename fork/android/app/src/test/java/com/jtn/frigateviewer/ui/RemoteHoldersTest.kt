@@ -1,8 +1,10 @@
 package com.jtn.frigateviewer.ui
 
 import com.jtn.frigateviewer.data.AuthException
+import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Remote
+import com.jtn.frigateviewer.data.RequestCancelled
 import com.jtn.frigateviewer.data.buildHttpClient
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
@@ -15,6 +17,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -75,6 +78,20 @@ class RemoteHoldersTest {
 
         assertEquals(Remote.Ready("back"), health.value)
         following.cancel()
+    }
+
+    @Test
+    fun anObsoleteRouteRefusalEndsLoadingAndTheNextPollSucceeds() = runTest {
+        val health = polled(Answers(RequestCancelled(), "back"))
+        val following = launch { health.follow(api, intervalMs = 1_000) }
+        runCurrent()
+        assertEquals(Remote.Failed(Failure.Cancelled), health.value)
+        assertFalse(health.status.refreshing)
+        advanceTimeBy(1_001)
+        assertEquals(Remote.Ready("back"), health.value)
+        assertFalse(health.status.refreshing)
+        assertTrue(sessionLost.isEmpty())
+        following.cancelAndJoin()
     }
 
     @Test

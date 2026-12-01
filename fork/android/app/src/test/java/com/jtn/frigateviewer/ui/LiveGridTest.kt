@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.ui
 
+import android.content.Context
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
@@ -12,7 +13,9 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
 import com.jtn.frigateviewer.data.Camera
+import com.jtn.frigateviewer.data.ServerSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -91,6 +94,32 @@ class LiveGridTest {
         compose.onNodeWithContentDescription("Choose cameras").performClick()
 
         names.forEach { compose.onNode(choice("Cam ${it.uppercase()}")).assertHeightIsAtLeast(48.dp) }
+    }
+
+    @Test
+    fun aNewMonitorRestoresOnlyThisAccountAndServersSelectionInOrder() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val settings = ServerSettings(baseUrl = "https://front/", username = "owner")
+        LiveGridPreferences(context, settings).save(listOf("e", "b"))
+        assertEquals(listOf("e", "b"), LiveGridPreferences(context, settings.copy(token = "renewed")).load())
+        assertEquals(emptyList<String>(), LiveGridPreferences(context, settings.copy(username = "guest")).load())
+        assertEquals(emptyList<String>(), LiveGridPreferences(context, settings.copy(baseUrl = "https://back/")).load())
+    }
+
+    @Test
+    fun theLandscapeMonitorCanEditAndReopenItsSelection() {
+        val vm = compose.showApp(serverRule.server, temp.root, scope, content = { Phone(true) { App(it) } }) { request ->
+            if (request.url.encodedPath == "/api/config") json(config) else null
+        }
+        compose.runOnIdle { vm.nav.push(Overlay.LiveGrid()) }
+        compose.onNodeWithContentDescription("Choose cameras").performClick()
+        compose.onNode(choice("Cam A")).performClick()
+        compose.onNode(choice("Cam E")).performClick()
+        compose.onNodeWithText("Show").performClick()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithContentDescription("Watch several live").performClick()
+        compose.onNode(hasClickLabel("Open Cam E")).assertExists()
+        compose.onNode(hasClickLabel("Open Cam A")).assertDoesNotExist()
     }
 
     @Test

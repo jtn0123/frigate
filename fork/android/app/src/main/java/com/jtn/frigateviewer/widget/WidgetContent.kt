@@ -1,6 +1,7 @@
 package com.jtn.frigateviewer.widget
 
 import com.jtn.frigateviewer.data.AuthException
+import com.jtn.frigateviewer.data.AuthResource
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.ServerSettings
@@ -28,6 +29,7 @@ internal sealed interface WidgetContent {
     data object Interrupted : WidgetContent
     data object Requested : WidgetContent
     data object Refreshing : WidgetContent
+    data class CameraOffline(val preview: WidgetPicture? = null) : WidgetContent
     data object Locked : WidgetContent
     data object SignedOut : WidgetContent
     data object LoginRedirect : WidgetContent
@@ -35,6 +37,7 @@ internal sealed interface WidgetContent {
     data class Failed(val reason: Failure) : WidgetContent {
         val unreachable get() = reason == Failure.Offline || reason == Failure.Timeout || reason == Failure.ServerNotFound
         val transient get() = unreachable || (reason is Failure.Http && reason.code in SERVER_ERRORS)
+        val refusal get() = reason == Failure.Forbidden || reason == Failure.Refused(AuthResource.SNAPSHOT)
         val chooseAnother get() = removed || reason == Failure.Forbidden
         val removed get() = reason is Failure.Http && reason.code == java.net.HttpURLConnection.HTTP_NOT_FOUND
     }
@@ -76,15 +79,24 @@ internal suspend fun FrigateApi.widgetContents(
     cameras.filterNot(completed::contains).forEach { publish(it, WidgetContent.Failed(Failure.Timeout)) }
 }
 
-private suspend fun FrigateApi.loadFrame(camera: String): WidgetContent = try {
-    val reply = snapshot(camera, FRAME_HEIGHT)
-    val frame = decodeFrame(reply.bytes)
-    frame?.let { WidgetContent.Ready(WidgetPicture(it, System.currentTimeMillis(), reply.offline)) }
-        ?: WidgetContent.Failed(Failure.BadResponse)
+internal suspend fun FrigateApi.loadFrame(camera: String): WidgetContent = try {
+    val reply = snapshot(camera, FRAME_HEIGHT, includePlaceholder = false)
+    val picture = if (reply.placeholder) {
+        null
+    } else {
+        decodeFrame(reply.bytes)?.let {
+            WidgetPicture(it, System.currentTimeMillis(), reply.offline)
+        }
+    }
+    when {
+        reply.offline -> WidgetContent.CameraOffline(picture)
+        picture != null -> WidgetContent.Ready(picture)
+        else -> WidgetContent.Failed(Failure.BadResponse)
+    }
 } catch (_: SnapshotLoginRedirect) {
     WidgetContent.LoginRedirect
 } catch (_: AuthException) {
-    WidgetContent.SignedOut
+    WidgetContent.Failed(Failure.Refused(AuthResource.SNAPSHOT))
 } catch (e: IOException) {
     val reason = failureOf(e)
     WidgetContent.Failed(

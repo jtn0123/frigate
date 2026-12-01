@@ -247,6 +247,7 @@ def latest_frame(
         retry_interval = float(camera_config.ffmpeg.retry_interval or 10)
 
         is_offline = False
+        is_placeholder = False
         if frame is None or datetime.now().timestamp() > (
             frame_processor.get_current_frame_time(camera_name) + retry_interval
         ):
@@ -277,6 +278,7 @@ def latest_frame(
                         )
 
                 frame = request.app.camera_error_image
+                is_placeholder = True
 
         if frame is None:
             return JSONResponse(
@@ -305,6 +307,8 @@ def latest_frame(
 
         if is_offline:
             headers["X-Frigate-Offline"] = "true"
+        elif is_placeholder:
+            headers["X-Frigate-Placeholder"] = "true"
 
         return Response(
             content=img.tobytes(),

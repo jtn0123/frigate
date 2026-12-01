@@ -74,6 +74,7 @@ internal val ServerSettings.widgetOwner: String?
 
 /** Callers serialize cache reads, writes and invalidations with launcher publications. */
 internal class WidgetPictures(context: Context) {
+    val access = WidgetCameraAccess(context)
     private val dir = File(context.noBackupFilesDir, "widget-pictures")
 
     private fun record(owner: String, camera: String) = AtomicFile(File(dir, widgetKey(owner, camera)))
@@ -109,9 +110,15 @@ internal class WidgetPictures(context: Context) {
         dir.listFiles().orEmpty().sortedByDescending { it.lastModified() }.drop(MAX_PICTURES).forEach { it.delete() }
     }
 
-    fun remove(owner: String, camera: String) = record(owner, camera).delete()
+    fun visible(owner: String, camera: String): WidgetPicture? = if (access.refusal(owner, camera) == null) read(owner, camera) else null
+
+    fun remove(owner: String, camera: String) {
+        record(owner, camera).delete()
+        access.release(owner, camera)
+    }
 
     fun clear() {
         dir.deleteRecursively()
+        access.clear()
     }
 }

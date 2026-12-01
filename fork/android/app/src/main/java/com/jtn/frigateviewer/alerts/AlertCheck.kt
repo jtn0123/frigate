@@ -40,7 +40,7 @@ internal class AlertCheck(
     private suspend fun checkCamera(api: FrigateApi, saved: ServerSettings, camera: String, cursor: AlertCursor, offsetMs: Long) {
         val now = clock()
         val since = cursor.after ?: TimeUnit.MILLISECONDS.toSeconds(cursor.enabledServerMs ?: (cursor.enabledAtMs + offsetMs))
-        val page = remote { api.reviewPage(Severity.ALERT, camera, PAGE_SIZE, after = since, labels = cursor.objects) }
+        val page = remote { api.reviewPage(PAGE_SIZE, since, Severity.ALERT, camera, cursor.objects) }
         if (page !is Remote.Ready) return
         val batch = cursor.advance(camera, page.value.items, now, page.value.serverOffsetMs ?: offsetMs)
         var reserved = false

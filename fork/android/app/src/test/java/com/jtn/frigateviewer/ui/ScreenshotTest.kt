@@ -52,7 +52,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
 import okhttp3.OkHttpClient
+import okio.Buffer
 import org.junit.After
 import org.junit.Rule
 import org.junit.Test
@@ -155,6 +158,25 @@ class ScreenshotTest {
             }
         }
         compose.onNode(hasContentDescription("camera offline", substring = true)).assertExists()
+    }
+
+    @Test
+    @Config(qualifiers = "w891dp-h411dp-land-xxhdpi")
+    fun landscapeMonitor() {
+        MockWebServer().use { server ->
+            server.start()
+            val vm = compose.showApp(server, temp.root, storeScope, content = { Phone(true) { App(it) } }) { request ->
+                when (request.url.encodedPath) {
+                    "/api/config" -> json("""{"cameras":{"driveway": {"friendly_name":"Driveway"}},"go2rtc":{"streams":{}}}""")
+                    "/api/driveway/latest.jpg" -> MockResponse.Builder().body(Buffer().write(driveway)).build()
+                    else -> null
+                }
+            }
+            compose.runOnIdle { vm.nav.push(Overlay.LiveGrid(listOf("driveway"))) }
+            compose.awaitMain { vm.snapshots["driveway"].frame != null }
+            compose.onNode(hasContentDescription("Choose cameras")).assertExists()
+            compose.onRoot().captureRoboImage(roborazziOptions = options)
+        }
     }
 
     @Test

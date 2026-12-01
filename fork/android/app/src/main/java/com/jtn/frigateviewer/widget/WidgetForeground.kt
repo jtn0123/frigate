@@ -16,8 +16,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 // A queued handoff can straddle the tunnel's one-minute background grace.
-private const val SCHEDULING_GRACE_MS = 75_000L
-private const val PUBLICATION_GRACE_MS = 2_000L
+private const val HANDOFF_TIMEOUT_MS = 75_000L
 private val handoffs = CoroutineScope(
     SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, error ->
         Log.w("FrigateWidget", "Foreground refresh failed: ${error.javaClass.simpleName}")
@@ -34,7 +33,7 @@ internal suspend fun refreshOnForeground(context: Context, access: RemoteAccess?
     val hold = access?.holds?.hold()
     scope.launch {
         try {
-            val running = withTimeoutOrNull(SCHEDULING_GRACE_MS) {
+            val running = withTimeoutOrNull(HANDOFF_TIMEOUT_MS) {
                 val targets = WidgetUpdates(context).local(ids)
                 if (targets.isEmpty()) return@withTimeoutOrNull null
                 val name = WidgetWorker.enqueue(context, targets)
@@ -48,7 +47,8 @@ internal suspend fun refreshOnForeground(context: Context, access: RemoteAccess?
                 work.takeIf { started.any { it.state == WorkInfo.State.RUNNING } }
             }
             if (running != null) {
-                withTimeoutOrNull(UPDATE_TIMEOUT_MS + PUBLICATION_GRACE_MS) {
+                // A challenged camera can need a separate profile check and a second frame batch.
+                withTimeoutOrNull(HANDOFF_TIMEOUT_MS) {
                     running.first { jobs -> jobs.none { it.state == WorkInfo.State.RUNNING } }
                 }
             }

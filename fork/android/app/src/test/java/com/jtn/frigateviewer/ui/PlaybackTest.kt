@@ -153,7 +153,12 @@ class PlaybackTest {
                 playback = rememberVodPlayback(session, url)
             }
         }
-        val first = compose.runOnIdle { playback!!.player.also { it.seekTo(42_000) } }
+        val first = compose.runOnIdle {
+            playback!!.player.also {
+                it.seekTo(42_000)
+                it.pause()
+            }
+        }
 
         // As after a dark mode change, or coming back from another screen.
         restoration.emulateSavedInstanceStateRestore()
@@ -162,6 +167,7 @@ class PlaybackTest {
             val again = playback!!.player
             assertNotSame("A new player", first, again)
             assertEquals(42_000L, again.currentPosition)
+            assertFalse(again.playWhenReady)
         }
     }
 

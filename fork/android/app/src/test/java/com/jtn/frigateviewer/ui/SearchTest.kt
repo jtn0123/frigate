@@ -17,6 +17,8 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -60,6 +62,7 @@ class SearchTest {
         assertEquals(midnight - 86_400 to midnight, filter(SearchInputs(range = SearchRange.YESTERDAY)).let { it.after to it.before })
         assertEquals(now.epochSecond - 7 * 86_400, filter(SearchInputs()).after)
         // Zero would be read as unset, which Frigate's /api/review turns into the last 24 hours.
+        assertEquals(now.epochSecond + 1, SearchInputs().filter(now.plusMillis(200), ZoneOffset.UTC).before)
         assertEquals(1L to now.epochSecond, filter(SearchInputs(range = SearchRange.ANY)).let { it.after to it.before })
         val custom = filter(SearchInputs(range = SearchRange.CUSTOM, from = LocalDate.of(2026, 10, 1), to = LocalDate.of(2026, 10, 2)))
         assertEquals(LocalDate.of(2026, 10, 1).atStartOfDay(ZoneOffset.UTC).toEpochSecond(), custom.after)
@@ -84,19 +87,23 @@ class SearchTest {
     private val foundVan =
         """{"id": "o1", "camera": "yard", "label": "car", "start_time": 1790000000, "data": {"description": "A white van parks"}}"""
 
-    private fun show(semantic: Boolean = false): AppViewModel = compose.showApp(serverRule.server, temp.root, scope) { request ->
-        requests += request
-        when (request.url.encodedPath) {
-            "/api/config" -> json(
-                """{"cameras": {"front": {"friendly_name": "Front"}, "yard": {}}, "semantic_search": {"enabled": $semantic}}""",
-            )
-            "/api/labels" -> json("""["person", "car"]""")
-            "/api/review" -> if (request.url.queryParameter("after") == null) null else json("[$oldReview]")
-            "/api/events/search" -> json("[$foundVan]")
-            "/api/review/event/o1" -> json(oldReview)
-            else -> null
+    private fun show(semantic: Boolean = false, lookup: () -> Unit = {}): AppViewModel =
+        compose.showApp(serverRule.server, temp.root, scope) { request ->
+            requests += request
+            when (request.url.encodedPath) {
+                "/api/config" -> json(
+                    """{"cameras": {"front": {"friendly_name": "Front"}, "yard": {}}, "semantic_search": {"enabled": $semantic}}""",
+                )
+                "/api/labels" -> json("""["person", "car"]""")
+                "/api/review" -> if (request.url.queryParameter("after") == null) null else json("[$oldReview]")
+                "/api/events/search" -> json("[$foundVan]")
+                "/api/review/event/o1" -> {
+                    lookup()
+                    json(oldReview)
+                }
+                else -> null
+            }
         }
-    }
 
     private val isChip = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox)
 
@@ -142,6 +149,25 @@ class SearchTest {
         compose.runOnIdle { vm.nav.push(Overlay.Search) }
         awaitRow("Person")
         compose.onNode(hasSetTextAction()).assertDoesNotExist()
+    }
+
+    @Test
+    fun leavingBeforeTheDescriptionLookupReturnsKeepsSearchClosed() {
+        val reply = CountDownLatch(1)
+        val vm = show(semantic = true) { check(reply.await(10, TimeUnit.SECONDS)) }
+        compose.runOnIdle { vm.nav.push(Overlay.Search) }
+        awaitRow("Person")
+        compose.onNode(hasSetTextAction()).performTextInput("white van")
+        compose.onNode(hasSetTextAction()).performImeAction()
+        compose.awaitText("A white van parks")
+        try {
+            compose.onNode(row("A white van parks")).performClick()
+            compose.awaitMain { requests.any { it.url.encodedPath == "/api/review/event/o1" } }
+            compose.onNodeWithContentDescription("Back").performClick()
+        } finally {
+            reply.countDown()
+        }
+        compose.runOnIdle { assertTrue(vm.nav.overlays.isEmpty()) }
     }
 
     @Test

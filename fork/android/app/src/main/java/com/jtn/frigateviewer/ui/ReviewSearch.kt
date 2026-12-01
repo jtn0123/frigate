@@ -47,7 +47,8 @@ data class SearchInputs(
     fun filter(now: Instant, zone: ZoneId): SearchFilter {
         val today = now.atZone(zone).toLocalDate()
         fun start(day: LocalDate) = day.atStartOfDay(zone).toEpochSecond()
-        val end = now.epochSecond
+        // The server uses an exclusive upper bound, including for a detection from this second.
+        val end = now.epochSecond + if (now.nano == 0) 0 else 1
         val (after, before) = when (range) {
             SearchRange.TODAY -> start(today) to end
             SearchRange.YESTERDAY -> start(today.minusDays(1)) to start(today)
@@ -126,6 +127,11 @@ class ReviewSearch(private val scope: CoroutineScope, private val onSessionLost:
                 Remote.Loading -> Unit
             }
         }.also { opening = it }
+    }
+
+    fun cancelOpening() {
+        opening?.cancel()
+        opening = null
     }
 
     fun noticeShown() {
