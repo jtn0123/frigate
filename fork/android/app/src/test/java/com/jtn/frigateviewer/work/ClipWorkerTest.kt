@@ -76,6 +76,12 @@ class ClipWorkerTest {
     /** What the export's job says. */
     @Volatile private var job = """{"status": "success"}"""
 
+    @Volatile private var cutStartReply = false
+
+    @Volatile private var exportsList = "[]"
+
+    @Volatile private var missingInfo = false
+
     @Volatile private var cutDownload = false
 
     @Volatile private var downloadCode = 200
@@ -102,15 +108,19 @@ class ClipWorkerTest {
                 val path = request.url.encodedPath
                 asked += "${request.method} $path"
                 return when {
+                    path.startsWith("/api/export/") && cutStartReply -> MockResponse.Builder()
+                        .onResponseStart(mockwebserver3.SocketEffect.ShutdownConnection).build()
                     path.startsWith("/api/export/") -> json("""{"export_id": "driveway_abc", "status": "queued"}""", code = 202)
                     path == "/api/jobs/export/$expiredId" -> json("{}", code = 404)
-                    path == "/api/exports" -> json("[]")
+                    path == "/api/exports" -> json(exportsList)
+                    path.startsWith("/api/exports/") && missingInfo -> json("{}", code = 404)
                     path.startsWith("/api/jobs/export/") -> json(job)
+                    path == "/exports/expired.mp4" -> json("{}", code = 404)
                     path.startsWith("/api/exports/") -> json(
                         """{"id": "${path.substringAfterLast('/')}", "in_progress": false,
-                        "video_path": "/media/frigate/exports/driveway_abc.mp4"}""",
+                        "video_path": "/media/frigate/exports/${path.substringAfterLast('/')}.mp4"}""",
                     )
-                    path == "/exports/driveway_abc.mp4" -> MockResponse.Builder().code(downloadCode).body(Buffer().write(clip))
+                    path.startsWith("/exports/") -> MockResponse.Builder().code(downloadCode).body(Buffer().write(clip))
                         .apply { if (cutDownload) onResponseBody(mockwebserver3.SocketEffect.ShutdownConnection) }.build()
                     else -> json("{}", code = 404)
                 }
@@ -188,6 +198,44 @@ class ClipWorkerTest {
     }
 
     @Test
+    fun aLostPostReplyRecoversTheMatchingRecorderJobWithoutPostingAgain() = runBlocking {
+        val id = UUID.randomUUID()
+        cutStartReply = true
+        assertEquals(ListenableWorker.Result.retry(), worker(id).doWork())
+        exportsList = """[{"id":"driveway_abc","name":"${request.name}","camera":"driveway","date":${request.start}}]"""
+        job = """{"status":"success","request_start_time":${request.start},"request_end_time":${request.end}}"""
+        assertTrue(worker(id, 1).doWork() is ListenableWorker.Result.Success)
+        assertEquals(1, asked.count { it.startsWith("POST ") })
+        assertTrue("GET /api/exports" in asked)
+        assertArrayEquals(clip, saved.single().second)
+    }
+
+    @Test
+    fun anUnconfirmedOrAmbiguousStartNeverPostsAnotherExport() = runBlocking {
+        val candidate = """{"id":"driveway_abc","name":"${request.name}","camera":"driveway","date":${request.start}}"""
+        job = """{"status":"success","request_start_time":${request.start},"request_end_time":${request.end + 1}}"""
+        for (list in listOf("[]", "[$candidate]", "[$candidate,$candidate]")) {
+            exportsList = list
+            assertTrue(worker(attempt = 1).doWork() is ListenableWorker.Result.Failure)
+        }
+        assertTrue(saved.isEmpty())
+        assertTrue(asked.none { it.startsWith("POST ") })
+    }
+
+    @Test
+    fun aFreshExportThatDisappearsDuringPollingOrDownloadIsNeverReplaced() = runBlocking {
+        for (goneDuringPoll in listOf(true, false)) {
+            missingInfo = goneDuringPoll
+            downloadCode = 404
+            asked.clear()
+            assertTrue(worker().doWork() is ListenableWorker.Result.Failure)
+            assertEquals(1, asked.count { it.startsWith("POST ") })
+            assertEquals(!goneDuringPoll, "GET /exports/driveway_abc.mp4" in asked)
+        }
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test
     fun interruptedDownloadRetriesTheSameExportWithoutPostingAFailure() = runBlocking {
         allowNotifications()
         val id = UUID.randomUUID()
@@ -201,6 +249,16 @@ class ClipWorkerTest {
         assertEquals(2, asked.count { it == "GET /api/jobs/export/driveway_abc" })
         assertEquals(1, saved.size)
         assertEquals(listOf("Saved to Movies/Frigate"), posted())
+    }
+
+    @Test
+    fun aCheckpointWhoseDownloadIsGoneGetsOneFreshExport() = runBlocking {
+        val id = UUID.randomUUID()
+        context.getSharedPreferences(ClipWorker.EXPORTS, Context.MODE_PRIVATE).edit().putString(id.toString(), "expired").commit()
+        assertTrue(worker(id, 1).doWork() is ListenableWorker.Result.Success)
+        assertTrue("GET /exports/expired.mp4" in asked)
+        assertEquals(1, asked.count { it.startsWith("POST ") })
+        assertArrayEquals(clip, saved.single().second)
     }
 
     @Test
@@ -225,6 +283,7 @@ class ClipWorkerTest {
     fun aFinalTransientFailureFinishesAndDropsTheCheckpoint() = runBlocking {
         downloadCode = 503
         val id = UUID.randomUUID()
+        context.getSharedPreferences(ClipWorker.EXPORTS, Context.MODE_PRIVATE).edit().putString(id.toString(), "driveway_abc").commit()
         val result = worker(id, ClipWorker.MAX_RETRIES).doWork()
         assertTrue(result is ListenableWorker.Result.Failure)
         assertFalse(context.getSharedPreferences(ClipWorker.EXPORTS, Context.MODE_PRIVATE).contains(id.toString()))

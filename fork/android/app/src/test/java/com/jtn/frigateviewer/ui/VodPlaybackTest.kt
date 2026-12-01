@@ -121,6 +121,24 @@ class VodPlaybackTest {
     }
 
     @Test
+    fun updatingPreferencesKeepsThePausedRecordingAtItsPosition() {
+        val vm = openRecording()
+        val original = compose.runOnIdle {
+            players.single().apply {
+                pause()
+                seekTo(4_000L)
+            }
+            requireNotNull(vm.session).also { vm.toggleGridColumns() }
+        }
+        compose.runOnIdle {
+            assertTrue(original !== vm.session)
+            assertEquals(1, players.size)
+            assertFalse(players.single().playWhenReady)
+            assertEquals(4_000L, players.single().currentPosition)
+        }
+    }
+
+    @Test
     fun turningThePhoneKeepsTheSamePlayer() {
         openRecording()
         compose.onNodeWithContentDescription("Fullscreen").assertExists()

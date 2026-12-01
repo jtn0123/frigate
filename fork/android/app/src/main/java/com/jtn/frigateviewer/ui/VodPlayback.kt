@@ -134,8 +134,8 @@ internal fun rememberVodPlayback(
     val newPlayer = LocalPlayerFactory.current
     val sessionLost by rememberUpdatedState(LocalSessionLost.current)
     val playerKey = timelineCamera ?: url
-    val resume = rememberSaveable(playerKey, saver = VodResume.Saver) { VodResume() }
-    val playback = remember(session, playerKey) {
+    val resume = rememberSaveable(session.client, playerKey, saver = VodResume.Saver) { VodResume() }
+    val playback = remember(session.client, playerKey) {
         val builder = ExoPlayer.Builder(context)
             .setAudioAttributes(VideoAudio, true)
             .setHandleAudioBecomingNoisy(true)
