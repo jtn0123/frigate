@@ -25,6 +25,8 @@ import androidx.work.Configuration
 import androidx.work.WorkManager
 import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.WorkManagerTestInitHelper
+import com.jtn.frigateviewer.alerts.AlertCursor
+import com.jtn.frigateviewer.alerts.AlertTarget
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.ui.json
 import com.jtn.frigateviewer.widget.CameraWidget
@@ -125,6 +127,36 @@ class MainActivityTest {
             // The camera's own screen, over the camera list: its activity and a way back.
             awaitText("Activity · last 24 hours")
             compose.onNodeWithContentDescription("Back").assertExists()
+        }
+    }
+
+    @Test
+    fun consumedAlertIsClearedAndRecentsCannotDeliverTheOriginalIntentAgain() {
+        useServer()
+        val store = context.container.settingsStore
+        val generation = runBlocking {
+            store.update { it.copy(cameraAlerts = mapOf("driveway" to AlertCursor(0, latestId = "event"))) }
+            store.settings.first().generation
+        }
+        val tap = Intent(context, MainActivity::class.java).setAction("com.jtn.frigateviewer.OPEN_CAMERA_ALERT")
+            .putExtra("camera", "driveway").putExtra("review", "event").putExtra("generation", generation)
+            .putExtra(WidgetLaunch.EXTRA_TOKEN, WidgetLaunch.token(context))
+        ActivityScenario.launch<MainActivity>(tap).use { scenario ->
+            lateinit var activity: MainActivity
+            scenario.onActivity { activity = it }
+            awaitLooper(what = "consumed alert intent") {
+                compose.mainClock.advanceTimeByFrame()
+                !activity.intent.hasExtra("review")
+            }
+            assertEquals(null, AlertTarget.from(context, activity.intent))
+        }
+        val history = Intent(tap).addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+        assertTrue(AlertTarget.from(context, tap) != null)
+        assertEquals(null, AlertTarget.from(context, history))
+        ActivityScenario.launch<MainActivity>(history).use {
+            awaitLooper(what = "ordinary camera list on relaunch") {
+                compose.onAllNodes(hasContentDescription("Driveway", substring = true)).fetchSemanticsNodes().isNotEmpty()
+            }
         }
     }
 

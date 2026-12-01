@@ -50,6 +50,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.jtn.frigateviewer.BuildConfig
 import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.alerts.AlertSettings
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.Session
 import java.text.DateFormat
@@ -122,6 +123,7 @@ fun SettingsScreen(vm: AppViewModel, session: Session) {
                 Group(stringResource(R.string.set_group_appearance)) {
                     ThemePicker(selected = vm.theme, onSelect = vm::setTheme)
                 }
+                AlertSettings(session, vm::cameraLabel)
                 Group(stringResource(R.string.set_group_about)) {
                     Info(Icons.Outlined.Info, stringResource(R.string.set_app_version), BuildConfig.VERSION_NAME)
                     Info(

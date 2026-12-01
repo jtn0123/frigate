@@ -29,14 +29,6 @@ import com.jtn.frigateviewer.ui.text
 internal class ClipNotifications(private val context: Context) {
     private val manager = NotificationManagerCompat.from(context)
 
-    /** Whether notifications may be posted: always before Android 13, once allowed after. */
-    val permitted: Boolean
-        get() = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-
-    /** Whether the user can still be asked to allow them. */
-    val askable: Boolean get() = !permitted
-
     /** The ongoing notification of [request] being prepared or [downloading], as a data sync foreground service's. */
     fun progress(request: ClipRequest, downloading: Boolean): ForegroundInfo {
         val notification = builder(request)

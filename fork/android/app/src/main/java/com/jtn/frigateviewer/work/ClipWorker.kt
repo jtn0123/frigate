@@ -127,8 +127,6 @@ class ClipWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
 class WorkClipJobs(private val context: Context) : ClipJobs {
     private val manager by lazy { WorkManager.getInstance(context) }
 
-    override val wantsNotifications: Boolean get() = ClipNotifications(context).askable
-
     override fun save(api: FrigateApi, request: ClipRequest): Flow<ClipState?> = flow {
         val name = uniqueName(request.itemId)
         val work = OneTimeWorkRequestBuilder<ClipWorker>()

@@ -35,8 +35,13 @@ suspend fun FrigateApi.reviews(
 internal data class ReviewPage(val items: List<ReviewItem>, val serverOffsetMs: Long?, val partial: Boolean = false)
 
 /** Omitting [after] lets Frigate select its own 24-hour window, even on the first request. */
-internal suspend fun FrigateApi.reviewPage(limit: Int, after: Long? = null): ReviewPage =
-    readReviewPage(reviewUrl(after = after), limit)
+internal suspend fun FrigateApi.reviewPage(
+    limit: Int,
+    after: Long? = null,
+    severity: Severity = Severity.ALL,
+    camera: String? = null,
+    labels: Set<String> = emptySet(),
+): ReviewPage = readReviewPage(reviewUrl(severity, camera, after, labels = labels), limit)
 
 /** A full day is needed for accurate per-camera counts, even if the server fills the first page with alerts. */
 internal suspend fun FrigateApi.reviewDay(limit: Int): ReviewPage {
@@ -98,11 +103,13 @@ private fun FrigateApi.reviewUrl(
     camera: String? = null,
     after: Long? = null,
     reviewed: Boolean? = null,
+    labels: Set<String> = emptySet(),
 ) =
     url("api/review").newBuilder()
         .apply { after?.let { addQueryParameter("after", it.toString()) } }
         .apply { severity.apiValue?.let { addQueryParameter("severity", it) } }
         .apply { camera?.let { addQueryParameter("cameras", it) } }
+        .apply { if (labels.isNotEmpty()) addQueryParameter("labels", labels.joinToString(",")) }
         .apply { reviewed?.let { addQueryParameter("reviewed", if (it) "1" else "0") } }
         .build()
 

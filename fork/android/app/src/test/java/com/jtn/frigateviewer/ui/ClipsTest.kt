@@ -1,9 +1,17 @@
 package com.jtn.frigateviewer.ui
 
+import android.Manifest
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.core.app.ActivityOptionsCompat
 import com.jtn.frigateviewer.data.ClipRequest
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
@@ -81,8 +89,8 @@ class ClipsTest {
         }
     }
 
-    private fun show(exportStatus: Int = 202): AppViewModel {
-        val vm = compose.showApp(serverRule.server, temp.root, scope, media = media) { request ->
+    private fun show(exportStatus: Int = 202, content: @Composable (AppViewModel) -> Unit = { App(it) }): AppViewModel {
+        val vm = compose.showApp(serverRule.server, temp.root, scope, media = media, content = content) { request ->
             val path = request.url.encodedPath
             requests += "${request.method} $path"
             when {
@@ -121,6 +129,34 @@ class ClipsTest {
 
         compose.onNodeWithText("Share").performClick()
         compose.runOnIdle { assertEquals(null, vm.clips.share) }
+    }
+
+    @Test
+    fun firstClipSaveAsksOnceAndDenialStillShowsEachSavedFile() {
+        var prompts = 0
+        val registry = object : ActivityResultRegistry() {
+            override fun <I, O> onLaunch(
+                requestCode: Int,
+                contract: ActivityResultContract<I, O>,
+                input: I,
+                options: ActivityOptionsCompat?,
+            ) {
+                assertEquals(Manifest.permission.POST_NOTIFICATIONS, input)
+                prompts++
+                dispatchResult(requestCode, false)
+            }
+        }
+        val owner = object : ActivityResultRegistryOwner {
+            override val activityResultRegistry = registry
+        }
+        val vm = show { model -> CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) { App(model) } }
+        assertEquals(0, prompts)
+        repeat(2) { index ->
+            compose.onNodeWithContentDescription("Save clip").performClick()
+            compose.awaitMain(timeoutMs = 15_000) { media.saved.size == index + 1 && vm.clips.states["r1"] is ClipState.Saved }
+            compose.onNodeWithText("Saved to Movies/Frigate").assertExists()
+            assertEquals(1, prompts)
+        }
     }
 
     @Test
@@ -163,8 +199,8 @@ class ClipsTest {
         assertEquals("image/jpeg", clips.share?.mime)
     }
 
-    /** Background jobs as the test tells them to go; [wantsNotifications] as on Android 13 without the permission. */
-    private class FakeJobs(override val wantsNotifications: Boolean = true) : ClipJobs {
+    /** Background jobs advanced by the test. */
+    private class FakeJobs : ClipJobs {
         val states = MutableSharedFlow<ClipState?>(replay = 8)
         val requests = CopyOnWriteArrayList<ClipRequest>()
         var cancelled = 0
@@ -187,15 +223,13 @@ class ClipsTest {
     private val api get() = FrigateApi(buildHttpClient(null, pin = null), serverRule.server.url("/").toString())
 
     @Test
-    fun aClipSavedInTheBackgroundIsFollowedAndAsksForNotificationsOnce() {
+    fun aClipSavedInTheBackgroundIsFollowedWithoutInterruptingTheSave() {
         val jobs = FakeJobs()
         val clips = Clips(scope, onSessionLost = {}, media, jobs)
 
         clips.save(api, item, "Driveway")
         compose.awaitMain { jobs.requests.isNotEmpty() }
         assertEquals(ClipRequest("r1", "driveway", 95, 125, clipName("Driveway", 100.0)), jobs.requests.single())
-        assertTrue(clips.asksNotifications)
-        clips.notificationsAsked()
         assertNull("A second tap waits for the first", clips.save(api, item, "Driveway"))
 
         runBlocking {
@@ -205,17 +239,16 @@ class ClipsTest {
         awaitState(clips) { it == ClipState.Saved("content://media/video/9") }
 
         clips.save(api, item, "Driveway")
-        assertFalse("Asked once only", clips.asksNotifications)
+        compose.awaitMain { jobs.requests.size == 2 }
     }
 
     @Test
     fun aJobThatEndsTheSessionSignsOutAndCancelledWorkLeavesNoState() {
         val lost = CopyOnWriteArrayList<UiText?>()
-        val jobs = FakeJobs(wantsNotifications = false)
+        val jobs = FakeJobs()
         val clips = Clips(scope, onSessionLost = { lost += it }, media, jobs)
 
         clips.save(api, item, "Driveway")
-        assertFalse("Allowed already, so not asked", clips.asksNotifications)
         runBlocking { jobs.states.emit(ClipState.Failed(Failure.SessionExpired)) }
         awaitState(clips) { it is ClipState.Failed }
         assertEquals(listOf<UiText?>(null), lost)

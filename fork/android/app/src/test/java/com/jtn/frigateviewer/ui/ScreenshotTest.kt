@@ -31,6 +31,9 @@ import coil3.ImageLoader
 import com.github.takahirom.roborazzi.RoborazziOptions
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.alerts.AlertCameraRows
+import com.jtn.frigateviewer.alerts.AlertCursor
+import com.jtn.frigateviewer.alerts.AlertSection
 import com.jtn.frigateviewer.data.Camera
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.ReviewData
@@ -217,6 +220,22 @@ class ScreenshotTest {
     fun recordingError() = capture {
         Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color(0xFFD8D2C4))) {
             VodError(UiText.Plain("The server could not send this recording."), onRetry = {}, Modifier.fillMaxSize())
+        }
+    }
+
+    @Test
+    fun cameraAlerts() = capture {
+        Chrome {
+            Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                AlertSection(expanded = true, onExpand = {}) {
+                    AlertCameraRows(
+                        mapOf("driveway" to "Driveway", "garden" to "Back garden"),
+                        mapOf("driveway" to AlertCursor(0)),
+                        true,
+                        {},
+                    ) { _, _ -> }
+                }
+            }
         }
     }
 
