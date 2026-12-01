@@ -4,12 +4,14 @@ import java.io.IOException
 import java.net.HttpURLConnection.HTTP_FORBIDDEN
 import java.net.HttpURLConnection.HTTP_UNAUTHORIZED
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -21,6 +23,10 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
+import okhttp3.CacheControl
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.Dispatcher
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -198,6 +204,7 @@ class FrigateApi(private val client: OkHttpClient, baseUrl: String) {
             val root = Json.parseToJsonElement(configJson).jsonObject
             return ServerConfig(
                 cameras = parseCameras(root),
+                refreshSeconds = root.obj("auth")?.get("refresh_time").primitive()?.intOrNull,
                 liveStreams = root.obj("go2rtc")?.obj("streams")?.keys,
                 semanticSearch = root.obj("semantic_search")?.get("enabled").primitive()?.booleanOrNull ?: false,
             )
@@ -256,3 +263,33 @@ class FrigateApi(private val client: OkHttpClient, baseUrl: String) {
         private val JWT = Regex("[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+")
     }
 }
+
+/** Isolated from resource retries. The caller validates the route and identity before using a renewal. */
+internal suspend fun Session.freshProfile(): Profile = suspendCancellableCoroutine { pending ->
+    val request = Request.Builder().url(api.url("api/profile")).cacheControl(CacheControl.FORCE_NETWORK).build()
+    val direct = client.newBuilder().dispatcher(PROFILE_DISPATCHER).followRedirects(false).followSslRedirects(false)
+        .retryOnConnectionFailure(false).callTimeout(PROFILE_TIMEOUT_SECONDS, TimeUnit.SECONDS).build()
+    val call = direct.newCall(request)
+    pending.invokeOnCancellation { call.cancel() }
+    call.enqueue(object : Callback {
+        override fun onFailure(call: Call, e: IOException) = pending.resumeWithException(e)
+
+        override fun onResponse(call: Call, response: Response) {
+            val result = runCatching {
+                response.use {
+                    when (it.code) {
+                        HTTP_UNAUTHORIZED -> throw AuthException("Profile refused")
+                        java.net.HttpURLConnection.HTTP_OK -> frigateJson.decodeFromString<Profile>(it.body.string())
+                        else -> throw HttpException(it.code, "Profile unavailable")
+                    }
+                }
+            }
+            pending.resumeWith(result)
+        }
+    })
+}
+
+private const val PROFILE_TIMEOUT_SECONDS = 8L
+
+// A full host queue of paused media calls must never block the verifier itself.
+private val PROFILE_DISPATCHER = Dispatcher()

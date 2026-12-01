@@ -72,6 +72,7 @@ class InvalidAddressException : IllegalArgumentException("Invalid server address
 
 /** What [e], thrown by a request, means. */
 fun failureOf(e: Exception): Failure = certificateFailure(e) ?: when {
+    e is ResourceRefused -> Failure.Http(java.net.HttpURLConnection.HTTP_UNAUTHORIZED, e.resource.name)
     e is AuthException -> Failure.SessionExpired
     e is UnknownHostException -> Failure.ServerNotFound
     e is ConnectException -> Failure.Offline

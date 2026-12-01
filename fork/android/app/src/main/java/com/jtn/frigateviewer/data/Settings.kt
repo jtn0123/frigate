@@ -9,6 +9,8 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.preferencesOf
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import java.io.IOException
@@ -18,6 +20,10 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+
+enum class SignOutReason { NONE, EXPIRED, SERVER_ENDED, UNREADABLE, CERTIFICATE_CHANGED, CERTIFICATE_UNTRUSTED }
+
+private val reasonKey = stringPreferencesKey("sign_out_reason")
 
 /** Connection details for one Frigate server. */
 data class ServerSettings(
@@ -43,6 +49,9 @@ data class ServerSettings(
     val appLock: Boolean = false,
     /** The user signed out, so even a server with no login waits to be signed in to again. */
     val signedOut: Boolean = false,
+    val generation: Long = 0,
+    val reason: SignOutReason = SignOutReason.NONE,
+    val storage: StorageState = StorageState.READY,
 ) {
     val isConfigured: Boolean get() = baseUrl.isNotBlank()
 
@@ -50,7 +59,10 @@ data class ServerSettings(
      * A session can start from these settings without signing in: a server is
      * saved and not signed out of, with a token, or with no login at all (port 5000).
      */
-    val canResume: Boolean get() = isConfigured && !signedOut && (token.isNotEmpty() || username.isEmpty())
+    val canResume: Boolean get() = storage == StorageState.READY && isConfigured && !signedOut && (token.isNotEmpty() || username.isEmpty())
+
+    fun sameSession(other: ServerSettings): Boolean =
+        !other.signedOut && baseUrl == other.baseUrl && username == other.username && generation == other.generation
 
     companion object {
         const val DEFAULT_TOKEN_COOKIE = "frigate_token"
@@ -69,7 +81,7 @@ class TunnelSettings(val config: String, val name: String, val enabled: Boolean)
 }
 
 /** A settings file that cannot be parsed starts over empty, signed out, rather than crashing every launch. */
-internal fun settingsCorruptionHandler() = ReplaceFileCorruptionHandler { emptyPreferences() }
+internal fun settingsCorruptionHandler() = ReplaceFileCorruptionHandler { preferencesOf(reasonKey to SignOutReason.UNREADABLE.name) }
 
 private val Context.dataStore by preferencesDataStore(name = "server", corruptionHandler = settingsCorruptionHandler())
 
@@ -80,6 +92,7 @@ class SettingsStore(
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private object Keys {
+        val generation = longPreferencesKey("session_generation")
         val baseUrl = stringPreferencesKey("base_url")
         val username = stringPreferencesKey("username")
         val token = stringPreferencesKey("token")
@@ -100,10 +113,17 @@ class SettingsStore(
     /** The stored preferences; a file that cannot be read is taken as empty, as on first launch. */
     private val preferences: Flow<Preferences> = dataStore.data.catch { if (it is IOException) emit(emptyPreferences()) else throw it }
 
-    val settings: Flow<ServerSettings> = preferences.map(::read).flowOn(io)
+    val settings: Flow<ServerSettings> = dataStore.data.map(::read)
+        .catch { if (it is IOException) emit(ServerSettings(storage = StorageState.TEMPORARY)) else throw it }
+        .flowOn(io)
 
-    suspend fun save(settings: ServerSettings) {
-        dataStore.edit { p -> write(p, settings) }
+    suspend fun save(settings: ServerSettings): ServerSettings {
+        val saved = dataStore.edit { p ->
+            write(p, settings)
+            p[Keys.generation] = (p[Keys.generation] ?: 0) + 1
+            p.remove(reasonKey)
+        }
+        return settings.copy(generation = checkNotNull(saved[Keys.generation]), reason = SignOutReason.NONE, storage = StorageState.READY)
     }
 
     /**
@@ -111,30 +131,50 @@ class SettingsStore(
      * it leaves alone keeps its stored value: a preference saved by the app
      * does not put back a token the widget renewed meanwhile.
      */
-    suspend fun update(change: (ServerSettings) -> ServerSettings) {
+    suspend fun update(change: (ServerSettings) -> ServerSettings): StorageState = try {
         dataStore.edit { p ->
             val stored = read(p)
+            if (stored.storage != StorageState.READY) throw StorageFailure(stored.storage)
             val next = change(stored)
+            if (next == stored) return@edit
             // Encrypting gives new bytes each time, so an unchanged token is not written again.
             write(p, next, token = next.token != stored.token)
         }
+        StorageState.READY
+    } catch (failure: StorageFailure) {
+        failure.state
+    } catch (_: IOException) {
+        StorageState.TEMPORARY
     }
 
-    private fun read(p: Preferences) = ServerSettings(
-        baseUrl = p[Keys.baseUrl].orEmpty(),
-        username = p[Keys.username].orEmpty(),
-        // Unreadable (the key is gone) means signed out, not a crash.
-        token = p[Keys.token]?.let(cipher::decrypt).orEmpty(),
-        tokenCookie = p[Keys.tokenCookie] ?: ServerSettings.DEFAULT_TOKEN_COOKIE,
-        selfSignedCert = p[Keys.selfSigned] ?: false,
-        certificatePin = p[Keys.certificatePin].orEmpty(),
-        gridColumns = p[Keys.gridColumns] ?: 1,
-        markReviewedOnOpen = p[Keys.markReviewed] ?: true,
-        trackReviews = p[Keys.trackReviews] ?: true,
-        theme = p[Keys.theme].orEmpty(),
-        appLock = p[Keys.appLock] ?: false,
-        signedOut = p[Keys.signedOut] ?: false,
-    )
+    private fun read(p: Preferences): ServerSettings {
+        val metadata = ServerSettings(
+            baseUrl = p[Keys.baseUrl].orEmpty(),
+            username = p[Keys.username].orEmpty(),
+            generation = p[Keys.generation] ?: 0,
+            reason = SignOutReason.entries.firstOrNull { it.name == p[reasonKey] } ?: SignOutReason.NONE,
+            tokenCookie = p[Keys.tokenCookie] ?: ServerSettings.DEFAULT_TOKEN_COOKIE,
+            selfSignedCert = p[Keys.selfSigned] ?: false,
+            certificatePin = p[Keys.certificatePin].orEmpty(),
+            gridColumns = p[Keys.gridColumns] ?: 1,
+            markReviewedOnOpen = p[Keys.markReviewed] ?: true,
+            trackReviews = p[Keys.trackReviews] ?: true,
+            theme = p[Keys.theme].orEmpty(),
+            appLock = p[Keys.appLock] ?: false,
+            signedOut = p[Keys.signedOut] ?: false,
+        )
+
+        return try {
+            val token = cipher.readToken(p[Keys.token].orEmpty())
+            if (token.isEmpty() && metadata.username.isNotEmpty() && !metadata.signedOut) {
+                metadata.copy(storage = StorageState.UNREADABLE)
+            } else {
+                metadata.copy(token = token)
+            }
+        } catch (failure: StorageFailure) {
+            metadata.copy(storage = failure.state)
+        }
+    }
 
     private fun write(p: MutablePreferences, settings: ServerSettings, token: Boolean = true) {
         p[Keys.baseUrl] = settings.baseUrl
@@ -160,7 +200,7 @@ class SettingsStore(
     }.flowOn(io)
 
     /** Saves [tunnel] with its configuration, private key included, encrypted; null forgets it. */
-    suspend fun saveTunnel(tunnel: TunnelSettings?) {
+    suspend fun saveTunnel(tunnel: TunnelSettings?): StorageState = try {
         dataStore.edit { p ->
             if (tunnel == null) {
                 p.remove(Keys.tunnelConfig)
@@ -172,22 +212,49 @@ class SettingsStore(
                 p[Keys.tunnelEnabled] = tunnel.enabled
             }
         }
+        StorageState.READY
+    } catch (failure: StorageFailure) {
+        failure.state
+    } catch (_: IOException) {
+        StorageState.TEMPORARY
     }
 
     /** Encrypts a token saved in plain text by an earlier version of the app. */
-    suspend fun encryptLegacyToken() {
+    suspend fun encryptLegacyToken(): StorageState = try {
         dataStore.edit { p ->
             val stored = p[Keys.token]
             if (stored != null && !cipher.isEncrypted(stored)) p[Keys.token] = cipher.encrypt(stored)
         }
+        StorageState.READY
+    } catch (failure: StorageFailure) {
+        failure.state
+    } catch (_: IOException) {
+        StorageState.TEMPORARY
     }
 
     /** Forgets the token and marks the server signed out of, so no session resumes until signing in again. */
-    suspend fun clearSession() {
+    suspend fun clearSession(
+        reason: SignOutReason = SignOutReason.NONE,
+        expected: ServerSettings? = null,
+        stillCurrent: () -> Boolean = { true },
+    ): Boolean {
+        var cleared = false
         dataStore.edit { p ->
+            if (expected != null) {
+                val stored = read(p)
+                if (!expected.sameSession(stored)) return@edit
+                if (reason == SignOutReason.SERVER_ENDED || reason == SignOutReason.EXPIRED) {
+                    if (stored.storage != StorageState.READY) throw StorageFailure(stored.storage)
+                    if (stored.token != expected.token) return@edit
+                }
+            }
+            if (!stillCurrent()) return@edit
+            cleared = true
+            p[reasonKey] = reason.name
             p.remove(Keys.token)
             p[Keys.signedOut] = true
         }
+        return cleared
     }
 
     companion object {

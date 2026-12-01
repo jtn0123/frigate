@@ -1,7 +1,9 @@
 package com.jtn.frigateviewer.data
 
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
+import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyStore
 import java.security.ProviderException
@@ -12,6 +14,11 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+enum class StorageState { READY, TEMPORARY, UNREADABLE }
+
+/** Aborts a DataStore edit before any replacement preferences can be committed. */
+class StorageFailure(val state: StorageState) : IOException("Saved session: ${state.name}")
+
 /**
  * Encrypts the saved JWT with AES-GCM, so a copy of the app's files alone
  * does not give a working session. On a phone the key stays in the Android
@@ -19,7 +26,7 @@ import javax.crypto.spec.GCMParameterSpec
  *
  * The key is looked up, or made, once and kept, rather than on every read of
  * the settings. A Keystore that fails, as some phones' do after an update or
- * while locked, reads and saves as signed out instead of crashing, and the
+ * while locked, reports a storage failure without replacing the credential, and the
  * key is looked up again next time.
  */
 class TokenCipher(private val loadKey: () -> SecretKey) {
@@ -29,10 +36,10 @@ class TokenCipher(private val loadKey: () -> SecretKey) {
     /** The key, from [loadKey] the first time only; two callers at once still load it once. */
     private fun key(): SecretKey = cached ?: synchronized(lock) { cached ?: loadKey().also { cached = it } }
 
-    /** [token] encrypted, or "" (signed out) when the Keystore cannot encrypt it. */
+    /** [token] encrypted, or [StorageFailure] when the Keystore cannot encrypt it. */
     fun encrypt(token: String): String {
         if (token.isEmpty()) return ""
-        return keystore(fallback = "") {
+        return keystore {
             val cipher = Cipher.getInstance(TRANSFORMATION).apply { init(Cipher.ENCRYPT_MODE, key()) }
             PREFIX + Base64.getEncoder().encodeToString(cipher.iv + cipher.doFinal(token.toByteArray()))
         }
@@ -40,17 +47,23 @@ class TokenCipher(private val loadKey: () -> SecretKey) {
 
     fun isEncrypted(stored: String): Boolean = stored.startsWith(PREFIX)
 
-    /**
-     * The token, or null when it cannot be decrypted (the key is gone, as after
-     * a restore to another phone, or the Keystore fails). A token saved before
-     * encryption is returned as it is and encrypted on the next save.
-     */
-    fun decrypt(stored: String): String? {
+    /** Non-session callers can treat an unreadable value as unavailable. */
+    fun decrypt(stored: String): String? = try {
+        readToken(stored)
+    } catch (_: StorageFailure) {
+        null
+    }
+
+    /** A legacy plaintext token, or the decrypted token with an explicit failure reason. */
+    fun readToken(stored: String): String {
         if (!isEncrypted(stored)) return stored
-        // Not Base64, or too short to hold the IV: damaged, so no token.
-        val bytes = runCatching { Base64.getDecoder().decode(stored.removePrefix(PREFIX)) }.getOrNull()
-        if (bytes == null || bytes.size <= IV_BYTES) return null
-        return keystore(fallback = null) {
+        val bytes = try {
+            Base64.getDecoder().decode(stored.removePrefix(PREFIX))
+        } catch (_: IllegalArgumentException) {
+            throw StorageFailure(StorageState.UNREADABLE)
+        }
+        if (bytes.size <= IV_BYTES) throw StorageFailure(StorageState.UNREADABLE)
+        return keystore {
             val cipher = Cipher.getInstance(TRANSFORMATION).apply {
                 init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(TAG_BITS, bytes, 0, IV_BYTES))
             }
@@ -58,21 +71,26 @@ class TokenCipher(private val loadKey: () -> SecretKey) {
         }
     }
 
-    /**
-     * Runs [block], giving [fallback] if the key or the cipher fails. Data the
-     * key does not open says nothing about the key; any other failure drops it,
-     * so the next call looks it up again.
-     */
-    private inline fun <T> keystore(fallback: T, block: () -> T): T = try {
+    private inline fun <T> keystore(block: () -> T): T = try {
         block()
     } catch (_: AEADBadTagException) {
-        fallback
+        throw StorageFailure(StorageState.UNREADABLE)
+    } catch (_: KeyPermanentlyInvalidatedException) {
+        cached = null
+        throw StorageFailure(StorageState.UNREADABLE)
     } catch (_: GeneralSecurityException) {
-        fallback.also { cached = null }
+        unavailable()
     } catch (_: ProviderException) {
-        fallback.also { cached = null }
+        unavailable()
     } catch (_: IllegalStateException) {
-        fallback.also { cached = null }
+        unavailable()
+    } catch (_: IOException) {
+        unavailable()
+    }
+
+    private fun unavailable(): Nothing {
+        cached = null
+        throw StorageFailure(StorageState.TEMPORARY)
     }
 
     companion object {

@@ -1,18 +1,32 @@
 package com.jtn.frigateviewer.ui
 
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.data.AuthResource
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.MediaFiles
 import com.jtn.frigateviewer.data.Remote
+import com.jtn.frigateviewer.data.ResourceRefused
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.SettingsStore
+import com.jtn.frigateviewer.data.TokenCipher
+import com.jtn.frigateviewer.data.TunnelSettings
 import com.jtn.frigateviewer.data.certificateFingerprint
+import com.jtn.frigateviewer.data.markReviewed
+import com.jtn.frigateviewer.tunnel.FakeBackend
+import com.jtn.frigateviewer.tunnel.FakeRoute
+import com.jtn.frigateviewer.tunnel.Reach
+import com.jtn.frigateviewer.tunnel.RemoteAccess
+import com.jtn.frigateviewer.tunnel.TunnelStatus
+import com.jtn.frigateviewer.tunnel.tunnelFile
 import com.jtn.frigateviewer.waitUntil
 import java.io.File
 import java.io.OutputStream
+import java.security.ProviderException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -20,6 +34,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.KeyGenerator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -29,6 +44,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -38,6 +54,10 @@ import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import mockwebserver3.SocketEffect
 import mockwebserver3.junit4.MockWebServerRule
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import org.junit.After
@@ -347,16 +367,261 @@ class AppViewModelTest {
     @Test
     fun aRejectedTokenSignsOut() {
         runBlocking { store.save(ServerSettings(baseUrl = url(), username = "admin", token = "revoked")) }
+        failing["/api/profile"] = 401
         failing["/api/config"] = 401
         failing["/api/review"] = 401
         failing["/api/version"] = 401
 
         val vm = viewModel()
-        await("sign-out") { vm.session == null && "/api/config" in paths }
+        await("confirmed profile rejection") { vm.session == null && vm.loginError == uiText(R.string.auth_server_ended) }
+        assertTrue("/api/profile" in paths)
 
         assertEquals("", runBlocking { store.settings.first() }.token)
+        assertEquals(uiText(R.string.auth_server_ended), runOnMain { vm.loginError })
         assertFalse("Nothing to revoke", "/api/logout" in paths)
         assertNotNull("Stays on the sign-in screen with the address", runOnMain { vm.savedSettings.baseUrl.ifEmpty { null } })
+    }
+
+    @Test
+    fun anExpiredTokenHasADifferentPersistedReason() {
+        val payload = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString("""{"exp":1}""".toByteArray())
+        runBlocking { store.save(ServerSettings(baseUrl = url(), username = "admin", token = "header.$payload.signature")) }
+        failing["/api/profile"] = 401
+        val vm = viewModel()
+        await("expiry confirmed") { vm.loginError == uiText(R.string.failure_session_expired) && vm.session == null }
+        assertEquals(uiText(R.string.failure_session_expired), viewModel().loginError)
+    }
+
+    @Test
+    fun aChangedPinnedCertificateStillRequiresExplicitTrust() {
+        val cert = HeldCertificate.Builder().addSubjectAlternativeName(server.hostName).build()
+        server.useHttps(HandshakeCertificates.Builder().heldCertificate(cert).build().sslSocketFactory())
+        runBlocking {
+            store.save(ServerSettings(baseUrl = url(), username = "admin", token = "old", selfSignedCert = true, certificatePin = "wrong"))
+        }
+        val vm = viewModel()
+        await("certificate reason") { vm.session == null && vm.loginError == Failure.CertificateChanged.text }
+        runOnMain { vm.login(url(), "admin", "secret", selfSignedCert = true) }
+        await("explicit trust required") { vm.pendingCertificate?.changed == true }
+        assertFalse("/api/login" in paths)
+    }
+
+    private fun readySession(): AppViewModel {
+        bodies["/api/profile"] = """{"username":"admin","role":"admin"}"""
+        val vm = viewModel()
+        signIn(vm)
+        await("startup reads") { vm.cameras is Remote.Ready && vm.serverVersion is Remote.Ready && vm.reviews is Remote.Ready }
+        return vm
+    }
+
+    @Test
+    fun refusedSocketReopensOnceAfterProfileConfirmsTheAccount() {
+        val vm = readySession()
+        val attempts = AtomicInteger()
+        hooks["/ws"] = {
+            if (attempts.incrementAndGet() == 1) {
+                MockResponse.Builder().code(401).build()
+            } else {
+                MockResponse.Builder().webSocketUpgrade(object : WebSocketListener() {
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                        webSocket.close(code, null)
+                    }
+                }).build()
+            }
+        }
+
+        val follow = runOnMain { vm.viewModelScope.launch { vm.feed.follow() } }
+        try {
+            await("feed reopened") { vm.feed.connected }
+            assertEquals(2, attempts.get())
+            assertEquals(2, paths.count { it == "/api/profile" })
+            assertEquals("jwt1", runBlocking { store.settings.first() }.token)
+        } finally {
+            runBlocking { follow.cancelAndJoin() }
+        }
+    }
+
+    @Test
+    fun aSocketClosedWith4401VerifiesAndReopens() {
+        val vm = readySession()
+        val attempts = AtomicInteger()
+        hooks["/ws"] = {
+            val first = attempts.incrementAndGet() == 1
+            MockResponse.Builder().webSocketUpgrade(object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    if (first) webSocket.close(4401, "test")
+                }
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    webSocket.close(code, null)
+                }
+            }).build()
+        }
+        val follow = runOnMain { vm.viewModelScope.launch { vm.feed.follow() } }
+        try {
+            await("second socket") { attempts.get() == 2 && vm.feed.connected }
+            assertEquals(2, paths.count { it == "/api/profile" })
+        } finally {
+            runBlocking { follow.cancelAndJoin() }
+        }
+    }
+
+    @Test
+    fun aRejectedSnapshotAndPlaybackKeepTheSessionAndCommandsAreNeverReplayed() {
+        val vm = readySession()
+        val session = runOnMain { vm.session!! }
+        for ((path, resource) in mapOf(
+            "/api/front/latest.jpg" to AuthResource.SNAPSHOT,
+            "/vod/front/index.m3u8" to AuthResource.PLAYBACK,
+        )) {
+            failing[path] = 401
+            val request = Request.Builder().url(server.url("$path?secret_query=hidden")).build()
+            val failure = runCatching { session.client.newCall(request).execute().close() }.exceptionOrNull()
+            assertEquals(resource, (failure as ResourceRefused).resource)
+            assertEquals(2, paths.count { it == path })
+        }
+        failing["/api/reviews/viewed"] = 401
+        val failure = runCatching { runBlocking { session.api.markReviewed(listOf("r1")) } }.exceptionOrNull()
+        assertEquals(AuthResource.COMMAND, (failure as ResourceRefused).resource)
+        assertEquals(1, paths.count { it == "/api/reviews/viewed" })
+        assertEquals("jwt1", runBlocking { store.settings.first() }.token)
+        val history = vm.authHistory.entries.joinToString { it.text }
+        assertTrue("SNAPSHOT 401" in history)
+        listOf("Cookie", "jwt1", "frigate_token", "secret_query", "hidden", "admin").forEach { assertFalse(it in history) }
+    }
+
+    @Test
+    fun aDifferentProfileOrAnUnreachableServerKeepsTheTokenUntilRetry() {
+        val vm = readySession()
+        val session = runOnMain { vm.session!! }
+        vm.nav.openCamera("front")
+        for (answer in listOf(
+            MockResponse.Builder().onResponseStart(SocketEffect.ShutdownConnection).build(),
+            MockResponse.Builder().body("""{"username":"other"}""").build(),
+            MockResponse.Builder().code(302).addHeader("Location", "/wrong").build(),
+        )) {
+            hooks["/api/profile"] = { answer }
+            runOnMain { vm.sessionRefused(session) }
+            await("reconnect state") { vm.authState == AuthState.RECONNECT }
+            assertEquals("jwt1", runBlocking { store.settings.first() }.token)
+            assertNotNull(runOnMain { vm.session })
+            hooks.remove("/api/profile")
+            runOnMain { vm.retryAuth() }
+            await("retry confirms session") { vm.authState == AuthState.READY }
+        }
+        assertFalse("/wrong" in paths)
+        assertEquals(listOf(Overlay.CameraDetail("front")), runOnMain { vm.nav.overlays })
+    }
+
+    @Test
+    fun concurrentRefusalsShareOneProbeAndAStaleTokenRefusalCannotSignOut() {
+        val vm = readySession()
+        val session = runOnMain { vm.session!! }
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        hooks["/api/profile"] = {
+            started.countDown()
+            release.await(5, TimeUnit.SECONDS)
+            MockResponse.Builder().code(401).build()
+        }
+        runOnMain { repeat(3) { vm.sessionRefused(session) } }
+        assertTrue(started.await(5, TimeUnit.SECONDS))
+        runBlocking { store.update { it.copy(token = "renewed") } }
+        await("renewal adopted") { vm.session?.token == "renewed" }
+        release.countDown()
+
+        await("stale decision ignored") { vm.authState == AuthState.RECONNECT }
+        assertEquals(2, paths.count { it == "/api/profile" })
+        assertEquals("renewed", runBlocking { store.settings.first() }.token)
+    }
+
+    @Test
+    fun aTransientKeystoreReadWaitsForUnlockOrTheNextForeground() {
+        val db = PreferenceDataStoreFactory.create(scope = storeScope) { File(temp.root, "locked.preferences_pb") }
+        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        runBlocking { SettingsStore(db, TokenCipher { key }).save(ServerSettings(baseUrl = url(), token = "saved", username = "admin")) }
+        val locked = AtomicBoolean(true)
+        val cipher = TokenCipher { if (locked.get()) throw ProviderException("locked") else key }
+        val vm = AppViewModel(SavedStateHandle(), SettingsStore(db, cipher)).also { viewModels += it }
+        await("retry instead of login") { vm.authState == AuthState.STORAGE_RETRY }
+        assertFalse(runOnMain { vm.loaded })
+        locked.set(false)
+        runOnMain { vm.foreground(true) }
+        await("restored session") { vm.loaded && vm.session?.token == "saved" }
+        assertNull(runOnMain { vm.loginError })
+    }
+
+    @Test
+    fun anUnsavedLoginReportsTheSaveFailure() {
+        val db = PreferenceDataStoreFactory.create(scope = storeScope) { File(temp.root, "locked.preferences_pb") }
+        val vm = AppViewModel(SavedStateHandle(), SettingsStore(db, TokenCipher { throw ProviderException("locked") })).also {
+            viewModels += it
+        }
+        await("login form") { vm.loaded }
+        runOnMain { vm.login(url(), "admin", "secret", false) }
+        await("save failure") { vm.loginError == uiText(R.string.auth_save_failed) }
+        assertNull(runOnMain { vm.session })
+    }
+
+    @Test
+    fun aPendingRouteWaitsAndADecisionFromAnEarlierRouteIsDiscarded() {
+        val backend = FakeBackend().apply { answers = false }
+        val route = FakeRoute(Reach.NOT_DIRECT)
+        val remote = RemoteAccess(storeScope, store, backend, route, "test")
+        val vm = AppViewModel(SavedStateHandle(), store, remoteAccess = remote).also { viewModels += it }
+        await("settings ready") { vm.loaded }
+        signIn(vm)
+        await("initial reads") { vm.cameras is Remote.Ready }
+        runBlocking { store.saveTunnel(TunnelSettings(tunnelFile(), "test", true)) }
+        runOnMain { remote.foreground() }
+        await("unsettled tunnel") { remote.status == TunnelStatus.Connecting }
+        val session = runOnMain { vm.session!! }
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        hooks["/api/profile"] = {
+            started.countDown()
+            release.await(5, TimeUnit.SECONDS)
+            MockResponse.Builder().code(401).build()
+        }
+        runOnMain { vm.sessionRefused(session) }
+        assertFalse("No probe until routing has finished", started.await(150, TimeUnit.MILLISECONDS))
+        backend.answers = true
+        await("new route settled") { remote.status == TunnelStatus.Connected }
+        Snapshot.sendApplyNotifications()
+        assertTrue(started.await(5, TimeUnit.SECONDS))
+        route.reach = Reach.DIRECT
+        runOnMain { remote.check() }
+        await("changed route") { remote.status == TunnelStatus.Home }
+        release.countDown()
+        await("old route ignored") { vm.authState == AuthState.RECONNECT }
+        assertEquals("jwt1", runBlocking { store.settings.first() }.token)
+        runOnMain { vm.sessionRefused(session) }
+        await("settled refusal") { vm.authState == AuthState.READY && vm.session == null }
+        assertEquals(uiText(R.string.auth_server_ended), runOnMain { vm.loginError })
+    }
+
+    @Test
+    fun keepAliveUsesTheShortWindowAndSavesItsRenewalOnlyWhileForeground() {
+        bodies["/api/config"] = """{"cameras":{},"auth":{"refresh_time":1}}"""
+        val vm = readySession()
+        val renewed = CountDownLatch(1)
+        hooks["/api/profile"] = { req ->
+            renewed.countDown()
+            assertEquals("no-cache", req.headers["Cache-Control"])
+            MockResponse.Builder().addHeader("Set-Cookie", "frigate_token=new; Path=/").body("""{"username":"admin"}""").build()
+        }
+        assertEquals(600_000L, keepAliveInterval(null))
+        assertEquals(600_000L, keepAliveInterval(1800))
+        assertEquals(500L, keepAliveInterval(1))
+        assertFalse(renewed.await(650, TimeUnit.MILLISECONDS))
+        runOnMain { vm.foreground(true) }
+        await("foreground renewal persisted") { runBlocking { store.settings.first().token == "new" } }
+        runOnMain { vm.foreground(false) }
+        val background = CountDownLatch(1)
+        hooks["/api/profile"] = {
+            background.countDown()
+            null
+        }
+        assertFalse(background.await(650, TimeUnit.MILLISECONDS))
     }
 
     @Test

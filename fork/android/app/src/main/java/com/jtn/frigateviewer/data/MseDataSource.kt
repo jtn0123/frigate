@@ -105,7 +105,7 @@ class MseStream(
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
             webSocket.close(code, null)
-            deliver(webSocket, Event.Closed)
+            deliver(webSocket, if (code == AUTH_CLOSURE) Event.Failed(AuthException("Live stream session refused")) else Event.Closed)
         }
 
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {

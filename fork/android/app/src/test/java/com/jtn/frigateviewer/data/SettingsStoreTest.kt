@@ -1,10 +1,14 @@
 package com.jtn.frigateviewer.data
 
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import com.jtn.frigateviewer.ui.testSettingsStore
 import java.io.File
 import java.io.IOException
+import java.security.ProviderException
 import javax.crypto.KeyGenerator
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -45,7 +49,7 @@ class SettingsStoreTest {
         file.writeBytes(byteArrayOf(0x7f, 0x00, 0x13, 0x37, 0x42))
         val store = store()
 
-        assertEquals(ServerSettings(), store.settings.first())
+        assertEquals(ServerSettings(reason = SignOutReason.UNREADABLE), store.settings.first())
         assertNull(store.tunnel.first())
 
         // And it can be used again.
@@ -57,8 +61,42 @@ class SettingsStoreTest {
     fun anUnreadableFileReadsAsNoSettings() = runTest {
         val store = failing(flow { throw IOException("Read failed") })
 
-        assertEquals(ServerSettings(), store.settings.first())
+        assertEquals(StorageState.TEMPORARY, store.settings.first().storage)
         assertNull(store.tunnel.first())
+    }
+
+    @Test
+    fun failedEncryptionAbortsLoginRenewalAndLegacyMigration() = runTest {
+        val db = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val working = SettingsStore(db, TokenCipher { key })
+        val locked = SettingsStore(db, TokenCipher { throw ProviderException("locked") })
+        val saved = working.save(ServerSettings(baseUrl = "http://nvr", username = "viewer", token = "original"))
+        val tokenKey = stringPreferencesKey("token")
+        val ciphertext = db.data.first()[tokenKey]
+        assertEquals(StorageState.TEMPORARY, locked.settings.first().storage)
+        val failure = runCatching { locked.save(saved.copy(token = "replacement")) }.exceptionOrNull() as StorageFailure
+        assertEquals(StorageState.TEMPORARY, failure.state)
+        assertEquals(StorageState.TEMPORARY, locked.update { it.copy(token = "renewal") })
+        assertEquals(ciphertext, db.data.first()[tokenKey])
+        assertEquals(saved, working.settings.first())
+        db.edit { it[tokenKey] = "legacy" }
+        assertEquals(StorageState.TEMPORARY, locked.encryptLegacyToken())
+        assertEquals("legacy", db.data.first()[tokenKey])
+    }
+
+    @Test
+    fun oldWorkerCannotRenewAnotherLoginEvenForTheSameAccountAndServer() = runTest {
+        val store = store()
+        val original = store.save(ServerSettings(baseUrl = "http://nvr", username = "viewer", token = "old"))
+        var renewal: ((ServerSettings) -> ServerSettings)? = null
+        val worker = Session.saving(original) { renewal = it }
+        worker.acceptRenewal("old", "late-renewal")
+        for (login in listOf(original.copy(username = "other"), original.copy(baseUrl = "http://other"), original)) {
+            val newer = store.save(login.copy(token = "new"))
+            store.update(checkNotNull(renewal))
+            assertEquals(newer, store.settings.first())
+        }
     }
 
     @Test

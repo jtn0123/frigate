@@ -38,6 +38,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -59,6 +60,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import coil3.ImageLoader
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.data.AuthResource
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.Session
 import kotlinx.coroutines.delay
@@ -70,14 +72,44 @@ fun App(vm: AppViewModel) {
     val context = LocalContext.current
     LifecycleStartEffect(context) {
         use24HourClock = DateFormat.is24HourFormat(context)
-        onStopOrDispose {}
+        vm.foreground(true)
+        onStopOrDispose { vm.foreground(false) }
     }
     Surface(Modifier.fillMaxSize()) {
         val session = vm.session
         when {
-            !vm.loaded -> Box(Modifier.fillMaxSize())
+            !vm.loaded -> SessionProgress(vm)
             session == null -> LoginScreen(vm)
-            else -> SignedIn(vm, session)
+            else -> LockGate(isLocked = { vm.authState != AuthState.READY }, lock = { SessionProgress(vm) }) {
+                SignedIn(vm, session)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SessionProgress(vm: AppViewModel) {
+    val retry = vm.authState == AuthState.STORAGE_RETRY || vm.authState == AuthState.RECONNECT
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            if (!retry) CircularProgressIndicator()
+            Text(
+                stringResource(
+                    when {
+                        vm.authState == AuthState.STORAGE_RETRY -> R.string.auth_storage_retry
+                        vm.loaded -> R.string.auth_reconnecting
+                        else -> R.string.auth_loading
+                    },
+                ),
+            )
+            if (retry) {
+                TextButton(onClick = vm::retryAuth) { Text(stringResource(R.string.retry)) }
+                if (vm.loaded) {
+                    TextButton(onClick = vm::leaveReconnectingSession) {
+                        Text(stringResource(R.string.set_sign_out))
+                    }
+                }
+            }
         }
     }
 }
@@ -119,6 +151,12 @@ private fun SignedIn(vm: AppViewModel, session: Session) {
 
     val snackbar = remember { SnackbarHostState() }
     val res = LocalResources.current
+    LaunchedEffect(vm.refusedResource) {
+        vm.refusedResource?.let { resource ->
+            snackbar.showSnackbar(res.getString(resource.message), withDismissAction = true)
+            vm.resourceNoticeShown()
+        }
+    }
     LaunchedEffect(vm.reviewMessage) {
         vm.reviewMessage?.let { notice ->
             val undoable = notice.undoIds.isNotEmpty()
@@ -343,3 +381,13 @@ private fun Tab.icon(selected: Boolean): ImageVector = when (this) {
 }
 
 private const val TABS_KEY = "tabs"
+
+private val AuthResource.message: Int
+    get() = when (this) {
+        AuthResource.API -> R.string.auth_refused_api
+        AuthResource.REVIEW -> R.string.auth_refused_review
+        AuthResource.FEED -> R.string.auth_refused_feed
+        AuthResource.SNAPSHOT -> R.string.auth_refused_snapshot
+        AuthResource.PLAYBACK -> R.string.auth_refused_playback
+        AuthResource.COMMAND -> R.string.auth_refused_command
+    }

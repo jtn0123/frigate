@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.data
 
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 
 /** A connected server: its settings and the client built from them. */
@@ -19,6 +20,10 @@ class Session private constructor(val settings: ServerSettings, private val auth
 
     val api = FrigateApi(client, settings.baseUrl)
 
+    fun withInterceptor(interceptor: Interceptor) = Session(settings, auth, client.newBuilder().addInterceptor(interceptor).build())
+
+    fun acceptRenewal(original: String, replacement: String) = auth.renewIfCurrent(original, replacement)
+
     fun withSettings(settings: ServerSettings) = Session(settings, auth, client)
 
     /** The token currently sent, which renewals replace. */
@@ -35,7 +40,7 @@ class Session private constructor(val settings: ServerSettings, private val auth
          */
         fun saving(settings: ServerSettings, update: (change: (ServerSettings) -> ServerSettings) -> Unit) = Session(
             settings,
-            onTokenRenewed = { token -> update { it.copy(token = token) } },
+            onTokenRenewed = { token -> update { if (settings.sameSession(it)) it.copy(token = token) else it } },
         )
     }
 }

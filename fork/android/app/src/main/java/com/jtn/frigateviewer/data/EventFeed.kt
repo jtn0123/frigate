@@ -94,11 +94,11 @@ internal fun eventFeed(client: OkHttpClient, url: String): Flow<FeedEvent> = cal
             // it the feed would look connected until the TCP connection timed out.
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 webSocket.close(code, null)
-                close(IOException("The server closed the feed ($code)"))
+                close(feedClosed(code))
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                close(IOException("The server closed the feed ($code)"))
+                close(feedClosed(code))
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -115,6 +115,11 @@ internal fun eventFeed(client: OkHttpClient, url: String): Flow<FeedEvent> = cal
     )
     awaitClose { socket.close(NORMAL_CLOSURE, null) }
 }
+
+internal const val AUTH_CLOSURE = 4401
+
+private fun feedClosed(code: Int): IOException =
+    if (code == AUTH_CLOSURE) AuthException("Live feed session refused") else IOException("The server closed the feed ($code)")
 
 private const val NORMAL_CLOSURE = 1000
 

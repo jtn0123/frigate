@@ -30,6 +30,7 @@ data class ServerConfig(
     val liveStreams: Set<String>?,
     /** Semantic search is on, so tracked objects can be found by describing them. */
     val semanticSearch: Boolean = false,
+    val refreshSeconds: Int? = null,
 )
 
 @Serializable
