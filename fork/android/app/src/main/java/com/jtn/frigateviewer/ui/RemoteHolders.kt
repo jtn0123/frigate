@@ -25,6 +25,11 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
     var cachedAt by mutableStateOf<Long?>(null)
         private set
 
+    fun restore(time: Long) {
+        updatedAt = time
+        cachedAt = time
+    }
+
     fun begin() {
         refreshing = true
     }

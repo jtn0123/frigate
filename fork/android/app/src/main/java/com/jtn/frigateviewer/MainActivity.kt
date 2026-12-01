@@ -57,6 +57,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var shortcut by mutableStateOf<ShortcutTarget?>(null)
     private var alertTarget by mutableStateOf<AlertTarget?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -66,9 +67,19 @@ class MainActivity : ComponentActivity() {
         // Once only: a recreated activity has already opened it.
         if (savedInstanceState == null) openFromWidget(intent)
         if (savedInstanceState?.getBoolean("alert_pending") != false) alertTarget = AlertTarget.from(this, intent)
+        shortcut = if (intent.fromHistory) {
+            null
+        } else if (savedInstanceState == null) {
+            ShortcutTarget.from(intent)
+        } else {
+            savedInstanceState.getString("shortcut_action")?.let {
+                ShortcutTarget(it, savedInstanceState.getString("shortcut_camera"))
+            }
+        }
         setContent {
             FrigateTheme(vm.theme) {
                 LaunchedEffect(vm.appLock) { hideFromRecents(vm.appLock) }
+                ViewerShortcuts(vm, shortcut) { shortcut = null }
                 AlertForeground(vm)
                 OpenCameraAlert(alertTarget, vm) {
                     alertTarget = null
@@ -96,12 +107,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putString("shortcut_action", shortcut?.action)
+        outState.putString("shortcut_camera", shortcut?.key)
         outState.putBoolean("alert_pending", alertTarget != null)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        shortcut = ShortcutTarget.from(intent)
         alertTarget = AlertTarget.from(this, intent)
         openFromWidget(intent)
     }
@@ -144,6 +158,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        vm.snapshots.flush()
         vm.lock.onBackground()
         widgetRoute?.cancel()
         remoteAccess?.background()

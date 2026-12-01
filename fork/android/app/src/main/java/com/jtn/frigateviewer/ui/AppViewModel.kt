@@ -33,6 +33,7 @@ import com.jtn.frigateviewer.data.Severity
 import com.jtn.frigateviewer.data.SignIn
 import com.jtn.frigateviewer.data.SignInResult
 import com.jtn.frigateviewer.data.SignOutReason
+import com.jtn.frigateviewer.data.StartupGrid
 import com.jtn.frigateviewer.data.StorageState
 import com.jtn.frigateviewer.data.freshProfile
 import com.jtn.frigateviewer.data.map
@@ -111,7 +112,7 @@ class AppViewModel(
     /** The WireGuard tunnel used away from home; null where there is none, as in tests. */
     val remoteAccess: RemoteAccess? = null,
     /** Each camera's latest picture. */
-    val snapshots: Snapshots = Snapshots(),
+    snapshots: Snapshots = Snapshots(),
     /** Where clips are saved: in the background on a phone; in process, when null, as in tests. */
     clipJobs: ClipJobs? = null,
     private val trustedRoute: (Session, String) -> Boolean = Session::trustedRoute,
@@ -125,6 +126,9 @@ class AppViewModel(
         private set
     var savedSettings by mutableStateOf(ServerSettings())
         private set
+
+    internal val startup = CameraStartup(store.startup, snapshots)
+    val snapshots get() = startup.snapshots
 
     val nav = Navigator(saved)
 
@@ -251,9 +255,10 @@ class AppViewModel(
         }
     }
 
-    private fun restoreStored(settings: ServerSettings) {
+    private suspend fun restoreStored(settings: ServerSettings) {
         savedSettings = settings
         authEvent("READ_${settings.storage.name}")
+        if (!settings.canResume) store.startup.sweepUnavailable(store.settings)
         if (settings.storage != StorageState.READY) {
             storageFailures = if (settings.storage == StorageState.UNREADABLE) storageFailures + 1 else 0
             authState = AuthState.STORAGE_RETRY
@@ -261,7 +266,7 @@ class AppViewModel(
         }
         authState = AuthState.READY
         loginError = settings.reason.message
-        if (settings.canResume) startSession(settings)
+        if (settings.canResume) startSession(settings, cached = store.startup.restore(settings))
         loaded = true
     }
 
@@ -404,7 +409,12 @@ class AppViewModel(
             authEvent("SAVE_FAILED")
             clearOutstanding = stillNeedsClear
             if (clearOutstanding) scheduleRetry()
-            settings.copy(generation = UNSAVED_GENERATION, storage = StorageState.READY, reason = SignOutReason.NONE)
+            settings.copy(
+                generation = UNSAVED_GENERATION,
+                gridColumns = settings.columnsForLogin(savedSettings),
+                reason = SignOutReason.NONE,
+                storage = StorageState.READY,
+            )
         }
     }
 
@@ -516,6 +526,8 @@ class AppViewModel(
         loginError = reason.message
         savedSettings = savedSettings.copy(token = "", signedOut = true, reason = reason)
         session = null
+        cameras = Remote.Loading
+        startup.end()
         // Thumbnails and shared snapshots stay on this phone no longer than the session.
         media?.clearCaches()
         historicalEvents.clear()
@@ -527,7 +539,6 @@ class AppViewModel(
         health.reset()
         motion.reset()
         ptz.reset()
-        snapshots.reset()
         nav.clear()
         nav.tab = Tab.CAMERAS
     }
@@ -559,6 +570,7 @@ class AppViewModel(
 
     fun setAppLock(enabled: Boolean) {
         updateSettings { it.copy(appLock = enabled) }
+        session?.let { startup.attachPictures(it.settings, sessionScope) }
     }
 
     /** Whether to show review status; off for people who browse activity without reviewing it. */
@@ -599,7 +611,8 @@ class AppViewModel(
         return sessionScope.launch {
             val config = verified?.onRoute(path)?.let { Remote.Ready(it) } ?: remote { remoteAccess.onCameraRoute(api::config) }
             // A role limited to some cameras would only get 403s from the others.
-            val allowed = if (config is Remote.Ready) (profiles.load(api).await() as? Remote.Ready)?.value?.allowedCameras else null
+            val profile = if (config is Remote.Ready) (profiles.load(api).await() as? Remote.Ready)?.value else null
+            val allowed = profile?.allowedCameras
             if (read != cameraRead) return@launch
             if (path != checks.route()) {
                 refreshCameras()
@@ -612,7 +625,9 @@ class AppViewModel(
                 objectAttributes = config.value.objectAttributes
                 semanticSearch = config.value.semanticSearch
             }
-            cameras = cameraStatus.finish(cameras, config.map { it.cameras.filter { camera -> allowed == null || camera.name in allowed } })
+            val result = config.map { it.cameras.filter { camera -> allowed == null || camera.name in allowed } }
+            cameras = cameraStatus.finish(cameras, result)
+            session?.settings?.let { startup.update(it, result, profile, cameras is Remote.Ready) }
         }
     }
 
@@ -691,7 +706,7 @@ class AppViewModel(
         session?.api?.let { reviewStore.markReviewed(it, items) }
     }
 
-    private fun startSession(settings: ServerSettings, verified: LoginConfig? = null) {
+    private fun startSession(settings: ServerSettings, verified: LoginConfig? = null, cached: StartupGrid? = null) {
         sessionJob.cancel()
         sessionJob = SupervisorJob(viewModelScope.coroutineContext.job)
         // Bound to this session's job: a token renewed for an ended session is not saved over the next one's.
@@ -712,7 +727,7 @@ class AppViewModel(
         cameraStatus.reset()
         historicalEvents.clear()
         objectAttributes = emptySet()
-        cameras = Remote.Loading
+        cameras = startup.begin(settings, cached, cameraStatus, ownScope)
         reviewStore.reset()
         profiles.reset()
         // Read at once for the controls, even when the camera list cannot be.
@@ -780,7 +795,7 @@ class AppViewModel(
                 // Connections made before the tunnel went up or down will not work on the new route.
                 access.observeCameraRoutes { path, newlyReady ->
                     if (newlyReady) {
-                        snapshots.routeChanged()
+                        startup.snapshots.routeChanged()
                         cameraLoad?.cancel()
                         profiles.reset()
                     }
@@ -1074,7 +1089,7 @@ private class SessionVerifier(
 private class SavedSessionReader(
     private val scope: CoroutineScope,
     private val store: SettingsStore,
-    private val onRead: (ServerSettings) -> Unit,
+    private val onRead: suspend (ServerSettings) -> Unit,
 ) {
     private var job: Job? = null
 

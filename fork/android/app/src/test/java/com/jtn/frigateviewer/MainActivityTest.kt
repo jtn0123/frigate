@@ -8,19 +8,24 @@ import android.appwidget.AppWidgetProviderInfo
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ShortcutManager
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.core.view.WindowCompat
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import androidx.test.platform.app.InstrumentationRegistry
 import androidx.work.Configuration
 import androidx.work.WorkManager
 import androidx.work.testing.SynchronousExecutor
@@ -28,6 +33,7 @@ import androidx.work.testing.WorkManagerTestInitHelper
 import com.jtn.frigateviewer.alerts.AlertCursor
 import com.jtn.frigateviewer.alerts.AlertTarget
 import com.jtn.frigateviewer.data.ServerSettings
+import com.jtn.frigateviewer.ui.AppViewModel
 import com.jtn.frigateviewer.ui.json
 import com.jtn.frigateviewer.widget.CameraWidget
 import com.jtn.frigateviewer.widget.WidgetChoice
@@ -35,6 +41,8 @@ import com.jtn.frigateviewer.widget.WidgetChoices
 import com.jtn.frigateviewer.widget.WidgetUpdates
 import com.jtn.frigateviewer.widget.jpegBytes
 import com.jtn.frigateviewer.work.WidgetWorker
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -58,6 +66,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowToast
 
 /** The app as launched from the home screen widget: a tapped camera opens straight to that camera. */
 @RunWith(RobolectricTestRunner::class)
@@ -191,6 +200,122 @@ class MainActivityTest {
 
             awaitText("Activity · last 24 hours")
             compose.onNodeWithText("Frigate is locked").assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun viewingACameraPublishesItsTimelineAndAWarmLaunchRechecksADeletedCamera() {
+        useServer()
+        val launcher = context.getSystemService(ShortcutManager::class.java)
+        ActivityScenario.launch<MainActivity>(widgetIntent()).use { scenario ->
+            awaitText("Activity · last 24 hours")
+            awaitLooper(what = "recent camera shortcut") { launcher.dynamicShortcuts.size == 1 }
+            val intent = requireNotNull(launcher.dynamicShortcuts.single().intent)
+            serverRule.server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) =
+                    if (request.url.encodedPath == "/api/config") json("""{"cameras":{}}""") else routes.dispatch(request)
+            }
+            lateinit var activity: MainActivity
+            scenario.onActivity { activity = it }
+            val launch = activity.intent
+            try {
+                InstrumentationRegistry.getInstrumentation().callActivityOnNewIntent(activity, intent)
+                awaitText("No cameras")
+                assertEquals("Camera unavailable", ShadowToast.getTextOfLatestToast())
+                compose.onNodeWithContentDescription("Back").assertDoesNotExist()
+                awaitLooper(what = "removed launcher shortcut") { launcher.dynamicShortcuts.isEmpty() }
+            } finally {
+                // ActivityScenario identifies its activity at teardown by its original launch intent.
+                activity.intent = launch
+            }
+        }
+    }
+
+    private fun timelineIntent() = Intent(context, MainActivity::class.java)
+        .setAction("com.jtn.frigateviewer.RECENT_TIMELINE").setIdentifier("old")
+
+    @Test
+    fun reopeningFromRecentsDoesNotReplaySearch() {
+        useServer()
+        val history = Intent(context, MainActivity::class.java).setAction("com.jtn.frigateviewer.SEARCH")
+            .addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+        ActivityScenario.launch<MainActivity>(history).use {
+            awaitLooper(what = "camera list from Recents") {
+                compose.onAllNodes(hasContentDescription("Driveway", substring = true)).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithContentDescription("Back").assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun timelineShortcutReportsAnUnreachableRecorder() {
+        useServer()
+        serverRule.server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) =
+                if (request.url.encodedPath == "/api/config") json("{}", 503) else routes.dispatch(request)
+        }
+        ActivityScenario.launch<MainActivity>(timelineIntent()).use {
+            awaitLooper(what = "offline timeline notice") {
+                compose.mainClock.advanceTimeByFrame()
+                ShadowToast.getTextOfLatestToast() == context.getString(R.string.shortcut_camera_offline)
+            }
+            compose.onNodeWithContentDescription("Back").assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun openingSettingsCancelsAPendingTimelineShortcut() {
+        useServer()
+        val release = CountDownLatch(1)
+        serverRule.server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.url.encodedPath == "/api/config") check(release.await(15, TimeUnit.SECONDS))
+                return routes.dispatch(request)
+            }
+        }
+        ActivityScenario.launch<MainActivity>(timelineIntent()).use { scenario ->
+            lateinit var vm: AppViewModel
+            scenario.onActivity { vm = ViewModelProvider(it)[AppViewModel::class.java] }
+            try {
+                awaitText("Settings")
+                compose.onNodeWithText("Settings").performClick()
+                awaitText("Appearance")
+            } finally {
+                release.countDown()
+            }
+            awaitLooper(what = "fresh camera list after leaving") { vm.startup.confirmed != null }
+            compose.waitForIdle()
+            compose.onNodeWithText("Appearance").assertExists()
+            assertEquals(null, ShadowToast.getTextOfLatestToast())
+        }
+    }
+
+    @Test
+    fun signedOutShortcutWaitsAtSignInThenOpensSearch() {
+        useServer()
+        runBlocking { context.container.settingsStore.clearSession() }
+        val intent = Intent(context, MainActivity::class.java).setAction("com.jtn.frigateviewer.SEARCH")
+        ActivityScenario.launch<MainActivity>(intent).use {
+            awaitText("Connect")
+            compose.onNodeWithText("Search").assertDoesNotExist()
+            compose.onNodeWithText("Connect").performScrollTo().performClick()
+            awaitText("Search")
+            compose.onNodeWithContentDescription("Back").assertExists()
+        }
+    }
+
+    @Test
+    fun searchShortcutWaitsForUnlock() {
+        var answer: ((Boolean, String?) -> Unit)? = null
+        useServer(appLock = true) { answer = it }
+        val intent = Intent(context, MainActivity::class.java).setAction("com.jtn.frigateviewer.SEARCH")
+        ActivityScenario.launch<MainActivity>(intent).use {
+            awaitText("Frigate is locked")
+            awaitLooper { answer != null }
+            compose.onNodeWithContentDescription("Back").assertDoesNotExist()
+            answer?.invoke(true, null)
+            awaitText("Search")
+            compose.onNodeWithContentDescription("Back").assertExists()
         }
     }
 

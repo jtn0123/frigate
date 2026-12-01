@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /** A camera as described by Frigate's `/api/config`. */
+@Serializable
 data class Camera(
     val name: String,
     val label: String,
