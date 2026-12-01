@@ -26,7 +26,6 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Done
-import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SkipNext
@@ -71,7 +70,6 @@ import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.data.reviewVodUrl
 import com.jtn.frigateviewer.data.vodUrl
-import com.jtn.frigateviewer.work.rememberClipPermissionRequest
 
 /** A review item's recording, with what happened and previous/next navigation. */
 @Composable
@@ -108,17 +106,7 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem) {
                 ) {
                     Icon(Icons.Outlined.Share, contentDescription = stringResource(R.string.rev_share_snapshot))
                 }
-                val busy = vm.clips.states[item.id].let { it == ClipState.Preparing || it == ClipState.Downloading }
-                val requestPermission = rememberClipPermissionRequest()
-                // An ongoing item has no end to cut the clip at yet.
-                IconButton(
-                    onClick = {
-                        if (vm.clips.save(session.api, item, vm.cameraLabel(item.camera)) != null) requestPermission()
-                    },
-                    enabled = !item.isOngoing && !busy,
-                ) {
-                    Icon(Icons.Outlined.Download, contentDescription = stringResource(R.string.rev_save_clip))
-                }
+                EventClipAction(vm, session, item)
             }
             // With "mark reviewed when opened" on, it already is; otherwise this is the way to.
             if (vm.trackReviews && !item.reviewed) {
@@ -353,7 +341,7 @@ private val TopShade = Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.
 
 /** How saving the clip is going, and a way to share it once saved. */
 @Composable
-private fun ClipStatus(state: ClipState, onShare: () -> Unit) {
+internal fun ClipStatus(state: ClipState, onShare: (() -> Unit)? = null) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Palette.Surface).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -374,7 +362,7 @@ private fun ClipStatus(state: ClipState, onShare: () -> Unit) {
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
         )
-        if (state is ClipState.Saved) {
+        if (state is ClipState.Saved && onShare != null) {
             TextButton(onClick = onShare) { Text(stringResource(R.string.rev_share)) }
         }
     }

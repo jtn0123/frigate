@@ -77,6 +77,10 @@ class ClipWorkerTest {
     /** What the export's job says. */
     @Volatile private var job = """{"status": "success"}"""
 
+    @Volatile private var startCode = 202
+
+    @Volatile private var otherJob = "{}"
+
     @Volatile private var cutStartReply = false
 
     @Volatile private var exportsList = "[]"
@@ -111,7 +115,8 @@ class ClipWorkerTest {
                 return when {
                     path.startsWith("/api/export/") && cutStartReply -> MockResponse.Builder()
                         .onResponseStart(mockwebserver3.SocketEffect.ShutdownConnection).build()
-                    path.startsWith("/api/export/") -> json("""{"export_id": "driveway_abc", "status": "queued"}""", code = 202)
+                    path.startsWith("/api/export/") -> json("""{"export_id": "driveway_abc", "status": "queued"}""", code = startCode)
+                    path == "/api/jobs/export/same_start" -> json(otherJob)
                     path == "/api/jobs/export/$expiredId" -> json("{}", code = 404)
                     path == "/api/exports" -> json(exportsList)
                     path.startsWith("/api/exports/") && missingInfo -> json("{}", code = 404)
@@ -143,8 +148,8 @@ class ClipWorkerTest {
         shadowOf(context as Application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
     }
 
-    private fun worker(id: UUID = UUID.randomUUID(), attempt: Int = 0) =
-        TestListenableWorkerBuilder<ClipWorker>(context).setRunAttemptCount(attempt).setId(id).setInputData(request.toData()).build()
+    private fun worker(id: UUID = UUID.randomUUID(), attempt: Int = 0, cut: ClipRequest = request) =
+        TestListenableWorkerBuilder<ClipWorker>(context).setRunAttemptCount(attempt).setId(id).setInputData(cut.toData()).build()
 
     /** The notification posted for the item, as its text. */
     private fun posted(): List<String> = shadowOf(context.getSystemService(NotificationManager::class.java)).allNotifications
@@ -178,6 +183,22 @@ class ClipWorkerTest {
     }
 
     @Test
+    fun notificationsExplainAnEmptyRangeWithoutShowingTheRequestPath() = runBlocking {
+        allowNotifications()
+        startCode = 400
+        assertTrue(worker().doWork() is ListenableWorker.Result.Failure)
+        assertEquals(listOf("Could not save the clip (No recordings for this time range.)"), posted())
+    }
+
+    @Test
+    fun notificationsHideUrlsInsideJobErrors() = runBlocking {
+        allowNotifications()
+        job = """{"status":"failed","error_message":"Could not read https://server/path?token=example"}"""
+        assertTrue(worker().doWork() is ListenableWorker.Result.Failure)
+        assertEquals(listOf("Could not save the clip (The server could not complete the clip.)"), posted())
+    }
+
+    @Test
     fun withoutThePermissionTheClipStillSavesQuietly() {
         val result = runBlocking { worker().doWork() }
 
@@ -208,6 +229,22 @@ class ClipWorkerTest {
         assertTrue(worker(id, 1).doWork() is ListenableWorker.Result.Success)
         assertEquals(1, asked.count { it.startsWith("POST ") })
         assertTrue("GET /api/exports" in asked)
+        assertArrayEquals(clip, saved.single().second)
+    }
+
+    @Test
+    fun aLostCustomPostWithAnOlderSameNameAndStartRecoversOnlyItsOwnEnd() = runBlocking {
+        val cut = request.copy(itemId = "r1/1000/1270", start = 1000, end = 1270, name = "Earlier cut")
+        val id = UUID.randomUUID()
+        cutStartReply = true
+        assertEquals(ListenableWorker.Result.retry(), worker(id, cut = cut).doWork())
+        val fields = """"camera":"driveway","name":"Earlier cut","date":1000"""
+        exportsList = """[{"id":"same_start",$fields},{"id":"driveway_abc",$fields}]"""
+        otherJob = """{"status":"success","request_start_time":1000,"request_end_time":1200}"""
+        job = """{"status":"success","request_start_time":1000,"request_end_time":1270}"""
+        assertTrue(worker(id, 1, cut).doWork() is ListenableWorker.Result.Success)
+        assertEquals(listOf("POST /api/export/driveway/start/1000/end/1270"), asked.filter { it.startsWith("POST ") })
+        assertEquals(listOf("GET /exports/driveway_abc.mp4"), asked.filter { it.startsWith("GET /exports/") })
         assertArrayEquals(clip, saved.single().second)
     }
 
@@ -259,13 +296,15 @@ class ClipWorkerTest {
     @Test
     fun interruptedDownloadRetriesTheSameExportWithoutPostingAFailure() = runBlocking {
         allowNotifications()
+        val cut = request.copy(itemId = "r1/1699999900/1700000300", start = 1_699_999_900, end = 1_700_000_300)
         val id = UUID.randomUUID()
         cutDownload = true
-        assertEquals(ListenableWorker.Result.retry(), worker(id).doWork())
+        assertEquals(ListenableWorker.Result.retry(), worker(id, cut = cut).doWork())
         assertTrue(posted().isEmpty())
         assertTrue(saved.isEmpty())
         cutDownload = false
-        assertTrue(worker(id, 1).doWork() is ListenableWorker.Result.Success)
+        assertTrue(worker(id, 1, cut).doWork() is ListenableWorker.Result.Success)
+        assertTrue(asked.contains("POST /api/export/driveway/start/1699999900/end/1700000300"))
         assertEquals(1, asked.count { it.startsWith("POST ") })
         assertEquals(2, asked.count { it == "GET /api/jobs/export/driveway_abc" })
         assertEquals(1, saved.size)

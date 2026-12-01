@@ -71,6 +71,12 @@ fun SettingsScreen(vm: AppViewModel, session: Session) {
                 verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
                 Group(stringResource(R.string.set_group_server)) {
+                    Info(
+                        Icons.Outlined.Videocam,
+                        stringResource(R.string.saved_clips),
+                        stringResource(R.string.clips_on_server),
+                        onClick = { vm.nav.push(Overlay.SavedClips()) },
+                    )
                     Info(Icons.Outlined.Link, stringResource(R.string.set_address), settings.baseUrl.trimEnd('/'))
                     Info(
                         Icons.Outlined.Person,
