@@ -2,10 +2,12 @@
 <!-- The saved settings hold a login token; keep them out of backups and transfers. -->
 <data-extraction-rules>
     <cloud-backup>
+        <exclude domain="root" path="no_backup/widget-pictures/" />
         <exclude domain="file" path="." />
         <exclude domain="sharedpref" path="." />
     </cloud-backup>
     <device-transfer>
+        <exclude domain="root" path="no_backup/widget-pictures/" />
         <exclude domain="file" path="." />
         <exclude domain="sharedpref" path="." />
     </device-transfer>

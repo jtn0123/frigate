@@ -103,13 +103,7 @@ class FrigateApi(private val client: OkHttpClient, baseUrl: String) {
     suspend fun stats(): ServerStats = getBody(url("api/stats"), ::parseStats)
 
     /** One JPEG frame of the camera's current view. */
-    suspend fun latestFrame(camera: String, height: Int): ByteArray {
-        val url = base.newBuilder().addPathSegments("api/$camera/latest.jpg")
-            .addQueryParameter("h", height.toString())
-            .addQueryParameter("cache", System.currentTimeMillis().toString())
-            .build()
-        return call(Request.Builder().url(url).build()) { it.body.bytes() }
-    }
+    suspend fun latestFrame(camera: String, height: Int): ByteArray = snapshot(camera, height).bytes
 
     /** Frigate's live feed of reviews, motion and camera switches, on the same login as everything else. */
     fun feed(): Flow<FeedEvent> = eventFeed(client, url("ws").toString())

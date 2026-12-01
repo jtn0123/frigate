@@ -7,6 +7,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -34,11 +35,14 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
+import com.jtn.frigateviewer.MainActivity
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.container
 import com.jtn.frigateviewer.data.Camera
 import com.jtn.frigateviewer.data.Remote
+import com.jtn.frigateviewer.data.profile
 import com.jtn.frigateviewer.ui.AppTheme
+import com.jtn.frigateviewer.ui.EmptyAction
 import com.jtn.frigateviewer.ui.EmptyState
 import com.jtn.frigateviewer.ui.FrigateTheme
 import com.jtn.frigateviewer.ui.LockScreen
@@ -72,12 +76,7 @@ class WidgetSetupActivity : ComponentActivity() {
             return
         }
         enableEdgeToEdge()
-        lifecycleScope.launch {
-            val settings = container.settingsStore.settings.first()
-            theme = AppTheme.byId(settings.theme)
-            locked = settings.appLock
-            if (!settings.appLock) load()
-        }
+        readSettings()
         setContent {
             FrigateTheme(theme) {
                 // The surface gives text the theme's color, as in the app.
@@ -85,7 +84,12 @@ class WidgetSetupActivity : ComponentActivity() {
                     when (locked) {
                         null -> Unit
                         true -> LockScreen(lockReason, ::unlock)
-                        false -> WidgetSetupScreen(cameras, onRetry = ::load, onClose = ::finish) { camera ->
+                        false -> WidgetSetupScreen(
+                            cameras,
+                            onRetry = ::load,
+                            onClose = ::finish,
+                            onOpenApp = { openApp.launch(Intent(this, MainActivity::class.java)) },
+                        ) { camera ->
                             WidgetChoices(this).set(id, WidgetChoice(camera.name, camera.label))
                             CameraWidget.requestUpdate(applicationContext, intArrayOf(id))
                             setResult(RESULT_OK, result(id))
@@ -94,6 +98,18 @@ class WidgetSetupActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    private val openApp = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { readSettings() }
+
+    private fun readSettings() {
+        locked = null
+        lifecycleScope.launch {
+            val settings = container.settingsStore.settings.first()
+            theme = AppTheme.byId(settings.theme)
+            locked = settings.appLock
+            if (!settings.appLock) load()
         }
     }
 
@@ -117,8 +133,10 @@ class WidgetSetupActivity : ComponentActivity() {
         lifecycleScope.launch {
             val session = container.resumeSession(container.settingsStore.settings.first(), lifecycleScope)
             cameras = session?.let {
-                loadRemote(onSessionLost = {
-                }) { it.api.config().cameras.filter { camera -> camera.enabled }.sortedBy { camera -> camera.order } }
+                loadRemote(onSessionLost = {}) {
+                    val allowed = it.api.profile().allowedCameras
+                    it.api.config().cameras.filter { camera -> camera.enabled && (allowed == null || camera.name in allowed) }
+                }
             }
         }
     }
@@ -132,6 +150,7 @@ fun WidgetSetupScreen(
     cameras: Remote<List<Camera>>?,
     onRetry: () -> Unit,
     onClose: () -> Unit,
+    onOpenApp: () -> Unit = {},
     onPick: (Camera) -> Unit,
 ) {
     Column(Modifier.fillMaxSize()) {
@@ -144,6 +163,7 @@ fun WidgetSetupScreen(
                     Icons.AutoMirrored.Outlined.Login,
                     stringResource(R.string.widget_setup_signed_out),
                     detail = stringResource(R.string.widget_setup_signed_out_detail),
+                    action = EmptyAction(stringResource(R.string.widget_open_app), onOpenApp),
                 )
                 return@TabSheet
             }

@@ -57,8 +57,13 @@ or going down included), it tries the server the way its own connections go with
 tunnel: over Wi-Fi or mobile data, or through another app's VPN while one is on. If that
 works the tunnel stays off; if not it comes up, with Android's key icon in the status bar.
 It closes a minute after the app leaves the screen. The home screen widget uses the tunnel
-only while it is up. The server address should be one the VPN routes to, such as its LAN
-address.
+only while it is up. Opening Frigate refreshes placed widgets once the route is usable.
+The refresh arrow also works over home Wi-Fi or an existing VPN such as Teleport.
+The widget shows the last saved picture and its local fetch time when the recorder is unreachable.
+Leaving Frigate refreshes the alert count, including after a short visit. Resizing a widget
+uses its saved picture.
+Require unlock hides widget images, and signing out clears the private thumbnails.
+The server address should be one the VPN routes to, such as its LAN address.
 
 **Another VPN app** (UniFi Teleport in WiFiman, Tailscale, the official WireGuard app):
 Android runs one VPN at a time, so the app's tunnel and the other VPN cannot both be on.
@@ -205,7 +210,7 @@ that a warm local cache never asks for again. Repeat the same command with
 | Login          | `POST /api/login`. The JWT arrives in `Set-Cookie` and is sent back as that cookie, so Frigate renews it before it expires. |
 | Sign out       | `GET /api/logout`, so the token stops working on the server rather than when it expires |
 | Cameras        | `GET /api/config`, which also gives the go2rtc stream names (with credentials masked) |
-| Snapshots      | `GET /api/<camera>/latest.jpg?h=<height>` |
+| Snapshots      | `GET /api/<camera>/latest.jpg?height=<height>` |
 | Review list    | `GET /api/review?after=&limit=` (filters apply on the phone) |
 | Mark reviewed, and Undo  | `POST /api/reviews/viewed` (`reviewed: false` to undo) |
 | Thumbnails     | `/clips/review/<file>` (from `thumb_path`) |
