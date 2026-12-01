@@ -1,6 +1,8 @@
 package com.jtn.frigateviewer.data
 
+import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.ui.ReviewStore
+import com.jtn.frigateviewer.ui.uiPlural
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -27,7 +29,7 @@ class BusyHistoryTest {
     private fun row(id: String, severity: String, start: Double, camera: String) =
         ReviewItem(id, camera, start, severity = severity, thumbPath = "t.webp")
 
-    private fun api(onRequest: (RecordedRequest) -> Unit = {}): FrigateApi {
+    private fun api(rows: List<ReviewItem> = alerts + detections, onRequest: (RecordedRequest) -> Unit = {}): FrigateApi {
         server.server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 onRequest(request)
@@ -37,7 +39,7 @@ class BusyHistoryTest {
                 val camera = url.queryParameter("cameras")
                 val before = url.queryParameter("before")?.toDouble() ?: Double.POSITIVE_INFINITY
                 val limit = url.queryParameter("limit")!!.toInt()
-                val page = (alerts + detections).filter {
+                val page = rows.filter {
                     it.startTime < before && (severity == null || it.severity == severity) && (camera == null || it.camera == camera)
                 }.sortedWith(compareBy<ReviewItem> { it.severity }.thenByDescending { it.startTime }).take(limit)
                 return MockResponse.Builder().body(Json.encodeToString(page)).build()
@@ -92,6 +94,60 @@ class BusyHistoryTest {
         assertTrue(store.filtered.first().reviewed)
         assertEquals("push", store.forCamera("side").single().id)
         assertTrue(store.capped && store.counts.all > 10)
+        assertEquals(uiPlural(R.plurals.rev_subtitle_capped, DAY_PAGE_LIMIT), store.pageLimitNotice)
+    }
+
+    @Test
+    fun aWarmRefreshKeepsCompleteCountsAndOnlyRetainsRowsBeyondTheFetchedBoundary() = runBlocking {
+        var now = 87_406_000L
+        val store = ReviewStore(this, limit = 10, clock = { now }, elapsed = { now }) {}
+        val old = row("tail", "alert", 1.0, "front")
+        val expired = old.copy(id = "expires", endTime = 1008.0)
+        val extended = expired.copy(id = "latest", severity = "detection")
+        val ended = old.copy(id = "ended")
+        val removed = old.copy(id = "deleted from fetched range", startTime = 1004.0)
+        val absentDetection = old.copy(id = "removed detection", severity = "detection")
+        server.server.enqueue(
+            MockResponse.Builder().body(Json.encodeToString(listOf(old, expired, ended, removed, absentDetection, extended))).build(),
+        )
+        store.refresh(FrigateApi(buildHttpClient(null, null), server.server.url("/").toString()))!!.join()
+
+        val reached = List(2) { CountDownLatch(1) }
+        val release = List(2) { CountDownLatch(1) }
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        val firstPageExpiry = alerts.last().copy(endTime = 1008.0)
+        val job = store.refresh(
+            api(alerts.dropLast(1) + firstPageExpiry + detections) {
+                val i = reads.getAndIncrement() - 1
+                if (i in reached.indices) {
+                    reached[i].countDown()
+                    check(release[i].await(10, TimeUnit.SECONDS))
+                }
+            },
+        )!!
+        try {
+            withContext(Dispatchers.IO) { assertTrue(reached[0].await(10, TimeUnit.SECONDS)) }
+            assertFalse(store.capped)
+            assertEquals(null, store.pageLimitNotice)
+            assertEquals(firstPageExpiry, store.byId(firstPageExpiry.id))
+            now += 3000
+            store.expire()
+            store.upsert(ended.copy(endTime = 2.0))
+            release[0].countDown()
+            withContext(Dispatchers.IO) { assertTrue(reached[1].await(10, TimeUnit.SECONDS)) }
+            assertEquals(null, store.byId(expired.id))
+            assertEquals(null, store.byId(firstPageExpiry.id))
+            assertEquals(null, store.byId(ended.id))
+            assertEquals(detections.first(), store.byId(extended.id))
+            assertEquals(old, store.byId(old.id))
+            assertFalse(store.capped)
+        } finally {
+            release.forEach { it.countDown() }
+        }
+        job.join()
+        assertTrue(store.capped)
+        assertEquals(old, store.byId(old.id))
+        for (gone in listOf(removed, expired, firstPageExpiry, ended, absentDetection)) assertEquals(null, store.byId(gone.id))
     }
 
     @Test
