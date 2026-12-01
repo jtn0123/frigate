@@ -79,7 +79,9 @@ class RouteReplayTest {
                 store.save(ServerSettings(baseUrl = server.url("/").toString(), token = "test-session"))
                 store.setExternalVpn(true)
                 remote.start()
-                AppViewModel(SavedStateHandle(), store, remoteAccess = remote)
+                AppViewModel(SavedStateHandle(), store, remoteAccess = remote, elapsed = {
+                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
+                })
             }
             model = vm
             assertTrue(pending.await(5, TimeUnit.SECONDS))

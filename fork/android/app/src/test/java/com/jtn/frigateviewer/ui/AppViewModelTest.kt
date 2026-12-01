@@ -168,7 +168,9 @@ class AppViewModelTest {
             MockResponse.Builder().code(503).build()
         }
         runBlocking { store.save(ServerSettings(baseUrl = url(), token = "stored")) }
-        val vm = runOnMain { AppViewModel(SavedStateHandle(), store, remoteAccess = remote) }
+        val vm = runOnMain {
+            AppViewModel(SavedStateHandle(), store, remoteAccess = remote, elapsed = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) })
+        }
         viewModels += vm
         await("settings") { vm.loaded }
         try {
