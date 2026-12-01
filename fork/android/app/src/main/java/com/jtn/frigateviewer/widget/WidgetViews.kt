@@ -22,13 +22,11 @@ internal fun views(
     now: Long = System.currentTimeMillis(),
 ): RemoteViews = RemoteViews(context.packageName, R.layout.widget_camera).apply {
     val private = content.redacted
-    val picture = if (private || choice == null) null else (content as? WidgetContent.Ready)?.picture ?: cached
-    val status = context.status(content)
-    val message = when {
-        choice == null -> context.getString(R.string.widget_choose_camera)
-        content == WidgetContent.CameraOffline -> context.getString(R.string.widget_no_picture)
-        status.isNotEmpty() -> status
-        else -> context.getString(R.string.widget_no_picture)
+    val picture = choice?.let { content.pictureFor(cached) }
+    val message = if (choice == null) {
+        context.getString(R.string.widget_choose_camera)
+    } else {
+        context.emptyMessage(content)
     }
     val label = choice?.label.orEmpty().takeUnless { private }.orEmpty()
     setTextViewText(R.id.widget_label, label)
@@ -40,6 +38,18 @@ internal fun views(
     showBadge(context, (content as? WidgetContent.Ready)?.toReview.takeIf { picture != null } ?: 0)
     setOnClickPendingIntent(R.id.widget_refresh, CameraWidget.refreshIntent(context, id))
     setOnClickPendingIntent(android.R.id.background, bodyIntent(context, id, choice, content))
+}
+
+private fun WidgetContent.pictureFor(cached: WidgetPicture?): WidgetPicture? = when {
+    redacted -> null
+    this is WidgetContent.Ready -> picture
+    this is WidgetContent.CameraOffline -> cached ?: preview
+    else -> cached
+}
+
+private fun Context.emptyMessage(content: WidgetContent): String = when (content) {
+    is WidgetContent.CameraOffline, is WidgetContent.Ready -> getString(R.string.widget_no_picture)
+    else -> status(content)
 }
 
 private const val COMPACT_WIDTH_DP = 150
@@ -61,6 +71,11 @@ private fun bodyIntent(context: Context, id: Int, choice: WidgetChoice?, content
     }
 
 private fun Context.caption(picture: WidgetPicture, now: Long, content: WidgetContent): String {
+    // Frigate does not supply the capture time of an offline preview.
+    if (picture.offline) {
+        return listOfNotNull(status(content).takeIf(String::isNotEmpty), getString(R.string.widget_camera_offline))
+            .distinct().joinToString(" · ")
+    }
     val fetched = Date(picture.fetchedAt)
     val zone = ZoneId.systemDefault()
     val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
@@ -72,8 +87,7 @@ private fun Context.caption(picture: WidgetPicture, now: Long, content: WidgetCo
     }
     return listOfNotNull(
         status(content).takeIf(String::isNotEmpty),
-        if (picture.offline && content != WidgetContent.CameraOffline) getString(R.string.widget_camera_offline) else null,
-        getString(if (content == WidgetContent.CameraOffline) R.string.widget_last_picture else R.string.widget_updated, stamp),
+        getString(if (content is WidgetContent.CameraOffline) R.string.widget_last_picture else R.string.widget_updated, stamp),
     ).joinToString(" · ")
 }
 
@@ -88,7 +102,7 @@ private fun Context.status(content: WidgetContent): String = when (content) {
     WidgetContent.SignedOut, WidgetContent.LoginRedirect -> getString(R.string.widget_sign_in)
     WidgetContent.AwaitingStorage -> getString(R.string.widget_awaiting_storage)
     WidgetContent.Locked -> getString(R.string.widget_picture_locked)
-    WidgetContent.CameraOffline -> getString(R.string.widget_camera_offline)
+    is WidgetContent.CameraOffline -> getString(R.string.widget_camera_offline)
     WidgetContent.Interrupted -> getString(R.string.widget_interrupted)
     WidgetContent.Requested -> getString(R.string.widget_requested)
     WidgetContent.Refreshing -> getString(R.string.widget_refreshing)

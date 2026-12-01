@@ -94,16 +94,23 @@ class TestHttpLatestFrame(BaseTestHttp):
             assert response.headers.get("X-Frigate-Offline") == "true"
 
     def test_latest_frame_marks_the_camera_error_image(self):
-        self.app.detected_frames_processor.get_current_frame.return_value = None
         self.app.detected_frames_processor.get_current_frame_time.return_value = 1000.0
         self.app.camera_error_image = np.zeros((20, 40, 3), np.uint8)
+        stale_frame = np.full((30, 60, 3), 255, np.uint8)
 
         with AuthTestClient(self.app) as client:
-            response = client.get("/front_door/latest.jpg")
+            for frame in (None, stale_frame):
+                with self.subTest(missing=frame is None):
+                    self.app.detected_frames_processor.get_current_frame.return_value = frame
+                    response = client.get("/front_door/latest.jpg")
 
-        assert response.status_code == 200
-        assert response.headers["X-Frigate-Placeholder"] == "true"
-        assert "X-Frigate-Offline" not in response.headers
+                    assert response.status_code == 200
+                    assert response.headers["X-Frigate-Placeholder"] == "true"
+                    assert "X-Frigate-Offline" not in response.headers
+                    image = cv2.imdecode(
+                        np.frombuffer(response.content, np.uint8), cv2.IMREAD_COLOR
+                    )
+                    np.testing.assert_array_equal(image, self.app.camera_error_image)
 
     def test_latest_frame_without_error_image_reports_no_valid_frame(self):
         self.app.detected_frames_processor.get_current_frame.return_value = None

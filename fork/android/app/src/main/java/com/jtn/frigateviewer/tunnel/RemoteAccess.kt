@@ -181,6 +181,7 @@ class RemoteAccess(
     /** The running tunnel's traffic as last read; null while it is down. */
     val stats get() = connection.stats
 
+    private var checkedPeerGeneration: Int? = null
     private val rounds = RouteRounds(scope)
     private var idleJob: Job? = null
     private var networkChanged = false
@@ -308,7 +309,8 @@ class RemoteAccess(
                 paths.moveTo(Path.TUNNEL)
                 status = TunnelStatus.Connected
                 observations.authenticated(Path.TUNNEL, status)
-            } else {
+            } else if (checkedPeerGeneration != routeGeneration) {
+                checkedPeerGeneration = routeGeneration
                 // The protected response can arrive before WireGuard publishes its first handshake.
                 check(reusePending = true, preservePeer = true)
             }

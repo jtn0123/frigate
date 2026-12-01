@@ -30,7 +30,7 @@ fun FrigateApi.liveUrl(stream: String): String {
 }
 
 /** The server can send a saved preview when its camera stops producing frames. */
-class SnapshotReply(val bytes: ByteArray, val offline: Boolean)
+class SnapshotReply(val bytes: ByteArray, val offline: Boolean, val placeholder: Boolean)
 
 internal class SnapshotLoginRedirect : IOException()
 internal class SnapshotTooLargeException : IOException("Snapshot too large")
@@ -38,7 +38,7 @@ internal class SnapshotTooLargeException : IOException("Snapshot too large")
 /** Bound even chunked responses and responses transparently decompressed by OkHttp. */
 private const val MAX_SNAPSHOT_BYTES = 8L * 1024 * 1024
 
-suspend fun FrigateApi.snapshot(camera: String, height: Int, includeOfflineImage: Boolean = true): SnapshotReply {
+suspend fun FrigateApi.snapshot(camera: String, height: Int, includePlaceholder: Boolean = true): SnapshotReply {
     val address = base.newBuilder().addPathSegment("api").addPathSegment(camera).addPathSegment("latest.jpg")
         .addQueryParameter("height", height.toString())
         .addQueryParameter("cache", System.currentTimeMillis().toString())
@@ -49,9 +49,10 @@ suspend fun FrigateApi.snapshot(camera: String, height: Int, includeOfflineImage
         ) {
             throw SnapshotLoginRedirect()
         }
-        val offline = response.header("X-Frigate-Offline") != null || response.header("X-Frigate-Placeholder") != null
-        val bytes = if (offline && !includeOfflineImage) byteArrayOf() else response.body.snapshotBytes()
-        SnapshotReply(bytes, offline)
+        val placeholder = response.header("X-Frigate-Placeholder") != null
+        val offline = placeholder || response.header("X-Frigate-Offline") != null
+        val bytes = if (placeholder && !includePlaceholder) byteArrayOf() else response.body.snapshotBytes()
+        SnapshotReply(bytes, offline, placeholder)
     }
 }
 

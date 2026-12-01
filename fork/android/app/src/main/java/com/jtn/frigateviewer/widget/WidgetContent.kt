@@ -29,7 +29,7 @@ internal sealed interface WidgetContent {
     data object Interrupted : WidgetContent
     data object Requested : WidgetContent
     data object Refreshing : WidgetContent
-    data object CameraOffline : WidgetContent
+    data class CameraOffline(val preview: WidgetPicture? = null) : WidgetContent
     data object Locked : WidgetContent
     data object SignedOut : WidgetContent
     data object LoginRedirect : WidgetContent
@@ -80,12 +80,18 @@ internal suspend fun FrigateApi.widgetContents(
 }
 
 internal suspend fun FrigateApi.loadFrame(camera: String): WidgetContent = try {
-    val reply = snapshot(camera, FRAME_HEIGHT, includeOfflineImage = false)
-    if (reply.offline) {
-        WidgetContent.CameraOffline
+    val reply = snapshot(camera, FRAME_HEIGHT, includePlaceholder = false)
+    val picture = if (reply.placeholder) {
+        null
     } else {
-        decodeFrame(reply.bytes)?.let { WidgetContent.Ready(WidgetPicture(it, System.currentTimeMillis(), false)) }
-            ?: WidgetContent.Failed(Failure.BadResponse)
+        decodeFrame(reply.bytes)?.let {
+            WidgetPicture(it, System.currentTimeMillis(), reply.offline)
+        }
+    }
+    when {
+        reply.offline -> WidgetContent.CameraOffline(picture)
+        picture != null -> WidgetContent.Ready(picture)
+        else -> WidgetContent.Failed(Failure.BadResponse)
     }
 } catch (_: SnapshotLoginRedirect) {
     WidgetContent.LoginRedirect

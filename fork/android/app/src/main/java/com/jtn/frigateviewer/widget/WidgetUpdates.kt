@@ -12,6 +12,7 @@ import androidx.core.content.ContextCompat
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.container
 import com.jtn.frigateviewer.data.Failure
+import com.jtn.frigateviewer.data.Profile
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.Session
@@ -32,7 +33,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-internal class WidgetUpdates(private val context: Context) {
+internal class WidgetUpdates(private val context: Context, private val frameBudgetMs: Long = UPDATE_TIMEOUT_MS) {
     private val choices = WidgetChoices(context)
     private val access = WidgetAccess(context)
     private val pictures = WidgetPictures(context)
@@ -96,7 +97,7 @@ internal class WidgetUpdates(private val context: Context) {
         ids.filter { id ->
             val choice = choices[id]
             val cached = if (onlyMissing && choice != null && !local.redacted) {
-                choices.owner?.let { pictures.read(it, choice.camera) }
+                choices.owner?.let { pictures.visible(it, choice.camera) }
             } else {
                 null
             }
@@ -128,7 +129,7 @@ internal class WidgetUpdates(private val context: Context) {
         val choice = choices[id]
         CameraWidget.guarded(context, manager, id) {
             val cached = if (choice != null && state !is WidgetContent.Ready && !state.redacted) {
-                choices.owner?.let { pictures.read(it, choice.camera) }
+                choices.owner?.let { pictures.visible(it, choice.camera) }
             } else {
                 null
             }
@@ -151,118 +152,171 @@ internal class WidgetUpdates(private val context: Context) {
             }
             null
         }
-        val retry = mutableSetOf<Int>()
-        if (session != null && batch.permits(session)) {
-            val pending = batch.targets.toMutableSet()
-            try {
-                current { batch.valid(choices, pending).forEach { show(it.id, WidgetContent.Refreshing) } }
-                session.api.widgetContents(batch.targets.map { it.choice }, batch.settings) { camera, content ->
-                    val refused = current {
-                        val targets = batch.valid(choices, batch.targets).filter { it.choice.camera == camera }
-                        pending.removeAll(targets.toSet())
-                        publish(camera, content, targets.map { it.id }, retry)
+        session?.let { batch.run(it) }.orEmpty()
+    }
+
+    private inner class Batch(
+        val settings: ServerSettings,
+        val epoch: Long,
+        val targets: List<Target>,
+        private val blocked: Boolean,
+    ) {
+        private val retry = mutableSetOf<Int>()
+        private val challenges = mutableMapOf<String, Challenge>()
+        private val pending = targets.toMutableSet()
+
+        private fun valid(targets: Collection<Target>) = targets.filter { choices.epoch == epoch && choices.revision(it.id) == it.revision }
+
+        suspend fun run(session: Session): Set<Int> {
+            if (blocked && !reopen(session)) return retry
+            val fetch = current {
+                valid(targets).groupBy { it.choice.camera }.filter { (camera, copies) ->
+                    val refusal = pictures.access.refusal(requireNotNull(choices.owner), camera)
+                    if (refusal == null) {
+                        copies.forEach { show(it.id, WidgetContent.Refreshing) }
+                    } else {
+                        challenge(camera, refusal)
+                        pending.removeAll(copies.toSet())
                     }
-                    if (refused.isNotEmpty() && content is WidgetContent.Failed) {
-                        verifyRefusal(session, batch.copy(targets = refused), camera, content, retry)
-                    }
+                    refusal == null
                 }
+            }
+            try {
+                frames(session, fetch)
+                if (challenges.isNotEmpty()) verify(session)
             } finally {
-                // WorkManager can stop a running job when the route disappears.
                 withContext(NonCancellable) {
                     current {
                         val stopped = if (context.disconnected()) WidgetContent.Failed(Failure.Offline) else WidgetContent.Interrupted
-                        batch.valid(choices, pending).forEach { show(it.id, stopped) }
+                        valid(pending).forEach { show(it.id, stopped) }
                     }
                 }
             }
+            return retry
         }
-        retry
+
+        private suspend fun reopen(session: Session): Boolean {
+            val token = session.token
+            val profile = WidgetSessionCheck.verify(session, token)
+            return current { latest ->
+                if (profile is Remote.Failed && profile.failure != Failure.SessionExpired) retry.addAll(valid(targets).map { it.id })
+                val currentCredential = latest.token == token || latest.token == session.token
+                val allow = profile is Remote.Ready && choices.epoch == epoch && currentCredential
+                if (allow) access.restore()
+                allow
+            }
+        }
+
+        private suspend fun frames(session: Session, fetch: Map<String, List<Target>>, verified: Profile? = null) {
+            val cameras = fetch.values.map { it.first().choice }
+            session.api.widgetContents(cameras, settings, frameBudgetMs) { camera, content ->
+                current {
+                    val copies = valid(fetch.getValue(camera))
+                    pending.removeAll(copies.toSet())
+                    if (copies.isNotEmpty()) accept(camera, content, copies, verified)
+                }
+            }
+        }
+
+        private fun accept(camera: String, content: WidgetContent, copies: List<Target>, verified: Profile?) {
+            val owner = requireNotNull(choices.owner)
+            if (content is WidgetContent.Failed && content.refusal) {
+                if (verified != null && content.reason == Failure.Forbidden) deny(camera) else challenge(camera, content)
+                return
+            }
+            val frameAccepted = content is WidgetContent.Ready || content is WidgetContent.CameraOffline
+            val authorized = frameAccepted || verified?.allowedCameras?.contains(camera) == true
+            if (verified != null && authorized) {
+                pictures.access.release(owner, camera)
+            }
+            if (content is WidgetContent.Failed && content.removed) {
+                pictures.remove(owner, camera)
+                retire(camera, content)
+            } else {
+                publish(camera, content, copies.map { it.id }, retry)
+            }
+        }
+
+        private fun challenge(camera: String, refusal: WidgetContent.Failed) {
+            pictures.access.hold(requireNotNull(choices.owner), camera, refusal)
+            challenges[camera] = Challenge(refusal, retire(camera, refusal))
+        }
+
+        private fun deny(camera: String) {
+            pictures.remove(requireNotNull(choices.owner), camera)
+            retire(camera, WidgetContent.Failed(Failure.Forbidden))
+        }
+
+        private fun authorizedRetries(profile: Profile): Map<String, List<Target>> = buildMap {
+            for ((camera, challenge) in challenges) {
+                val copies = valid(challenge.copies)
+                if (copies.isEmpty()) continue
+                when {
+                    challenge.refusal.reason == Failure.Forbidden -> deny(camera)
+                    profile.allowedCameras?.contains(camera) == false -> copies.forEach {
+                        show(it.id, WidgetContent.Failed(Failure.Forbidden))
+                    }
+                    else -> put(camera, copies)
+                }
+            }
+        }
+
+        /** All challenged cameras share one profile check with its own network deadline. */
+        private suspend fun verify(session: Session) {
+            val token = session.token
+            when (val profile = WidgetSessionCheck.verify(session, token)) {
+                is Remote.Ready -> {
+                    val replay = current { authorizedRetries(profile.value) }
+                    frames(session, replay, profile.value)
+                }
+                is Remote.Failed -> current { latest ->
+                    val currentCredential = latest.token == token && session.token == token
+                    if (profile.failure == Failure.SessionExpired && choices.epoch == epoch && currentCredential) {
+                        access.refuse(latest)
+                        pictures.clear()
+                        CameraWidget.ids(context).forEach {
+                            choices.invalidate(it)
+                            show(it, WidgetContent.SignedOut)
+                        }
+                    } else {
+                        challenges.values.forEach { retry.addAll(valid(it.copies).map { copy -> copy.id }) }
+                    }
+                }
+                Remote.Loading -> Unit
+            }
+        }
     }
 
-    private suspend fun Batch.permits(session: Session): Boolean {
-        if (!blocked) return true
-        if (WidgetSessionCheck.verify(session, session.token) !is Remote.Ready) return false
-        return current { latest ->
-            val same = choices.epoch == epoch && latest.token == session.token
-            if (same) access.restore()
-            same
-        }
-    }
-
-    /** Retire older reads of this camera, including widgets outside this refresh. */
-    private fun redactCamera(camera: String, content: WidgetContent.Failed): List<Target> {
-        pictures.remove(requireNotNull(choices.owner), camera)
-        return CameraWidget.ids(context).asList().mapNotNull { id ->
+    /** Invalidate late frames from every copy, including widgets outside this batch. */
+    private fun retire(camera: String, content: WidgetContent.Failed): List<Target> =
+        CameraWidget.ids(context).asList().mapNotNull { id ->
             val choice = choices[id]?.takeIf { it.camera == camera } ?: return@mapNotNull null
             choices.invalidate(id)
             show(id, content)
             Target(id, choice, choices.revision(id))
         }
-    }
 
-    private suspend fun verifyRefusal(
-        session: Session,
-        batch: Batch,
-        camera: String,
-        refusal: WidgetContent.Failed,
-        retry: MutableSet<Int>,
-    ) {
-        val token = session.token
-        when (val profile = WidgetSessionCheck.verify(session, token)) {
-            is Remote.Ready -> {
-                // A 403 is a camera permission decision. Only replay a challenged 401, once.
-                if (refusal.reason == Failure.Forbidden || current { batch.valid(choices, batch.targets).isEmpty() }) return
-                val allowed = profile.value.allowedCameras
-                val result = if (allowed == null || camera in allowed) {
-                    session.api.loadFrame(camera)
-                } else {
-                    WidgetContent.Failed(Failure.Forbidden)
-                }
-                current {
-                    val ids = batch.valid(choices, batch.targets).map { it.id }
-                    if (ids.isNotEmpty()) publish(camera, result, ids, retry)
-                }
-            }
-            is Remote.Failed -> current { latest ->
-                if (profile.failure != Failure.SessionExpired) {
-                    retry.addAll(batch.valid(choices, batch.targets).map { it.id })
-                } else if (choices.epoch == batch.epoch && latest.token == token && session.token == token) {
-                    access.refuse(latest)
-                    pictures.clear()
-                    CameraWidget.ids(context).forEach {
-                        choices.invalidate(it)
-                        show(it, WidgetContent.SignedOut)
-                    }
-                }
-            }
-            Remote.Loading -> Unit
+    private fun publish(camera: String, content: WidgetContent, ids: List<Int>, retry: MutableSet<Int>) {
+        val owner = requireNotNull(choices.owner)
+        val picture = when (content) {
+            is WidgetContent.Ready -> content.picture.takeIf { content.toReview == null }
+            is WidgetContent.CameraOffline -> content.preview?.takeIf { pictures.read(owner, camera) == null }
+            else -> null
         }
-    }
-
-    private fun publish(camera: String, content: WidgetContent, ids: List<Int>, retry: MutableSet<Int>): List<Target> {
-        if (ids.isEmpty()) return emptyList()
-        if (content is WidgetContent.Failed && (content.chooseAnother || content.refusal)) {
-            val copies = redactCamera(camera, content)
-            return if (content.refusal) copies else emptyList()
-        }
-        if (content is WidgetContent.Ready && content.toReview == null) {
+        if (picture != null) {
             try {
-                pictures.save(requireNotNull(choices.owner), camera, content.picture)
+                pictures.save(owner, camera, picture)
             } catch (_: IOException) {
                 // The launcher can still show this frame if storage is full.
             }
-            ids.forEach { choices.markUpdated(it, content.picture.fetchedAt) }
+            if (!picture.offline) ids.forEach { choices.markUpdated(it, picture.fetchedAt) }
         }
         if (content is WidgetContent.Failed && content.transient) retry.addAll(ids)
         ids.forEach { show(it, content) }
-        return emptyList()
     }
 
     private data class Target(val id: Int, val choice: WidgetChoice, val revision: Long)
-    private data class Batch(val settings: ServerSettings, val epoch: Long, val targets: List<Target>, val blocked: Boolean) {
-        fun valid(choices: WidgetChoices, targets: Collection<Target>) =
-            targets.filter { choices.epoch == epoch && choices.revision(it.id) == it.revision }
-    }
+    private data class Challenge(val refusal: WidgetContent.Failed, val copies: List<Target>)
 
     private companion object {
         const val MAX_PRIVACY_RETRY_MS = 30_000L

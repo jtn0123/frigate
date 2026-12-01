@@ -3,6 +3,7 @@ package com.jtn.frigateviewer.widget
 import android.content.Context
 import android.os.SystemClock
 import androidx.core.content.edit
+import com.jtn.frigateviewer.data.AuthResource
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.Profile
 import com.jtn.frigateviewer.data.Remote
@@ -24,19 +25,20 @@ internal object WidgetSessionCheck {
     suspend fun verify(session: Session, token: String): Remote<Profile> = lock.withLock {
         val key = widgetKey(requireNotNull(session.settings.widgetOwner), token)
         if (lastKey == key && SystemClock.elapsedRealtime() - checkedAt in 0 until INTERVAL_MS) return@withLock result
-        // A cancelled worker still consumed a probe. Repeated taps must also back off on a slow network.
-        lastKey = key
-        checkedAt = SystemClock.elapsedRealtime()
-        result = Remote.Failed(Failure.Timeout)
         val probe = Session(session.settings.copy(token = token))
         val reply = remote { probe.freshProfile() }
-        result = if (reply is Remote.Ready && !reply.value.matches(session.settings.username)) {
+        val checked = if (reply is Remote.Ready && !reply.value.matches(session.settings.username)) {
             Remote.Failed(Failure.BadResponse)
         } else {
             reply
         }
-        if (result is Remote.Ready) session.acceptRenewal(token, probe.token)
-        result
+        if (checked is Remote.Ready) session.acceptRenewal(token, probe.token)
+        if (checked is Remote.Ready || checked == Remote.Failed(Failure.SessionExpired)) {
+            result = checked
+            lastKey = key
+            checkedAt = SystemClock.elapsedRealtime()
+        }
+        checked
     }
 }
 
@@ -56,4 +58,23 @@ internal class WidgetAccess(context: Context) {
     fun restore() = prefs.edit { remove("refused_session") }
 
     private fun credential(settings: ServerSettings) = widgetKey(requireNotNull(settings.widgetOwner), settings.token)
+}
+
+/** Keep the thumbnail private through resize, reconfiguration and process death while its camera is challenged. */
+internal class WidgetCameraAccess(context: Context) {
+    private val prefs = context.getSharedPreferences("widget-camera-challenges", Context.MODE_PRIVATE)
+
+    fun refusal(owner: String, camera: String): WidgetContent.Failed? = when (prefs.getString(widgetKey(owner, camera), null)) {
+        "401" -> WidgetContent.Failed(Failure.Refused(AuthResource.SNAPSHOT))
+        "403" -> WidgetContent.Failed(Failure.Forbidden)
+        else -> null
+    }
+
+    fun hold(owner: String, camera: String, failure: WidgetContent.Failed) {
+        prefs.edit { putString(widgetKey(owner, camera), if (failure.reason == Failure.Forbidden) "403" else "401") }
+    }
+
+    fun release(owner: String, camera: String) = prefs.edit { remove(widgetKey(owner, camera)) }
+
+    fun clear() = prefs.edit { clear() }
 }

@@ -218,6 +218,28 @@ class RouteRecoveryTest : RemoteAccessFixture() {
     }
 
     @Test
+    fun successfulRequestsWithNoHandshakeDoNotRefillRecoveryOnEverySettledRound() = runTest {
+        backend.answers = false
+        val remote = remote(handshakeMs = 100)
+        remote.foreground()
+        advanceUntil { remote.routeDecision.value.status.unconfirmedTunnel }
+        elapse(180_000)
+        val settings = store.settings.first()
+        val before = route.checkedWithTunnel.size
+        repeat(150) {
+            remote.routeDecision.value.unconfirmedOrigin?.let { remote.authenticated(it, settings) }
+            elapse(1_000)
+        }
+        assertEquals(before + 6, route.checkedWithTunnel.size)
+        assertFalse(remote.routeReady)
+        backend.answers = true
+        remote.authenticated(requireNotNull(remote.routeDecision.value.unconfirmedOrigin), settings)
+        assertTrue(remote.routeReady)
+        assertEquals(1, backend.ups.size)
+        assertEquals(0, backend.downs.get())
+    }
+
+    @Test
     fun retryWakesTheFortySecondDelayAndSharesActiveNetworkWork() = runTest {
         route.tunnelProblem = Probe(Reach.ORIGIN_ERROR, "HTTP 502")
         val remote = remote()

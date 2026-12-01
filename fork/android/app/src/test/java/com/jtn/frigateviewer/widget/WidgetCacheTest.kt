@@ -366,6 +366,12 @@ class WidgetCacheTest {
                     assertEquals(original.fetchedAt, pictures.read(owner, "yard")?.fetchedAt)
                     assertNotNull(image())
                     assertTrue(text(7, R.id.widget_status).contains("Camera offline · Last picture"))
+                } else if (header == "X-Frigate-Offline") {
+                    assertNotNull(image())
+                    assertTrue(requireNotNull(pictures.read(owner, "yard")).offline)
+                    assertEquals("Camera offline", text(7, R.id.widget_status))
+                    WidgetUpdates(context).local(ids, onlyMissing = true)
+                    assertNotNull(image())
                 } else {
                     assertNull(image())
                     assertNull(pictures.read(owner, "yard"))
@@ -488,6 +494,88 @@ class WidgetCacheTest {
             assertNotNull(pictures.read(owner, "door"))
             assertTrue(store.settings.first().canResume)
         }
+    }
+
+    @Test
+    fun anUnverifiedRefusalHidesTheSavedFrameThroughResizeAndRestartUntilAuthorized() = runBlocking {
+        val original = picture()
+        pictures.save(owner, "yard", original)
+        updates.local(ids)
+        server.server.enqueue(MockResponse.Builder().code(401).build())
+        server.server.enqueue(MockResponse.Builder().code(503).build())
+        assertEquals(ids.toSet(), updates.refresh(intArrayOf(7)))
+        val restarted = WidgetUpdates(context)
+        restarted.local(ids, onlyMissing = true)
+        for (id in ids) assertNull(image(id))
+        assertEquals(original.fetchedAt, pictures.read(owner, "yard")?.fetchedAt)
+
+        server.server.enqueue(MockResponse.Builder().body("""{"username":"viewer","allowed_cameras":["yard"]}""").build())
+        server.server.enqueue(MockResponse.Builder().addHeader("X-Frigate-Placeholder", "true").body("error graphic").build())
+        assertTrue(restarted.refresh(intArrayOf(9)).isEmpty())
+        for (id in ids) assertNotNull(image(id))
+        assertEquals(original.fetchedAt, pictures.read(owner, "yard")?.fetchedAt)
+    }
+
+    @Test
+    fun a401OnACameraOutsideTheProfileKeepsItsFrameHiddenUntilAccessReturns() = runBlocking {
+        val original = picture()
+        pictures.save(owner, "yard", original)
+        server.server.enqueue(MockResponse.Builder().code(401).build())
+        server.server.enqueue(MockResponse.Builder().body("""{"username":"viewer","allowed_cameras":[]}""").build())
+        assertTrue(updates.refresh(ids).isEmpty())
+        assertEquals(2, server.server.requestCount)
+        assertTrue(text(7, R.id.widget_message).contains("denied"))
+        WidgetUpdates(context).local(ids, onlyMissing = true)
+        for (id in ids) assertNull(image(id))
+        assertEquals(original.fetchedAt, pictures.read(owner, "yard")?.fetchedAt)
+
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(31))
+        server.server.enqueue(MockResponse.Builder().body("""{"username":"viewer","allowed_cameras":["yard"]}""").build())
+        server.server.enqueue(MockResponse.Builder().addHeader("X-Frigate-Placeholder", "true").build())
+        updates.refresh(ids)
+        for (id in ids) assertNotNull(image(id))
+        assertEquals(original.fetchedAt, pictures.read(owner, "yard")?.fetchedAt)
+    }
+
+    @Test
+    fun aSlowProfileGetsItsOwnDeadlineAfterTheFrameBatchEnds() = runBlocking {
+        server.server.enqueue(MockResponse.Builder().code(401).build())
+        server.server.enqueue(
+            MockResponse.Builder().headersDelay(2, TimeUnit.SECONDS).body("""{"username":"viewer","allowed_cameras":["yard"]}""").build(),
+        )
+        server.server.enqueue(MockResponse.Builder().body(Buffer().write(jpegBytes())).build())
+        assertTrue(WidgetUpdates(context, frameBudgetMs = 1_000).refresh(ids).isEmpty())
+        assertNotNull(image())
+        assertNotNull(image(9))
+        assertEquals(3, server.server.requestCount)
+    }
+
+    @Test
+    fun aProfileTimeoutRetriesTheHeldCameraWithoutReusingTheTimeout() = runBlocking {
+        WidgetChoices(context)[9] = WidgetChoice("door", "Door")
+        server.server.enqueue(MockResponse.Builder().code(401).build())
+        server.server.enqueue(MockResponse.Builder().headersDelay(12, TimeUnit.SECONDS).body("{}").build())
+        assertEquals(setOf(7), updates.refresh(intArrayOf(7)))
+        server.server.enqueue(MockResponse.Builder().body("""{"username":"viewer"}""").build())
+        server.server.enqueue(MockResponse.Builder().body(Buffer().write(jpegBytes())).build())
+        assertTrue(updates.refresh(intArrayOf(7)).isEmpty())
+        assertNotNull(image())
+        assertEquals(4, server.server.requestCount)
+    }
+
+    @Test
+    fun aCancelledProfileDoesNotBlockTheNextWorkerFromVerifyingImmediately() = runBlocking {
+        server.server.enqueue(MockResponse.Builder().code(401).build())
+        server.server.enqueue(MockResponse.Builder().headersDelay(2, TimeUnit.SECONDS).body("{}").build())
+        val worker = launch(Dispatchers.IO) { updates.refresh(ids) }
+        assertEquals("/api/yard/latest.jpg", server.server.takeRequest(5, TimeUnit.SECONDS)?.url?.encodedPath)
+        assertEquals("/api/profile", server.server.takeRequest(5, TimeUnit.SECONDS)?.url?.encodedPath)
+        worker.cancelAndJoin()
+        server.server.enqueue(MockResponse.Builder().body("""{"username":"viewer"}""").build())
+        server.server.enqueue(MockResponse.Builder().body(Buffer().write(jpegBytes())).build())
+        assertTrue(updates.refresh(ids).isEmpty())
+        assertNotNull(image())
+        assertEquals(4, server.server.requestCount)
     }
 
     @Test
