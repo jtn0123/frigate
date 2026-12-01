@@ -383,6 +383,27 @@ class WidgetCacheTest {
     }
 
     @Test
+    fun aNewerOfflinePreviewReachesTheLauncherAndSurvivesARestart() = runBlocking {
+        val old = picture().copy(offline = true)
+        pictures.save(owner, "yard", old)
+        server.server.enqueue(MockResponse.Builder().addHeader("X-Frigate-Offline", "true").body(Buffer().write(jpegBytes(80, 40))).build())
+        updates.refresh(ids)
+        val saved = requireNotNull(pictures.read(owner, "yard"))
+        assertTrue(saved.offline && saved.fetchedAt > old.fetchedAt)
+        assertEquals(80, saved.bitmap.width)
+        assertNull(WidgetContent.CameraOffline(old).newerPreview(saved))
+        assertEquals(80, (image() as android.graphics.drawable.BitmapDrawable).bitmap.width)
+        assertEquals("Camera offline", text(7, R.id.widget_status))
+        WidgetUpdates(context).local(ids)
+        assertEquals(80, (image() as android.graphics.drawable.BitmapDrawable).bitmap.width)
+        assertEquals("Refresh requested · Camera offline", text(7, R.id.widget_status))
+        assertFalse(WidgetChoices(context).updatedWithin(7, CameraWidget.FRESH_MS))
+        server.server.enqueue(MockResponse.Builder().body(Buffer().write(jpegBytes())).build())
+        updates.refresh(ids)
+        assertFalse(requireNotNull(pictures.read(owner, "yard")).offline)
+    }
+
+    @Test
     fun sharedCameraIsFetchedOnceAndAccessLossRedactsEveryCopy() {
         server.server.enqueue(MockResponse.Builder().body(Buffer().write(jpegBytes())).build())
         runBlocking { updates.refresh(ids) }

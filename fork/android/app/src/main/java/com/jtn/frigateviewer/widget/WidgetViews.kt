@@ -43,9 +43,13 @@ internal fun views(
 private fun WidgetContent.pictureFor(cached: WidgetPicture?): WidgetPicture? = when {
     redacted -> null
     this is WidgetContent.Ready -> picture
-    this is WidgetContent.CameraOffline -> cached ?: preview
+    this is WidgetContent.CameraOffline -> newerPreview(cached) ?: cached
     else -> cached
 }
+
+/** A live frame takes priority. Offline frames carry only their local receipt time. */
+internal fun WidgetContent.CameraOffline.newerPreview(cached: WidgetPicture?): WidgetPicture? =
+    preview?.takeIf { cached == null || (cached.offline && it.fetchedAt > cached.fetchedAt) }
 
 private fun Context.emptyMessage(content: WidgetContent): String = when (content) {
     is WidgetContent.CameraOffline, is WidgetContent.Ready -> getString(R.string.widget_no_picture)
