@@ -20,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.createSavedStateHandle
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.jtn.frigateviewer.ui.App
@@ -32,7 +33,10 @@ import com.jtn.frigateviewer.ui.PipController
 import com.jtn.frigateviewer.ui.Tab
 import com.jtn.frigateviewer.ui.hideFromRecents
 import com.jtn.frigateviewer.widget.CameraWidget
+import com.jtn.frigateviewer.widget.refreshOnForeground
 import com.jtn.frigateviewer.work.WorkClipJobs
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val pip by lazy { PipController(this) }
@@ -118,16 +122,20 @@ class MainActivity : ComponentActivity() {
         pip.onUserLeaveHint()
     }
 
+    private var widgetRoute: Job? = null
+
     override fun onStart() {
         // Before super, which tells the screens they started: a lock due now holds them paused.
         vm.lock.onForeground()
         super.onStart()
         remoteAccess?.foreground()
+        widgetRoute = lifecycleScope.launch { refreshOnForeground(applicationContext, remoteAccess) }
     }
 
     override fun onStop() {
         super.onStop()
         vm.lock.onBackground()
+        widgetRoute?.cancel()
         remoteAccess?.background()
         // Not while a video floats in its window: the app is still in use.
         if (!isInPictureInPictureMode) refreshWidgets()

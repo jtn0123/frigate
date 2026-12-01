@@ -58,8 +58,11 @@ class WidgetSetupTest {
     }.also { container ->
         serverRule.server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
-                "/api/config" -> json("""{"cameras": {"yard": {"friendly_name": "Yard"}}}""")
+                "/api/config" -> json(
+                    """{"cameras": {"yard": {"friendly_name": "Yard"}, "hidden": {"friendly_name": "Forbidden camera"}}}""",
+                )
                     .newBuilder().addHeader("Set-Cookie", "frigate_token=renewed; Path=/").build()
+                "/api/profile" -> json("""{"allowed_cameras":["yard"]}""")
                 else -> json("{}")
             }
         }
@@ -94,6 +97,7 @@ class WidgetSetupTest {
 
         ActivityScenario.launch<WidgetSetupActivity>(intent(7)).use {
             awaitText("Yard")
+            assertEquals(0, compose.onAllNodes(hasText("Forbidden camera")).fetchSemanticsNodes().size)
             assertEquals(0, unlockAsked)
             val saved = runBlocking { container.settingsStore.settings.first { it.token == "renewed" } }
             assertEquals("admin", saved.username)

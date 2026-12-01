@@ -25,6 +25,7 @@ import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.ui.json
 import com.jtn.frigateviewer.widget.CameraWidget
 import com.jtn.frigateviewer.widget.WidgetChoices
+import com.jtn.frigateviewer.widget.WidgetUpdates
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -166,6 +167,7 @@ class MainActivityTest {
     private fun placeWidget(id: Int, updatedAt: Long) {
         val info = AppWidgetProviderInfo().apply { provider = ComponentName(context, CameraWidget::class.java) }
         shadowOf(AppWidgetManager.getInstance(context)).addBoundWidget(id, info)
+        runBlocking { WidgetUpdates(context).local(intArrayOf(id)) }
         WidgetChoices(context).markUpdated(id, updatedAt)
     }
 
