@@ -109,10 +109,13 @@ private fun SignedIn(vm: AppViewModel, session: Session) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             val returning = started
             started = true
+            if (returning) vm.reviewStore.expire()
+            launch { vm.reviewStore.followExpiry() }
             launch { vm.feed.follow(returning) }
             while (true) {
                 delay(60_000)
-                if (!vm.feed.connected) vm.refreshRecentReviews()
+                vm.reviewStore.expire()
+                if (vm.reviewStore.needsPoll(vm.feed.connected)) vm.refreshRecentReviews()
             }
         }
     }
@@ -233,6 +236,7 @@ private fun OverlayScreen(vm: AppViewModel, session: Session, imageLoader: Image
         is Overlay.LiveGrid -> LiveGridScreen(vm, session, overlay.cameras, covered)
         Overlay.Health -> HealthScreen(
             stats = vm.health.value,
+            cachedAt = vm.health.status.cachedAt,
             cameraLabel = vm::cameraLabel,
             onRetry = { vm.health.retry(session.api) },
             onBack = vm.nav::back,

@@ -77,6 +77,15 @@ class HealthScreenTest {
         compose.onNodeWithText("Retry").performScrollTo().performClick()
         compose.awaitText("3d 4h")
         assertTrue(serverRule.server.requestCount > 0)
+
+        fail.set(true)
+        com.jtn.frigateviewer.runMainLooper(HEALTH_REFRESH_MS + 50)
+        compose.awaitText("Health update failed", substring = true)
+        compose.onNodeWithText("3d 4h").assertExists()
+        fail.set(false)
+        compose.onNodeWithText("Retry").performClick()
+        compose.awaitMain { vm.health.status.cachedAt == null }
+        compose.onNodeWithText("3d 4h").assertExists()
     }
 
     @Test

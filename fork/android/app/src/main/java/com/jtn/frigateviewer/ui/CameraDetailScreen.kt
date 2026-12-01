@@ -87,7 +87,7 @@ fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, image
     val streamNames = camera.liveStreams.keys.toList()
     var streamIndex by rememberSaveable(camera.name) { mutableIntStateOf(0) }
     val stream = streams[streamIndex.coerceIn(streams.indices)]
-    var liveState by rememberSaveable(stream) { mutableStateOf(LiveState.CONNECTING) }
+    var liveState by remember(stream) { mutableStateOf(LiveState.CONNECTING) }
     val hasLive = vm.hasLiveVideo(camera)
     // Each tap on a failed stream's status starts it again, as a new route to the server would.
     var liveRetries by remember(stream) { mutableIntStateOf(0) }
@@ -107,8 +107,9 @@ fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, image
     // Leaving the app while live video plays keeps it going in a floating window.
     val pip = LocalPip.current
     val inPip = pip?.inPip == true
-    DisposableEffect(pip, camera.name, hasLive) {
-        pip?.offer(if (hasLive) camera.aspectRatio else null)
+    val canFloat = hasLive && liveState == LiveState.PLAYING
+    DisposableEffect(pip, camera.name, canFloat) {
+        pip?.offer(if (canFloat) camera.aspectRatio else null)
         onDispose { pip?.offer(null) }
     }
 
@@ -127,7 +128,12 @@ fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, image
             } else {
                 Modifier.clickable(interactionSource = null, indication = null, onClickLabel = showLarger) { expanded = true }
             }
-            val liveView = stringResource(R.string.cam_live_view, camera.label)
+            val viewLabel = when {
+                canFloat -> R.string.cam_live_view
+                hasLive && liveState == LiveState.BUFFERING -> R.string.status_camera_buffering
+                else -> R.string.status_camera_preview
+            }
+            val liveView = stringResource(viewLabel, camera.label)
             Box(Modifier.fillMaxSize().then(media).semantics { contentDescription = liveView }) {
                 if (hasLive) {
                     LiveVideo(
@@ -145,22 +151,19 @@ fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, image
                 }
             }
             // The floating window is too small for controls; it has its own.
-            if (inPip) return@Box
-            val status = when {
-                !hasLive || liveState == LiveState.FAILED -> R.string.cam_status_snapshot
-                liveState == LiveState.CONNECTING -> R.string.cam_status_connecting
-                else -> R.string.cam_status_live
-            }
+            if (inPip && canFloat) return@Box
+            val status = if (hasLive) liveState.label else R.string.status_stream_missing
             // Landscape puts the back button top-left, so the status moves out of its way.
             val place = Modifier
                 .align(if (landscape) Alignment.TopEnd else Alignment.TopStart)
                 .then(if (landscape) Modifier.safeDrawingPadding() else Modifier)
             // TalkBack reads out each change of status, which otherwise only shows.
-            if (hasLive && liveState == LiveState.FAILED) {
+            if (hasLive && liveState.fallback && !inPip) {
                 RetryLivePill(stringResource(status), place.padding(4.dp)) { liveRetries++ }
             } else {
                 LivePill(stringResource(status), live = status == R.string.cam_status_live, place.padding(10.dp), announce = true)
             }
+            if (inPip) return@Box
             Row(
                 Modifier.align(Alignment.BottomEnd).padding(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -176,7 +179,7 @@ fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, image
                 if (landscape && hasSettings) {
                     OverlayIconButton(Icons.Outlined.Tune, stringResource(R.string.cam_settings)) { showSettings = true }
                 }
-                pip?.takeIf { hasLive && it.supported }?.let { window ->
+                pip?.takeIf { canFloat && it.supported }?.let { window ->
                     OverlayIconButton(Icons.Filled.PictureInPictureAlt, stringResource(R.string.cam_picture_in_picture)) { window.enter() }
                 }
                 OverlayIconButton(
@@ -274,30 +277,34 @@ fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, image
 @Composable
 private fun CameraActivity(vm: AppViewModel, session: Session, camera: Camera, imageLoader: ImageLoader) {
     val events = vm.reviewsFor(camera.name)
+    val pageLimit = vm.reviewStore.pageLimitNotice
     val now = LocalNow.current
     LazyColumn(Modifier.fillMaxSize(), contentPadding = WindowInsets.navigationBars.asPaddingValues()) {
-        item {
-            StatRow(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 6.dp)) {
-                Stat(
-                    stringResource(R.string.cam_stat_alerts),
-                    events.count { it.isAlert }.toString(),
-                    Palette.Alert,
-                ) {
-                    vm.showReviews(camera.name, Severity.ALERT)
+        if (vm.reviewStore.activityNotice == null) {
+            item {
+                StatRow(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 6.dp)) {
+                    Stat(
+                        stringResource(R.string.cam_stat_alerts),
+                        vm.reviewStore.countLabel(events.count { it.isAlert }),
+                        Palette.Alert,
+                    ) {
+                        vm.showReviews(camera.name, Severity.ALERT)
+                    }
+                    Stat(
+                        stringResource(R.string.cam_stat_detections),
+                        vm.reviewStore.countLabel(events.count { !it.isAlert }),
+                        Palette.Detection,
+                    ) {
+                        vm.showReviews(camera.name, Severity.DETECTION)
+                    }
+                    Stat(
+                        stringResource(R.string.cam_stat_last_activity),
+                        // "12m", "3h" or "now": a full "12m ago" does not fit a third of the width.
+                        events.maxOfOrNull { it.startTime }?.let { timeSince(it, now).resolve() }
+                            ?: stringResource(if (pageLimit == null) R.string.cam_stat_none else R.string.status_unknown),
+                        Palette.TextPrimary,
+                    )
                 }
-                Stat(
-                    stringResource(R.string.cam_stat_detections),
-                    events.count { !it.isAlert }.toString(),
-                    Palette.Detection,
-                ) {
-                    vm.showReviews(camera.name, Severity.DETECTION)
-                }
-                Stat(
-                    stringResource(R.string.cam_stat_last_activity),
-                    // "12m", "3h" or "now": a full "12m ago" does not fit a third of the width.
-                    events.maxOfOrNull { it.startTime }?.let { timeSince(it, now).resolve() } ?: stringResource(R.string.cam_stat_none),
-                    Palette.TextPrimary,
-                )
             }
         }
         item {
@@ -331,7 +338,11 @@ private fun CameraActivity(vm: AppViewModel, session: Session, camera: Camera, i
                 Modifier.padding(start = 20.dp, end = 16.dp, top = 14.dp, bottom = 6.dp),
             )
         }
-        if (events.isEmpty()) {
+        if (vm.reviewStore.activityNotice != null) {
+            item { ActivityNotice(vm) }
+        } else if (pageLimit != null) {
+            item { Text(pageLimit.resolve(), Modifier.padding(horizontal = 20.dp)) }
+        } else if (events.isEmpty()) {
             item {
                 EmptyState(
                     Icons.Outlined.NightsStay,
@@ -411,7 +422,7 @@ private val STAT_GAP = 10.dp
 
 /** The status of live video that gave up, as a button that tries it again. */
 @Composable
-private fun RetryLivePill(label: String, modifier: Modifier, onRetry: () -> Unit) {
+internal fun RetryLivePill(label: String, modifier: Modifier, singleLine: Boolean = false, onRetry: () -> Unit) {
     Row(
         modifier
             .clip(RoundedCornerShape(8.dp))
@@ -420,7 +431,7 @@ private fun RetryLivePill(label: String, modifier: Modifier, onRetry: () -> Unit
             .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        LivePill(label = label, live = false, announce = true)
+        LivePill(label, live = false, Modifier.weight(1f, fill = false), announce = true, singleLine = singleLine)
         Icon(
             Icons.Filled.Refresh,
             contentDescription = null,

@@ -7,7 +7,7 @@ import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.map
-import com.jtn.frigateviewer.data.reviews
+import com.jtn.frigateviewer.data.reviewPage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -19,8 +19,8 @@ import kotlinx.coroutines.launch
  * Two ways: [refresh] takes the whole list, and [refreshRecent] only what
  * changed lately, which is all a reconnect needs on a flaky network. A recent
  * fetch asks for items still going on or ended after the newest one held,
- * less [OVERLAP_SECONDS] (the server's own times, so the phone's clock does
- * not matter), with a limit of [recentLimit]. That brings every new item and
+ * less [OVERLAP_SECONDS], with a limit of [recentLimit]. The response Date
+ * aligns local expiry with the server clock. Throttling uses the phone clock. That brings every new item and
  * every change to one still going on, which are put in by ID with the
  * server's copy winning; the rest are kept as they are, and items that ended
  * more than 24 hours ago are dropped.
@@ -41,6 +41,22 @@ internal class ReviewFetches(
     private val held: () -> Remote<List<ReviewItem>>,
     private val show: (Remote<List<ReviewItem>>) -> Unit,
 ) {
+    val status = RefreshStatus(clock)
+    var capped by mutableStateOf(false)
+        private set
+
+    var serverOffsetMs by mutableStateOf(0L)
+        private set
+
+    fun serverNow() = clock() + serverOffsetMs
+
+    private suspend fun read(api: FrigateApi, limit: Int, after: Long? = null): Remote<List<ReviewItem>> =
+        loadRemote(onSessionLost) { api.reviewPage(limit = limit, after = after) }.map { page ->
+            // Ignore implausible proxy dates. A missing Date keeps the last usable observation.
+            page.serverOffsetMs?.takeIf { it in -MAX_CLOCK_SKEW_MS..MAX_CLOCK_SKEW_MS }?.let { serverOffsetMs = it }
+            page.items
+        }
+
     /** A whole fetch is running. */
     var refreshing by mutableStateOf(false)
         private set
@@ -70,6 +86,9 @@ internal class ReviewFetches(
         again = false
         lastFetchAt = null
         lastFullAt = null
+        serverOffsetMs = 0L
+        capped = false
+        status.reset()
         refreshing = false
     }
 
@@ -112,6 +131,7 @@ internal class ReviewFetches(
     }
 
     private suspend fun catchUp(api: FrigateApi, started: Int) {
+        running?.join()
         val list = (held() as? Remote.Ready)?.value
         val newest = list?.maxOfOrNull { it.startTime }
         val fullDue = lastFullAt.let { it == null || clock() - it >= FULL_EVERY_MS }
@@ -119,7 +139,7 @@ internal class ReviewFetches(
         val fresh = if (whole) null else fetchRecent(api, after = newest.toLong() - OVERLAP_SECONDS)
         when {
             started != generation -> Unit
-            whole || (fresh != null && fresh.size >= recentLimit) -> {
+            whole || (fresh is Remote.Ready && fresh.value.size >= recentLimit) -> {
                 // Nothing to catch up from, the last whole list is old, or more changed than one page holds.
                 if (!refreshing) {
                     refreshing = true
@@ -127,21 +147,22 @@ internal class ReviewFetches(
                 }
             }
             // A failure keeps the list as it is; the next catch-up or poll tries again.
-            fresh != null -> show(held().map { merge(it, fresh) })
+            fresh is Remote.Ready -> show(status.finish(held(), held().map { merge(it, fresh.value) }))
+            fresh is Remote.Failed -> show(status.finish(held(), fresh))
         }
     }
 
-    /** Items still going on or ended after [after], or null when the request failed. */
-    private suspend fun fetchRecent(api: FrigateApi, after: Long): List<ReviewItem>? {
+    /** Items still going on or ended after [after], or the reason the read failed. */
+    private suspend fun fetchRecent(api: FrigateApi, after: Long): Remote<List<ReviewItem>> {
         lastFetchAt = clock()
-        return (loadRemote(onSessionLost) { api.reviews(limit = recentLimit, after = after) } as? Remote.Ready)?.value
+        return read(api, recentLimit, after)
     }
 
     /** [current] with [fresh] put in by ID, the server's copy winning, and items gone past the 24 hours dropped. */
     private fun merge(current: List<ReviewItem>, fresh: List<ReviewItem>): List<ReviewItem> {
         val freshById = fresh.associateBy { it.id }
         val heldIds = current.mapTo(HashSet()) { it.id }
-        val cutoff = clock() / 1000 - DAY_SECONDS
+        val cutoff = serverNow() / 1000.0 - REVIEW_DAY_SECONDS
         return (current.map { freshById[it.id] ?: it } + fresh.filter { it.id !in heldIds })
             .filter { item -> item.endTime.let { it == null || it > cutoff } }
             .sortedByDescending { it.startTime }
@@ -152,15 +173,13 @@ internal class ReviewFetches(
         try {
             val at = clock()
             lastFetchAt = at
-            val result = loadRemote(onSessionLost) { api.reviews(limit = limit) }
+            val result = read(api, limit)
             if (started != generation) return
             if (result is Remote.Ready) {
                 lastFullAt = at
-                show(result)
-            } else if (held() !is Remote.Ready) {
-                // Keep showing the last good list when a background refresh fails.
-                show(result)
+                capped = result.value.size >= limit
             }
+            show(status.finish(held(), result))
         } finally {
             if (started == generation) refreshing = false
         }
@@ -179,4 +198,7 @@ internal const val OVERLAP_SECONDS = 60L
 /** At most this many items in a recent fetch; one this full may have missed some, so a whole fetch follows. */
 internal const val RECENT_LIMIT = 200
 
-private const val DAY_SECONDS = 86_400L
+internal const val REVIEW_DAY_SECONDS = 86_400L
+
+/** Accommodate a mis-set handset while ignoring dates many days away. */
+private const val MAX_CLOCK_SKEW_MS = 7L * REVIEW_DAY_SECONDS * 1_000

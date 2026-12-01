@@ -2,6 +2,8 @@ package com.jtn.frigateviewer.data
 
 import com.jtn.frigateviewer.data.FrigateApi.Companion.JSON
 import com.jtn.frigateviewer.data.FrigateApi.Companion.REVIEW_LIMIT
+import java.time.Instant
+import java.time.temporal.ChronoUnit
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -23,15 +25,31 @@ suspend fun FrigateApi.reviews(
     after: Long? = null,
     reviewed: Boolean? = null,
 ): List<ReviewItem> {
-    val after = after ?: (System.currentTimeMillis() / 1000 - hours * 3600L)
+    val since = after ?: (Instant.now().minus(hours.toLong(), ChronoUnit.HOURS).epochSecond)
+    return reviewPage(severity, camera, limit, since, reviewed).items
+}
+
+internal data class ReviewPage(val items: List<ReviewItem>, val serverOffsetMs: Long?)
+
+/** Omitting [after] lets Frigate select its own 24-hour window, even on the first request. */
+internal suspend fun FrigateApi.reviewPage(
+    severity: Severity = Severity.ALL,
+    camera: String? = null,
+    limit: Int,
+    after: Long? = null,
+    reviewed: Boolean? = null,
+): ReviewPage {
     val url = base.newBuilder().addPathSegments("api/review")
         .addQueryParameter("limit", limit.toString())
-        .addQueryParameter("after", after.toString())
+        .apply { after?.let { addQueryParameter("after", it.toString()) } }
         .apply { severity.apiValue?.let { addQueryParameter("severity", it) } }
         .apply { camera?.let { addQueryParameter("cameras", it) } }
         .apply { reviewed?.let { addQueryParameter("reviewed", if (it) "1" else "0") } }
         .build()
-    return getBody(url) { json.decodeFromString<List<ReviewItem>>(it).sortedByDescending { item -> item.startTime } }
+    return call(Request.Builder().url(url).build()) { response ->
+        val offset = response.headers.getDate("Date")?.time?.minus(response.receivedResponseAtMillis)
+        ReviewPage(json.decodeFromString<List<ReviewItem>>(response.body.string()).sortedByDescending { it.startTime }, offset)
+    }
 }
 
 /** How much motion [camera] saw in each [scaleSeconds] slice between [after] and [before] (epoch seconds). */

@@ -52,7 +52,7 @@ class PipController(private val activity: Activity) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) enter()
     }
 
-    private fun params(): PictureInPictureParams {
+    internal fun params(): PictureInPictureParams {
         val builder = PictureInPictureParams.Builder()
         aspect?.let { builder.setAspectRatio(rational(it)) }
         bounds?.let { builder.setSourceRectHint(it) }
