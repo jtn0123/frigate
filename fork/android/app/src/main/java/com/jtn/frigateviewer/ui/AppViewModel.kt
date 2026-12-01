@@ -25,6 +25,7 @@ import com.jtn.frigateviewer.data.PtzInfo
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.RenewalWriter
 import com.jtn.frigateviewer.data.ReviewItem
+import com.jtn.frigateviewer.data.ServerConfig
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.data.SettingsStore
@@ -127,16 +128,6 @@ class AppViewModel(
 
     val nav = Navigator(saved)
 
-    /**
-     * Events as last seen, so an open one stays up after it ages out of the
-     * 24-hour list. Observable, so an event fetched to restore a screen shows up.
-     */
-    private val openedEvents = mutableStateMapOf<String, ReviewItem>()
-
-    /** IDs of open events being fetched after Android restarted the app; their screens wait for them. */
-    var restoringEvents by mutableStateOf<Set<String>>(emptySet())
-        private set
-
     val cameraStatus = RefreshStatus()
     private var cameraRead = 0
     private var cameraRefreshPending = false
@@ -153,6 +144,9 @@ class AppViewModel(
     private val sessionScope = object : CoroutineScope {
         override val coroutineContext: CoroutineContext get() = viewModelScope.coroutineContext + sessionJob
     }
+
+    internal val historicalEvents = HistoricalEvents(sessionScope, ::sessionLost)
+    val restoringEvents get() = historicalEvents.loading
 
     internal val reviewStore = ReviewStore(sessionScope, elapsed = elapsed, onSessionLost = ::sessionLost)
     val reviews get() = reviewStore.reviews
@@ -366,6 +360,7 @@ class AppViewModel(
         loginError = null
         viewModelScope.launch {
             try {
+                val loginRoute = checks.route()
                 when (val result = signIn.signIn(savedSettings, url, user, password, selfSignedCert, trustedFingerprint, httpConsent)) {
                     is SignInResult.NeedsTrust ->
                         pendingCertificate = PendingCertificate(result.fingerprint, result.changed, url, user, password)
@@ -373,7 +368,7 @@ class AppViewModel(
                     is SignInResult.SignedIn -> {
                         val saved = saveLogin(result.settings)
                         savedSettings = saved
-                        startSession(saved)
+                        startSession(saved, LoginConfig(result.config, loginRoute))
                     }
                 }
             } catch (_: AuthException) {
@@ -520,8 +515,7 @@ class AppViewModel(
         session = null
         // Thumbnails and shared snapshots stay on this phone no longer than the session.
         media?.clearCaches()
-        openedEvents.clear()
-        restoringEvents = emptySet()
+        historicalEvents.clear()
         savedClips.reset()
         inMemoryClips.reset()
         search.reset()
@@ -580,24 +574,27 @@ class AppViewModel(
     private var cameraLoad: Job? = null
     private var cameraPath: RouteDecision? = null
 
-    fun refreshCameras(): Job? {
+    fun refreshCameras(): Job? = refreshCameras(null)
+
+    private fun refreshCameras(verified: LoginConfig?): Job? {
         val api = session?.api
         val path = checks.route()
         if (api == null || path.status == TunnelStatus.Inactive) return null
         val waitingOnRoute = remoteAccess?.routeReady == false && path == cameraPath
         if (waitingOnRoute && authState == AuthState.READY && cameraLoad?.isActive == true) return cameraLoad
+        if (path != cameraPath) cameraLoad?.cancel()
         cameraPath = path
-        return startCameraRead(api, path)?.also { cameraLoad = it }
+        return startCameraRead(api, path, verified)?.also { cameraLoad = it }
     }
 
-    private fun startCameraRead(api: FrigateApi, path: RouteDecision): Job? {
+    private fun startCameraRead(api: FrigateApi, path: RouteDecision, verified: LoginConfig?): Job? {
         val read = ++cameraRead
         cameraStatus.begin()
         if (cameras !is Remote.Ready) cameras = Remote.Loading
         cameraRefreshPending = !path.isSettled || authState != AuthState.READY
         if (cameraRefreshPending) return null
         return sessionScope.launch {
-            val config = remote { remoteAccess.onCameraRoute(api::config) }
+            val config = verified?.onRoute(path)?.let { Remote.Ready(it) } ?: remote { remoteAccess.onCameraRoute(api::config) }
             // A role limited to some cameras would only get 403s from the others.
             val allowed = if (config is Remote.Ready) (profiles.load(api).await() as? Remote.Ready)?.value?.allowedCameras else null
             if (read != cameraRead) return@launch
@@ -645,17 +642,17 @@ class AppViewModel(
     fun reviewsFor(camera: String): List<ReviewItem> = reviewStore.forCamera(camera)
 
     /** The current version of a review item, or the last one seen when it has left the list. */
-    fun reviewById(id: String): ReviewItem? = reviewStore.byId(id) ?: openedEvents[id]
+    fun reviewById(id: String): ReviewItem? = reviewStore.byId(id) ?: historicalEvents.find(id)
 
     fun openEvent(item: ReviewItem) {
-        openedEvents[item.id] = item
+        historicalEvents.remember(item)
         nav.push(Overlay.Event(item.id))
         session?.let { reviewStore.opened(it.api, item, it.settings) }
     }
 
     /** Replaces the open event with another (previous or next) without growing the back stack. */
     fun showEvent(item: ReviewItem) {
-        openedEvents[item.id] = item
+        historicalEvents.remember(item)
         nav.replace(Overlay.Event(item.id))
         session?.let { reviewStore.opened(it.api, item, it.settings) }
     }
@@ -689,7 +686,7 @@ class AppViewModel(
         session?.api?.let { reviewStore.markReviewed(it, items) }
     }
 
-    private fun startSession(settings: ServerSettings) {
+    private fun startSession(settings: ServerSettings, verified: LoginConfig? = null) {
         sessionJob.cancel()
         sessionJob = SupervisorJob(viewModelScope.coroutineContext.job)
         // Bound to this session's job: a token renewed for an ended session is not saved over the next one's.
@@ -708,31 +705,16 @@ class AppViewModel(
         checks.newSession(foreground)
         authEvent("SIGNED_IN")
         cameraStatus.reset()
+        historicalEvents.clear()
         cameras = Remote.Loading
         reviewStore.reset()
         profiles.reset()
         // Read at once for the controls, even when the camera list cannot be.
         session?.let { profiles.load(it.api) }
-        refreshCameras()
+        refreshCameras(verified)
         refreshReviews()
         loadVersion()
-        restoreEvents()
-    }
-
-    /**
-     * Fetches the events of screens restored after Android stopped the app. Only
-     * the last 24 hours are listed, so one opened from Search would be missing.
-     */
-    private fun restoreEvents() {
-        val api = session?.api ?: return
-        val missing = nav.overlays.filterIsInstance<Overlay.Event>().map { it.reviewId }.filter { it !in openedEvents }.toSet()
-        restoringEvents = missing
-        missing.forEach { id ->
-            sessionScope.launch {
-                (load { api.review(id) } as? Remote.Ready)?.let { openedEvents[id] = it.value }
-                restoringEvents = restoringEvents - id
-            }
-        }
+        session?.api?.let { api -> nav.overlays.filterIsInstance<Overlay.Event>().forEach { historicalEvents.restore(api, it.reviewId) } }
     }
 
     private fun loadVersion() {
@@ -826,6 +808,10 @@ enum class AuthState {
 private fun authHistoryLog() = TunnelLog(capacity = 40, echo = { entry ->
     if (BuildConfig.DEBUG && android.os.Build.VERSION.SDK_INT > 0) Log.i("FrigateAuth", entry)
 })
+
+private class LoginConfig(private val config: ServerConfig, private val route: RouteDecision) {
+    fun onRoute(current: RouteDecision) = config.takeIf { current == route && current.status is TunnelStatus.ServerRoute }
+}
 
 private data class PendingEnd(val reason: SignOutReason, val expected: ServerSettings, val route: RouteDecision?)
 

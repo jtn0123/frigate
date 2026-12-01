@@ -209,6 +209,8 @@ class ReviewStoreTest {
     fun aFullResponseIsReportedAsCapped() = runBlocking {
         val small = ReviewStore(CoroutineScope(Dispatchers.Unconfined), limit = 4) {}
         server.enqueue(MockResponse.Builder().body(sample).build())
+        // A legacy proxy repeats its full mixed page even for narrower cursors.
+        server.enqueue(MockResponse.Builder().body(sample).build())
         small.refresh(api)!!.join()
         assertTrue("4 of at most 4 may leave some out", small.capped)
         assertNull(small.activityNotice)

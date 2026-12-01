@@ -183,7 +183,8 @@ internal fun PlaybackLayout(
     title: String,
     actions: @Composable RowScope.() -> Unit = {},
     steps: Steps? = null,
-    onPosition: ((Long) -> Unit)? = null,
+    playback: VodPlayback = rememberVodPlayback(session, url),
+    detailsKey: String = url,
     details: @Composable () -> Unit,
 ) {
     val landscape = isLandscape()
@@ -191,8 +192,6 @@ internal fun PlaybackLayout(
     ImmersiveEffect(landscape)
     // Back leaves fullscreen before it leaves the recording.
     FullscreenBackHandler(landscape, setFullscreen)
-    // One player for both layouts, so turning the phone carries on where it was.
-    val playback = rememberVodPlayback(session, url, onPosition)
 
     if (landscape) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -246,7 +245,7 @@ internal fun PlaybackLayout(
         }
         TabSheet(Modifier.padding(top = 12.dp)) {
             // Each item opens at the top of its details, though stepping keeps the screen.
-            key(url) {
+            key(detailsKey) {
                 Column(
                     Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),

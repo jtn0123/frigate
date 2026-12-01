@@ -18,6 +18,7 @@ import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.waitOnMain
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -28,6 +29,7 @@ import mockwebserver3.MockResponse
 import mockwebserver3.RecordedRequest
 import mockwebserver3.junit4.MockWebServerRule
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -60,6 +62,7 @@ class AppScreenTest {
     private val isHeading = SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)
 
     /** Bodies sent to mark items, in order. */
+    private val historicalReads = AtomicInteger()
     private val marks = CopyOnWriteArrayList<String>()
 
     /** The app signed in to a fake Frigate, which answers marking with [markStatus] and the list with [reviewStatus]. */
@@ -68,6 +71,12 @@ class AppScreenTest {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
                 "/api/config" -> MockResponse.Builder().body("""{"cameras": {}}""").build()
                 "/api/review" -> MockResponse.Builder().code(reviewStatus).body(review).build()
+                "/api/review/gone" -> json("{}", 404)
+                "/api/review/historical" -> if (historicalReads.incrementAndGet() == 1) {
+                    json("{}", 503)
+                } else {
+                    json(review.trim().removeSurrounding("[", "]").replace("r1", "historical"))
+                }
                 "/api/reviews/viewed" -> {
                     marks += request.body?.utf8().orEmpty()
                     MockResponse.Builder().code(markStatus).body("{}").build()
@@ -195,6 +204,16 @@ class AppScreenTest {
         compose.onNodeWithText("Retry").performScrollTo().performClick()
 
         awaitMain { serverRule.server.requestCount > before }
+    }
+
+    @Test
+    fun retryFetchesTheHistoricalItemEvenWhenTheDayLoaded() {
+        val id = "historical"
+        val vm = show(SavedStateHandle(mapOf("overlays" to encodeOverlays(listOf(Overlay.Event(id))))))
+        compose.onNodeWithText("This is no longer available").assertDoesNotExist()
+        compose.onNodeWithText("Retry").performScrollTo().performClick()
+        awaitMain { vm.reviewById(id) != null }
+        assertEquals(2, historicalReads.get())
     }
 
     @Test

@@ -31,6 +31,7 @@ import kotlinx.coroutines.cancel
 import mockwebserver3.MockResponse
 import mockwebserver3.junit4.MockWebServerRule
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Rule
 import org.junit.Test
@@ -50,6 +51,26 @@ class CameraStatusTest {
 
     @After
     fun tearDown() = scope.cancel()
+
+    @Test
+    fun permittedCameraStartsItsSnapshotWhileHistoryAndVersionStillWait() {
+        val picture = CountDownLatch(1)
+        compose.showApp(server.server, temp.root, scope) { request ->
+            when (request.url.encodedPath) {
+                "/api/config" -> json(config)
+                "/api/review", "/api/version" -> {
+                    check(picture.await(10, TimeUnit.SECONDS))
+                    json("[]")
+                }
+                "/api/front/latest.jpg" -> {
+                    picture.countDown()
+                    json("{}", 503)
+                }
+                else -> null
+            }
+        }
+        assertEquals(0L, picture.count)
+    }
 
     @Test
     fun pullingKeepsTheGridWhileConfigIsSlowAndWhenItFails() {

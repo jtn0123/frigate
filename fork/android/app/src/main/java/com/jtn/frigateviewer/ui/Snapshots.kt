@@ -82,11 +82,16 @@ class Snapshots(
      * Fetches [camera]'s picture with [fetch] every [intervalMs] until cancelled.
      * [onSessionLost] runs each time the server refuses the login.
      */
-    suspend fun follow(camera: String, intervalMs: Long, onSessionLost: () -> Unit = {}, fetch: suspend () -> PreviewFrame) {
+    suspend fun follow(camera: String, intervalMs: Long, onSessionLost: () -> Unit = {}, fetch: suspend () -> PreviewFrame?) {
         states[camera]?.let { states[camera] = it.resuming(clock(), intervalMs) }
+        var retryMs = intervalMs
         while (true) {
             refresh(camera, intervalMs, onSessionLost, fetch)
-            delay(intervalMs)
+            val snapshot = get(camera)
+            val unavailable = snapshot.failed || snapshot.offlinePreview
+            val wait = if (unavailable) retryMs else intervalMs
+            retryMs = if (unavailable) (wait * 2).coerceAtMost(maxOf(intervalMs, MAX_RETRY_MS)) else intervalMs
+            delay(wait)
         }
     }
 
@@ -95,7 +100,7 @@ class Snapshots(
      * expired login is not one more missed picture: [onSessionLost] runs, so
      * the app can ask to sign in again.
      */
-    suspend fun refresh(camera: String, intervalMs: Long, onSessionLost: () -> Unit = {}, fetch: suspend () -> PreviewFrame) {
+    suspend fun refresh(camera: String, intervalMs: Long, onSessionLost: () -> Unit = {}, fetch: suspend () -> PreviewFrame?) {
         val request = Any()
         requests[camera] = request
         val reply = try {
@@ -152,3 +157,5 @@ internal fun offlineLabel(staleMs: Long): UiText {
     }
     return uiText(R.string.picture_offline, age)
 }
+
+private const val MAX_RETRY_MS = 60_000L

@@ -8,7 +8,9 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import com.jtn.frigateviewer.data.AuthException
+import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.HttpException
+import com.jtn.frigateviewer.data.buildHttpClient
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -85,10 +87,65 @@ class SnapshotsTest {
         assertEquals("Offline, 12s", offlineLabel(12_000).english())
 
         down.set(false)
-        now += 5_000
-        advanceTimeBy(5_000)
+        now += 10_000
+        advanceTimeBy(10_000)
         assertNull("A new picture is live again", snapshots["yard"].staleMs)
         following.cancel()
+    }
+
+    @Test
+    fun repeatedFailuresBackOffAndSuccessAndForegroundResetTheDelay() = runTest {
+        val snapshots = Snapshots(decode = { picture })
+        val attempts = mutableListOf<Long>()
+        var down = true
+        fun follow() = backgroundScope.launch {
+            snapshots.follow("yard", 1_000) {
+                attempts += testScheduler.currentTime
+                if (down) throw IOException("offline")
+                PreviewFrame(byteArrayOf(1), false)
+            }
+        }
+        val first = follow()
+        advanceTimeBy(125_000)
+        assertEquals(listOf(0L, 1000L, 3000L, 7000L, 15000L, 31000L, 63000L, 123000L), attempts)
+        first.cancel()
+        follow()
+        runCurrent()
+        assertEquals(125_000L, attempts.last())
+        down = false
+        advanceTimeBy(2_001)
+        assertEquals(listOf(125_000L, 126_000L, 127_000L), attempts.takeLast(3))
+    }
+
+    @Test
+    fun aPlaceholderKeepsTheLiveFrameAndBacksOffUntilARealImageArrives() = runTest {
+        val server = serverRule.server
+        val api = FrigateApi(buildHttpClient(null, null), server.url("/").toString())
+        server.enqueue(MockResponse.Builder().body(Buffer().write(png)).build())
+        server.enqueue(MockResponse.Builder().addHeader("X-Frigate-Placeholder", "true").body(Buffer().write(png)).build())
+        val live = requireNotNull(api.cameraPreview("yard", 180))
+        val placeholder = api.cameraPreview("yard", 180)
+        val snapshots = Snapshots(clock = { testScheduler.currentTime }, decode = { picture })
+        val attempts = mutableListOf<Long>()
+        var reply = placeholder
+        snapshots.refresh("yard", 1_000) { live }
+        backgroundScope.launch {
+            snapshots.follow("yard", 1_000) {
+                attempts += testScheduler.currentTime
+                reply
+            }
+        }
+        advanceTimeBy(7_001)
+        assertEquals(listOf(0L, 1000L, 3000L, 7000L), attempts)
+        assertTrue(snapshots["yard"].failed)
+        assertFalse(snapshots["yard"].offlinePreview)
+        assertSame(picture, snapshots["yard"].frame)
+        assertEquals(0L, snapshots["yard"].takenAt)
+        reply = live
+        advanceTimeBy(9_000)
+        assertEquals(listOf(15_000L, 16_000L), attempts.takeLast(2))
+        assertFalse(snapshots["yard"].failed)
+        assertEquals(16_000L, snapshots["yard"].takenAt)
     }
 
     @Test
@@ -241,9 +298,9 @@ class SnapshotsTest {
             offlineTag.assertIsDisplayed()
         }
         down.set(false)
-        repeat(2) {
-            now += 5_000
-            compose.mainClock.advanceTimeBy(5_100)
+        for (wait in listOf(10_000L, 5_000L)) {
+            now += wait
+            compose.mainClock.advanceTimeBy(wait + 100)
             compose.awaitMain { snapshot().takenAt == now }
             compose.onNode(hasContentDescription("Driveway", substring = true)).assertIsDisplayed()
             compose.onNode(hasContentDescription("camera offline", substring = true)).assertDoesNotExist()

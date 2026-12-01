@@ -57,6 +57,8 @@ class AppViewModelTest : ViewerSessionFixture() {
         signIn(vm)
 
         assertEquals("jwt1", runBlocking { store.settings.first() }.token)
+        await("cameras after sign-in") { vm.cameras is Remote.Ready }
+        assertEquals("Reuse the verified config", 1, paths.count { it == "/api/config" })
         assertTrue("Stored encrypted", file.readBytes().decodeToString().contains("v1:"))
         assertFalse("Not stored in plain text", file.readBytes().decodeToString().contains("jwt1"))
     }

@@ -4,16 +4,19 @@ import com.jtn.frigateviewer.data.FrigateApi.Companion.JSON
 import com.jtn.frigateviewer.data.FrigateApi.Companion.REVIEW_LIMIT
 import java.time.Instant
 import java.time.temporal.ChronoUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okhttp3.HttpUrl
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
 /**
  * The review items of the last [hours], newest first. `/api/review` lists alerts
- * before detections (so its limit keeps alerts), which this undoes for the day lists.
+ * before detections, so a full mixed response needs a second read for detections.
  * With [after] (epoch seconds), only items still going on or ended after it.
  * With [reviewed] set, only the items the user has (true) or has not (false) reviewed.
  */
@@ -26,26 +29,85 @@ suspend fun FrigateApi.reviews(
     reviewed: Boolean? = null,
 ): List<ReviewItem> {
     val since = after ?: (Instant.now().minus(hours.toLong(), ChronoUnit.HOURS).epochSecond)
-    return reviewPage(severity, camera, limit, since, reviewed).items
+    return newestReviews(reviewUrl(severity, camera, since, reviewed), limit).items
 }
 
-internal data class ReviewPage(val items: List<ReviewItem>, val serverOffsetMs: Long?)
+internal data class ReviewPage(val items: List<ReviewItem>, val serverOffsetMs: Long?, val partial: Boolean = false)
 
 /** Omitting [after] lets Frigate select its own 24-hour window, even on the first request. */
-internal suspend fun FrigateApi.reviewPage(
+internal suspend fun FrigateApi.reviewPage(limit: Int, after: Long? = null): ReviewPage =
+    readReviewPage(reviewUrl(after = after), limit)
+
+/** A full day is needed for accurate per-camera counts, even if the server fills the first page with alerts. */
+internal suspend fun FrigateApi.reviewDay(limit: Int): ReviewPage {
+    val url = reviewUrl()
+    val first = readReviewPage(url, limit)
+    if (first.items.size < limit) return first
+    return withContext(Dispatchers.Default) { collectDay(url, first, limit) }
+}
+
+private suspend fun FrigateApi.collectDay(url: HttpUrl, first: ReviewPage, limit: Int): ReviewPage {
+    val byId = first.items.associateByTo(mutableMapOf()) { it.id }
+    var complete = true
+    for (severity in listOf(Severity.ALERT, Severity.DETECTION)) {
+        val page = first.items.filter { it.severity == severity.apiValue }
+        // Seeing any detection proves that the severity-first mixed request included every alert.
+        if (severity == Severity.ALERT && page.size < limit) continue
+        val scoped = url.newBuilder().setQueryParameter("severity", severity.apiValue).build()
+        val initial = if (page.size == limit) page else readReviewPage(scoped, limit).items
+        if (!collectOlder(scoped, initial, limit, byId)) complete = false
+    }
+    return first.copy(items = byId.values.sortedByDescending { it.startTime }, partial = !complete)
+}
+
+/** Include the boundary timestamp again: simultaneous events on different cameras can straddle a page. */
+private suspend fun FrigateApi.collectOlder(
+    url: HttpUrl,
+    first: List<ReviewItem>,
+    limit: Int,
+    byId: MutableMap<String, ReviewItem>,
+): Boolean {
+    var page = first
+    var before: Double? = null
+    var requested = limit
+    while (true) {
+        // Some servers or proxies ignore the cursor. Retain what is known as a partial day.
+        val severity = url.queryParameter("severity")
+        if (page.any { it.severity != severity || (before != null && it.startTime >= before) }) return false
+        page.associateByTo(byId) { it.id }
+        if (page.size < requested) return true
+        val oldest = page.last().startTime
+        before = Math.nextUp(oldest)
+        // Make room for every row at the inclusive boundary plus a new page, even when timestamps tie.
+        requested = limit + page.count { it.startTime == oldest }
+        page = readReviewPage(url.newBuilder().setQueryParameter("before", before.toString()).build(), requested).items
+    }
+}
+
+/** The mixed response already holds the newest alerts. At the limit detections need their own page. */
+internal suspend fun FrigateApi.newestReviews(url: HttpUrl, limit: Int): ReviewPage {
+    val page = readReviewPage(url, limit)
+    if (url.queryParameter("severity") != null || page.items.size < limit || page.items.none { it.isAlert }) return page
+    val detections = readReviewPage(url.newBuilder().setQueryParameter("severity", Severity.DETECTION.apiValue).build(), limit)
+    val merged = (page.items.filter { it.isAlert } + detections.items).distinctBy { it.id }.sortedByDescending { it.startTime }
+    return page.copy(items = merged.take(limit))
+}
+
+private fun FrigateApi.reviewUrl(
     severity: Severity = Severity.ALL,
     camera: String? = null,
-    limit: Int,
     after: Long? = null,
     reviewed: Boolean? = null,
-): ReviewPage {
-    val url = base.newBuilder().addPathSegments("api/review")
-        .addQueryParameter("limit", limit.toString())
+) =
+    url("api/review").newBuilder()
         .apply { after?.let { addQueryParameter("after", it.toString()) } }
         .apply { severity.apiValue?.let { addQueryParameter("severity", it) } }
         .apply { camera?.let { addQueryParameter("cameras", it) } }
         .apply { reviewed?.let { addQueryParameter("reviewed", if (it) "1" else "0") } }
         .build()
+
+private suspend fun FrigateApi.readReviewPage(base: HttpUrl, limit: Int): ReviewPage {
+    val url = base.newBuilder().setQueryParameter("limit", limit.toString()).build()
     return call(Request.Builder().url(url).build()) { response ->
         val offset = response.headers.getDate("Date")?.time?.minus(response.receivedResponseAtMillis)
         ReviewPage(json.decodeFromString<List<ReviewItem>>(response.body.string()).sortedByDescending { it.startTime }, offset)

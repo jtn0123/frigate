@@ -6,7 +6,9 @@ import androidx.compose.runtime.setValue
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ReviewItem
+import com.jtn.frigateviewer.data.ReviewPage
 import com.jtn.frigateviewer.data.map
+import com.jtn.frigateviewer.data.reviewDay
 import com.jtn.frigateviewer.data.reviewPage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -55,17 +57,17 @@ internal class ReviewFetches(
     /** Re-sample Date without replacing the held list. Ignore dates from requests predating the correction. */
     suspend fun recheckClock(api: FrigateApi) {
         clockGeneration++
-        read(api, limit = 1)
+        read { api.reviewPage(limit = 1) }
     }
 
-    private suspend fun read(api: FrigateApi, limit: Int, after: Long? = null): Remote<List<ReviewItem>> {
+    private suspend fun read(fetch: suspend () -> ReviewPage): Remote<ReviewPage> {
         val started = clockGeneration
-        return loadRemote(onSessionLost) { api.reviewPage(limit = limit, after = after) }.map { page ->
+        return loadRemote(onSessionLost, fetch).map { page ->
             val offset = page.serverOffsetMs
             if (started == clockGeneration && offset != null && offset in -MAX_CLOCK_SKEW_MS..MAX_CLOCK_SKEW_MS) {
                 epochAtBoot = clock() + offset - elapsed()
             }
-            page.items
+            page
         }
     }
 
@@ -168,7 +170,7 @@ internal class ReviewFetches(
     /** Items still going on or ended after [after], or the reason the read failed. */
     private suspend fun fetchRecent(api: FrigateApi, after: Long): Remote<List<ReviewItem>> {
         lastFetchAt = elapsed()
-        return read(api, recentLimit, after)
+        return read { api.reviewPage(recentLimit, after) }.map { it.items }
     }
 
     /** [current] with [fresh] put in by ID, the server's copy winning, and items gone past the 24 hours dropped. */
@@ -186,13 +188,13 @@ internal class ReviewFetches(
         try {
             val at = elapsed()
             lastFetchAt = at
-            val result = read(api, limit)
+            val result = read { api.reviewDay(limit) }
             if (started != generation) return
             if (result is Remote.Ready) {
                 lastFullAt = at
-                capped = result.value.size >= limit
+                capped = result.value.partial
             }
-            show(status.finish(held(), result))
+            show(status.finish(held(), result.map { it.items }))
         } finally {
             if (started == generation) refreshing = false
         }

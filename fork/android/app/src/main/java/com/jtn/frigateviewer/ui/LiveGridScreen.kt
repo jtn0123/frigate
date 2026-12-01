@@ -44,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -77,7 +78,12 @@ fun LiveGridScreen(vm: AppViewModel, session: Session, chosen: List<String>, cov
         }
         return
     }
-    val shown = liveGridCameras(all, chosen)
+    val context = LocalContext.current
+    val preferences = remember(context, session.settings.baseUrl, session.settings.username) {
+        LiveGridPreferences(context, session.settings)
+    }
+    val selection = remember(preferences, chosen) { chosen.ifEmpty(preferences::load) }
+    val shown = liveGridCameras(all, selection)
     var picking by rememberSaveable { mutableStateOf(false) }
     val landscape = isLandscape()
     // Covered, the screen above has the bars; uncovered, they are hidden again.
@@ -86,8 +92,10 @@ fun LiveGridScreen(vm: AppViewModel, session: Session, chosen: List<String>, cov
     val gridContent: @Composable (Modifier) -> Unit = { modifier ->
         BoxWithConstraints(modifier) {
             // Fill the space: in landscape the height decides each tile's width.
-            val across = (maxWidth - GAP) / 2
-            val tileWidth = if (landscape) minOf(across, (maxHeight - GAP) / 2 * TILE_ASPECT) else across
+            val columns = minOf(2, shown.size)
+            val rows = (shown.size + columns - 1) / columns
+            val across = (maxWidth - GAP * (columns - 1)) / columns
+            val tileWidth = if (landscape) minOf(across, (maxHeight - GAP * (rows - 1)) / rows * TILE_ASPECT) else across
             Column(Modifier.align(Alignment.Center), verticalArrangement = Arrangement.spacedBy(GAP)) {
                 shown.chunked(2).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(GAP)) {
@@ -110,8 +118,12 @@ fun LiveGridScreen(vm: AppViewModel, session: Session, chosen: List<String>, cov
     if (landscape) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             grid(Modifier.fillMaxSize().safeDrawingPadding())
-            IconButton(onClick = { vm.nav.back() }, modifier = Modifier.safeDrawingPadding().padding(4.dp)) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cam_back), tint = Color.White)
+            Row(
+                Modifier.fillMaxWidth().safeDrawingPadding().padding(4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                OverlayIconButton(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.cam_back)) { vm.nav.back() }
+                OverlayIconButton(Icons.Outlined.Edit, stringResource(R.string.cam_live_choose)) { picking = true }
             }
         }
     } else {
@@ -137,6 +149,7 @@ fun LiveGridScreen(vm: AppViewModel, session: Session, chosen: List<String>, cov
     if (picking && !covered) {
         CameraPicker(all, shown.map { it.name }, onDismiss = { picking = false }) { names ->
             picking = false
+            preferences.save(names)
             vm.nav.replace(Overlay.LiveGrid(names))
         }
     }
