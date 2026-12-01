@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.ui
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -86,6 +87,7 @@ internal fun SavedClipsScreen(vm: AppViewModel, session: Session, playingId: Str
         }
         TabSheet {
             Column {
+                ClipSortLabel()
                 message?.let { Text(it.resolve(), Modifier.padding(16.dp), color = Palette.Alert) }
                 RemoteContent(rows, onRetry = { refresh++ }) { items ->
                     if (items.isEmpty()) EmptyState(Icons.Outlined.VideoLibrary, stringResource(R.string.clips_empty))
@@ -98,7 +100,13 @@ internal fun SavedClipsScreen(vm: AppViewModel, session: Session, playingId: Str
                                 onPlay = { vm.nav.push(Overlay.SavedClips(clip.id)) },
                                 onDownload = { share -> vm.clips.download(api, clip, share) },
                                 onDelete = {
-                                    if (vm.controls.isAdmin) confirmId = clip.id else message = uiText(R.string.clips_delete_forbidden)
+                                    if (vm.controls.adminRole ==
+                                        false
+                                    ) {
+                                        message = uiText(R.string.clips_delete_forbidden)
+                                    } else {
+                                        confirmId = clip.id
+                                    }
                                 },
                                 deleteEnabled = deleting == null,
                             )
@@ -120,12 +128,7 @@ internal fun SavedClipsScreen(vm: AppViewModel, session: Session, playingId: Str
                     deleting = target.id
                     scope.launch {
                         val result = loadRemote({ lost() }) { api.deleteExport(target.id) }
-                        message = when {
-                            result !is Remote.Failed -> null
-                            result.failure == Failure.Forbidden || result.failure is Failure.Refused ->
-                                uiText(R.string.clips_delete_forbidden)
-                            else -> result.text
-                        }
+                        message = (result as? Remote.Failed)?.failure?.deleteMessage()
                         deleting = null
                         refresh++
                     }
@@ -134,6 +137,27 @@ internal fun SavedClipsScreen(vm: AppViewModel, session: Session, playingId: Str
         )
     }
 }
+
+private fun Failure.deleteMessage() = when (this) {
+    Failure.Forbidden, is Failure.Refused -> uiText(R.string.clips_delete_forbidden)
+    is Failure.Http -> when (code) {
+        400 -> uiText(R.string.clips_delete_in_use)
+        404 -> uiText(R.string.clips_unavailable)
+        else -> clipMessage
+    }
+    else -> clipMessage
+}
+
+@Composable
+internal fun ClipSortLabel() {
+    Text(stringResource(R.string.clips_sort_order), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = Palette.TextSecondary)
+}
+
+@Composable
+private fun clipActionLabel(
+    @StringRes action: Int,
+    name: String,
+) = stringResource(R.string.clips_named_action, stringResource(action), name)
 
 @Composable
 internal fun SavedClipRow(
@@ -146,7 +170,8 @@ internal fun SavedClipRow(
     deleteEnabled: Boolean,
 ) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(clip.name.ifBlank { clip.id }, style = MaterialTheme.typography.titleMedium)
+        val name = clip.name.ifBlank { clip.id }
+        Text(name, style = MaterialTheme.typography.titleMedium)
         Text(cameraLabel, style = MaterialTheme.typography.bodyMedium)
         clip.date?.let { date ->
             Text(stringResource(R.string.clip_date_time, dayLabel(date).resolve(), formatClock(date)), color = Palette.TextSecondary)
@@ -160,23 +185,23 @@ internal fun SavedClipRow(
             Text(stringResource(status), Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
             FlowRow {
                 if (clip.status == ExportStatus.READY) {
-                    IconButton(onClick = onPlay) { Icon(Icons.Outlined.PlayArrow, stringResource(R.string.clips_play)) }
-                    IconButton(onClick = { onDownload(false) }, enabled = !download.busy) {
-                        Icon(Icons.Outlined.Download, stringResource(R.string.clips_download))
+                    IconButton(onClick = onPlay) { Icon(Icons.Outlined.PlayArrow, clipActionLabel(R.string.clips_play, name)) }
+                    IconButton(onClick = { onDownload(false) }, enabled = !download.busy && download !is ClipState.Saved) {
+                        Icon(Icons.Outlined.Download, clipActionLabel(R.string.clips_download, name))
                     }
                     IconButton(onClick = { onDownload(true) }, enabled = !download.busy) {
                         val share = if (download is ClipState.Saved) R.string.rev_share else R.string.clips_save_share
-                        Icon(Icons.Outlined.Share, stringResource(share))
+                        Icon(Icons.Outlined.Share, clipActionLabel(share, name))
                     }
                 }
                 if (!clip.inProgress && !clip.failedJob) {
                     IconButton(onClick = onDelete, enabled = deleteEnabled && !download.busy) {
-                        Icon(Icons.Outlined.Delete, stringResource(R.string.clips_delete))
+                        Icon(Icons.Outlined.Delete, clipActionLabel(R.string.clips_delete, name))
                     }
                 }
             }
         }
-        if (download != null) ClipStatus(download) { onDownload(true) }
+        if (download != null) ClipStatus(download)
     }
     HorizontalDivider()
 }

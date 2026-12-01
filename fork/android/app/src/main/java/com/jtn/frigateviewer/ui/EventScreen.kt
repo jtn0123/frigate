@@ -341,7 +341,7 @@ private val TopShade = Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.
 
 /** How saving the clip is going, and a way to share it once saved. */
 @Composable
-internal fun ClipStatus(state: ClipState, onShare: () -> Unit) {
+internal fun ClipStatus(state: ClipState, onShare: (() -> Unit)? = null) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Palette.Surface).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -362,7 +362,7 @@ internal fun ClipStatus(state: ClipState, onShare: () -> Unit) {
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
         )
-        if (state is ClipState.Saved) {
+        if (state is ClipState.Saved && onShare != null) {
             TextButton(onClick = onShare) { Text(stringResource(R.string.rev_share)) }
         }
     }

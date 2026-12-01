@@ -281,6 +281,7 @@ class ScreenshotTest {
                 Column {
                     DetailHeader("Saved clips", onBack = {})
                     TabSheet {
+                        ClipSortLabel()
                         listOf(clip, clip.copy(name = "Visitor at the gate", inProgress = true)).forEach {
                             SavedClipRow(it, "Front door", null, {}, {}, {}, true)
                         }
@@ -295,7 +296,7 @@ class ScreenshotTest {
         val at = java.time.LocalDateTime.of(2024, 10, 28, 15, 30).atZone(java.time.ZoneId.systemDefault()).toEpochSecond()
         capture {
             Box(Modifier.fillMaxSize().padding(26.dp), contentAlignment = Alignment.Center) {
-                ClipRangeForm(at, at + 20, at + 500, {}) {}
+                ClipRangeForm(at, at + 120, at + 120, ongoing = true, onDismiss = {}) {}
             }
         }
     }

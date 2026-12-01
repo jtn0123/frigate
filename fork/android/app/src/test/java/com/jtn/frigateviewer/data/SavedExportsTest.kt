@@ -1,6 +1,7 @@
 package com.jtn.frigateviewer.data
 
-import com.jtn.frigateviewer.ui.selectedRange
+import com.jtn.frigateviewer.ui.offsetRange
+import com.jtn.frigateviewer.ui.validationError
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.junit4.MockWebServerRule
@@ -12,6 +13,9 @@ import org.junit.Test
 class SavedExportsTest {
     @get:Rule val server = MockWebServerRule()
 
+    private fun selectedRange(start: Long, end: Long, from: String, to: String, now: Long) =
+        offsetRange(start, end, from, to)?.takeIf { it.validationError(now) == null }
+
     @Test
     fun signedSecondsAllowTrimmingAndExtendingButOnlyToOrderedRecordedTimes() {
         assertEquals(ClipRange(95, 125), selectedRange(100, 120, "-5", "+5", 200))
@@ -22,7 +26,10 @@ class SavedExportsTest {
         assertNull(selectedRange(100, 120, "0", "999999999999", 200))
         assertNull(selectedRange(100, 120, "20", "0", 200))
         assertNull(selectedRange(100, 120, "21", "0", 200))
-        assertNull(selectedRange(100, 120, "0", "81", 200))
+        assertEquals(ClipRange(100, 380), selectedRange(100, 120, "0", "260", 200))
+        assertNull(selectedRange(100, 120, "0", "261", 200))
+        assertEquals(ClipRange(100, 3700), selectedRange(100, 120, "0", "3580", 4000))
+        assertNull(selectedRange(100, 120, "0", "3581", 4000))
     }
 
     @Test

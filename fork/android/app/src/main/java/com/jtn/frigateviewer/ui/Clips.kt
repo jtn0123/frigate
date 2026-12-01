@@ -20,9 +20,12 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 
 /** How saving one item's clip is going. */
@@ -36,16 +39,17 @@ sealed interface ClipState {
 
     /** Saving stopped with [message]; [failure] says why, so one that ends the session can sign out. */
     data class Failed(val message: UiText, val failure: Failure? = null) : ClipState {
-        constructor(failure: Failure) : this(
-            if (failure is Failure.Http && failure.code == 400 && failure.path?.contains("/api/export/") == true) {
-                uiText(R.string.clips_no_recordings)
-            } else {
-                failure.text
-            },
-            failure,
-        )
+        constructor(failure: Failure) : this(failure.clipMessage, failure)
     }
 }
+
+internal val Failure.clipMessage: UiText
+    get() = when {
+        this is Failure.Other && ("://" in detail || "/api/" in detail) -> uiText(R.string.clips_export_error)
+        this !is Failure.Http -> text
+        code == 400 && path?.contains("/api/export/") == true -> uiText(R.string.clips_no_recordings)
+        else -> uiText(R.string.failure_http, code)
+    }
 
 /**
  * Where clips are saved. On a phone that is background work that goes on
@@ -112,12 +116,14 @@ class Clips(
     var notice by mutableStateOf<UiText?>(null)
         private set
 
+    private val downloads = mutableMapOf<String, Job>()
+
     val available: Boolean get() = media != null && jobs != null
 
     fun save(api: FrigateApi, item: ReviewItem, cameraLabel: String, range: ClipRange? = null): Job? {
         val default = item.endTime?.let { end -> ClipRange(item.startTime.toLong() - PADDING_SECONDS, end.toLong() + PADDING_SECONDS) }
         val selected = range ?: default ?: return null
-        val name = clipName(cameraLabel, if (selected == default) item.startTime else selected.start.toDouble())
+        val name = if (selected == default) clipName(cameraLabel, item.startTime) else clipName(cameraLabel, selected)
         // Older default-range work keeps its name. Distinct cuts cannot attach to one another after a restart.
         val workKey = if (selected == default) item.id else "${item.id}/${selected.start}/${selected.end}"
         return save(api, item.id, ClipRequest(workKey, item.camera, selected.start, selected.end, name))
@@ -147,18 +153,25 @@ class Clips(
         val files = media ?: return
         val key = info.downloadKey
         if (states[key].busy) return
-        if (sharing && states[key] is ClipState.Saved) {
-            shareClip(key)
+        if (states[key] is ClipState.Saved) {
+            if (sharing) shareClip(key)
             return
         }
         set(key, ClipState.Downloading)
-        scope.launch {
-            val result = loadRemote(onSessionLost) {
-                files.saveVideo(info.fileName) { out -> api.downloadExport(info, out) }
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val result = loadRemote(onSessionLost) {
+                    files.saveVideo(info.fileName) { out -> api.downloadExport(info, out) }
+                }
+                ensureActive()
+                set(key, result.clipState)
+                if (result is Remote.Ready && sharing) shareClip(key)
+            } finally {
+                downloads.remove(key, coroutineContext.job)
             }
-            set(key, result.clipState)
-            if (result is Remote.Ready && sharing) shareClip(key)
         }
+        downloads[key] = job
+        job.start()
     }
 
     /** Shares [item]'s snapshot; null when it is already being fetched (a double tap) or there is nowhere to put it. */
@@ -192,6 +205,8 @@ class Clips(
 
     /** Forgets everything, and stops any clip still saving, for a new session. */
     fun reset() {
+        downloads.values.toList().forEach { it.cancel() }
+        downloads.clear()
         jobs?.cancelAll()
         states = emptyMap()
         sharingSnapshots = emptySet()
@@ -210,6 +225,12 @@ private val nameFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss")
 internal fun clipName(cameraLabel: String, start: Double): String {
     val label = cameraLabel.replace(Regex("[^A-Za-z0-9 _-]"), "").trim().ifEmpty { "Camera" }
     return "$label ${Instant.ofEpochSecond(start.toLong()).atZone(ZoneId.systemDefault()).format(nameFormat)}"
+}
+
+/** The end and its UTC offset distinguish even two cuts ending in the repeated hour of a clock change. */
+internal fun clipName(cameraLabel: String, range: ClipRange): String {
+    val end = Instant.ofEpochSecond(range.end).atZone(ZoneId.systemDefault())
+    return "${clipName(cameraLabel, range.start.toDouble())} - ${end.format(nameFormat)} ${end.offset.id.replace(":", "")}"
 }
 
 internal const val PADDING_SECONDS = 5L
