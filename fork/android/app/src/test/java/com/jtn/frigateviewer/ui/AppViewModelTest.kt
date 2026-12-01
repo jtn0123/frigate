@@ -124,6 +124,7 @@ class AppViewModelTest {
         saved,
         store,
         media = media,
+        elapsed = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) },
     ).also { vm ->
         viewModels += vm
         await("settings load") { vm.loaded }

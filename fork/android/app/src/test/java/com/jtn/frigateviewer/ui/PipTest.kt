@@ -4,7 +4,10 @@ import android.content.pm.PackageManager
 import android.view.TextureView
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -135,14 +138,17 @@ class PipTest {
         compose.onNodeWithContentDescription("Buffering video from Driveway").assertExists()
         compose.onNodeWithContentDescription("Snapshot of Driveway").assertDoesNotExist()
         compose.onNodeWithText("LIVE").assertDoesNotExist()
-        assertFalse(mayFloat())
-        assertEquals(1f, compose.runOnIdle { second.surface!!.alpha })
-        compose.mainClock.advanceTimeBy(LiveRetry.STALL_TIMEOUT_MS - LiveRetry.REFILL_GRACE_MS + 50)
+        assertTrue(mayFloat())
+        checkBufferingInPip(pip, second)
+        compose.mainClock.advanceTimeBy(LiveRetry.STALL_TIMEOUT_MS - BUFFERING_ANNOUNCEMENT_MS + 50)
         compose.waitForIdle()
         compose.mainClock.advanceTimeBy(LiveRetry.RETRY_DELAY_MS + 50)
         assertEquals(3, compose.runOnIdle { players.size })
         assertFalse(mayFloat())
-        compose.runOnIdle { players.last().denied() }
+        compose.runOnIdle {
+            pip.inPip = false
+            players.last().denied()
+        }
         compose.onNodeWithText("Snapshot · Live access denied").assertExists()
         compose.mainClock.advanceTimeBy(LiveRetry.RETRY_DELAY_MS * 2)
         assertEquals("No automatic retry for a 403", 3, compose.runOnIdle { players.size })
@@ -153,6 +159,17 @@ class PipTest {
         compose.runOnIdle { players.last().frame() }
         compose.onNodeWithText("LIVE").assertExists()
         assertTrue(mayFloat())
+    }
+
+    private fun checkBufferingInPip(pip: PipController, player: StreamPlayer) {
+        compose.onNodeWithContentDescription("Picture in picture").assertExists()
+        fun bufferingRegion() = compose.onNodeWithText("Buffering").fetchSemanticsNode().config.getOrNull(SemanticsProperties.LiveRegion)
+        assertEquals(null, bufferingRegion())
+        compose.mainClock.advanceTimeBy(BUFFERING_ANNOUNCEMENT_MS - LiveRetry.REFILL_GRACE_MS + 50)
+        assertEquals(LiveRegionMode.Polite, bufferingRegion())
+        compose.runOnIdle { pip.inPip = true }
+        compose.onNodeWithText("Buffering").assertExists()
+        assertEquals(1f, compose.runOnIdle { player.surface!!.alpha })
     }
 
     @Test
@@ -199,6 +216,11 @@ class PipTest {
         assertEquals(LiveRetry.MAX_RETRIES + 1, compose.runOnIdle { players.size })
         compose.onNodeWithText(label).performClick()
         compose.awaitMain { players.size == LiveRetry.MAX_RETRIES + 2 }
+        // A manual retry is a fresh connection and may take longer to deliver its first frame.
+        compose.mainClock.advanceTimeBy(LiveRetry.STALL_TIMEOUT_MS + LiveRetry.RETRY_DELAY_MS + 150)
+        compose.waitForIdle()
+        assertEquals(LiveRetry.MAX_RETRIES + 2, compose.runOnIdle { players.size })
+        compose.onNodeWithText("CONNECTING").assertExists()
         compose.runOnIdle { players.last().frame() }
         assertTrue(compose.runOnIdle { pip.params().isAutoEnterEnabled })
     }

@@ -62,6 +62,7 @@ import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.Session
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 @Composable
@@ -111,6 +112,12 @@ private fun SignedIn(vm: AppViewModel, session: Session) {
             started = true
             if (returning) vm.reviewStore.expire()
             launch { vm.reviewStore.followExpiry() }
+            launch {
+                context.timeChanges().collectLatest {
+                    vm.reviewStore.fetches.recheckClock(session.api)
+                    vm.reviewStore.expire()
+                }
+            }
             launch { vm.feed.follow(returning) }
             while (true) {
                 delay(60_000)
@@ -262,7 +269,10 @@ private fun Tabs(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
                         onClick = { vm.nav.tab = tab },
                         icon = {
                             val badge = if (tab == Tab.REVIEW && vm.trackReviews) vm.unreviewedAlerts else 0
-                            val badgeText = if (badge > 99) stringResource(R.string.rev_badge_more, 99) else "$badge"
+                            val badgeText = when {
+                                badge > 99 -> stringResource(R.string.rev_badge_more, 99)
+                                else -> vm.reviewStore.countLabel(badge)
+                            }
                             BadgedBox(badge = { if (badge > 0) Badge { Text(badgeText) } }) {
                                 Icon(tab.icon(selected), contentDescription = null)
                             }
