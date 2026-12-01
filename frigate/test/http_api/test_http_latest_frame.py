@@ -110,7 +110,11 @@ class TestHttpLatestFrame(BaseTestHttp):
                     image = cv2.imdecode(
                         np.frombuffer(response.content, np.uint8), cv2.IMREAD_COLOR
                     )
-                    np.testing.assert_array_equal(image, self.app.camera_error_image)
+                    # JPEG is lossy, so allow a small difference; the stale frame is
+                    # white and the error image black, so a wrong image still fails.
+                    np.testing.assert_allclose(
+                        image, self.app.camera_error_image, atol=2
+                    )
 
     def test_latest_frame_without_error_image_reports_no_valid_frame(self):
         self.app.detected_frames_processor.get_current_frame.return_value = None
