@@ -1,5 +1,6 @@
 """Migration backup regressions using real SQLite databases and WAL files."""
 
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -8,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from frigate.app import FrigateApp
-from frigate.fork.database_backup import backup_database
+from frigate.fork.database_backup import backup_database, find_unwritable_database_path
 
 
 class MigrationReached(Exception):
@@ -31,6 +32,24 @@ class TestMigrationBackup(unittest.TestCase):
             with self.assertRaises(MigrationReached):
                 FrigateApp.init_database(app)
         return router
+
+    def test_unwritable_database_stops_before_migrations(self):
+        directory = self.directory / "missing"
+        app = SimpleNamespace(
+            config=SimpleNamespace(
+                database=SimpleNamespace(path=str(directory / "events.db"))
+            )
+        )
+        with (
+            patch("frigate.app.Router") as router,
+            self.assertLogs("frigate.app", "ERROR") as logged,
+            self.assertRaises(SystemExit) as stopped,
+        ):
+            FrigateApp.init_database(app)
+        self.assertEqual(stopped.exception.code, 1)
+        self.assertIn(str(directory), logged.output[0])
+        self.assertIn(f"uid {os.getuid()}, gid {os.getgid()}", logged.output[0])
+        router.assert_not_called()
 
     def test_custom_filename_reaches_migrations_with_recoverable_backup(self):
         path = self.directory / "events.sqlite"
@@ -104,3 +123,51 @@ class TestMigrationBackup(unittest.TestCase):
             destination = backup_database(source, str(path))
         self.assertEqual(destination.name, "backup.backup.db")
         self.assertEqual(destination.stat().st_mode & 0o777, 0o600)
+
+
+class TestFindUnwritableDatabasePath(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db_dir = os.path.join(tmp.name, "db")
+        os.mkdir(self.db_dir)
+        # restore access so cleanup can remove the tree
+        self.addCleanup(os.chmod, self.db_dir, 0o700)
+        self.db_path = os.path.join(self.db_dir, "frigate.db")
+        self.db_files = (
+            self.db_path,
+            f"{self.db_path}-wal",
+            f"{self.db_path}-shm",
+            os.path.join(self.db_dir, "backup.db"),
+        )
+
+    def test_writable_directory_without_database(self):
+        assert find_unwritable_database_path(self.db_files) is None
+
+    def test_writable_directory_and_database(self):
+        open(self.db_path, "w").close()
+        assert find_unwritable_database_path(self.db_files) is None
+
+    def test_missing_directory(self):
+        missing_dir = os.path.join(self.db_dir, "missing")
+        db_files = (os.path.join(missing_dir, "frigate.db"),)
+        assert find_unwritable_database_path(db_files) == missing_dir
+
+    @unittest.skipIf(os.geteuid() == 0, "root bypasses permission checks")
+    def test_unwritable_directory(self):
+        os.chmod(self.db_dir, 0o500)
+        assert find_unwritable_database_path(self.db_files) == self.db_dir
+
+    @unittest.skipIf(os.geteuid() == 0, "root bypasses permission checks")
+    def test_unwritable_database(self):
+        open(self.db_path, "w").close()
+        os.chmod(self.db_path, 0o444)
+        assert find_unwritable_database_path(self.db_files) == self.db_path
+
+    @unittest.skipIf(os.geteuid() == 0, "root bypasses permission checks")
+    def test_unwritable_backup(self):
+        backup = self.db_files[3]
+        open(self.db_path, "w").close()
+        open(backup, "w").close()
+        os.chmod(backup, 0o444)
+        assert find_unwritable_database_path(self.db_files) == backup

@@ -2,6 +2,7 @@
 
 import unittest
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 from frigate.track.norfair_tracker import NorfairTracker
 
@@ -26,6 +27,9 @@ class TestDeregisterWithMaxFrames(unittest.TestCase):
         tracker = SimpleNamespace(
             tracked_objects={"a": {"label": "car"}},
             disappeared={"a": 0},
+            positions={"a": {}},
+            stationary_box_history={"a": []},
+            stationary_classifier=Mock(),
             track_id_map={"1": "a"},
             detect_config=SimpleNamespace(
                 stationary=SimpleNamespace(max_frames=max_frames)

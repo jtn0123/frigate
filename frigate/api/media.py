@@ -60,7 +60,11 @@ from frigate.util.file import (
     get_event_thumbnail_bytes,
     load_event_snapshot_image,
 )
-from frigate.util.image import get_image_from_recording, get_image_quality_params
+from frigate.util.image import (
+    get_image_from_recording,
+    get_image_quality_params,
+    read_image,
+)
 from frigate.util.object import create_empty_regions_grid
 from frigate.util.path import safe_join
 from frigate.util.recording_coverage import (
@@ -275,7 +279,7 @@ def latest_frame(
 
             if preview_path:
                 logger.debug(f"Using most recent preview frame for {camera_name}")
-                frame = cv2.imread(preview_path, cv2.IMREAD_UNCHANGED)
+                frame = read_image(preview_path, cv2.IMREAD_UNCHANGED)
 
                 if frame is not None:
                     is_offline = True

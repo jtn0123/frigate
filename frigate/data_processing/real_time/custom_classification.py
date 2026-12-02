@@ -18,7 +18,7 @@ from frigate.const import CLIPS_DIR, MODEL_CACHE_DIR
 from frigate.log import suppress_stderr_during
 from frigate.util.builtin import EventsPerSecond, InferenceSpeed, load_labels
 from frigate.util.file import trim_oldest_files
-from frigate.util.image import calculate_region
+from frigate.util.image import calculate_region, write_image
 from frigate.util.object import box_overlaps
 
 from ..types import DataProcessorMetrics
@@ -748,6 +748,6 @@ def write_classification_attempt(
 
     file = os.path.join(folder, f"{event_id}-{timestamp}-{label}-{score}.webp")
     os.makedirs(folder, exist_ok=True)
-    cv2.imwrite(file, frame)
+    write_image(file, frame)
 
     trim_oldest_files(folder, max_files)

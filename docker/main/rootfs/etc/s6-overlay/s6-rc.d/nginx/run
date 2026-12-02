@@ -70,27 +70,35 @@ mkdir -p /etc/letsencrypt/www
 
 # Create self signed certs if needed
 letsencrypt_path=/etc/letsencrypt/live/frigate
-mkdir -p $letsencrypt_path
+nginx_settings=$(python3 /usr/local/nginx/get_nginx_settings.py)
 
-if [ ! \( -f "$letsencrypt_path/privkey.pem" -a -f "$letsencrypt_path/fullchain.pem" \) ]; then
-    echo "[INFO] No TLS certificate found. Generating a self signed certificate..."
-    openssl req -new -newkey rsa:4096 -days 365 -nodes -x509 \
-        -subj "/O=FRIGATE DEFAULT CERT/CN=*" \
-        -keyout "$letsencrypt_path/privkey.pem" -out "$letsencrypt_path/fullchain.pem" 2>/dev/null
-    # Pin the modes instead of relying on the openssl version and umask. Only
-    # the generated pair is touched; mounted certificates are left alone.
-    chmod 600 "$letsencrypt_path/privkey.pem"
-    chmod 644 "$letsencrypt_path/fullchain.pem"
+if [[ "$(jq -r .tls.enabled <<<"$nginx_settings")" == "true" ]]; then
+    mkdir -p "$letsencrypt_path"
+    if [[ ! -x "$letsencrypt_path" || -e "$letsencrypt_path/privkey.pem" || -L "$letsencrypt_path/privkey.pem" ||
+          -e "$letsencrypt_path/fullchain.pem" || -L "$letsencrypt_path/fullchain.pem" ]]; then
+        for file in privkey.pem fullchain.pem; do
+            if [[ ! -r "$letsencrypt_path/$file" ]]; then
+                echo "[ERROR] The mounted $file is missing or unreadable. Grant group $(id -g) read access to the file and search access to its parent directories on the host" >&2
+            fi
+        done
+    else
+        echo "[INFO] No TLS certificate found. Generating a self signed certificate..."
+        openssl req -new -newkey rsa:4096 -days 365 -nodes -x509 \
+            -subj "/O=FRIGATE DEFAULT CERT/CN=*" \
+            -keyout "$letsencrypt_path/privkey.pem" -out "$letsencrypt_path/fullchain.pem" 2>/dev/null
+        # Pin the modes instead of relying on the openssl version and umask. Only
+        # the generated pair is touched; mounted certificates are left alone.
+        chmod 600 "$letsencrypt_path/privkey.pem"
+        chmod 644 "$letsencrypt_path/fullchain.pem"
+    fi
 fi
 
 # build templates for optional FRIGATE_BASE_PATH environment variable
-python3 /usr/local/nginx/get_nginx_settings.py | \
-    tempio -template /usr/local/nginx/templates/base_path.gotmpl \
+tempio <<<"$nginx_settings" -template /usr/local/nginx/templates/base_path.gotmpl \
            -out /usr/local/nginx/conf/base_path.conf
 
 # build templates for additional network settings
-python3 /usr/local/nginx/get_nginx_settings.py | \
-    tempio -template /usr/local/nginx/templates/listen.gotmpl \
+tempio <<<"$nginx_settings" -template /usr/local/nginx/templates/listen.gotmpl \
            -out /usr/local/nginx/conf/listen.conf
 
 # Replace the bash process with the NGINX process, redirecting stderr to stdout

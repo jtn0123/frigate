@@ -2812,7 +2812,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/notices/{notice_id}/acknowledge": {
+    "/notices/acknowledge": {
         parameters: {
             query?: never;
             header?: never;
@@ -2830,14 +2830,14 @@ export interface paths {
          *     Config and stream check rows and the update notice never repeat, so they
          *     can only be muted.
          */
-        post: operations["acknowledge_notice_notices__notice_id__acknowledge_post"];
+        post: operations["acknowledge_notice_notices_acknowledge_post"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/notices/{notice_id}/mute": {
+    "/notices/mute": {
         parameters: {
             query?: never;
             header?: never;
@@ -2852,14 +2852,14 @@ export interface paths {
          *
          *     Hide a notice or a config or stream check row for good.
          */
-        post: operations["mute_notice_notices__notice_id__mute_post"];
+        post: operations["mute_notice_notices_mute_post"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/notices/{notice_id}/hidden": {
+    "/notices/unhide": {
         parameters: {
             query?: never;
             header?: never;
@@ -2868,14 +2868,14 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        post?: never;
         /**
          * Unhide Notice
          * @description **Access:** Admin role required.
          *
          *     Show an acknowledged or muted notice or check row again.
          */
-        delete: operations["unhide_notice_notices__notice_id__hidden_delete"];
+        post: operations["unhide_notice_notices_unhide_post"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -7111,6 +7111,11 @@ export interface components {
             scanning_timestamp?: number | null;
             /** Progress */
             progress?: number | null;
+        };
+        /** NoticeIdBody */
+        NoticeIdBody: {
+            /** Notice or check row id */
+            id: string;
         };
         /**
          * NotificationScheduleResponse
@@ -11758,16 +11763,18 @@ export interface operations {
             };
         };
     };
-    acknowledge_notice_notices__notice_id__acknowledge_post: {
+    acknowledge_notice_notices_acknowledge_post: {
         parameters: {
             query?: never;
             header?: never;
-            path: {
-                notice_id: string;
-            };
+            path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NoticeIdBody"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -11789,16 +11796,18 @@ export interface operations {
             };
         };
     };
-    mute_notice_notices__notice_id__mute_post: {
+    mute_notice_notices_mute_post: {
         parameters: {
             query?: never;
             header?: never;
-            path: {
-                notice_id: string;
-            };
+            path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NoticeIdBody"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -11820,16 +11829,18 @@ export interface operations {
             };
         };
     };
-    unhide_notice_notices__notice_id__hidden_delete: {
+    unhide_notice_notices_unhide_post: {
         parameters: {
             query?: never;
             header?: never;
-            path: {
-                notice_id: string;
-            };
+            path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NoticeIdBody"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

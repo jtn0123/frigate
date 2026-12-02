@@ -32,7 +32,11 @@ from frigate.models import ReviewSegment
 from frigate.review.types import SeverityEnum
 from frigate.track.object_processing import ManualEventState
 from frigate.util.identifiers import random_id as generate_id
-from frigate.util.image import SharedMemoryFrameManager, calculate_16_9_crop
+from frigate.util.image import (
+    SharedMemoryFrameManager,
+    calculate_16_9_crop,
+    write_image,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -124,7 +128,7 @@ class PendingReviewSegment:
             self.thumb_time = datetime.datetime.now().timestamp()
             self.has_frame = True
             Path(self.frame_path).parent.mkdir(parents=True, exist_ok=True)
-            if not cv2.imwrite(
+            if not write_image(
                 self.frame_path, self._frame, [int(cv2.IMWRITE_WEBP_QUALITY), 60]
             ):
                 logger.error("Failed to write review thumbnail to %s", self.frame_path)
@@ -139,7 +143,7 @@ class PendingReviewSegment:
         if self._frame is not None:
             self.has_frame = True
             Path(self.frame_path).parent.mkdir(parents=True, exist_ok=True)
-            if not cv2.imwrite(
+            if not write_image(
                 self.frame_path, self._frame, [int(cv2.IMWRITE_WEBP_QUALITY), 60]
             ):
                 logger.error("Failed to write review thumbnail to %s", self.frame_path)
