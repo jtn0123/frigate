@@ -45,6 +45,7 @@ from frigate.api.defs.response.fork_app import (
     ProfilesResponse,
 )
 from frigate.api.defs.tags import Tags
+from frigate.api.fork_config_scope import visible_config_names
 from frigate.api.fork_metrics import fork_camera_metrics
 from frigate.config import FrigateConfig, GenAIConfig, GenAIProviderEnum
 from frigate.config.camera.updater import (
@@ -347,7 +348,13 @@ def config(request: Request):
         if isinstance(genai_cfg, dict):
             redact_credential(genai_cfg, "api_key")
 
-    for camera_name, camera in request.app.frigate_config.cameras.items():
+    allowed_cameras, allowed_streams = visible_config_names(
+        request, config["go2rtc"].get("streams") or {}
+    )
+    for camera_name, camera in config_obj.cameras.items():
+        if camera_name not in allowed_cameras:
+            del config["cameras"][camera_name]
+            continue
         camera_dict = config["cameras"][camera_name]
 
         # redact onvif credentials
@@ -406,6 +413,9 @@ def config(request: Request):
         mode="json", warnings="none", exclude_none=True
     )
     for stream_name, stream in go2rtc.get("streams", {}).items():
+        if stream_name not in allowed_streams:
+            del config["go2rtc"]["streams"][stream_name]
+            continue
         if stream is None:
             continue
         if isinstance(stream, str):

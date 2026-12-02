@@ -38,12 +38,12 @@ class CameraRouteTest : ViewerSessionFixture() {
     }
 
     private fun assertCameraRetry(remote: RemoteAccess) {
-        failing["/api/config"] = 503
+        failing["/api/fork/app/config"] = 503
         val vm = viewModel(remoteAccess = remote)
         await("camera failure instead of an endless skeleton") { vm.cameras is Remote.Failed }
         val retryReceived = CountDownLatch(1)
         val finish = CountDownLatch(1)
-        hooks["/api/config"] = {
+        hooks["/api/fork/app/config"] = {
             retryReceived.countDown()
             check(finish.await(5, TimeUnit.SECONDS))
             MockResponse.Builder().body("""{"cameras":{"front":{}}}""").build()
@@ -67,7 +67,7 @@ class CameraRouteTest : ViewerSessionFixture() {
         val verified = CountDownLatch(1)
         val finish = CountDownLatch(1)
         val first = AtomicBoolean(true)
-        hooks["/api/config"] = {
+        hooks["/api/fork/app/config"] = {
             if (first.getAndSet(false)) {
                 verified.countDown()
                 check(finish.await(5, TimeUnit.SECONDS))
@@ -103,7 +103,7 @@ class CameraRouteTest : ViewerSessionFixture() {
         await("first home decision") { remote.routeDecision.value.isSettled }
         val vm = viewModel(remoteAccess = remote)
         await("initial cameras") { vm.cameras is Remote.Ready }
-        val count = paths.count { it == "/api/config" }
+        val count = paths.count { it == "/api/fork/app/config" }
         val previous = remote.routeDecision.value
         try {
             runOnMain {
@@ -112,13 +112,13 @@ class CameraRouteTest : ViewerSessionFixture() {
                 assertFalse(remote.routeDecision.value.isSettled)
                 assertEquals(null, vm.refreshCameras())
             }
-            assertEquals(count, paths.count { it == "/api/config" })
+            assertEquals(count, paths.count { it == "/api/fork/app/config" })
         } finally {
             release.complete(Unit)
         }
         await("cameras after recheck") {
             remote.routeDecision.value.settledGeneration > previous.settledGeneration &&
-                paths.count { it == "/api/config" } > count && !vm.cameraStatus.refreshing
+                paths.count { it == "/api/fork/app/config" } > count && !vm.cameraStatus.refreshing
         }
     }
 
@@ -160,7 +160,7 @@ class CameraRouteTest : ViewerSessionFixture() {
         await("home decision") { remote.routeDecision.value.routeReady }
         val vm = viewModel(remoteAccess = remote)
         await("initial cameras") { vm.cameras is Remote.Ready }
-        val reads = paths.count { it == "/api/config" }
+        val reads = paths.count { it == "/api/fork/app/config" }
         runOnMain {
             remote.background()
             Snapshot.sendApplyNotifications()
@@ -170,7 +170,7 @@ class CameraRouteTest : ViewerSessionFixture() {
             assertFalse(vm.cameraStatus.refreshing)
             assertEquals(null, vm.refreshCameras())
         }
-        assertEquals(reads, paths.count { it == "/api/config" })
+        assertEquals(reads, paths.count { it == "/api/fork/app/config" })
     }
 
     @Test
@@ -181,7 +181,7 @@ class CameraRouteTest : ViewerSessionFixture() {
         await("home route") { remote.routeDecision.value.routeReady }
         val vm = viewModel(remoteAccess = remote)
         await("initial cameras") { vm.cameras is Remote.Ready }
-        hooks["/api/config"] = { MockResponse.Builder().code(401).build() }
+        hooks["/api/fork/app/config"] = { MockResponse.Builder().code(401).build() }
         hooks["/api/profile"] = { MockResponse.Builder().code(503).build() }
         runOnMain {
             vm.foreground(true)
@@ -232,7 +232,7 @@ class CameraRouteTest : ViewerSessionFixture() {
         val route = FakeRoute(Reach.NOT_DIRECT).apply { tunnelProblem = Probe(Reach.ORIGIN_ERROR, "HTTP 502") }
         val remote = tunnel(backend, route)
         await("unready tunnel") { remote.routeDecision.value.status == TunnelStatus.FrigateUnreachable }
-        for (path in listOf("/api/config", "/api/version", "/api/review", "/api/profile")) failing[path] = 503
+        for (path in listOf("/api/fork/app/config", "/api/version", "/api/review", "/api/profile")) failing[path] = 503
         val vm = viewModel(remoteAccess = remote)
         runOnMain { vm.sessionRefused(requireNotNull(vm.session)) }
         await("reconnect screen") { vm.authState == AuthState.RECONNECT }
@@ -281,7 +281,7 @@ class CameraRouteTest : ViewerSessionFixture() {
                 MockResponse.Builder().body("""{"username":"admin","role":"admin","allowed_cameras":["front"]}""").build()
             }
         }
-        bodies["/api/config"] = """{"cameras":{"front":{},"back":{}}}"""
+        bodies["/api/fork/app/config"] = """{"cameras":{"front":{},"back":{}}}"""
         val vm = viewModel(remoteAccess = remote)
         try {
             assertTrue(received.await(5, TimeUnit.SECONDS))
@@ -321,7 +321,7 @@ class CameraRouteTest : ViewerSessionFixture() {
         val started = CountDownLatch(1)
         val finish = CountDownLatch(1)
         val first = AtomicBoolean(true)
-        hooks["/api/config"] = {
+        hooks["/api/fork/app/config"] = {
             if (first.getAndSet(false)) {
                 started.countDown()
                 check(finish.await(5, TimeUnit.SECONDS))
@@ -341,7 +341,7 @@ class CameraRouteTest : ViewerSessionFixture() {
         }
         Snapshot.sendApplyNotifications()
         await("current route failure") { vm.cameras is Remote.Failed && !vm.cameraStatus.refreshing }
-        assertTrue(paths.count { it == "/api/config" } >= 2)
+        assertTrue(paths.count { it == "/api/fork/app/config" } >= 2)
     }
 
     @Test
@@ -360,7 +360,7 @@ class CameraRouteTest : ViewerSessionFixture() {
             }
             MockResponse.Builder().body("""{"username":"admin"}""").build()
         }
-        bodies["/api/config"] = """{"cameras":{"front":{}}}"""
+        bodies["/api/fork/app/config"] = """{"cameras":{"front":{}}}"""
         val vm = viewModel(remoteAccess = remote)
         try {
             await("startup 401 undergoing verification") { vm.authState == AuthState.CHECKING || vm.authState == AuthState.VERIFYING }
@@ -370,11 +370,11 @@ class CameraRouteTest : ViewerSessionFixture() {
             await("direct route") { remote.status == TunnelStatus.Home }
             Snapshot.sendApplyNotifications()
             assertTrue(probe.await(5, TimeUnit.SECONDS))
-            assertFalse("/api/config" in paths)
+            assertFalse("/api/fork/app/config" in paths)
         } finally {
             confirm.countDown()
         }
         await("camera list restored without another route change") { vm.authState == AuthState.READY && vm.cameraByName("front") != null }
-        assertEquals(1, paths.count { it == "/api/config" })
+        assertEquals(1, paths.count { it == "/api/fork/app/config" })
     }
 }

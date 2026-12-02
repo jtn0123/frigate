@@ -68,7 +68,7 @@ class AnnouncementsTest {
         val vm = compose.showApp(serverRule.server, temp.root, scope) { request ->
             when (request.url.encodedPath) {
                 // No live stream for the camera, so its screen shows snapshots.
-                "/api/config" -> json("""{"cameras": {"driveway": {"friendly_name": "Driveway"}}, "go2rtc": {"streams": {}}}""")
+                "/api/fork/app/config" -> json("""{"cameras": {"driveway": {"friendly_name": "Driveway"}}, "go2rtc": {"streams": {}}}""")
                 else -> null
             }
         }

@@ -240,7 +240,7 @@ class SessionRecoveryTest : ViewerSessionFixture() {
 
     @Test
     fun keepAliveDisregardsAnonymousAndDifferentProfilesAndTheirCookies() {
-        bodies["/api/config"] = """{"cameras":{},"auth":{"refresh_time":1}}"""
+        bodies["/api/fork/app/config"] = """{"cameras":{},"auth":{"refresh_time":1}}"""
         val vm = readySession()
         for ((name, result) in listOf("anonymous" to "ANONYMOUS", "someone" to "WRONG_ACCOUNT")) {
             hooks["/api/profile"] = {

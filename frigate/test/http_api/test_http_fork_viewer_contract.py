@@ -1,0 +1,240 @@
+"""Compare real HTTP replies to the Android consumer's golden responses.
+
+Set REGENERATE_APP_CONTRACT=1 to update the files in the test environment.
+The Android gate selection also triggers on docs/static/frigate-api.yaml.
+"""
+
+import asyncio
+import json
+import os
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from httpx import Response
+
+from frigate.jobs.export import ExportJob
+from frigate.models import Event, Export, Recordings, ReviewSegment, UserReviewStatus
+from frigate.ptz.onvif import OnvifController
+from frigate.review.types import SeverityEnum
+from frigate.stats.util import stats_snapshot
+from frigate.test.http_api.base_http_test import AuthTestClient, BaseTestHttp
+from frigate.test.test_removed_camera_resolved_config import camera_metrics
+
+GOLDENS = (
+    Path(__file__).resolve().parents[3] / "fork/android/app/src/test/resources/contract"
+)
+CAMERA = "front_door"
+START = 1700000000
+WINDOW = f"after={START - 10}&before={START + 40}"
+
+
+class TestViewerContract(BaseTestHttp):
+    def setUp(self):
+        super().setUp([ReviewSegment, UserReviewStatus, Event, Export, Recordings])
+        self.minimal_config.update(
+            ffmpeg={
+                "hwaccel_args": [],
+                "path": "/usr",
+                "input_args": ["-rtsp_transport", "tcp"],
+            },
+            semantic_search={"enabled": True},
+            auth={"refresh_time": 90},
+            go2rtc={"streams": {"entrance": "rtsp://example.test/video"}},
+        )
+        camera = self.minimal_config["cameras"][CAMERA]
+        camera.update(
+            friendly_name="Front entrance",
+            ui={"order": 7},
+            live={"streams": {"Main": "entrance"}},
+            onvif={"host": "example.test"},
+        )
+        camera["detect"]["enabled"] = False
+        camera["ffmpeg"]["inputs"][0]["path"] = "rtsp://example.test/video"
+        self.insert_mock_review_segment(
+            "review-id",
+            START,
+            START + 20,
+            data={
+                "objects": ["person"],
+                "detections": ["event-id"],
+                "audio": ["speech"],
+                "zones": ["porch"],
+                "sub_labels": ["guest"],
+                "metadata": {"shortSummary": "Arrival"},
+            },
+        )
+        ReviewSegment.update(
+            thumb_path="/media/frigate/clips/review/view.webp"
+        ).execute()
+        self.insert_mock_review_segment(
+            "detection-id", START + 2, START + 5, severity=SeverityEnum.detection
+        )
+        UserReviewStatus.create(
+            user_id="admin", review_segment="review-id", has_been_reviewed=True
+        )
+        self.insert_mock_event("event-id", START, START + 20)
+        Event.update(
+            label="person",
+            sub_label="guest",
+            data={
+                "description": "Guest at door",
+                "attributes": [{"label": "face"}],
+                "recognized_license_plate": "SAMPLE",
+            },
+        ).execute()
+        self.insert_mock_recording("segment-a", START, START + 10, motion=2)
+        self.insert_mock_recording("segment-b", START + 15, START + 25, motion=5)
+        Export.create(
+            id="export-id",
+            camera=CAMERA,
+            name="Entrance",
+            date=START,
+            video_path="/tmp/contract/export.mp4",
+            thumb_path="/tmp/contract/export.jpg",
+            in_progress=True,
+        )
+
+    def _golden(self, name: str, reply: Response, status: int = 200):
+        self.assertEqual(reply.status_code, status, f"{name}: {reply.text}")
+        if name == "version":
+            self.assertTrue(reply.headers["content-type"].startswith("text/plain"))
+            value = reply.text
+        else:
+            value = reply.json()
+        if name == "config":
+            # The detector builds these two arrays from sets.
+            for model in value["models"]:
+                model["all_attributes"].sort()
+                model["non_logo_attributes"].sort()
+        path = GOLDENS / (name + (".txt" if name == "version" else ".json"))
+        if os.getenv("REGENERATE_APP_CONTRACT") == "1":
+            path.write_text(
+                value
+                if name == "version"
+                else json.dumps(value, indent=2, sort_keys=True) + "\n"
+            )
+        else:
+            expected = path.read_text()
+            self.assertEqual(
+                value, expected if name == "version" else json.loads(expected), name
+            )
+
+    def _stats_snapshot(self, config):
+        metrics = camera_metrics()
+        metrics.process_fps.value = 4
+        metrics.detection_fps.value = 3
+        metrics.skipped_fps.value = 1
+        detector = Mock(detect_process=None)
+        detector.detector_config.type = "cpu"
+        detector.avg_inference_speed.value = 0.09143
+        detector.detection_start.value = 0
+        hardware = Mock()
+        readings = {
+            "cpu_usages": {"frigate.full_system": {"cpu": "12.3", "mem": "4.5"}},
+            "gpu_usages": {"gpu": {"gpu": "2%", "mem": "3%"}},
+        }
+        hardware.update_stats.side_effect = lambda snapshot: snapshot.update(readings)
+        with (
+            patch("frigate.stats.util.VERSION", "0.10.1"),
+            patch("frigate.stats.util.time.time", return_value=START),
+            patch("frigate.stats.util.get_hardware_temperatures", return_value=[]),
+            patch("frigate.stats.util.shutil.disk_usage", side_effect=OSError),
+            patch(
+                "frigate.stats.util.calculate_shm_requirements",
+                return_value=self.test_stats["service"]["storage"]["/dev/shm"],
+            ),
+        ):
+            return stats_snapshot(
+                config,
+                {
+                    "camera_metrics": {CAMERA: metrics},
+                    "detectors": {"cpu1": detector},
+                    "started": START - 101113,
+                    "latest_frigate_version": "0.11",
+                    "processes": {},
+                },
+                hardware,
+            )
+
+    def test_viewer_replies(self):
+        stats = Mock()
+        app = self.create_app(stats=stats)
+        stats.get_latest_stats.return_value = self._stats_snapshot(app.frigate_config)
+        app.embeddings = Mock()
+        app.embeddings.search_description.return_value = [("event-id", 0.25)]
+        app.embeddings.desc_stats.normalize.side_effect = lambda distances, save: (
+            distances
+        )
+        app.embeddings.search_thumbnail.return_value = []
+        app.embeddings.thumb_stats.normalize.return_value = []
+        job = ExportJob(
+            id="export-id",
+            camera=CAMERA,
+            name="Entrance",
+            status="failed",
+            error_message="No frames",
+            request_start_time=START,
+            request_end_time=START + 20,
+        )
+        with (
+            AuthTestClient(app) as client,
+            patch("frigate.api.app.VERSION", "0.17.0-contract"),
+            patch("frigate.api.export.get_export_job", return_value=job),
+            patch("frigate.api.export.start_export_job"),
+            patch("frigate.api.export._generate_export_id", return_value="export-id"),
+        ):
+            # Retain the real controller's response builder, without connecting hardware.
+            onvif = OnvifController.__new__(OnvifController)
+            onvif.config = app.frigate_config
+            onvif.loop = client.portal.call(asyncio.get_running_loop)
+            onvif.cams = {
+                CAMERA: {
+                    "init": True,
+                    "features": ["pt", "zoom"],
+                    "presets": ["Home"],
+                    "profiles": [],
+                }
+            }
+            app.onvif = onvif
+            for name, path in {
+                "reviews": f"/review?{WINDOW}&severity=alert",
+                "review": "/review/review-id",
+                "review_for_object": "/review/event/event-id",
+                "review_summary": "/review/summary?timezone=UTC",
+                "motion": f"/review/activity/motion?{WINDOW}&scale=5",
+                "event": "/events/event-id",
+                "search": "/events/search?query=guest&search_type=thumbnail,description",
+                "exports": "/exports",
+                "export": "/exports/export-id",
+                "job": "/jobs/export/export-id",
+                "recordings": f"/{CAMERA}/recordings?{WINDOW}",
+                "coverage": f"/{CAMERA}/recordings/coverage?{WINDOW}&timelines=true",
+                "recorded_days": f"/{CAMERA}/recordings/summary?timezone=UTC",
+                "ptz": f"/{CAMERA}/ptz/info",
+                "profile": "/profile",
+                "labels": "/labels",
+                "stats": "/stats",
+                "version": "/version",
+                "viewer_config": "/fork/app/config",
+                "config": "/config",
+            }.items():
+                self._golden(name, client.get(path))
+            self._golden(
+                "start_export",
+                client.post(
+                    f"/export/{CAMERA}/start/{START}/end/{START + 20}",
+                    json={"source": "recordings", "name": "Entrance"},
+                ),
+                202,
+            )
+            self._golden(
+                "mark_reviewed",
+                client.post(
+                    "/reviews/viewed", json={"ids": ["review-id"], "reviewed": True}
+                ),
+            )
+            Export.update(in_progress=False).execute()
+            self._golden(
+                "delete_export",
+                client.post("/exports/delete", json={"ids": ["export-id"]}),
+            )

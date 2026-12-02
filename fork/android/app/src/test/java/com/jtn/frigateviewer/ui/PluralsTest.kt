@@ -51,7 +51,7 @@ class PluralsTest {
         val reviews = (1..alerts).joinToString(prefix = "[", postfix = "]") { alert("r$it") }
         compose.showApp(serverRule.server, temp.root, scope) { request ->
             when (request.url.encodedPath) {
-                "/api/config" -> json(config)
+                "/api/fork/app/config" -> json(config)
                 "/api/review" -> json(reviews)
                 else -> null
             }

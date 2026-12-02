@@ -1,0 +1,10 @@
+{
+  "camera": "front_door",
+  "date": 1700000000,
+  "export_case": null,
+  "id": "export-id",
+  "in_progress": true,
+  "name": "Entrance",
+  "thumb_path": "/tmp/contract/export.jpg",
+  "video_path": "/tmp/contract/export.mp4"
+}

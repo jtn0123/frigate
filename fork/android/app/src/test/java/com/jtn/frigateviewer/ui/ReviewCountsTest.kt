@@ -84,7 +84,7 @@ class ReviewCountsTest {
             content = { vm -> CompositionLocalProvider(LocalClock provides { clock }) { App(vm) } },
         ) { request ->
             when (request.url.encodedPath) {
-                "/api/config" -> json("""{"cameras": {"front": {}, "back": {}}}""")
+                "/api/fork/app/config" -> json("""{"cameras": {"front": {}, "back": {}}}""")
                 "/api/review" -> json(sample(midnight - 180))
                 else -> null
             }

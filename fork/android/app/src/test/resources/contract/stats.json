@@ -1,0 +1,78 @@
+{
+  "camera_fps": 5.0,
+  "cameras": {
+    "front_door": {
+      "audio_dBFS": 0.0,
+      "audio_rms": 0.0,
+      "camera_fps": 5.0,
+      "capture_cpu": null,
+      "capture_pid": 12,
+      "connection_quality": "excellent",
+      "detect_cpu": null,
+      "detection_enabled": false,
+      "detection_fps": 3,
+      "expected_fps": 5,
+      "ffmpeg_cpu": null,
+      "ffmpeg_pid": 11,
+      "hwaccel_fallback": false,
+      "hwaccel_fallback_since": null,
+      "outage_since": null,
+      "outages_24h": 0,
+      "pid": 10,
+      "process_fps": 4,
+      "recent_outages": [],
+      "recent_restarts": [],
+      "reconnects_last_hour": 0,
+      "restart_kinds_24h": {},
+      "restarts_24h": 0,
+      "skipped_fps": 1,
+      "skipped_pct": 20.0,
+      "stalls_last_hour": 0,
+      "watchdog_age": null
+    }
+  },
+  "cpu_usages": {
+    "frigate.full_system": {
+      "cpu": "12.3",
+      "mem": "4.5"
+    }
+  },
+  "detection_fps": 3.0,
+  "detectors": {
+    "cpu1": {
+      "cpu": null,
+      "detection_start": 0.0,
+      "inference_speed": 91.43,
+      "mem": null,
+      "pid": null
+    }
+  },
+  "embeddings": {},
+  "gpu_usages": {
+    "gpu": {
+      "gpu": "2%",
+      "mem": "3%"
+    }
+  },
+  "process_fps": 4.0,
+  "processes": {},
+  "service": {
+    "last_updated": 1700000000,
+    "latest_version": "0.11",
+    "retention_unmet": false,
+    "storage": {
+      "/dev/shm": {
+        "free": 50.5,
+        "mount_type": "tmpfs",
+        "total": 67.1,
+        "used": 16.6
+      },
+      "/media/frigate/clips": {},
+      "/media/frigate/recordings": {},
+      "/tmp/cache": {}
+    },
+    "uptime": 101113,
+    "version": "0.10.1"
+  },
+  "skipped_fps": 1.0
+}

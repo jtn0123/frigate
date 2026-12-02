@@ -1,0 +1,27 @@
+{
+  "camera": "front_door",
+  "data": {
+    "attributes": [
+      {
+        "label": "face"
+      }
+    ],
+    "description": "Guest at door",
+    "recognized_license_plate": "SAMPLE"
+  },
+  "detector_type": null,
+  "end_time": 1700000020.0,
+  "false_positive": false,
+  "has_clip": true,
+  "has_snapshot": true,
+  "id": "event-id",
+  "label": "person",
+  "model_hash": null,
+  "model_type": null,
+  "plus_id": null,
+  "retain_indefinitely": false,
+  "start_time": 1700000000.0,
+  "sub_label": "guest",
+  "thumbnail": "",
+  "zones": []
+}

@@ -54,8 +54,7 @@ describe("validateFixtures", () => {
   });
 
   it("requires review times as epoch seconds, since that is what /review sends", () => {
-    // D20: the spec types these as date-time, but the endpoint returns the
-    // stored epoch seconds, and ISO strings rendered "Invalid Time" cards
+    // ISO strings render review cards with invalid times.
     const reviews = JSON.parse(
       readFileSync(join(fixtureDir, "reviews.json"), "utf8"),
     ) as Array<Record<string, unknown>>;
@@ -69,9 +68,7 @@ describe("validateFixtures", () => {
     expect(report.ok).toBe(false);
     const review = report.results.find((row) => row.file === "reviews.json");
     expect(review?.status).toBe("fail");
-    expect(review?.errors.join(" ")).toMatch(
-      /start_time must be epoch seconds/,
-    );
+    expect(review?.errors.join(" ")).toMatch(/start_time must be number/);
   });
 
   it("fails when a JSON fixture is not in FIXTURE_MAP", () => {

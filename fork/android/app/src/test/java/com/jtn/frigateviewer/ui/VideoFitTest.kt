@@ -49,7 +49,7 @@ class VideoFitTest {
     fun landscapeKeepsTheCamerasShape() {
         serverRule.server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
-                "/api/config" -> json(
+                "/api/fork/app/config" -> json(
                     """{"cameras": {"driveway": {"friendly_name": "Driveway", "detect": {"width": 1280, "height": 720}}}}""",
                 )
                 "/api/review" -> json("[]")

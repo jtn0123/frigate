@@ -65,7 +65,7 @@ class FailureStatesTest {
         val fail = AtomicBoolean(true)
         val vm = compose.showApp(serverRule.server, temp.root, scope) { request ->
             when (request.url.encodedPath) {
-                "/api/config" -> json(config)
+                "/api/fork/app/config" -> json(config)
                 "/api/review/activity/motion" ->
                     if (fail.get()) json("{}", code = 500) else json("""[{"start_time": 1.0, "motion": 4, "camera": "driveway"}]""")
                 else -> null
@@ -85,7 +85,7 @@ class FailureStatesTest {
     fun theLiveGridSaysWhenCamerasFailAndRetries() {
         val fail = AtomicBoolean(true)
         val vm = compose.showApp(serverRule.server, temp.root, scope) { request ->
-            if (request.url.encodedPath == "/api/config") (if (fail.get()) json("{}", code = 500) else json(config)) else null
+            if (request.url.encodedPath == "/api/fork/app/config") (if (fail.get()) json("{}", code = 500) else json(config)) else null
         }
         compose.runOnIdle { vm.nav.push(Overlay.LiveGrid()) }
         compose.awaitText("Couldn't load this")

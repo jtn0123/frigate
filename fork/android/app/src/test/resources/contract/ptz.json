@@ -1,0 +1,11 @@
+{
+  "features": [
+    "pt",
+    "zoom"
+  ],
+  "name": "front_door",
+  "presets": [
+    "Home"
+  ],
+  "profiles": []
+}

@@ -56,7 +56,7 @@ class TickingNowTest {
         content = { vm -> CompositionLocalProvider(LocalClock provides { clock }) { App(vm) } },
     ) { request ->
         when (request.url.encodedPath) {
-            "/api/config" -> json("""{"cameras": {"driveway": {"friendly_name": "Driveway"}}}""")
+            "/api/fork/app/config" -> json("""{"cameras": {"driveway": {"friendly_name": "Driveway"}}}""")
             "/api/review" -> json(review)
             else -> null
         }

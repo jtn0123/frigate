@@ -1,0 +1,7 @@
+{
+  "allowed_cameras": [
+    "front_door"
+  ],
+  "role": "admin",
+  "username": "admin"
+}

@@ -1,0 +1,15 @@
+{
+  "2023-11-14": {
+    "day": "2023-11-14",
+    "reviewed_alert": 1,
+    "reviewed_detection": 0,
+    "total_alert": 1,
+    "total_detection": 1
+  },
+  "last24Hours": {
+    "reviewed_alert": null,
+    "reviewed_detection": null,
+    "total_alert": null,
+    "total_detection": null
+  }
+}

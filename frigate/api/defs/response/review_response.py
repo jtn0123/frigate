@@ -1,6 +1,6 @@
-from datetime import date, datetime
+from datetime import date
 
-from pydantic import BaseModel, Json, RootModel
+from pydantic import BaseModel, RootModel
 
 from frigate.review.types import SeverityEnum
 
@@ -8,12 +8,15 @@ from frigate.review.types import SeverityEnum
 class ReviewSegmentResponse(BaseModel):
     id: str
     camera: str
-    start_time: datetime
-    end_time: datetime
-    has_been_reviewed: bool
+    start_time: float
+    end_time: float | None
     severity: SeverityEnum
     thumb_path: str
-    data: Json
+    data: dict
+
+
+class UserReviewSegmentResponse(ReviewSegmentResponse):
+    has_been_reviewed: bool
 
 
 class Last24HoursReview(BaseModel):

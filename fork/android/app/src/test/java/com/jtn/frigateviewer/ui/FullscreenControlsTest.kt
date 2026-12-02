@@ -88,7 +88,7 @@ class FullscreenControlsTest {
         },
     ) { request ->
         when (request.url.encodedPath) {
-            "/api/config" -> json(config)
+            "/api/fork/app/config" -> json(config)
             "/api/review" -> json(review)
             "/live/mse/api/ws" -> if (liveFails) {
                 MockResponse.Builder().code(404).build()

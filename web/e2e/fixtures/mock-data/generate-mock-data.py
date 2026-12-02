@@ -6,7 +6,7 @@ Run from the repo root:
 
 Strategy:
   - FrigateConfig: instantiate the Pydantic config model, then model_dump()
-  - API responses: instantiate Pydantic response models (ReviewSegmentResponse,
+  - API responses: instantiate Pydantic response models (UserReviewSegmentResponse,
     EventResponse, ExportModel, ExportCaseModel) to validate all required fields
   - If the backend adds a required field, this script fails at instantiation time
   - The Peewee model field list is checked to detect new columns that would
@@ -125,85 +125,77 @@ def generate_config_schema():
 
 
 def generate_reviews():
-    """Generate ReviewSegmentResponse[] validated against Pydantic + Peewee."""
-    from frigate.api.defs.response.review_response import ReviewSegmentResponse
+    """Generate UserReviewSegmentResponse[] validated against Pydantic + Peewee."""
+    from frigate.api.defs.response.review_response import UserReviewSegmentResponse
 
     reviews = [
-        ReviewSegmentResponse(
+        UserReviewSegmentResponse(
             id="review-alert-001",
             camera="front_door",
             severity="alert",
-            start_time=datetime.fromtimestamp(NOW - 2 * HOUR),
-            end_time=datetime.fromtimestamp(NOW - 2 * HOUR + 30),
+            start_time=NOW - 2 * HOUR,
+            end_time=NOW - 2 * HOUR + 30,
             has_been_reviewed=False,
             thumb_path="/media/frigate/clips/review/thumb-front_door-review-alert-001.webp",
-            data=json.dumps(
-                {
-                    "audio": [],
-                    "detections": ["person-abc123"],
-                    "objects": ["person"],
-                    "sub_labels": [],
-                    "significant_motion_areas": [],
-                    "zones": ["front_yard"],
-                }
-            ),
+            data={
+                "audio": [],
+                "detections": ["person-abc123"],
+                "objects": ["person"],
+                "sub_labels": [],
+                "significant_motion_areas": [],
+                "zones": ["front_yard"],
+            },
         ),
-        ReviewSegmentResponse(
+        UserReviewSegmentResponse(
             id="review-alert-002",
             camera="backyard",
             severity="alert",
-            start_time=datetime.fromtimestamp(NOW - 3 * HOUR),
-            end_time=datetime.fromtimestamp(NOW - 3 * HOUR + 45),
+            start_time=NOW - 3 * HOUR,
+            end_time=NOW - 3 * HOUR + 45,
             has_been_reviewed=True,
             thumb_path="/media/frigate/clips/review/thumb-backyard-review-alert-002.webp",
-            data=json.dumps(
-                {
-                    "audio": [],
-                    "detections": ["car-def456"],
-                    "objects": ["car"],
-                    "sub_labels": [],
-                    "significant_motion_areas": [],
-                    "zones": ["driveway"],
-                }
-            ),
+            data={
+                "audio": [],
+                "detections": ["car-def456"],
+                "objects": ["car"],
+                "sub_labels": [],
+                "significant_motion_areas": [],
+                "zones": ["driveway"],
+            },
         ),
-        ReviewSegmentResponse(
+        UserReviewSegmentResponse(
             id="review-detect-001",
             camera="garage",
             severity="detection",
-            start_time=datetime.fromtimestamp(NOW - 4 * HOUR),
-            end_time=datetime.fromtimestamp(NOW - 4 * HOUR + 20),
+            start_time=NOW - 4 * HOUR,
+            end_time=NOW - 4 * HOUR + 20,
             has_been_reviewed=False,
             thumb_path="/media/frigate/clips/review/thumb-garage-review-detect-001.webp",
-            data=json.dumps(
-                {
-                    "audio": [],
-                    "detections": ["person-ghi789"],
-                    "objects": ["person"],
-                    "sub_labels": [],
-                    "significant_motion_areas": [],
-                    "zones": [],
-                }
-            ),
+            data={
+                "audio": [],
+                "detections": ["person-ghi789"],
+                "objects": ["person"],
+                "sub_labels": [],
+                "significant_motion_areas": [],
+                "zones": [],
+            },
         ),
-        ReviewSegmentResponse(
+        UserReviewSegmentResponse(
             id="review-detect-002",
             camera="front_door",
             severity="detection",
-            start_time=datetime.fromtimestamp(NOW - 5 * HOUR),
-            end_time=datetime.fromtimestamp(NOW - 5 * HOUR + 15),
+            start_time=NOW - 5 * HOUR,
+            end_time=NOW - 5 * HOUR + 15,
             has_been_reviewed=False,
             thumb_path="/media/frigate/clips/review/thumb-front_door-review-detect-002.webp",
-            data=json.dumps(
-                {
-                    "audio": [],
-                    "detections": ["car-jkl012"],
-                    "objects": ["car"],
-                    "sub_labels": [],
-                    "significant_motion_areas": [],
-                    "zones": ["front_yard"],
-                }
-            ),
+            data={
+                "audio": [],
+                "detections": ["car-jkl012"],
+                "objects": ["car"],
+                "sub_labels": [],
+                "significant_motion_areas": [],
+                "zones": ["front_yard"],
+            },
         ),
     ]
 
@@ -211,15 +203,8 @@ def generate_reviews():
 
     # Verify mock data covers all Pydantic response model fields
     check_pydantic_fields(
-        ReviewSegmentResponse, set(result[0].keys()), "ReviewSegment"
+        UserReviewSegmentResponse, set(result[0].keys()), "ReviewSegment"
     )
-
-    # The response model types the times as datetime, but /review returns the
-    # Peewee rows as-is (epoch seconds) and the UI does math on them. ISO
-    # strings here rendered every card as "Invalid Time" in the e2e suite.
-    for dumped, review in zip(result, reviews):
-        dumped["start_time"] = review.start_time.timestamp()
-        dumped["end_time"] = review.end_time.timestamp()
 
     return result
 

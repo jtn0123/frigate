@@ -51,7 +51,7 @@ class LiveGridTest {
     }
 
     private fun show(): AppViewModel = compose.showApp(serverRule.server, temp.root, scope) { request ->
-        if (request.url.encodedPath == "/api/config") json(config) else null
+        if (request.url.encodedPath == "/api/fork/app/config") json(config) else null
     }
 
     private fun hasClickLabel(label: String) =
@@ -109,7 +109,7 @@ class LiveGridTest {
     @Test
     fun theLandscapeMonitorCanEditAndReopenItsSelection() {
         val vm = compose.showApp(serverRule.server, temp.root, scope, content = { Phone(true) { App(it) } }) { request ->
-            if (request.url.encodedPath == "/api/config") json(config) else null
+            if (request.url.encodedPath == "/api/fork/app/config") json(config) else null
         }
         compose.runOnIdle { vm.nav.push(Overlay.LiveGrid()) }
         compose.onNodeWithContentDescription("Choose cameras").performClick()

@@ -1,0 +1,16 @@
+{
+  "camera": "front_door",
+  "current_step": "queued",
+  "end_time": null,
+  "error_message": "No frames",
+  "export_case_id": null,
+  "id": "export-id",
+  "job_type": "export",
+  "name": "Entrance",
+  "progress_percent": 0.0,
+  "request_end_time": 1700000020,
+  "request_start_time": 1700000000,
+  "results": null,
+  "start_time": null,
+  "status": "failed"
+}

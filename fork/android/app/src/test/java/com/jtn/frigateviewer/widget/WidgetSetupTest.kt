@@ -58,7 +58,7 @@ class WidgetSetupTest {
     }.also { container ->
         serverRule.server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
-                "/api/config" -> json(
+                "/api/fork/app/config" -> json(
                     """{"cameras": {"yard": {"friendly_name": "Yard"}, "hidden": {"friendly_name": "Forbidden camera"}}}""",
                 )
                     .newBuilder().addHeader("Set-Cookie", "frigate_token=renewed; Path=/").build()

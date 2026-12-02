@@ -93,7 +93,7 @@ class SearchTest {
         compose.showApp(serverRule.server, temp.root, scope) { request ->
             requests += request
             when (request.url.encodedPath) {
-                "/api/config" -> json(
+                "/api/fork/app/config" -> json(
                     """{"cameras": {"front": {"friendly_name": "Front"}, "yard": {}}, "semantic_search": {"enabled": $semantic}}""",
                 )
                 "/api/labels" -> json("""["person", "car"]""")

@@ -31,9 +31,8 @@ describe("spec field handles", () => {
     const review: components["schemas"]["ReviewSegmentResponse"] = {
       id: "review-1",
       camera: "front_door",
-      start_time: "2026-06-05T11:30:09.365581",
-      end_time: "2026-06-05T11:30:39.365581",
-      has_been_reviewed: false,
+      start_time: 1780659009.365581,
+      end_time: null,
       severity: "alert",
       thumb_path: "/thumb.jpg",
       data: {},

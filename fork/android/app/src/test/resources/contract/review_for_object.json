@@ -1,0 +1,28 @@
+{
+  "camera": "front_door",
+  "data": {
+    "audio": [
+      "speech"
+    ],
+    "detections": [
+      "event-id"
+    ],
+    "metadata": {
+      "shortSummary": "Arrival"
+    },
+    "objects": [
+      "person"
+    ],
+    "sub_labels": [
+      "guest"
+    ],
+    "zones": [
+      "porch"
+    ]
+  },
+  "end_time": 1700000020.0,
+  "id": "review-id",
+  "severity": "alert",
+  "start_time": 1700000000.0,
+  "thumb_path": "/media/frigate/clips/review/view.webp"
+}

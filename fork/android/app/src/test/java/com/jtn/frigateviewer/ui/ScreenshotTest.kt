@@ -175,7 +175,7 @@ class ScreenshotTest {
             server.start()
             val vm = compose.showApp(server, temp.root, storeScope, content = { Phone(true) { App(it) } }) { request ->
                 when (request.url.encodedPath) {
-                    "/api/config" -> json("""{"cameras":{"driveway": {"friendly_name":"Driveway"}},"go2rtc":{"streams":{}}}""")
+                    "/api/fork/app/config" -> json("""{"cameras":{"driveway": {"friendly_name":"Driveway"}},"go2rtc":{"streams":{}}}""")
                     "/api/driveway/latest.jpg" -> MockResponse.Builder().body(Buffer().write(driveway)).build()
                     else -> null
                 }
@@ -197,7 +197,7 @@ class ScreenshotTest {
             server.start()
             val vm = compose.showApp(server, temp.root, storeScope, content = { Phone(true) { FrigateTheme { App(it) } } }) { request ->
                 when (request.url.encodedPath) {
-                    "/api/config" -> json("""{"cameras":{"driveway": {"friendly_name":"Driveway"}}}""")
+                    "/api/fork/app/config" -> json("""{"cameras":{"driveway": {"friendly_name":"Driveway"}}}""")
                     "/api/driveway/recordings/summary" -> json("""[{"day":"$date"},{"day":"${date.minusDays(2)}"}]""")
                     "/api/review/activity/motion", "/api/driveway/recordings" -> json("[]")
                     else -> null
@@ -271,7 +271,7 @@ class ScreenshotTest {
                 }
             }) { request ->
                 when {
-                    request.url.encodedPath == "/api/config" -> json("""{"cameras":{"driveway":{"friendly_name":"Driveway"}}}""")
+                    request.url.encodedPath == "/api/fork/app/config" -> json("""{"cameras":{"driveway":{"friendly_name":"Driveway"}}}""")
                     request.url.encodedPath == "/api/review" -> json(item)
                     request.url.encodedPath == "/api/events/object/snapshot.jpg" -> MockResponse.Builder().code(404).build()
                     request.url.encodedPath == "/clips/review/old.webp" -> MockResponse.Builder().body(Buffer().write(driveway)).build()
@@ -299,7 +299,7 @@ class ScreenshotTest {
             val at = screenshotMoment()
             val vm = compose.showApp(server, temp.root, storeScope, content = { FrigateTheme { App(it) } }) { request ->
                 when {
-                    request.url.encodedPath == "/api/config" -> json(cameras)
+                    request.url.encodedPath == "/api/fork/app/config" -> json(cameras)
                     request.url.encodedPath == "/api/profile" -> json(
                         """{"username":"owner","allowed_cameras":["driveway","garden","front_door"]}""",
                     )
@@ -421,7 +421,7 @@ class ScreenshotTest {
                 CompositionLocalProvider(LocalClock provides { noon * 1000 }) { FrigateTheme { Phone(false) { App(vm) } } }
             }) { request ->
                 when (request.url.encodedPath) {
-                    "/api/config" -> json("""{"cameras":{"driveway":{"friendly_name":"Driveway"}}}""")
+                    "/api/fork/app/config" -> json("""{"cameras":{"driveway":{"friendly_name":"Driveway"}}}""")
                     "/api/review" -> json(review)
                     "/api/events/visitor" -> json(
                         """{"id":"visitor","camera":"driveway","label":"person","start_time":$noon,
