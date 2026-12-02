@@ -5,6 +5,7 @@ import java.net.HttpURLConnection.HTTP_UNAUTHORIZED
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -43,8 +44,10 @@ sealed interface FeedEvent {
 }
 
 /** Sends a command over the open feed, as Frigate's web UI does; false once the feed has closed. */
-fun interface FeedCommands {
-    fun send(topic: String, payload: String): Boolean
+class FeedCommands(private val enqueue: (String, String) -> Boolean) {
+    fun send(topic: String, payload: String): Boolean = enqueue(topic, payload)
+
+    internal var onState: (FeedEvent) -> Unit = {}
 }
 
 /** What a camera sees right now, and its switches as the server reports them. */
@@ -58,23 +61,35 @@ data class CameraActivity(
  * Opens the feed on [client]; it ends with an [IOException] when the connection
  * drops, an [AuthException] when the server refuses the session.
  */
-internal fun eventFeed(client: OkHttpClient, url: String): Flow<FeedEvent> = callbackFlow {
+internal fun eventFeed(client: OkHttpClient, url: String): Flow<FeedEvent> = flow {
+    var commands: FeedCommands? = null
+    socketEvents(client, url).collect { event ->
+        if (event is FeedEvent.Connected) {
+            commands = event.commands
+            // Let the collector queue any safety STOPs before requesting the initial snapshot.
+            emit(event)
+            event.commands.send("onConnect", "")
+        } else {
+            commands?.onState?.invoke(event)
+            emit(event)
+        }
+    }
+}
+
+private fun socketEvents(client: OkHttpClient, url: String): Flow<FeedEvent> = callbackFlow {
     val socket = client.newWebSocket(
         Request.Builder().url(url).build(),
         object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                // Frigate answers this with every camera's state.
-                webSocket.send("""{"topic":"onConnect","payload":""}""")
-                deliver(
-                    FeedEvent.Connected { topic, payload ->
-                        webSocket.send(
-                            buildJsonObject {
-                                put("topic", topic)
-                                put("payload", payload)
-                            }.toString(),
-                        )
-                    },
-                )
+                val commands = FeedCommands { topic, payload ->
+                    webSocket.send(
+                        buildJsonObject {
+                            put("topic", topic)
+                            put("payload", payload)
+                        }.toString(),
+                    )
+                }
+                deliver(FeedEvent.Connected(commands))
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {

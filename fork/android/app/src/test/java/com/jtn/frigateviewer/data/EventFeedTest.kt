@@ -1,10 +1,12 @@
 package com.jtn.frigateviewer.data
 
 import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
 import mockwebserver3.junit4.MockWebServerRule
@@ -20,6 +22,35 @@ import org.junit.Test
 
 class EventFeedTest {
     @get:Rule val serverRule = MockWebServerRule()
+
+    @Test
+    fun aRecoveryStopPrecedesTheSnapshotRequestAndTheSwitchEchoReachesTheSender() {
+        val frames = CopyOnWriteArrayList<String>()
+        val server = serverRule.server
+        server.enqueue(
+            MockResponse.Builder().webSocketUpgrade(object : WebSocketListener() {
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    frames += text
+                    if ("onConnect" in text) webSocket.send("""{"topic":"gate/detect/state","payload":"OFF"}""")
+                }
+
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    webSocket.close(code, null)
+                }
+            }).build(),
+        )
+        val received = mutableListOf<FeedEvent>()
+        runBlocking {
+            eventFeed(OkHttpClient(), server.url("/ws").toString()).take(2).collect { event ->
+                if (event is FeedEvent.Connected) {
+                    event.commands.onState = { received += it }
+                    event.commands.send("gate/ptz", Ptz.STOP)
+                }
+            }
+        }
+        assertEquals(listOf("""{"topic":"gate/ptz","payload":"STOP"}""", """{"topic":"onConnect","payload":""}"""), frames)
+        assertEquals(listOf(FeedEvent.Switch("gate", "detect", false)), received)
+    }
 
     @Test
     fun aFeedTheAppFallsBehindOnEndsSoTheReconnectCatchesUp() {
