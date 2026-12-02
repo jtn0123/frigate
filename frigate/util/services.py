@@ -36,6 +36,7 @@ from frigate.util.env import (
     substitute_frigate_vars,
 )
 from frigate.util.fork_shm import shm_usage  # fork (SV8)
+from frigate.util.live_streams import is_valid_go2rtc_stream_name
 
 _SECRETS_DIR = "/run/secrets"
 
@@ -1109,6 +1110,7 @@ class Go2rtcStreamIssue(str, Enum):
     restricted = "restricted"
     unknown_variable = "unknown_variable"
     invalid_placeholder = "invalid_placeholder"
+    invalid_name = "invalid_name"
 
 
 def _resolve_running_frigate_vars(source: str) -> str | None:
@@ -1130,13 +1132,17 @@ def find_restricted_go2rtc_stream_changes(
     source that is already in the saved config for the same stream and
     resolves to the same value as it does now is left alone, so streams the
     operator configured on disk keep working; any other source must pass
-    `is_restricted_go2rtc_api_source`.
+    `is_restricted_go2rtc_api_source`. New stream names must pass validation.
     """
     old_streams = old_streams if isinstance(old_streams, dict) else {}
     new_streams = new_streams if isinstance(new_streams, dict) else {}
     issues: dict[str, Go2rtcStreamIssue] = {}
 
     for name, stream in new_streams.items():
+        if name not in old_streams and not is_valid_go2rtc_stream_name(str(name)):
+            issues[name] = Go2rtcStreamIssue.invalid_name
+            continue
+
         existing = _go2rtc_stream_sources(old_streams.get(name))
 
         for source in _go2rtc_stream_sources(stream):
