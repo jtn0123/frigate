@@ -6,14 +6,16 @@ from unittest.mock import Mock, call, patch
 
 import numpy as np
 
+from frigate.app import FrigateApp
+from frigate.camera import maintainer
 from frigate.object_detection import base, util
 
 
 class TestDetectionInput(unittest.TestCase):
     def setUp(self):
         self.models = [
-            SimpleNamespace(width=3, height=2),
-            SimpleNamespace(width=4, height=4),
+            SimpleNamespace(width=3, height=2, scene="default", merged_labelmap={}),
+            SimpleNamespace(width=4, height=4, scene="thermal"),
         ]
         self.create = self.enterContext(patch.object(util, "UntrackedSharedMemory"))
 
@@ -23,6 +25,44 @@ class TestDetectionInput(unittest.TestCase):
             self.create.return_value,
         )
         self.create.assert_called_once_with(name="front", create=True, size=48)
+
+    def test_startup_sizes_small_camera_for_both_models(self):
+        config = Mock(models=self.models, cameras={"front": Mock()})
+        config.model_for_camera.return_value = self.models[0]
+        config.devices_for_model.return_value = []
+        app = SimpleNamespace(config=config, detection_shms=[])
+        with patch("frigate.app.UntrackedSharedMemory") as output:
+            FrigateApp.start_detectors(app)
+        self.create.assert_called_once_with(name="front", create=True, size=48)
+        self.assertEqual(
+            app.detection_shms, [self.create.return_value, output.return_value]
+        )
+
+    def test_runtime_add_sizes_input_even_if_output_already_exists(self):
+        subject = maintainer.CameraMaintainer.__new__(maintainer.CameraMaintainer)
+        subject.config = Mock(models=self.models)
+        subject.config.model_for_camera.return_value = self.models[0]
+        subject.camera_stop_events = {"front": Mock()}
+        subject.metrics_manager = Mock()
+        subject.camera_metrics, subject.ptz_metrics, subject.region_grids = {}, {}, {}
+        subject.detection_queues = {"default": Mock()}
+        subject.detected_frames_queue = Mock()
+        subject.camera_processes = {}
+        with (
+            patch.object(maintainer, "CameraMetrics"),
+            patch.object(maintainer, "PTZMetrics"),
+            patch.object(maintainer, "get_camera_regions_grid"),
+            patch.object(
+                maintainer, "UntrackedSharedMemory", side_effect=FileExistsError
+            ),
+            patch.object(maintainer, "CameraTracker") as tracker,
+        ):
+            subject._CameraMaintainer__start_camera_processor(
+                "front", Mock(), runtime=True
+            )
+        self.create.assert_called_once_with(name="front", create=True, size=48)
+        self.create.return_value.close.assert_called_once()
+        tracker.return_value.start.assert_called_once()
 
     def test_adequate_segment_stays_mapped(self):
         segment = Mock(size=60)
