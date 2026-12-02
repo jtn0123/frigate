@@ -58,11 +58,12 @@ class BaseTestHttp(unittest.TestCase):
         with open(os.path.join(tz_dir.name, "UTC"), "wb") as f:
             f.write(UTC_TZIF)
 
-        zoneinfo.reset_tzpath(to=[tz_dir.name, *zoneinfo.TZPATH])
-        zoneinfo.ZoneInfo.clear_cache()
+        original_tzpath = zoneinfo.TZPATH
+        zoneinfo.reset_tzpath(to=[tz_dir.name, *original_tzpath])
+        zoneinfo.ZoneInfo.clear_cache(only_keys=["UTC"])
         cls.addClassCleanup(tz_dir.cleanup)
-        cls.addClassCleanup(zoneinfo.ZoneInfo.clear_cache)
-        cls.addClassCleanup(zoneinfo.reset_tzpath)
+        cls.addClassCleanup(zoneinfo.ZoneInfo.clear_cache, only_keys=["UTC"])
+        cls.addClassCleanup(zoneinfo.reset_tzpath, original_tzpath)
 
     def setUp(self, models):
         # Failed-login budgets are per application in production. Test apps
