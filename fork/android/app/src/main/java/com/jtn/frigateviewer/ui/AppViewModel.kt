@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.ui
 
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.getValue
@@ -51,6 +52,7 @@ import java.util.Base64
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -67,7 +69,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -891,13 +892,18 @@ private fun Failure.probeResult(trusted: Boolean): ProbeResult = when (this) {
     else -> ProbeResult.UNREACHED
 }
 
-// OkHttp interceptors run synchronously on transport threads. The verifier belongs
-// to the session scope, so closing a single snapshot or socket cannot cancel it.
-private fun onNetworkThread(block: suspend () -> Boolean): Boolean = try {
-    runBlocking { withContext(Dispatchers.Main.immediate) { block() } }
-} catch (_: CancellationException) {
-    false
+// Only a refused request waits for the session's shared verification. New calls during
+// a prolonged verification fail immediately, leaving transport threads free for the probe.
+private fun Deferred<Boolean>.transportResult(): Boolean {
+    if (android.os.Build.VERSION.SDK_INT > 0 && Looper.getMainLooper().isCurrentThread) return false
+    return try {
+        runBlocking { withTimeoutOrNull(TRANSPORT_WAIT_MS) { await() } } == true
+    } catch (_: CancellationException) {
+        false
+    }
 }
+
+private const val TRANSPORT_WAIT_MS = 1_000L
 
 private suspend fun RemoteAccess.observeCameraRoutes(update: (RouteDecision, Boolean) -> Unit) {
     var previousReady = readyGeneration
@@ -941,11 +947,18 @@ private class SessionVerifier(
     private val onFinished: (ProbeResult, RouteDecision?, String) -> Unit,
     private val onRenewalRetry: () -> Unit,
 ) {
-    var authState by mutableStateOf(AuthState.READY)
+    private val transportState = MutableStateFlow(AuthState.READY)
+    private var visibleState by mutableStateOf(AuthState.READY)
+    var authState: AuthState
+        get() = visibleState
+        @Synchronized set(value) {
+            transportState.value = value
+            visibleState = value
+        }
     private val decisions = access?.routeDecision ?: DIRECT_ROUTE
     fun route() = decisions.value
 
-    private var verifier: Deferred<Boolean>? = null
+    @Volatile private var verifier: Deferred<Boolean>? = null
     private var keepAliveJob: Job? = null
     private var keepAliveMs = MAX_KEEP_ALIVE_MS
     private var lastKeepAlive = TimeSource.Monotonic.markNow()
@@ -958,6 +971,7 @@ private class SessionVerifier(
         }
     }
 
+    @Synchronized
     fun newSession(foreground: Boolean) {
         verifier = null
         keepAliveMs = MAX_KEEP_ALIVE_MS
@@ -990,18 +1004,11 @@ private class SessionVerifier(
     fun requests(original: Session, ownScope: CoroutineScope, writer: RenewalWriter, onRefusal: (AuthResource) -> Unit): ProtectedRequests {
         val owner = ownScope.coroutineContext.job
         return ProtectedRequests(
-            permitted = {
-                owner.isActive && when (authState) {
-                    AuthState.READY, AuthState.CHECKING -> true
-                    AuthState.VERIFYING -> onNetworkThread { verifier?.await() == true }
-                    else -> false
-                }
-            },
+            permitted = { owner.isActive && transportState.value.allowsViewer },
             verify = { category ->
-                onNetworkThread {
-                    owner.isActive && (authState.allowsViewer || authState == AuthState.VERIFYING) &&
-                        start(original, category).await()
-                }
+                val state = transportState.value
+                owner.isActive && (state.allowsViewer || state == AuthState.VERIFYING) &&
+                    start(original, category, ownerScope = ownScope).transportResult()
             },
             refused = { category -> ownScope.launch { onRefusal(category) } },
             settledGeneration = { route().takeIf { it.isSettled }?.settledGeneration },
@@ -1017,12 +1024,20 @@ private class SessionVerifier(
         )
     }
 
-    fun start(current: Session, category: AuthResource, status: String = "401"): Deferred<Boolean> {
+    @Synchronized
+    fun start(
+        current: Session,
+        category: AuthResource,
+        status: String = "401",
+        ownerScope: CoroutineScope = CoroutineScope(scope.coroutineContext),
+    ): Deferred<Boolean> {
+        if (!ownerScope.coroutineContext.job.isActive) return CompletableDeferred(false)
         verifier?.takeIf { it.isActive }?.let { return it }
         authEvent("${category.name} $status ${route().state}")
         authState = if (authState.allowsViewer) AuthState.CHECKING else AuthState.VERIFYING
-        return scope.async {
-            val gate = launch {
+        return ownerScope.async(Dispatchers.Default, start = CoroutineStart.LAZY) {
+            val challenge = coroutineContext.job
+            val gate = ownerScope.launch {
                 delay(QUIET_VERIFY_MS)
                 if (authState == AuthState.CHECKING) authState = AuthState.VERIFYING
             }
@@ -1038,12 +1053,17 @@ private class SessionVerifier(
                     authEvent("PROFILE_${result.name} ${route().state}")
                     attempts++
                 } while (result == ProbeResult.STALE && attempts < MAX_PROBE_ATTEMPTS)
-                onFinished(result, settled, token)
+                ownerScope.launch {
+                    if (verifier !== challenge) return@launch
+                    // A late UI delivery cannot apply a refusal from a different route or credential.
+                    val stale = result == ProbeResult.REFUSED && (route() != settled || current.token != token)
+                    onFinished(if (stale) ProbeResult.STALE else result, settled, token)
+                }
                 result == ProbeResult.VALID
             } finally {
                 gate.cancel()
             }
-        }.also { verifier = it }
+        }.also { verifier = it; it.start() }
     }
 
     suspend fun probe(

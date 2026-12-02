@@ -81,6 +81,20 @@ class SessionRecoveryTest : ViewerSessionFixture() {
     }
 
     @Test
+    fun aRefusedRequestVerifiesAndRetriesWhileTheMainDispatcherIsPaused() {
+        val vm = readySession()
+        val api = runOnMain { vm.session!!.api }
+        val attempts = AtomicInteger()
+        hooks["/api/version"] = {
+            if (attempts.incrementAndGet() == 1) MockResponse.Builder().code(401).build() else null
+        }
+        // Occupy the fixture's single Main thread throughout admission, verification and replay.
+        val version = runOnMain { runBlocking { api.version() } }
+        assertEquals("0.17.0", version)
+        assertEquals(2, attempts.get())
+    }
+
+    @Test
     fun replacingAnUnreadableTunnelKeyExplainsTheReimportAndAcceptsANewTunnel() {
         val db = PreferenceDataStoreFactory.create(scope = storeScope) { File(temp.root, "broken.preferences_pb") }
         val aes = KeyGenerator.getInstance("AES").apply { init(256) }
