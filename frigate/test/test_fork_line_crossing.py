@@ -292,8 +292,10 @@ class TestTrackedObjectLineZone(unittest.TestCase):
     def test_line_counts_for_required_zones(self):
         obj = self.make_object(self.line())
         obj.camera_config.review.alerts.required_zones = ["door"]
+        self.assertIsNone(obj.max_severity)
+        obj.update(1.0, self.detection(1.0, 80), True)
         self.assertEqual(obj.max_severity, SeverityEnum.detection)
-        self.walk(obj, [80, 200])
+        obj.update(2.0, self.detection(2.0, 200), True)
         self.assertEqual(obj.max_severity, SeverityEnum.alert)
 
 

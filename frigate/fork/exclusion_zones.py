@@ -22,7 +22,6 @@ import cv2
 if TYPE_CHECKING:
     from frigate.config import CameraConfig
     from frigate.config.camera.zone import ZoneConfig
-    from frigate.track.tracked_object import TrackedObject
 
 
 def exclusion_zone_names(zones: dict[str, "ZoneConfig"]) -> set[str]:
@@ -113,45 +112,3 @@ def excluded_from_review(obj: dict[str, Any], camera_config: "CameraConfig") -> 
         obj.get("label"),
         camera_config.zones,
     )
-
-
-def _excluded_this_frame(obj: "TrackedObject") -> bool:
-    return excluded_now(
-        obj.current_zones,
-        obj.entered_zones,
-        obj.obj_data["box"],
-        obj.obj_data["label"],
-        obj.camera_config.zones,
-    )
-
-
-def note_review_frame(obj: "TrackedObject") -> None:
-    """Remember once review has seen an object outside exclusion zones.
-
-    Called at the end of ``TrackedObject.update``. Review skips false
-    positives, so only a frame where the object is a true positive counts.
-
-    Args:
-        obj: The tracked object, with this frame's zones.
-    """
-    if obj.seen_outside_exclusion or obj.false_positive:
-        return
-
-    if not _excluded_this_frame(obj):
-        obj.seen_outside_exclusion = True
-
-
-def excluded_so_far(obj: "TrackedObject") -> bool:
-    """Return whether review has only ever seen an object in exclusion zones.
-
-    ``max_severity`` is None while this holds, so the object's recording is
-    not kept for it; once it has been reviewed outside them, it is.
-
-    Args:
-        obj: The tracked object.
-
-    Returns:
-        True when the object has not been reviewable in any frame so far and
-        is not reviewable now.
-    """
-    return not obj.seen_outside_exclusion and _excluded_this_frame(obj)
