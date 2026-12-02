@@ -35,7 +35,9 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from local_ci import DOCKER_LOCK, run, take
+from ci_lock import release as release_lock
+from ci_lock import take
+from local_ci import DOCKER_LOCK, run
 from previous_release import list_releases, newest_server_release
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -212,11 +214,11 @@ def build(release: Plan, source: Path, output: Path, rebuild: bool) -> None:
         "--output",
         str(output),
     ] + (["--rebuild-dependencies"] if rebuild else [])
-    take(DOCKER_LOCK)
+    take(DOCKER_LOCK, "release build")
     try:
         subprocess.run(command, check=True)
     finally:
-        os.rmdir(DOCKER_LOCK)
+        release_lock(DOCKER_LOCK)
 
 
 def publish(repo: str, release: Plan, repo_root: Path, output: Path) -> None:

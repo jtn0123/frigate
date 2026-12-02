@@ -218,12 +218,12 @@ class TestSteps(unittest.TestCase):
         failure = subprocess.CalledProcessError(1, "bake")
         with (
             patch.object(release_local, "take") as take,
-            patch.object(release_local.os, "rmdir") as rmdir,
+            patch.object(release_local, "release_lock") as rmdir,
             patch.object(release_local.subprocess, "run", side_effect=failure) as run,
         ):
             with self.assertRaises(subprocess.CalledProcessError):
                 release_local.build(a_plan(), Path("/src"), Path("/out"), False)
-        take.assert_called_once_with(release_local.DOCKER_LOCK)
+        take.assert_called_once_with(release_local.DOCKER_LOCK, "release build")
         rmdir.assert_called_once_with(release_local.DOCKER_LOCK)
         command = run.call_args.args[0]
         self.assertNotIn("--rocm-tags", command)

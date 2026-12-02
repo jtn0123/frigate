@@ -34,9 +34,11 @@ python3 fork/scripts/local_ci.py pr 252 --device   # also the instrumented Andro
 3. Posts "Checks passed" as pending, then success or failure. The full log is
    in `~/.cache/frigate-ci/logs/`.
 
-The Docker gates hold `/tmp/frigate-docker.lock` and the Android gate holds
+The Docker gates and script tests that inspect Bake graphs hold `/tmp/frigate-docker.lock` and the Android gate holds
 `/tmp/frigate-android.lock`, so a run waits for other work using them instead
-of building beside it. Only one run happens at a time.
+of building beside it. Each lock records a PID, start time and purpose.
+Waiters report its holder and age every minute. They reclaim a lock when its
+PID has exited, or after six hours for a bare directory without an owner file. Only one run happens at a time.
 
 Python gates run in a Python 3.11 venv built from the fork's hash-pinned dev,
 Sonar and audit locks (`~/.cache/frigate-ci/venv`, rebuilt when a lock

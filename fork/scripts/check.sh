@@ -154,7 +154,8 @@ gate_mypy_fork() {
 
 # Unit tests for the fork's own scripts (release notes); plain python3, no image.
 gate_scripts() {
-  python3 -m unittest discover -s fork/scripts -p 'test_*.py'
+  # Some host tests inspect Bake graphs through the Docker CLI.
+  with_docker_lock python3 -m unittest discover -s fork/scripts -p 'test_*.py'
   return $?
 }
 
@@ -173,22 +174,25 @@ test_image() { echo "frigate-fork-test-$(basename "$PWD")"; }
 # docker_gate <command...>: runs a Docker gate, holding $FORK_DOCKER_LOCK (a
 # directory, created to take it) when one is set. The subshell's trap gives the
 # lock back however the command ends.
-docker_gate() {
+exec 3>&1
+lock_script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ci_lock.py"
+with_docker_lock() (
+  local lock="${FORK_DOCKER_LOCK:-}"
+  if [[ -n "$lock" ]]; then
+    python3 "$lock_script" take "$lock" "${name:-$1}" >&3 || exit 1
+    trap 'python3 "$lock_script" release "$lock"' EXIT
+  fi
+  "$@"
+)
+
+run_in_docker() {
   if ! docker info >/dev/null 2>&1; then
     echo "Docker is not running; start it with 'colima start' and re-run."
     return 1
   fi
-  local lock="${FORK_DOCKER_LOCK:-}"
-  if [[ -z "$lock" ]]; then
-    "$@"
-    return $?
-  fi
-  until mkdir "$lock" 2>/dev/null; do sleep 15; done
-  (
-    trap 'rmdir "$lock"' EXIT
-    "$@"
-  )
+  "$@"
 }
+docker_gate() { with_docker_lock run_in_docker "$@"; }
 
 python_in_docker() {
   local image

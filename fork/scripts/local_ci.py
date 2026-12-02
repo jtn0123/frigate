@@ -41,6 +41,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from ci_lock import release, take
+
 CONTEXT = "Checks passed"
 SCRIPTS = Path(__file__).resolve().parent
 DOCKER_LOCK = "/tmp/frigate-docker.lock"
@@ -168,16 +170,6 @@ def needs_run(statuses: list[dict[str, object]], now: float) -> bool:
             return True
         return now - stamp.timestamp() > STALE_PENDING_S
     return True
-
-
-def take(lock: str) -> None:
-    """Waits for a lock directory and takes it (the fork's lock protocol)."""
-    while True:
-        try:
-            os.mkdir(lock)
-            return
-        except FileExistsError:
-            time.sleep(15)
 
 
 class Runner:
@@ -437,11 +429,11 @@ class Runner:
         env: dict[str, str] | None = None,
     ) -> int:
         """Runs a command holding a lock directory, as the fork's agents do."""
-        take(lock)
+        take(lock, cmd[0])
         try:
             return self.logged(cmd, log, cwd=cwd, env=env)
         finally:
-            os.rmdir(lock)
+            release(lock)
 
     def changes(self, target: Target) -> tuple[dict[str, bool], list[str]]:
         """ci-changes.sh's areas and the changed files, against the base."""
@@ -468,7 +460,7 @@ class Runner:
         """
         self.home.mkdir(parents=True, exist_ok=True)
         lock = str(self.home / "run.lock")
-        take(lock)
+        take(lock, f"CI {target.label}")
         try:
             return self.test_locked(target)
         except (OSError, subprocess.CalledProcessError) as err:
@@ -476,7 +468,7 @@ class Runner:
             print(f"   runner error: {err}", file=sys.stderr)
             return False
         finally:
-            os.rmdir(lock)
+            release(lock)
 
     def test_locked(self, target: Target) -> bool:
         logs = self.home / "logs"

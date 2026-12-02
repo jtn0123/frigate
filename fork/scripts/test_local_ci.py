@@ -1,10 +1,17 @@
 """The local CI runner picks CI's jobs, trusts only this repository and reports once."""
 
 import importlib.util
+import json
+import os
 import subprocess
 import sys
+import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+import ci_lock
 
 SCRIPTS = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("local_ci", SCRIPTS / "local_ci.py")
@@ -68,6 +75,64 @@ class TestGates(unittest.TestCase):
         self.assertFalse(
             local_ci.touches_android(["web/src/App.tsx", "fork/ledger/X1.md"])
         )
+
+
+class TestLocks(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.lock = Path(temp.name) / "run.lock"
+
+    def test_dead_owner_recovered_and_released(self):
+        ci_lock.take(self.lock, "old")
+        with patch.object(ci_lock.os, "kill", side_effect=ProcessLookupError):
+            ci_lock.take(self.lock, "new")
+        owner = json.loads((self.lock / "owner").read_text())
+        self.assertEqual((owner["pid"], owner["purpose"]), (os.getpid(), "new"))
+        ci_lock.release(self.lock)
+        self.assertFalse(self.lock.exists())
+
+    def test_live_and_recent_anonymous_locks_wait_and_report(self):
+        for owned in [True, False]:
+            if owned:
+                ci_lock.take(self.lock, "holder")
+            else:
+                self.lock.mkdir()
+            with (
+                patch.object(ci_lock.time, "sleep", side_effect=InterruptedError),
+                patch("builtins.print") as notice,
+                self.assertRaises(InterruptedError),
+            ):
+                ci_lock.take(self.lock, "waiter")
+            self.assertIn("holder" if owned else "unrecorded", notice.call_args.args[0])
+            if owned:
+                ci_lock.release(self.lock)
+            else:
+                self.lock.rmdir()
+
+    def test_bare_directory_only_reclaimed_after_six_hours(self):
+        self.lock.mkdir()
+        old = time.time() - 21601
+        os.utime(self.lock, (old, old))
+        ci_lock.take(self.lock, "new")
+        ci_lock.release(self.lock)
+
+    def test_shell_holder_records_parent_and_releases_after_failure(self):
+        helper = str(SCRIPTS / "ci_lock.py")
+        result = subprocess.run(
+            [
+                "bash",
+                "-c",
+                """python3 "$1" take "$2" gate && trap 'python3 "$1" release "$2"' EXIT; cat "$2/owner"; exit 3""",
+                "test",
+                helper,
+                self.lock,
+            ],
+            capture_output=True,
+        )
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual(json.loads(result.stdout)["purpose"], "gate")
+        self.assertFalse(self.lock.exists())
 
 
 class TestTrust(unittest.TestCase):
