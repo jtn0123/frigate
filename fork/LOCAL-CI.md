@@ -25,7 +25,7 @@ python3 fork/scripts/local_ci.py pr 252 --device   # also the instrumented Andro
    |---|---|
    | always | gitleaks (Secrets) |
    | web | lint, typecheck, ratchet, i18n, build, e2e (Web) |
-   | coverage | vitest (Web unit), python (Python - mypy, API spec, unittest) |
+   | coverage | vitest (Web unit), python (mypy, API spec, unittest), coverage |
    | python | ruff, mypy_fork, scripts, locks (Python - Lint) |
    | backend | runtime (non-root NVR runtime), audio (Audio companion) |
 
@@ -47,6 +47,13 @@ changes), and web gates use the worktree's own `npm ci` install.
 Gates run in three lanes: host, Docker and e2e. vitest runs first, and the
 Docker lane waits for it, because image builds share the disk with it and can
 push its tests past their 5 s timeout. e2e runs last, alone.
+
+Run `fork/scripts/check.sh --gates coverage` to measure the web unit suite and
+the backend suite in Docker. Local CI selects it for web and Python code.
+It checks the Python and unit-only web floors in `fork/coverage-floor.json`
+and requires at least 80% of changed executable lines in each report to be
+covered, measured against the merge base with `origin/next`. The report lists
+uncovered lines by file. With no diff, only the floors apply.
 
 ## Not covered
 

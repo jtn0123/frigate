@@ -40,7 +40,7 @@ class TestGates(unittest.TestCase):
             web, ["gitleaks", "lint", "typecheck", "ratchet", "i18n", "build", "e2e"]
         )
         coverage = local_ci.gates_for({"coverage": True}, everything=False)
-        self.assertEqual(coverage, ["gitleaks", "vitest", "python"])
+        self.assertEqual(coverage, ["gitleaks", "vitest", "python", "coverage"])
         python = local_ci.gates_for({"python": True}, everything=False)
         self.assertEqual(python, ["gitleaks", "ruff", "mypy_fork", "scripts", "locks"])
         backend = local_ci.gates_for({"backend": True}, everything=False)
@@ -200,12 +200,88 @@ class TestDescription(unittest.TestCase):
 
 class TestCheckGates(unittest.TestCase):
     def check(self, *args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            ["bash", str(SCRIPTS / "check.sh"), *args],
-            capture_output=True,
-            text=True,
-            cwd=SCRIPTS,
-        )
+        with tempfile.TemporaryDirectory() as directory:
+            subprocess.run(["git", "init", "-q", directory], check=True)
+            return subprocess.run(
+                ["bash", str(SCRIPTS / "check.sh"), *args],
+                capture_output=True,
+                text=True,
+                cwd=directory,
+            )
+
+    def test_coverage_collects_both_suites_once_and_releases_the_docker_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "init", "-q", directory], check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "-c",
+                    "user.name=test",
+                    "-c",
+                    "user.email=test@example.com",
+                    "commit",
+                    "--allow-empty",
+                    "-qm",
+                    "base",
+                ],
+                check=True,
+                cwd=root,
+            )
+
+            def fixture(name, content):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content)
+                path.chmod(0o755)
+
+            fixture("fork/scripts/e2e-port.py", "print(4190)")
+            fixture("fork/scripts/targets.sh", "#!/bin/sh\necho frigate")
+            fixture("docker/main/requirements-dev.txt", "ruff==1")
+            fixture("bin/docker", '#!/bin/sh\ncat "$FORK_DOCKER_LOCK/owner" > holder')
+            fixture("bin/make", "#!/bin/sh\nexit 0")
+            fixture(
+                "web/node_modules/.bin/vitest", '#!/bin/sh\necho "$*" >> ../web-runs'
+            )
+            fixture(
+                "fork/scripts/py-checks.sh",
+                """#!/bin/sh
+echo python >> python-runs
+mkdir -p coverage-py web/coverage
+echo '<coverage><class filename="a.py"/></coverage>' > "$COVERAGE_XML"
+echo 'SF:web/b.ts' > web/coverage/lcov.info
+exit "${TEST_PY_RC:-0}"
+""",
+            )
+            fixture(
+                "fork/scripts/sonar-coverage-check.py",
+                "import os\nassert os.environ['BROWSER_COVERAGE'] == 'false'",
+            )
+            for gates, rc in [("coverage", "0"), ("python,coverage,vitest", "1")]:
+                result = subprocess.run(
+                    ["bash", str(SCRIPTS / "check.sh"), "--gates", gates],
+                    cwd=root,
+                    env={
+                        **os.environ,
+                        "PATH": str(root / "bin") + os.pathsep + os.environ["PATH"],
+                        "FORK_BASE": "HEAD",
+                        "FORK_DOCKER_LOCK": str(root / "lock"),
+                        "TEST_PY_RC": rc,
+                    },
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(
+                    result.returncode, int(rc), result.stdout + result.stderr
+                )
+                self.assertGreater(json.loads((root / "holder").read_text())["pid"], 0)
+                self.assertFalse((root / "lock").exists())
+            self.assertEqual(
+                (root / "web-runs").read_text().splitlines(), ["run --coverage"] * 2
+            )
+            self.assertEqual(
+                (root / "python-runs").read_text().splitlines(), ["python"] * 2
+            )
 
     def test_an_unknown_gate_stops_before_anything_runs(self):
         result = self.check("--gates", "lint,bogus")

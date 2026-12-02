@@ -22,7 +22,7 @@ image="${FORK_TEST_IMAGE:-frigate-fork-test}"
 # Discovery roots outside frigate/, shared with CI and the Makefile.
 fork_test_dirs="$(fork/scripts/targets.sh py-test-dirs)"
 # fork/scripts tests that run inside the image, so their coverage reaches Sonar.
-fork_script_tests="$(fork/scripts/targets.sh py-script-tests)"
+fork_script_tests="$(fork/scripts/targets.sh py-script-tests) test_local_ci.py test_changed_coverage.py"
 logs="$(mktemp -d)"
 trap 'rm -rf "$logs"' EXIT
 
@@ -94,8 +94,7 @@ sys.exit(r)
     docker cp "${names[i]}:/tmp/cov/." "$data/" || rc=1
     docker rm "${names[i]}" >/dev/null
   done
-  # The report's exit code is not checked, as before: the floors are held by
-  # fork/scripts/sonar-coverage-check.py in the Sonar job.
+  # The local coverage gate and the Sonar job evaluate the exported XML.
   docker create --name "$combine" -e COVERAGE_FILE=/tmp/combined/.coverage --entrypoint sh "$image" -c "
 python3 fork/scripts/unittest_shard.py check /tmp/in/manifest-*.json || exit 1
 mkdir -p /tmp/combined

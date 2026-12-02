@@ -59,6 +59,7 @@ ALL_GATES = (
     "e2e",
     "vitest",
     "python",
+    "coverage",
     "ruff",
     "mypy_fork",
     "scripts",
@@ -103,7 +104,7 @@ def gates_for(areas: dict[str, bool], everything: bool) -> list[str]:
     if areas.get("web"):
         wanted |= {"lint", "typecheck", "ratchet", "i18n", "build", "e2e"}
     if areas.get("coverage"):
-        wanted |= {"vitest", "python"}
+        wanted |= {"vitest", "python", "coverage"}
     if areas.get("python"):
         wanted |= {"ruff", "mypy_fork", "scripts", "locks"}
     if areas.get("backend"):

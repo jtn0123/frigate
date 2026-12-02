@@ -50,8 +50,8 @@ case "${1:-}" in
       exit 2
     }
     for gate in "${wanted[@]}"; do
-      if [[ "$host_gates$docker_gates e2e " != *" $gate "* ]]; then
-        echo "unknown gate: $gate (gates:$host_gates${docker_gates}e2e)" >&2
+      if [[ "$host_gates$docker_gates coverage e2e " != *" $gate "* ]]; then
+        echo "unknown gate: $gate (gates:$host_gates${docker_gates}coverage e2e)" >&2
         exit 2
       fi
     done
@@ -123,7 +123,16 @@ gate_ratchet() { (cd web && TYPE_RATCHET_BASE="${TYPE_RATCHET_BASE-$base}" npm r
 gate_i18n() { (cd web && npm run -s i18n:extract:ci); return $?; }
 gate_gitleaks() { gitleaks git --no-banner --redact --log-opts="origin/dev..HEAD" .; return $?; }
 
+coverage=false
+if [[ " ${wanted[*]-} " == *" coverage "* ]]; then
+  coverage=true
+  export COVERAGE_XML="$PWD/coverage-py/coverage.xml"
+fi
 gate_vitest() {
+  if [[ "$coverage" == true ]]; then
+    (cd web && node_modules/.bin/vitest run --coverage)
+    return $?
+  fi
   if [[ "$mode" == fast ]]; then
     (cd web && node_modules/.bin/vitest run --changed "$base" --passWithNoTests)
   else
@@ -200,6 +209,15 @@ python_in_docker() {
   make -s fork-test-image FORK_TEST_IMAGE="$image" && FORK_TEST_IMAGE="$image" fork/scripts/py-checks.sh
 }
 gate_python() { docker_gate python_in_docker; }
+
+gate_coverage() {
+  if [[ "$(cat "$logs/vitest.rc")" != 0 || "$(cat "$logs/python.rc")" != 0 ]]; then
+    echo "Coverage requires passing vitest and python gates"
+    return 1
+  fi
+  BROWSER_COVERAGE=false python3 fork/scripts/sonar-coverage-check.py &&
+    python3 "$(dirname "$lock_script")/changed_coverage.py" "$base"
+}
 
 # CI's "Python - non-root NVR runtime" job: nginx built from source, the NVR
 # started as a non-root user, then the audio companion's unit tests.
@@ -319,6 +337,10 @@ elif [[ "$mode" == gates ]]; then
     if [[ "$docker_gates" == *" $gate "* ]]; then docker_lane+=("$gate"); fi
     if [[ "$gate" == e2e ]]; then e2e_lane=(e2e); fi
   done
+  if [[ "$coverage" == true ]]; then
+    [[ " ${host[*]-} " == *" vitest "* ]] || host+=(vitest)
+    [[ " ${docker_lane[*]-} " == *" python "* ]] || docker_lane+=(python)
+  fi
   # e2e serves the bundle build writes.
   if ((${#e2e_lane[@]})) && [[ " ${host[*]-} " != *" build "* ]]; then host+=(build); fi
   # vitest goes first, and the Docker lane waits for it (below): its tests
@@ -343,6 +365,7 @@ if ((${#docker_lane[@]})); then
     lane "${docker_lane[@]}"
   fi
 fi
+if [[ "$coverage" == true ]]; then lane --after vitest,python coverage; fi
 if ((${#e2e_lane[@]})); then
   # e2e needs the bundle build has just written, and needs the machine to
   # itself; the wait is announced so a quiet terminal is not a hung one.
@@ -365,6 +388,7 @@ while ((${#reported[@]} < ${#names[@]})); do
     rc="$(cat "$logs/$name.rc")"
     secs="$(cat "$logs/$name.time")"
     if [[ "$rc" == 0 ]]; then
+      if [[ "$name" == coverage ]]; then cat "$logs/coverage.log"; fi
       printf '  ✓  %-10s %4ss\n' "$name" "$secs"
     else
       printf '  ✗  %-10s %4ss   %s\n' "$name" "$secs" "$logs/$name.log"
