@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import MagicMock
 
 from frigate.camera import PTZMetrics
-from frigate.config import FrigateConfig
+from frigate.config import FrigateConfig, ZoomingModeEnum
 from frigate.config.camera.updater import CameraConfigUpdateEnum
 from frigate.ptz.autotrack import PtzAutoTracker, calculate_max_target_box
 
@@ -121,6 +121,22 @@ class TestAutotrackerDisable(unittest.TestCase):
         self.assertEqual(topic.update_type, CameraConfigUpdateEnum.autotracking)
         self.assertEqual(topic.camera, CAMERA)
         self.assertIs(payload, autotracking)
+
+
+class TestAutotrackerInitialZoom(unittest.TestCase):
+    def test_initial_absolute_move_does_not_zoom(self) -> None:
+        tracker = _make_tracker()
+        tracker.config.cameras[
+            CAMERA
+        ].onvif.autotracking.zooming = ZoomingModeEnum.absolute
+        # stale level from the previous track, not yet read back from the preset
+        tracker.ptz_metrics[CAMERA].zoom_level.value = 0.55
+        tracker.tracked_object_metrics = {CAMERA: {}}
+        box = (900, 400, 1000, 600)
+        obj = MagicMock()
+        obj.obj_data = {"box": box}
+
+        self.assertEqual(tracker._get_zoom_amount(CAMERA, obj, box, 0), 0)
 
 
 class TestMaxTargetBox(unittest.TestCase):

@@ -45,6 +45,7 @@ def camera_metrics():
         camera_fps=value(5.0),
         process_fps=value(5.0),
         skipped_fps=value(0.0),
+        dropped_fps=value(0.5),
         detection_fps=value(1.0),
         process_pid=value(10),
         ffmpeg_pid=value(11),
@@ -88,6 +89,8 @@ class TestStatsSnapshotRemovedCamera(unittest.TestCase):
         self.assertEqual(stats["cameras"]["front"]["expected_fps"], 5)
         self.assertTrue(stats["cameras"]["front"]["detection_enabled"])
         self.assertEqual(stats["camera_fps"], 5.0)
+        self.assertEqual(stats["dropped_fps"], 0.5)
+        self.assertEqual(stats["cameras"]["front"]["dropped_pct"], 10.0)
 
 
 class TestActivityManagersRemovedCamera(unittest.TestCase):

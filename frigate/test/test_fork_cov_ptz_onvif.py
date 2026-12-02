@@ -635,7 +635,7 @@ class TestInitOnvifFeatures(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Zoom", rel.Translation)
         self.assertEqual(rel.Speed, Z(PanTilt=Z(x=1, y=1)))
 
-    async def test_status_failure_falls_back_to_explicit_translation(self) -> None:
+    async def test_status_failure_disables_relative_fov_moves(self) -> None:
         onvif = _onvif_camera()
         onvif.create_ptz_service.return_value.GetStatus.side_effect = RuntimeError(
             "no status"
@@ -646,11 +646,12 @@ class TestInitOnvifFeatures(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await controller._init_onvif(CAMERA))
 
         self.assertIn("Unable to get status from camera", logs.output[0])
-        rel = controller.cams[CAMERA]["relative_move_request"]
-        self.assertEqual(
-            rel.Translation, {"PanTilt": {"x": 0, "y": 0, "space": FOV_URI}}
-        )
-        self.assertIn("pt-r-fov", controller.cams[CAMERA]["features"])
+        cam = controller.cams[CAMERA]
+        self.assertNotIn("relative_move_request", cam)
+        self.assertNotIn("pt-r-fov", cam["features"])
+        with self.assertLogs(onvif_module.logger, "ERROR"):
+            await controller._move_relative(CAMERA, 1, 1, 0, 1)
+        onvif.create_ptz_service.return_value.RelativeMove.assert_not_called()
 
     async def test_status_failure_keeps_absolute_zooming(self) -> None:
         onvif = _onvif_camera()
@@ -671,8 +672,7 @@ class TestInitOnvifFeatures(unittest.IsolatedAsyncioTestCase):
             config.cameras[CAMERA].onvif.autotracking.zooming,
             ZoomingModeEnum.absolute,
         )
-        translation = controller.cams[CAMERA]["relative_move_request"].Translation
-        self.assertEqual(translation["PanTilt"]["space"], FOV_URI)
+        self.assertNotIn("relative_move_request", controller.cams[CAMERA])
 
     async def test_missing_zoom_ranges_disable_zooming(self) -> None:
         cases = (
