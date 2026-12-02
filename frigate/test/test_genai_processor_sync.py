@@ -9,6 +9,8 @@ import threading
 import unittest
 from unittest.mock import MagicMock, patch
 
+from frigate.config.camera.review import ImageSourceEnum
+
 # Mock TFLite before importing the maintainer
 _MOCK_MODULES = [
     "tflite_runtime",
@@ -19,8 +21,6 @@ _MOCK_MODULES = [
 for mod in _MOCK_MODULES:
     if mod not in sys.modules:
         sys.modules[mod] = MagicMock()
-
-from frigate.config.camera.review import ImageSourceEnum  # noqa: E402
 
 # imported from the maintainer to avoid tripping the circular import between
 # the maintainer and the processor modules

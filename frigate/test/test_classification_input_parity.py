@@ -8,7 +8,6 @@ model learns pixels it never sees live.
 
 import math
 import os
-import sys
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
@@ -16,19 +15,8 @@ from unittest.mock import MagicMock, patch
 import cv2
 import numpy as np
 
-# Mock TFLite before importing the classification processor
-_MOCK_MODULES = [
-    "tflite_runtime",
-    "tflite_runtime.interpreter",
-    "ai_edge_litert",
-    "ai_edge_litert.interpreter",
-]
-for mod in _MOCK_MODULES:
-    if mod not in sys.modules:
-        sys.modules[mod] = MagicMock()
-
-import frigate.util.classification as classification  # noqa: E402
-from frigate.data_processing.real_time.custom_classification import (  # noqa: E402
+import frigate.util.classification as classification
+from frigate.data_processing.real_time.custom_classification import (
     CustomStateClassificationProcessor,
 )
 
@@ -119,7 +107,7 @@ def _training_batch(dataset_crop_bgr: np.ndarray) -> np.ndarray:
             os.makedirs(class_dir)
             cv2.imwrite(os.path.join(class_dir, "crop.png"), dataset_crop_bgr)
 
-        import tensorflow as tf
+        from tensorflow.keras import models
 
         captured = []
 
@@ -137,8 +125,8 @@ def _training_batch(dataset_crop_bgr: np.ndarray) -> np.ndarray:
         with (
             patch.object(classification, "CLIPS_DIR", clips_dir),
             patch.object(classification, "MODEL_CACHE_DIR", model_cache),
-            patch.object(tf.keras.applications, "MobileNetV2"),
-            patch.object(tf.keras.models, "Sequential", return_value=model),
+            patch("tensorflow.keras.applications.MobileNetV2"),
+            patch.object(models, "Sequential", return_value=model),
         ):
             process._ClassificationTrainingProcess__train_classification_model()
 
@@ -171,6 +159,26 @@ class TestTrainingMatchesInference(unittest.TestCase):
 
 
 class TestPrepareTrainingDataset(unittest.TestCase):
+    def test_failed_write_reports_the_training_image(self):
+        with (
+            tempfile.TemporaryDirectory() as dataset_dir,
+            tempfile.TemporaryDirectory() as output_dir,
+        ):
+            os.makedirs(os.path.join(dataset_dir, "open"))
+            self.assertTrue(
+                cv2.imwrite(
+                    os.path.join(dataset_dir, "open", "a.png"),
+                    np.zeros((64, 64, 3), dtype=np.uint8),
+                )
+            )
+            with patch.object(cv2, "imwrite", return_value=False):
+                with self.assertRaises(OSError) as error:
+                    classification.prepare_training_dataset(dataset_dir, output_dir)
+
+            self.assertIn(
+                os.path.join(output_dir, "open", "a.png"), str(error.exception)
+            )
+
     def test_skips_files_that_are_not_images(self):
         with (
             tempfile.TemporaryDirectory() as dataset_dir,

@@ -208,8 +208,8 @@ class ReviewDescriptionProcessor(PostProcessorApi):
         camera_config: CameraConfig,
         final_data: dict[str, Any],
         image_source: ImageSourceEnum,
-        preview_fallback: bool = True,
-        named_objects: list[tuple[str, str]] | None = None,
+        *,
+        regenerate: bool = False,
     ) -> None:
         """Gather frames for a finished review item and start its description.
 
@@ -237,7 +237,7 @@ class ReviewDescriptionProcessor(PostProcessorApi):
             if frames:
                 if genai_config.debug_save_thumbnails:
                     self.save_debug_recording_frames(id, frames)
-            elif not preview_fallback:
+            elif regenerate:
                 logger.error("No recording frames are available for review item %s", id)
                 return
             else:
@@ -257,6 +257,12 @@ class ReviewDescriptionProcessor(PostProcessorApi):
                 genai_config.frame_mode,
             )
 
+        named_objects = None
+        if regenerate:
+            named_objects = get_named_objects(
+                final_data["data"].get("detections") or [],
+                self.config.all_attributes,
+            )
         self.start_analysis(camera_config, final_data, frames, named_objects)
 
     def handle_request(self, topic: str, request_data: dict[str, Any]) -> str | None:
@@ -455,11 +461,7 @@ class ReviewDescriptionProcessor(PostProcessorApi):
             camera_config,
             final_data,
             ImageSourceEnum.recordings,
-            preview_fallback=False,
-            named_objects=get_named_objects(
-                final_data["data"].get("detections") or [],
-                self.config.all_attributes,
-            ),
+            regenerate=True,
         )
 
     def start_analysis(
