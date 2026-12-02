@@ -29,13 +29,16 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from local_ci import DOCKER_LOCK, run, take
+from ci_lock import release as release_lock
+from ci_lock import take
+from local_ci import DOCKER_LOCK, run
 from previous_release import list_releases, newest_server_release
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -140,6 +143,53 @@ def plan(repo: str, repo_root: Path, sha: str) -> Plan:
     )
 
 
+def checks_passed(repo: str, sha: str) -> bool:
+    """Read the current local CI status, or the hosted check of the same name."""
+    api = f"repos/{repo}/commits/{sha}"
+    states = run(
+        [
+            "gh",
+            "api",
+            "--paginate",
+            f"{api}/statuses?per_page=100",
+            "--jq",
+            '.[] | select(.context == "Checks passed") | .state',
+        ]
+    ).splitlines()
+    if states:
+        return states[0] == "success"
+    hosted = run(
+        [
+            "gh",
+            "api",
+            f"{api}/check-runs?check_name=Checks+passed",
+            "--jq",
+            '.check_runs[0] | (.status == "completed" and .conclusion == "success")',
+        ]
+    )
+    return hosted == "true"
+
+
+def require_checked_main(repo: str, root: Path, sha: str) -> None:
+    """Require success on this commit or identical contents in next's history."""
+    if checks_passed(repo, sha):
+        return
+    tree = run(["git", "rev-parse", f"{sha}^{{tree}}"], cwd=root)
+    history = run(["git", "log", "--format=%H %T", "origin/next"], cwd=root)
+    for line in history.splitlines():
+        candidate, candidate_tree = line.split()
+        if (
+            candidate != sha
+            and candidate_tree == tree
+            and checks_passed(repo, candidate)
+        ):
+            return
+    raise ReleaseError(
+        f"Cannot publish main {sha[:9]}: no successful 'Checks passed' result "
+        "for this commit or an identical tree on next"
+    )
+
+
 def preflight(docker_config: Path) -> None:
     """Fail before a long build when it could not push."""
     if subprocess.run(["docker", "info"], capture_output=True).returncode:
@@ -205,6 +255,7 @@ def build(release: Plan, source: Path, output: Path, rebuild: bool) -> None:
         release.image,
         "--cache",
         f"{release.image}:cache",
+        "--attest",
         "--amd64-tags",
         ",".join(release.tags),
         "--builder",
@@ -212,31 +263,87 @@ def build(release: Plan, source: Path, output: Path, rebuild: bool) -> None:
         "--output",
         str(output),
     ] + (["--rebuild-dependencies"] if rebuild else [])
-    take(DOCKER_LOCK)
+    take(DOCKER_LOCK, "release build")
     try:
         subprocess.run(command, check=True)
     finally:
-        os.rmdir(DOCKER_LOCK)
+        release_lock(DOCKER_LOCK)
 
 
-def publish(repo: str, release: Plan, repo_root: Path, output: Path) -> None:
-    """Publishes the GitHub Release fork/<version> at sha, as the workflow does."""
-    notes = run(
-        [
-            sys.executable,
-            str(SCRIPTS / "release_notes.py"),
-            "--ref",
-            release.sha,
-            "--upstream",
-            "origin/dev",
-            "--image",
-            f"{release.image}:{release.version}",
-        ]
-        + (["--previous", release.previous] if release.previous else []),
-        cwd=repo_root,
+def pushed_image(release: Plan, output: Path) -> str:
+    """Read the pushed manifest digest from this build's Bake metadata."""
+    try:
+        metadata = json.loads((output / "application-metadata.json").read_text())
+        digest = metadata["amd64"]["containerimage.digest"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ReleaseError(
+            "Missing amd64 digest in the release build metadata"
+        ) from error
+    if not isinstance(digest, str) or not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
+        raise ReleaseError("Invalid amd64 digest in the release build metadata")
+    return f"{release.image}@{digest}"
+
+
+def sign(image: str) -> None:
+    """Sign the immutable image reference when owner signing is configured."""
+    key = os.environ.get("FORK_COSIGN_KEY")
+    cosign = shutil.which("cosign")
+    if not key or not cosign:
+        print("Release image is unsigned (requires cosign and FORK_COSIGN_KEY)")
+        return
+    result = subprocess.run(
+        [cosign, "sign", "--yes", "--key", key, image],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
     )
+    if result.returncode:
+        raise ReleaseError("Cosign failed to sign the pushed image")
+
+
+def publish(
+    repo: str, release: Plan, repo_root: Path, output: Path, image: str
+) -> None:
+    """Publish release notes or refresh the digest in existing release notes."""
+    tag = SERVER_TAG_PREFIX + release.version
+    if release.released:
+        notes = run(
+            [
+                "gh",
+                "release",
+                "view",
+                tag,
+                "-R",
+                repo,
+                "--json",
+                "body",
+                "--jq",
+                ".body",
+            ]
+        )
+    else:
+        notes = run(
+            [
+                sys.executable,
+                str(SCRIPTS / "release_notes.py"),
+                "--ref",
+                release.sha,
+                "--upstream",
+                "origin/dev",
+                "--image",
+                f"{release.image}:{release.version}",
+            ]
+            + (["--previous", release.previous] if release.previous else []),
+            cwd=repo_root,
+        )
+    # Keep the app's build marker at the end and retain owner edits on rebuild.
+    prefix = "Published image digest: "
+    if notes.startswith(prefix):
+        notes = notes.partition("\n")[2].removeprefix("\n")
     notes_file = output / "notes.md"
-    notes_file.write_text(notes + "\n")
+    notes_file.write_text(f"{prefix}`{image}`\n\n{notes}\n")
+    if release.released:
+        run(["gh", "release", "edit", tag, "-R", repo, "--notes-file", str(notes_file)])
+        return
     run(
         [
             "gh",
@@ -281,7 +388,10 @@ def main(argv: list[str] | None = None) -> int:
         Path(os.environ.get("DOCKER_CONFIG", Path.home() / ".docker")) / "config.json"
     )
     try:
-        run(["git", "fetch", "-q", "--tags", "origin", "main", "dev"], cwd=repo_root)
+        run(
+            ["git", "fetch", "-q", "--tags", "origin", "main", "next", "dev"],
+            cwd=repo_root,
+        )
         sha = run(["git", "rev-parse", "origin/main"], cwd=repo_root)
         release = plan(REPO, repo_root, sha)
         print(f"main {sha[:9]} as {release.version}", flush=True)
@@ -293,6 +403,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  release fork/{release.version} (previous: {release.previous})")
         if args.dry_run:
             return 0
+        require_checked_main(REPO, repo_root, sha)
         preflight(docker_config)
         home.mkdir(parents=True, exist_ok=True)
         ensure_builder(home)
@@ -301,8 +412,10 @@ def main(argv: list[str] | None = None) -> int:
         output.mkdir(parents=True)
         checkout(repo_root, worktree, sha)
         build(release, worktree, output, args.rebuild_dependencies)
-        if not release.released:
-            publish(REPO, release, repo_root, output)
+        image = pushed_image(release, output)
+        print(f"Pushed {image}", flush=True)
+        sign(image)
+        publish(REPO, release, repo_root, output, image)
     except ReleaseError as error:
         print(f"release-local: {error}", file=sys.stderr)
         return 1

@@ -17,6 +17,9 @@ SHA = "0c76d56b3d3371374b9932450f7ed9f0e878d964"
 IMAGE = "ghcr.io/jtn0123/frigate"
 
 
+PIN = IMAGE + "@sha256:" + "a" * 64
+
+
 def a_plan(released: bool = False, previous: str | None = "fork/0.18.2-1.57") -> Plan:
     version = "0.18.2-20261113.local1"
     return Plan(
@@ -151,6 +154,47 @@ class TestRegistryLogin(unittest.TestCase):
         self.assertFalse(self.check(None))
 
 
+class TestCheckedMain(unittest.TestCase):
+    def test_latest_local_status_and_hosted_fallback(self):
+        for replies, expected in [
+            (["success\nfailure"], True),
+            (["pending\nsuccess"], False),
+            (["", "true"], True),
+            (["", "false"], False),
+        ]:
+            with patch.object(release_local, "run", side_effect=replies) as run:
+                self.assertIs(release_local.checks_passed("owner/repo", SHA), expected)
+                self.assertIn("Checks passed", run.call_args_list[0].args[0][-1])
+
+    def test_direct_success_needs_no_tree_search(self):
+        with (
+            patch.object(release_local, "checks_passed", return_value=True),
+            patch.object(release_local, "run") as git,
+        ):
+            release_local.require_checked_main("repo", Path("."), SHA)
+            git.assert_not_called()
+
+    def test_only_identical_checked_tree_qualifies(self):
+        for green in (True, False):
+            with (
+                patch.object(
+                    release_local, "checks_passed", side_effect=[False, green]
+                ) as status,
+                patch.object(
+                    release_local,
+                    "run",
+                    side_effect=["tree", f"{SHA} tree\na other\nb tree"],
+                ) as git,
+            ):
+                if green:
+                    release_local.require_checked_main("repo", Path("."), SHA)
+                else:
+                    with self.assertRaisesRegex(ReleaseError, "no successful"):
+                        release_local.require_checked_main("repo", Path("."), SHA)
+                self.assertEqual(status.call_args.args, ("repo", "b"))
+                self.assertIn("origin/next", git.call_args.args[0])
+
+
 class TestPreflightAndBuilder(unittest.TestCase):
     def test_docker_must_be_running(self):
         with patch.object(
@@ -218,14 +262,15 @@ class TestSteps(unittest.TestCase):
         failure = subprocess.CalledProcessError(1, "bake")
         with (
             patch.object(release_local, "take") as take,
-            patch.object(release_local.os, "rmdir") as rmdir,
+            patch.object(release_local, "release_lock") as rmdir,
             patch.object(release_local.subprocess, "run", side_effect=failure) as run,
         ):
             with self.assertRaises(subprocess.CalledProcessError):
                 release_local.build(a_plan(), Path("/src"), Path("/out"), False)
-        take.assert_called_once_with(release_local.DOCKER_LOCK)
+        take.assert_called_once_with(release_local.DOCKER_LOCK, "release build")
         rmdir.assert_called_once_with(release_local.DOCKER_LOCK)
         command = run.call_args.args[0]
+        self.assertIn("--attest", command)
         self.assertNotIn("--rocm-tags", command)
         self.assertNotIn("--rebuild-dependencies", command)
         self.assertEqual(
@@ -239,10 +284,10 @@ class TestSteps(unittest.TestCase):
             patch.object(release_local, "run", return_value="notes") as run,
         ):
             release_local.publish(
-                "jtn0123/frigate", a_plan(), Path("/repo"), Path(directory)
+                "jtn0123/frigate", a_plan(), Path("/repo"), Path(directory), PIN
             )
             notes = (Path(directory) / "notes.md").read_text()
-        self.assertEqual(notes, "notes\n")
+        self.assertEqual(notes, f"Published image digest: `{PIN}`\n\nnotes\n")
         notes_command, create = (c.args[0] for c in run.call_args_list)
         self.assertEqual(
             notes_command[notes_command.index("--previous") + 1], "fork/0.18.2-1.57"
@@ -253,6 +298,60 @@ class TestSteps(unittest.TestCase):
         )
         self.assertEqual(create[create.index("--target") + 1], SHA)
         self.assertIn("--latest", create)
+
+
+class TestSupplyChain(unittest.TestCase):
+    def test_digest_must_be_from_final_amd64_manifest_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "application-metadata.json"
+            for data in [{}, {"amd64": {"containerimage.digest": "mutable"}}]:
+                path.write_text(json.dumps(data))
+                with self.assertRaises(ReleaseError):
+                    release_local.pushed_image(a_plan(), path.parent)
+            path.write_text(
+                json.dumps({"amd64": {"containerimage.digest": PIN.split("@")[1]}})
+            )
+            self.assertEqual(release_local.pushed_image(a_plan(), path.parent), PIN)
+
+    def test_signing_requires_both_settings_and_reports_failures(self):
+        for key, executable in [("", "cosign"), ("ref", None), ("ref", "cosign")]:
+            out = io.StringIO()
+            with (
+                patch.dict(os.environ, FORK_COSIGN_KEY=key),
+                patch.object(release_local.shutil, "which", return_value=executable),
+                patch.object(release_local.subprocess, "run") as run,
+                redirect_stdout(out),
+            ):
+                run.return_value.returncode = 0
+                release_local.sign(PIN)
+                if key and executable:
+                    self.assertEqual(
+                        run.call_args.args[0],
+                        ["cosign", "sign", "--yes", "--key", key, PIN],
+                    )
+                    run.return_value.returncode = 1
+                    with self.assertRaisesRegex(ReleaseError, "failed to sign"):
+                        release_local.sign(PIN)
+                else:
+                    run.assert_not_called()
+                    self.assertIn("unsigned", out.getvalue())
+
+    def test_rebuild_refreshes_one_digest_and_preserves_existing_notes(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(
+                release_local,
+                "run",
+                return_value="Published image digest: old\n\nowner notes\n<!-- fork-build: abc -->",
+            ) as run,
+        ):
+            root = Path(directory)
+            release_local.publish("repo", a_plan(True), root, root, PIN)
+            notes = (root / "notes.md").read_text()
+            self.assertEqual(notes.count("Published image digest:"), 1)
+            self.assertIn(PIN, notes)
+            self.assertTrue(notes.endswith("owner notes\n<!-- fork-build: abc -->\n"))
+            self.assertEqual(run.call_args.args[0][:3], ["gh", "release", "edit"])
 
 
 class TestMain(unittest.TestCase):
@@ -269,7 +368,17 @@ class TestMain(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         self.steps = MagicMock()
-        for name in ("preflight", "ensure_builder", "checkout", "build", "publish"):
+        self.steps.pushed_image.return_value = PIN
+        for name in (
+            "require_checked_main",
+            "preflight",
+            "ensure_builder",
+            "checkout",
+            "build",
+            "pushed_image",
+            "sign",
+            "publish",
+        ):
             patcher = patch.object(release_local, name, getattr(self.steps, name))
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -308,20 +417,34 @@ class TestMain(unittest.TestCase):
         self.assertEqual(self.main(a_plan()), 0)
         self.assertEqual(
             self.called(),
-            ["preflight", "ensure_builder", "checkout", "build", "publish"],
+            [
+                "require_checked_main",
+                "preflight",
+                "ensure_builder",
+                "checkout",
+                "build",
+                "pushed_image",
+                "sign",
+                "publish",
+            ],
         )
         self.assertEqual(self.steps.checkout.call_args.args[2], SHA)
 
     def test_a_released_commit_is_rebuilt_but_not_released_again(self):
         self.assertEqual(self.main(a_plan(released=True)), 0)
-        self.assertNotIn("publish", self.called())
+        self.assertTrue(self.steps.publish.call_args.args[1].released)
         self.assertIn("build", self.called())
         self.assertIn("not publishing it again", self.output.getvalue())
+
+    def test_unchecked_main_stops_before_docker(self):
+        self.steps.require_checked_main.side_effect = ReleaseError("unchecked main")
+        self.assertEqual(self.main(a_plan()), 1)
+        self.assertEqual(self.called(), ["require_checked_main"])
 
     def test_a_failed_check_stops_before_the_build(self):
         self.steps.preflight.side_effect = ReleaseError("not signed in")
         self.assertEqual(self.main(a_plan()), 1)
-        self.assertEqual(self.called(), ["preflight"])
+        self.assertEqual(self.called(), ["require_checked_main", "preflight"])
         self.assertIn("release-local: not signed in", self.output.getvalue())
 
     def test_a_failed_build_publishes_nothing(self):

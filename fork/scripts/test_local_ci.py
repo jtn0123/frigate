@@ -1,10 +1,17 @@
 """The local CI runner picks CI's jobs, trusts only this repository and reports once."""
 
 import importlib.util
+import json
+import os
 import subprocess
 import sys
+import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import ci_lock
 
 SCRIPTS = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("local_ci", SCRIPTS / "local_ci.py")
@@ -33,7 +40,7 @@ class TestGates(unittest.TestCase):
             web, ["gitleaks", "lint", "typecheck", "ratchet", "i18n", "build", "e2e"]
         )
         coverage = local_ci.gates_for({"coverage": True}, everything=False)
-        self.assertEqual(coverage, ["gitleaks", "vitest", "python"])
+        self.assertEqual(coverage, ["gitleaks", "vitest", "python", "coverage"])
         python = local_ci.gates_for({"python": True}, everything=False)
         self.assertEqual(python, ["gitleaks", "ruff", "mypy_fork", "scripts", "locks"])
         backend = local_ci.gates_for({"backend": True}, everything=False)
@@ -68,6 +75,140 @@ class TestGates(unittest.TestCase):
         self.assertFalse(
             local_ci.touches_android(["web/src/App.tsx", "fork/ledger/X1.md"])
         )
+
+
+class TestLocks(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.lock = Path(temp.name) / "run.lock"
+
+    def test_dead_owner_recovered_and_released(self):
+        ci_lock.take(self.lock, "old")
+        with patch.object(ci_lock.os, "kill", side_effect=ProcessLookupError):
+            ci_lock.take(self.lock, "new")
+        owner = json.loads((self.lock / "owner").read_text())
+        self.assertEqual((owner["pid"], owner["purpose"]), (os.getpid(), "new"))
+        ci_lock.release(self.lock)
+        self.assertFalse(self.lock.exists())
+
+    def test_live_and_recent_anonymous_locks_wait_and_report(self):
+        for owned in [True, False]:
+            if owned:
+                ci_lock.take(self.lock, "holder")
+            else:
+                self.lock.mkdir()
+            with (
+                patch.object(ci_lock.time, "sleep", side_effect=InterruptedError),
+                patch("builtins.print") as notice,
+                self.assertRaises(InterruptedError),
+            ):
+                ci_lock.take(self.lock, "waiter")
+            self.assertIn("holder" if owned else "unrecorded", notice.call_args.args[0])
+            if owned:
+                ci_lock.release(self.lock)
+            else:
+                self.lock.rmdir()
+
+    def test_bare_directory_only_reclaimed_after_six_hours(self):
+        self.lock.mkdir()
+        old = time.time() - 21601
+        os.utime(self.lock, (old, old))
+        ci_lock.take(self.lock, "new")
+        ci_lock.release(self.lock)
+
+    def test_shell_holder_records_parent_and_releases_after_failure(self):
+        helper = str(SCRIPTS / "ci_lock.py")
+        result = subprocess.run(
+            [
+                "bash",
+                "-c",
+                """python3 "$1" take "$2" gate && trap 'python3 "$1" release "$2"' EXIT; cat "$2/owner"; exit 3""",
+                "test",
+                helper,
+                self.lock,
+            ],
+            capture_output=True,
+        )
+        self.assertEqual(result.returncode, 3)
+        self.assertEqual(json.loads(result.stdout)["purpose"], "gate")
+        self.assertFalse(self.lock.exists())
+
+
+class TestDevice(unittest.TestCase):
+    def test_device_paths_match_the_workflow(self):
+        for path in (
+            "app/proguard-rules.pro",
+            "app/build.gradle.kts",
+            "gradle/libs.versions.toml",
+            "app/src/androidTest/java/Test.kt",
+        ):
+            self.assertRegex("fork/android/" + path, local_ci.ANDROID_DEVICE_RE)
+        self.assertRegex(
+            ".github/workflows/fork-android-device.yml", local_ci.ANDROID_DEVICE_RE
+        )
+        self.assertNotRegex(
+            "fork/android/app/src/test/Test.kt", local_ci.ANDROID_DEVICE_RE
+        )
+        self.assertTrue(local_ci.touches_android(["docs/static/frigate-api.yaml"]))
+
+    def attempt(self, listing, explicit=False, results=(0, 0)):
+        runner = object.__new__(local_ci.Runner)
+        runner.worktree = Path("/repo")
+        runner.device = explicit
+        runner.logged = MagicMock(side_effect=results)
+        with tempfile.TemporaryDirectory() as temp:
+            lock = Path(temp) / "lock"
+            with (
+                patch.object(local_ci, "ANDROID_LOCK", lock),
+                patch.object(local_ci, "run", return_value=listing) as run,
+            ):
+                result = runner.device_tests(Path("log"))
+            self.assertFalse(lock.exists())
+            self.assertEqual(run.call_args.args[0][-1], "devices")
+        return result, runner.logged
+
+    def test_automatic_runs_debug_then_minified_on_same_emulator(self):
+        ok, logged = self.attempt("phone device\nemulator-1 offline\nemulator-2 device")
+        self.assertTrue(ok)
+        self.assertEqual(
+            [c.args[0][1:] for c in logged.call_args_list],
+            [
+                [":app:connectedDebugAndroidTest"],
+                [
+                    "-Pfrigate.testBuildType=minified",
+                    ":app:connectedMinifiedAndroidTest",
+                ],
+            ],
+        )
+        for call in logged.call_args_list:
+            self.assertEqual(call.kwargs["env"]["ANDROID_SERIAL"], "emulator-2")
+
+    def test_phone_requires_explicit_request_and_failure_counts(self):
+        ok, logged = self.attempt("phone device")
+        self.assertIsNone(ok)
+        logged.assert_not_called()
+        ok, logged = self.attempt("phone device", explicit=True, results=(0, 1))
+        self.assertFalse(ok)
+        self.assertEqual(logged.call_args.kwargs["env"]["ANDROID_SERIAL"], "phone")
+
+    def test_missing_emulator_is_reported_in_final_status(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runner = object.__new__(local_ci.Runner)
+            runner.home = Path(directory)
+            runner.device = False
+            runner.prepare = MagicMock(return_value=True)
+            runner.changes = MagicMock(
+                return_value=({}, [".github/workflows/fork-android-device.yml"])
+            )
+            runner.run_jobs = MagicMock(return_value=True)
+            runner.device_tests = MagicMock(return_value=None)
+            runner.post = MagicMock()
+            self.assertTrue(
+                runner.test_locked(local_ci.Target("pr", "abc", "next", False))
+            )
+            self.assertIn("device tests not run", runner.post.call_args.args[2])
+            self.assertEqual(runner.post.call_args.args[1], "success")
 
 
 class TestTrust(unittest.TestCase):
@@ -135,12 +276,88 @@ class TestDescription(unittest.TestCase):
 
 class TestCheckGates(unittest.TestCase):
     def check(self, *args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            ["bash", str(SCRIPTS / "check.sh"), *args],
-            capture_output=True,
-            text=True,
-            cwd=SCRIPTS,
-        )
+        with tempfile.TemporaryDirectory() as directory:
+            subprocess.run(["git", "init", "-q", directory], check=True)
+            return subprocess.run(
+                ["bash", str(SCRIPTS / "check.sh"), *args],
+                capture_output=True,
+                text=True,
+                cwd=directory,
+            )
+
+    def test_coverage_collects_both_suites_once_and_releases_the_docker_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            subprocess.run(["git", "init", "-q", directory], check=True)
+            subprocess.run(
+                [
+                    "git",
+                    "-c",
+                    "user.name=test",
+                    "-c",
+                    "user.email=test@example.com",
+                    "commit",
+                    "--allow-empty",
+                    "-qm",
+                    "base",
+                ],
+                check=True,
+                cwd=root,
+            )
+
+            def fixture(name, content):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content)
+                path.chmod(0o755)
+
+            fixture("fork/scripts/e2e-port.py", "print(4190)")
+            fixture("fork/scripts/targets.sh", "#!/bin/sh\necho frigate")
+            fixture("docker/main/requirements-dev.txt", "ruff==1")
+            fixture("bin/docker", '#!/bin/sh\ncat "$FORK_DOCKER_LOCK/owner" > holder')
+            fixture("bin/make", "#!/bin/sh\nexit 0")
+            fixture(
+                "web/node_modules/.bin/vitest", '#!/bin/sh\necho "$*" >> ../web-runs'
+            )
+            fixture(
+                "fork/scripts/py-checks.sh",
+                """#!/bin/sh
+echo python >> python-runs
+mkdir -p coverage-py web/coverage
+echo '<coverage><class filename="a.py"/></coverage>' > "$COVERAGE_XML"
+echo 'SF:web/b.ts' > web/coverage/lcov.info
+exit "${TEST_PY_RC:-0}"
+""",
+            )
+            fixture(
+                "fork/scripts/sonar-coverage-check.py",
+                "import os\nassert os.environ['BROWSER_COVERAGE'] == 'false'",
+            )
+            for gates, rc in [("coverage", "0"), ("python,coverage,vitest", "1")]:
+                result = subprocess.run(
+                    ["bash", str(SCRIPTS / "check.sh"), "--gates", gates],
+                    cwd=root,
+                    env={
+                        **os.environ,
+                        "PATH": str(root / "bin") + os.pathsep + os.environ["PATH"],
+                        "FORK_BASE": "HEAD",
+                        "FORK_DOCKER_LOCK": str(root / "lock"),
+                        "TEST_PY_RC": rc,
+                    },
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(
+                    result.returncode, int(rc), result.stdout + result.stderr
+                )
+                self.assertGreater(json.loads((root / "holder").read_text())["pid"], 0)
+                self.assertFalse((root / "lock").exists())
+            self.assertEqual(
+                (root / "web-runs").read_text().splitlines(), ["run --coverage"] * 2
+            )
+            self.assertEqual(
+                (root / "python-runs").read_text().splitlines(), ["python"] * 2
+            )
 
     def test_an_unknown_gate_stops_before_anything_runs(self):
         result = self.check("--gates", "lint,bogus")

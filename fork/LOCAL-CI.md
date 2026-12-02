@@ -25,18 +25,20 @@ python3 fork/scripts/local_ci.py pr 252 --device   # also the instrumented Andro
    |---|---|
    | always | gitleaks (Secrets) |
    | web | lint, typecheck, ratchet, i18n, build, e2e (Web) |
-   | coverage | vitest (Web unit), python (Python - mypy, API spec, unittest) |
+   | coverage | vitest (Web unit), python (mypy, API spec, unittest), coverage |
    | python | ruff, mypy_fork, scripts, locks (Python - Lint) |
    | backend | runtime (non-root NVR runtime), audio (Audio companion) |
 
-   A change under `fork/android` also runs `fork/android/scripts/check.sh`
+   A change under `fork/android` or to `docs/static/frigate-api.yaml` also runs `fork/android/scripts/check.sh`
    (Fork - Android). A `ref` run, like a push, runs everything.
 3. Posts "Checks passed" as pending, then success or failure. The full log is
    in `~/.cache/frigate-ci/logs/`.
 
-The Docker gates hold `/tmp/frigate-docker.lock` and the Android gate holds
+The Docker gates and script tests that inspect Bake graphs hold `/tmp/frigate-docker.lock` and the Android gate holds
 `/tmp/frigate-android.lock`, so a run waits for other work using them instead
-of building beside it. Only one run happens at a time.
+of building beside it. Each lock records a PID, start time and purpose.
+Waiters report its holder and age every minute. They reclaim a lock when its
+PID has exited, or after six hours for a bare directory without an owner file. Only one run happens at a time.
 
 Python gates run in a Python 3.11 venv built from the fork's hash-pinned dev,
 Sonar and audit locks (`~/.cache/frigate-ci/venv`, rebuilt when a lock
@@ -46,12 +48,23 @@ Gates run in three lanes: host, Docker and e2e. vitest runs first, and the
 Docker lane waits for it, because image builds share the disk with it and can
 push its tests past their 5 s timeout. e2e runs last, alone.
 
+Run `fork/scripts/check.sh --gates coverage` to measure the web unit suite and
+the backend suite in Docker. Local CI selects it for web and Python code.
+It checks the Python and unit-only web floors in `fork/coverage-floor.json`
+and requires at least 80% of changed executable lines in each report to be
+covered, measured against the merge base with `origin/next`. The report lists
+uncovered lines by file. With no diff, only the floors apply.
+
 ## Not covered
 
 - The Sonar quality gate: it needs the owner's `SONAR_TOKEN`. Every success
   description says "Sonar not run".
-- The Android release APK and mapping artifacts. The device tests run only with
-  `--device`, on a device or emulator that `adb devices` already lists.
+- The Android release APK and mapping artifacts. Device tests run for app keep rules, the app
+  build file, version catalog, instrumented tests and their workflow. CI uses
+  an online emulator for debug and then the R8-minified build under one lock.
+  `--device` requests both tests for any change and permits a connected phone
+  when no emulator is online. If no eligible device is available, the final
+  status says "device tests not run".
 - The audio gate builds an amd64 image, which on Apple silicon needs Colima's
   amd64 binfmt registered (it is lost when Colima restarts). The gate checks
   first and prints the command that registers it.
@@ -65,11 +78,13 @@ push its tests past their 5 s timeout. e2e runs last, alone.
 `make release-local` does what "Fork - Build image" does for a `main` push,
 from this Mac (`fork/scripts/release_local.py`):
 
-1. checks `origin/main` out in a worktree of its own, `frigate-wt/release`;
+1. verifies "Checks passed" on the fetched `origin/main` commit or an identical
+   Git tree in the fetched history of `origin/next`, then checks that commit out in a worktree of its own, `frigate-wt/release`;
 2. builds the amd64 image with `dependency_images.py`, holding the Docker
-   lock, and pushes it as `:main`, `:<version>` and `:<sha>-amd64`;
+   lock, attaches maximum BuildKit provenance and an SBOM, and pushes it as `:main`, `:<version>` and `:<sha>-amd64`;
 3. publishes the GitHub Release `fork/<version>` with `release_notes.py`'s
-   notes, which end with the build marker the app's update check reads.
+   notes and the pushed manifest digest. A rebuild refreshes the digest in
+   the existing release. The notes end with the build marker the app's update check reads.
 
 Versions are `<upstream base>-<date>.local<n>`, so they never collide with the
 workflow's `<date>.<run number>`. A commit that already has a release keeps
@@ -77,6 +92,12 @@ its version and gets no second one. There is no ROCm image: the server does
 not use it. `make release-local ARGS=--dry-run` prints the plan and stops;
 `ARGS=--rebuild-dependencies` refreshes the system packages. Build logs go to
 `~/.cache/frigate-release/builds/`.
+
+The release prints the repository and immutable digest from Bake metadata.
+To sign it, install `cosign` and set `FORK_COSIGN_KEY` in the release
+environment to your existing cosign key reference (a key file path or KMS URI).
+Cosign handles the key. If either setting is missing, the script reports the
+image as unsigned. A signing error stops publication of the release notes.
 
 The build runs under amd64 emulation, so a cold one (dependencies included)
 takes hours; a build that reuses the month's dependency image is much
