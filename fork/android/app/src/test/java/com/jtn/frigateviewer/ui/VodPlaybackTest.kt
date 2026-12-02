@@ -133,10 +133,12 @@ class VodPlaybackTest {
                 pause()
                 seekTo(4_000L)
             }
-            requireNotNull(vm.session).also { vm.toggleGridColumns() }
+            requireNotNull(vm.session)
         }
+        val columns = compose.runOnIdle { original.settings.gridColumns.also { vm.toggleGridColumns() } }
+        compose.awaitMain(what = "stored preference reaches playback") { original.settings.gridColumns != columns }
         compose.runOnIdle {
-            assertTrue(original !== vm.session)
+            assertTrue(original === vm.session)
             assertEquals(1, players.size)
             assertFalse(players.single().playWhenReady)
             assertEquals(4_000L, players.single().currentPosition)

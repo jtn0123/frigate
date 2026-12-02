@@ -5,6 +5,7 @@ import com.jtn.frigateviewer.data.reviewVodUrl
 import com.jtn.frigateviewer.data.reviews
 import com.jtn.frigateviewer.data.searchReviews
 import com.jtn.frigateviewer.data.thumbnailUrl
+import com.jtn.frigateviewer.ui.testRoutes
 import com.jtn.frigateviewer.ui.title
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
@@ -24,7 +25,7 @@ class FrigateApiTest {
     @get:Rule val serverRule = MockWebServerRule()
     private val server: MockWebServer get() = serverRule.server
 
-    private fun api(auth: AuthToken? = null) = FrigateApi(buildHttpClient(auth, pin = null), server.url("/").toString())
+    private fun api(auth: AuthToken? = null) = FrigateApi(buildHttpClient(auth, pin = null, testRoutes), server.url("/").toString())
 
     @Test
     fun normalizesBaseUrls() {

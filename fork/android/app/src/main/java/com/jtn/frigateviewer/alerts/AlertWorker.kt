@@ -31,7 +31,7 @@ class AlertWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         val notifications = AlertNotifications(applicationContext)
         val container = applicationContext.container
         AlertWork.refreshPermission()
-        AlertCheck(container, notifications::permitted, notifications::show).run()
+        AlertCheck(container, notifications::permitted, notifications::show, notifications::expired).run()
         return Result.success()
     }
 }
@@ -58,10 +58,10 @@ internal object AlertWork {
         // Survives a process death between saving the last opt-out and cancelling its jobs.
         val schedule = context.getSharedPreferences(PERIODIC, Context.MODE_PRIVATE)
         combine(settings, checks) { saved, _ ->
-            saved.generation to activeCameras(saved, notifications)
-        }.distinctUntilChanged().collect { (generation, cameras) ->
+            Triple(saved.generation, activeCameras(saved, notifications), saved.alertLoginRequired)
+        }.distinctUntilChanged().collect { (generation, cameras, loginRequired) ->
             if (cameras.isEmpty() && !schedule.getBoolean("scheduled", false)) return@collect
-            notifications.clearExcept(generation, cameras)
+            notifications.clearExcept(generation, cameras, loginRequired)
             if (cameras.isNotEmpty()) {
                 schedule.edit(commit = true) { putBoolean("scheduled", true) }
                 val request = PeriodicWorkRequestBuilder<AlertWorker>(MINUTES, TimeUnit.MINUTES).setConstraints(network).build()

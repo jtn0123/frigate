@@ -98,7 +98,7 @@ class AppViewModelTest : ViewerSessionFixture() {
         failing["/api/login"] = 401
         val vm = viewModel()
 
-        runOnMain { vm.login(url(), "admin", "wrong", selfSignedCert = false) }
+        runOnMain { vm.login(url(), "admin", "wrong", selfSignedCert = false, consentKey = com.jtn.frigateviewer.data.OWN_TUNNEL) }
         await("login to finish") { !vm.loggingIn }
 
         assertEquals(uiText(R.string.login_wrong_password), runOnMain { vm.loginError })
@@ -122,7 +122,7 @@ class AppViewModelTest : ViewerSessionFixture() {
         server.useHttps(HandshakeCertificates.Builder().heldCertificate(cert).build().sslSocketFactory())
         val vm = viewModel()
 
-        runOnMain { vm.login(url(), "admin", "secret", selfSignedCert = true) }
+        runOnMain { vm.login(url(), "admin", "secret", selfSignedCert = true, consentKey = com.jtn.frigateviewer.data.OWN_TUNNEL) }
         await("trust prompt") { vm.pendingCertificate != null }
 
         val pending = runOnMain { vm.pendingCertificate }!!
@@ -218,14 +218,11 @@ class AppViewModelTest : ViewerSessionFixture() {
     @Test
     fun consentToPlainHttpGoesOnSigningIn() {
         val vm = viewModel()
-        runOnMain { vm.login("http://100.101.102.103:5000", "admin", "secret", selfSignedCert = false) }
+        runOnMain { vm.login(url(), "admin", "secret", selfSignedCert = false) }
         await("consent prompt") { vm.pendingHttpLogin != null }
-
         runOnMain { vm.allowHttpLogin() }
-
-        // It goes on to the server (which a test cannot reach), rather than asking again or refusing.
+        await("signed in") { vm.session != null }
         assertNull(runOnMain { vm.pendingHttpLogin })
-        assertTrue(runOnMain { vm.loggingIn || vm.loginError != uiText(R.string.login_insecure_http, "100.101.102.103") })
     }
 
     @Test
@@ -333,7 +330,7 @@ class AppViewModelTest : ViewerSessionFixture() {
         }
         val vm = viewModel()
         await("certificate reason") { vm.session == null && vm.loginError == Failure.CertificateChanged.text }
-        runOnMain { vm.login(url(), "admin", "secret", selfSignedCert = true) }
+        runOnMain { vm.login(url(), "admin", "secret", selfSignedCert = true, consentKey = com.jtn.frigateviewer.data.OWN_TUNNEL) }
         await("explicit trust required") { vm.pendingCertificate?.changed == true }
         assertFalse("/api/login" in paths)
     }
@@ -487,12 +484,12 @@ class AppViewModelTest : ViewerSessionFixture() {
     @Test
     fun anUnsavedLoginReportsTheSaveFailure() {
         val db = PreferenceDataStoreFactory.create(scope = storeScope) { File(temp.root, "locked.preferences_pb") }
-        val locked = SettingsStore(db, TokenCipher { throw ProviderException("locked") }, marker)
+        val locked = SettingsStore(db, TokenCipher { throw ProviderException("locked") }, marker).also { it.routes = testRoutes }
         val vm = AppViewModel(SavedStateHandle(), locked, elapsed = elapsed).also {
             viewModels += it
         }
         await("login form") { vm.loaded }
-        runOnMain { vm.login(url(), "admin", "secret", false) }
+        runOnMain { vm.login(url(), "admin", "secret", false, consentKey = com.jtn.frigateviewer.data.OWN_TUNNEL) }
         await("unsaved session warning") { vm.unsavedSession && vm.session?.token == "jwt1" }
         assertNull(runOnMain { vm.loginError })
         assertFalse(

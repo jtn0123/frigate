@@ -289,6 +289,9 @@ When it cannot start, the camera falls back to refreshing snapshots.
 - Plain HTTP (port 5000) is allowed because Frigate often runs that way on a LAN.
   Anything sent over it is unencrypted, so the app refuses to send a password over
   HTTP to an address that is not on a private network (or a Tailscale address).
+  HTTP consent recognizes network settings. A different network using the same router
+  defaults can match and receive your credentials. HTTPS authenticates the recorder.
+  The built-in tunnel encrypts traffic and authenticates its WireGuard peer.
 - Release builds are signed with a release key when one is set up (see "Release
   signing" below), and otherwise with this machine's debug key. With the debug key,
   updates install over the existing app only from the same machine: keep a copy of

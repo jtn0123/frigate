@@ -1,6 +1,7 @@
 package com.jtn.frigateviewer.data
 
 import com.jtn.frigateviewer.data.liveUrl
+import com.jtn.frigateviewer.ui.testRoutes
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.concurrent.LinkedBlockingQueue
@@ -21,7 +22,9 @@ import org.junit.Test
 class MseStreamTest {
     @get:Rule val serverRule = MockWebServerRule()
 
-    private val client by lazy { buildHttpClient(AuthToken(serverRule.server.url("/").toString(), "frigate_token", "tok"), pin = null) }
+    private val client by lazy {
+        buildHttpClient(AuthToken(serverRule.server.url("/").toString(), "frigate_token", "tok"), pin = null, testRoutes)
+    }
 
     private fun liveUrl() = FrigateApi(client, serverRule.server.url("/").toString()).liveUrl("front_door")
 

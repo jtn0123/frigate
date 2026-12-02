@@ -96,7 +96,7 @@ class SettingsStoreTest {
         val store = store()
         val original = store.save(ServerSettings(baseUrl = "http://nvr", username = "viewer", token = "old"))
         var renewal: ((ServerSettings) -> ServerSettings)? = null
-        val worker = Session.saving(original) { renewal = it }
+        val worker = Session.saving(original, com.jtn.frigateviewer.ui.testRoutes) { renewal = it }
         worker.acceptRenewal("old", "late-renewal")
         for (login in listOf(original.copy(username = "other"), original.copy(baseUrl = "http://other"), original)) {
             val newer = store.save(login.copy(token = "new"))

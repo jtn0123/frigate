@@ -1,6 +1,8 @@
 package com.jtn.frigateviewer.data
 
 import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** What signing in came to. Failures are thrown: [AuthException] for a refused login. */
@@ -16,12 +18,10 @@ sealed interface SignInResult {
     data class NeedsTrust(val fingerprint: String, val changed: Boolean) : SignInResult
 
     /**
-     * The password would go over plain HTTP to [host], a carrier-grade NAT
-     * address: Tailscale's, whose own encryption makes that safe, or a mobile
-     * carrier's, where it would not be. Nothing was sent; sign in again with
-     * the user's consent once they confirm.
+     * The private or shared address would receive a password over HTTP.
+     * Consent applies to the network seen when this prompt was prepared.
      */
-    data class NeedsHttpConsent(val host: String) : SignInResult
+    data class NeedsHttpConsent(val host: String, val networkKey: String, val kind: NetworkKind) : SignInResult
 }
 
 /**
@@ -31,13 +31,16 @@ sealed interface SignInResult {
  * connection, so signing in costs one TLS handshake, or two when the
  * certificate has to be read and shown first.
  */
-class SignIn(private val certificateOf: suspend (baseUrl: String) -> String = FrigateApi::serverCertificate) {
+class SignIn(
+    private val routes: CleartextRoutes = CleartextRoutes.unavailable,
+    private val certificateOf: suspend (baseUrl: String) -> String = FrigateApi::serverCertificate,
+) {
     /**
      * [previous] are the saved settings: their pin counts only for the same
      * address with self-signed on, and their preferences carry over.
      * [trustedFingerprint] is the certificate the user just accepted, and
-     * [httpConsent] that they agreed to send the password over plain HTTP to
-     * a carrier-grade NAT address.
+     * [consentKey] that they agreed to send the password over plain HTTP to
+     * a private or shared address.
      */
     suspend fun signIn(
         previous: ServerSettings,
@@ -46,21 +49,24 @@ class SignIn(private val certificateOf: suspend (baseUrl: String) -> String = Fr
         password: String,
         selfSignedCert: Boolean,
         trustedFingerprint: String? = null,
-        httpConsent: Boolean = false,
+        consentKey: String? = null,
     ): SignInResult {
         val base = FrigateApi.normalizeBaseUrl(url)
         // The parsed scheme, not the text, so no spelling of it skips a check.
         val parsed = base.toHttpUrlOrNull() ?: throw InvalidAddressException()
-        val host = parsed.host
-        plainHttpCheck(parsed.isHttps, host, user, httpConsent)?.let { return it }
+        val network = loginNetwork(parsed, user)
+        val known = previous.trustedNetworks.takeIf { previous.baseUrl == base && previous.username == user.trim() }.orEmpty()
+        if (network != null && consentKey != network.networkKey && network.networkKey !in known) return network
         var pin = ""
         if (selfSignedCert && parsed.isHttps) {
-            val saved = previous.certificatePin.takeIf { previous.baseUrl == base && previous.selfSignedCert && it.isNotEmpty() }
+            val saved = previous.pinFor(base)
             // None trusted yet: read it, sending nothing, for the user to decide on.
             pin = trustedFingerprint ?: saved ?: return SignInResult.NeedsTrust(certificateOf(base), changed = false)
         }
         return try {
-            signIn(previous, ServerSettings(baseUrl = base, selfSignedCert = selfSignedCert, certificatePin = pin), user, password)
+            val networks = known + setOfNotNull(network?.networkKey?.takeUnless { it == OWN_TUNNEL })
+            val probe = ServerSettings(baseUrl = base, selfSignedCert = selfSignedCert, certificatePin = pin, trustedNetworks = networks)
+            signIn(previous, probe, user, password)
         } catch (e: IOException) {
             // The TLS handshake fails before anything is sent, the password included.
             val change = e.certificateChange() ?: throw e
@@ -68,9 +74,22 @@ class SignIn(private val certificateOf: suspend (baseUrl: String) -> String = Fr
         }
     }
 
+    private suspend fun loginNetwork(url: okhttp3.HttpUrl, user: String): SignInResult.NeedsHttpConsent? {
+        if (!requiresHttpConsent(url.isHttps, url.host, user)) return null
+        val path = withContext(Dispatchers.IO) { routes.current(url.host) } ?: throw UntrustedNetwork()
+        val key = if (path.ownTunnel) OWN_TUNNEL else path.fingerprint ?: throw UntrustedNetwork()
+        return SignInResult.NeedsHttpConsent(url.host, key, if (path.ownTunnel) NetworkKind.VPN else path.kind)
+    }
+
+    private fun ServerSettings.pinFor(base: String) = certificatePin.takeIf { baseUrl == base && selfSignedCert && it.isNotEmpty() }
+
     /** Logs in to the server [probe] names, trusting the certificate it pins, and checks the result works. */
     private suspend fun signIn(previous: ServerSettings, probe: ServerSettings, user: String, password: String): SignInResult {
-        val login = if (user.isBlank()) null else Session(probe).api.login(user.trim(), password)
+        val login = if (user.isBlank()) {
+            null
+        } else {
+            Session(probe, probe.cleartextAccess(routes, passwordLogin = true)).api.login(user.trim(), password)
+        }
         val settings = previous.copy(
             baseUrl = probe.baseUrl,
             username = user.trim(),
@@ -79,21 +98,21 @@ class SignIn(private val certificateOf: suspend (baseUrl: String) -> String = Fr
             selfSignedCert = probe.selfSignedCert,
             certificatePin = probe.certificatePin,
             signedOut = false,
+            trustedNetworks = probe.trustedNetworks,
         )
         // Prove the credentials work before they are saved.
-        return SignInResult.SignedIn(settings, Session(settings).api.config())
+        return SignInResult.SignedIn(settings, Session(settings, settings.cleartextAccess(routes)).api.config())
     }
 }
 
 /**
- * Whether a password for [user] may go to [host]: always over HTTPS or to a
- * private network, after the user's [consent] to a carrier-grade NAT address
- * (null when it may, else the consent to ask for), and never to a public one.
+ * HTTPS permits password login. Private and shared HTTP addresses require
+ * explicit consent, and public HTTP addresses cannot receive a password.
  */
-internal fun plainHttpCheck(https: Boolean, host: String, user: String, consent: Boolean): SignInResult.NeedsHttpConsent? {
-    if (https || user.isBlank() || isPrivateHost(host)) return null
-    if (!isSharedAddress(host)) throw InsecureLoginException(host)
-    return if (consent) null else SignInResult.NeedsHttpConsent(host)
+internal fun requiresHttpConsent(https: Boolean, host: String, user: String): Boolean {
+    if (https || user.isBlank()) return false
+    if (!isPrivateHost(host) && !isSharedAddress(host)) throw InsecureLoginException(host)
+    return true
 }
 
 /** Signing in over plain HTTP to [host], which is not on a private network, would expose the password. */
@@ -121,6 +140,8 @@ fun isPrivateHost(host: String): Boolean {
  * customers, so plain HTTP to one may or may not leave the user's own network.
  */
 fun isSharedAddress(host: String): Boolean = ipv4(host.trimEnd('.'))?.let(SHARED_IPV4::contains) ?: false
+
+internal const val OWN_TUNNEL = "own-tunnel"
 
 private val LOCAL_SUFFIXES = listOf(".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain")
 

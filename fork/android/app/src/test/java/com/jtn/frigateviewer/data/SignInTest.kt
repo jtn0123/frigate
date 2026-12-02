@@ -204,22 +204,19 @@ class SignInTest {
     @Test
     fun aPasswordOverPlainHttpToATailscaleAddressWaitsForConsent() = runTest {
         // Tailscale gives devices 100.64.0.0/10 addresses, as do mobile carriers: not refused, but asked about.
-        val result = signIn.signIn(ServerSettings(), "http://100.101.102.103:5000", "admin", "secret", selfSignedCert = false)
+        val networkSignIn = SignIn(CleartextRoutes { HttpPath("fixture") })
+        val result = networkSignIn.signIn(ServerSettings(), "http://100.101.102.103:5000", "admin", "secret", selfSignedCert = false)
 
-        assertEquals(SignInResult.NeedsHttpConsent("100.101.102.103"), result)
+        assertEquals(SignInResult.NeedsHttpConsent("100.101.102.103", "fixture", NetworkKind.WIFI), result)
     }
 
     @Test
     fun consentLetsAPasswordGoToACarrierGradeNatAddressOnly() {
-        assertNull(plainHttpCheck(https = false, host = "100.101.102.103", user = "admin", consent = true))
-        assertEquals(
-            SignInResult.NeedsHttpConsent("100.101.102.103"),
-            plainHttpCheck(https = false, host = "100.101.102.103", user = "admin", consent = false),
-        )
-        assertNull("No password, nothing to protect", plainHttpCheck(https = false, host = "100.101.102.103", user = " ", consent = false))
-        assertNull(plainHttpCheck(https = true, host = "100.101.102.103", user = "admin", consent = false))
-        assertNull(plainHttpCheck(https = false, host = "192.168.1.10", user = "admin", consent = false))
-        val failure = runCatching { plainHttpCheck(https = false, host = "203.0.113.5", user = "admin", consent = true) }.exceptionOrNull()
+        assertTrue(requiresHttpConsent(false, "100.101.102.103", "admin"))
+        assertTrue(requiresHttpConsent(false, "192.168.1.10", "admin"))
+        assertFalse(requiresHttpConsent(false, "100.101.102.103", " "))
+        assertFalse(requiresHttpConsent(true, "100.101.102.103", "admin"))
+        val failure = runCatching { requiresHttpConsent(false, "203.0.113.5", "admin") }.exceptionOrNull()
         assertTrue("Consent never covers a public address, got $failure", failure is InsecureLoginException)
     }
 

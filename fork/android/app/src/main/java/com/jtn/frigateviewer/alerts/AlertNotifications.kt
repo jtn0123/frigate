@@ -35,6 +35,16 @@ internal data class AlertTarget(val generation: Long, val camera: String, val re
 
 private const val ALERT_ACTION = "com.jtn.frigateviewer.OPEN_CAMERA_ALERT"
 private const val CHANNEL = "camera_alerts"
+private const val EXPIRY_ACTION = "com.jtn.frigateviewer.ALERT_SIGN_IN"
+internal fun expiryGeneration(context: Context, intent: Intent): Long? =
+    if (intent.action == EXPIRY_ACTION && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0 &&
+        WidgetLaunch.isFromWidget(context, intent)
+    ) {
+        intent.getLongExtra("generation", -1)
+    } else {
+        null
+    }
+
 private const val ALERT_ID = 28
 private fun tag(generation: Long, camera: String) = "alert/$generation/$camera"
 
@@ -51,39 +61,58 @@ internal class AlertNotifications(private val context: Context) {
     }
 
     fun show(generation: Long, camera: String, batch: AlertBatch) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            return
+        ensureChannel()
+        val key = tag(generation, camera)
+        val intent = Intent(context, MainActivity::class.java).setAction(ALERT_ACTION).setIdentifier(key)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra("camera", camera).putExtra("review", batch.next.latestId).putExtra("generation", generation)
+            .putExtra(WidgetLaunch.EXTRA_TOKEN, WidgetLaunch.token(context))
+        val body = if (batch.capped) {
+            context.getString(R.string.alert_open_latest)
+        } else {
+            context.resources.getQuantityString(R.plurals.alert_summary, batch.count, batch.count)
         }
+        post(key, intent, camera, body)
+    }
+
+    private fun ensureChannel() {
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, context.getString(R.string.alert_title), NotificationManager.IMPORTANCE_LOW).apply {
                 setShowBadge(false)
                 setSound(null, null)
             },
         )
-        val key = tag(generation, camera)
-        val intent = Intent(context, MainActivity::class.java).setAction(ALERT_ACTION).setIdentifier(key)
+    }
+
+    fun expired(generation: Long) {
+        if (!permitted) return
+        ensureChannel()
+        val key = "expired/$generation"
+        val intent = Intent(context, MainActivity::class.java).setAction(EXPIRY_ACTION).setIdentifier(key)
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            .putExtra("camera", camera).putExtra("review", batch.next.latestId).putExtra("generation", generation)
-            .putExtra(WidgetLaunch.EXTRA_TOKEN, WidgetLaunch.token(context))
-        val tap = PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val body = if (batch.capped) {
-            context.getString(R.string.alert_open_latest)
-        } else {
-            context.resources.getQuantityString(R.plurals.alert_summary, batch.count, batch.count)
+            .putExtra("generation", generation).putExtra(WidgetLaunch.EXTRA_TOKEN, WidgetLaunch.token(context))
+        post(key, intent, context.getString(R.string.alert_login_expired))
+    }
+
+    private fun post(key: String, intent: Intent, title: String, body: String? = null) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
         }
+        val tap = PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         manager.notify(
             key,
             ALERT_ID,
             Notification.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_notification_camera)
-                .setContentTitle(camera).setContentText(body).setContentIntent(tap)
+                .setContentTitle(title).setContentText(body).setContentIntent(tap)
                 .setVisibility(Notification.VISIBILITY_SECRET).setAutoCancel(true).setOnlyAlertOnce(true).build(),
         )
     }
 
-    fun clearExcept(generation: Long, cameras: Set<String>) {
-        val keep = cameras.map { tag(generation, it) }.toSet()
+    fun clearExcept(generation: Long, cameras: Set<String>, loginRequired: Boolean = false) {
+        val keep = cameras.map { tag(generation, it) }.toMutableSet()
+        if (loginRequired && cameras.isNotEmpty()) keep.add("expired/$generation")
         manager.activeNotifications.filter { it.id == ALERT_ID && it.notification.channelId == CHANNEL && it.tag !in keep }
             .forEach { manager.cancel(it.tag, ALERT_ID) }
     }

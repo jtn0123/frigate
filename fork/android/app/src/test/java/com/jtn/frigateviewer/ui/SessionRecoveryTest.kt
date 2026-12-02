@@ -20,8 +20,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.KeyGenerator
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import mockwebserver3.MockResponse
 import mockwebserver3.SocketEffect
 import org.junit.Assert.assertEquals
@@ -81,6 +83,155 @@ class SessionRecoveryTest : ViewerSessionFixture() {
     }
 
     @Test
+    fun cleartextLoginAndNewNetworkEachRequireConsentBeforeSendingCredentials() {
+        val failWrites = interruptibleStorage()
+        var network = "home"
+        store.routes = com.jtn.frigateviewer.data.CleartextRoutes { com.jtn.frigateviewer.data.HttpPath(network) }
+        val vm = viewModel()
+        runOnMain { vm.login(url(), "admin", "secret", false) }
+        await("private HTTP requires consent") { vm.pendingHttpLogin != null }
+        assertTrue(paths.isEmpty())
+        network = "different"
+        runOnMain { vm.allowHttpLogin() }
+        await("old consent rejected") { vm.pendingHttpLogin?.networkKey == "different" }
+        assertTrue(paths.isEmpty())
+        network = "home"
+        runOnMain { vm.allowHttpLogin() }
+        await("home prompt restored") { vm.pendingHttpLogin?.networkKey == "home" }
+        runOnMain { vm.allowHttpLogin() }
+        await("trusted login") { vm.serverVersion is com.jtn.frigateviewer.data.Remote.Ready }
+        assertEquals(setOf("home"), runOnMain { vm.savedSettings.trustedNetworks })
+        network = "away"
+        val session = runOnMain { vm.session!! }
+        assertTrue(runBlocking { runCatching { session.api.version() }.exceptionOrNull() } is com.jtn.frigateviewer.data.UntrustedNetwork)
+        await("new network prompt") { vm.networkConsent.pending == "away" }
+        runOnMain { vm.networkConsent.dismiss() }
+        runBlocking { runCatching { session.api.version() } }
+        assertEquals(null, runOnMain { vm.networkConsent.pending })
+        runOnMain { vm.networkConsent.reopen() }
+        assertEquals("away", runOnMain { vm.networkConsent.pending })
+        // The refresh after another denied request keeps the reopened prompt.
+        runOnMain { vm.networkConsent.update(com.jtn.frigateviewer.data.HttpPath("away")) }
+        assertEquals("away", runOnMain { vm.networkConsent.pending })
+        failWrites.set(true)
+        runOnMain {
+            vm.networkConsent.dismiss()
+            vm.trustNetwork("away")
+        }
+        await("failed save permits retry") { vm.settingsSaveFailed && vm.networkConsent.pending == "away" }
+        failWrites.set(false)
+        network = "guest"
+        runBlocking { runCatching { session.api.version() } }
+        await("next network prompt") { vm.networkConsent.pending == "guest" }
+        runOnMain { vm.trustNetwork("guest") }
+        await("second network saved") { vm.savedSettings.trustedNetworks == setOf("home", "guest") }
+        assertEquals("0.17.0", runBlocking { session.isolated().api.version() })
+        assertEquals("frigate_token=jwt1", cookies.last())
+    }
+
+    @Test
+    fun alertScreenEditsReachTheExistingSessionAndViewModel() {
+        val vm = readySession()
+        val original = runOnMain { vm.session!! }
+        runBlocking { vm.alertPreferences.setEnabled(original.settings, "yard", true, null) }
+        await("alert preference observed") { "yard" in vm.savedSettings.cameraAlerts }
+        assertTrue(runOnMain { original === vm.session })
+        runBlocking { store.update { it.copy(lastAlertCheckMs = 123L, token = "changed") } }
+        await("check and renewal observed") { vm.savedSettings.lastAlertCheckMs == 123L && original.token == "changed" }
+        assertTrue(runOnMain { original === vm.session && "yard" in original.settings.cameraAlerts })
+        runBlocking { store.update { it.copy(tokenCookie = "replacement_cookie") } }
+        await("new client for changed cookie configuration") {
+            original !== vm.session && vm.session?.settings?.tokenCookie == "replacement_cookie"
+        }
+    }
+
+    @Test
+    fun expiryNotificationOpensSignInOnlyForItsOwnExpiredLogin() {
+        val vm = readySession()
+        val generation = runOnMain { vm.savedSettings.generation }
+        runBlocking { store.update { it.copy(alertExpiryNotified = true, alertLoginRequired = true) } }
+        await("expiry marker observed") { vm.savedSettings.alertLoginRequired }
+        runBlocking { store.update { it.copy(appLock = true) } }
+        await("lock enabled") { vm.appLock }
+        runOnMain { vm.openExpiredAlert(generation) }
+        assertFalse(runOnMain { vm.authHistory.entries.any { "API ALERT" in it.text } })
+        runOnMain { vm.lock.unlocked() }
+        runOnMain { vm.openExpiredAlert(generation - 1) }
+        assertTrue(runOnMain { vm.session != null })
+        runOnMain { vm.openExpiredAlert(generation) }
+        await("valid profile checked") { vm.authState == AuthState.READY && vm.authHistory.entries.any { "TRANSITION_READY" in it.text } }
+        assertTrue(runOnMain { vm.session != null })
+        failing["/api/profile"] = 401
+        runOnMain { vm.openExpiredAlert(generation) }
+        await("notification opened sign-in") { vm.session == null }
+        assertEquals(uiText(R.string.auth_server_ended), runOnMain { vm.loginError })
+    }
+
+    @Test
+    fun aRefusedRequestWaitsForASlowProbeAndRetriesBeforeMainHandlesCompletion() {
+        val vm = readySession()
+        val api = runOnMain { vm.session!!.api }
+        val attempts = AtomicInteger()
+        val release = CountDownLatch(1)
+        hooks["/api/version"] = {
+            if (attempts.incrementAndGet() == 1) MockResponse.Builder().code(401).build() else null
+        }
+        hooks["/api/profile"] = {
+            check(release.await(10, TimeUnit.SECONDS))
+            null
+        }
+        val call = storeScope.async { api.version() }
+        try {
+            await("slow verification closed transport") { vm.authState == AuthState.VERIFYING }
+            runOnMain {
+                release.countDown()
+                assertEquals("0.17.0", runBlocking { call.await() })
+            }
+        } finally {
+            release.countDown()
+        }
+        assertEquals(2, attempts.get())
+    }
+
+    @Test
+    fun aCancelledRefusedRequestStopsWaitingForVerification() {
+        val vm = readySession()
+        val client = runOnMain { vm.session!!.client }
+        val release = CountDownLatch(1)
+        hooks["/api/version"] = { MockResponse.Builder().code(401).build() }
+        hooks["/api/profile"] = {
+            check(release.await(10, TimeUnit.SECONDS))
+            null
+        }
+        val call = client.newCall(okhttp3.Request.Builder().url("${url()}api/version").build())
+        val failure = storeScope.async { runCatching { call.execute().close() }.exceptionOrNull() }
+        try {
+            await("slow verification closed transport") { vm.authState == AuthState.VERIFYING }
+            call.cancel()
+            // The transport thread returns well before the verification or its 18-second bound ends.
+            val error = runBlocking { withTimeout(5_000) { failure.await() } }
+            assertTrue(error is IOException)
+            assertEquals(1L, release.count)
+        } finally {
+            release.countDown()
+        }
+    }
+
+    @Test
+    fun aRefusedRequestVerifiesAndRetriesWhileTheMainDispatcherIsPaused() {
+        val vm = readySession()
+        val api = runOnMain { vm.session!!.api }
+        val attempts = AtomicInteger()
+        hooks["/api/version"] = {
+            if (attempts.incrementAndGet() == 1) MockResponse.Builder().code(401).build() else null
+        }
+        // Occupy the fixture's single Main thread throughout admission, verification and replay.
+        val version = runOnMain { runBlocking { api.version() } }
+        assertEquals("0.17.0", version)
+        assertEquals(2, attempts.get())
+    }
+
+    @Test
     fun replacingAnUnreadableTunnelKeyExplainsTheReimportAndAcceptsANewTunnel() {
         val db = PreferenceDataStoreFactory.create(scope = storeScope) { File(temp.root, "broken.preferences_pb") }
         val aes = KeyGenerator.getInstance("AES").apply { init(256) }
@@ -93,7 +244,7 @@ class SessionRecoveryTest : ViewerSessionFixture() {
         val resets = AtomicInteger()
         val replacement = TokenCipher(deleteKey = { resets.incrementAndGet() }) { aes.generateKey() }
         val wrongKey = aes.generateKey()
-        val broken = SettingsStore(db, TokenCipher { wrongKey }, marker, recoveryCipher = replacement)
+        val broken = SettingsStore(db, TokenCipher { wrongKey }, marker, recoveryCipher = replacement).also { it.routes = testRoutes }
         val vm = AppViewModel(SavedStateHandle(), broken, elapsed = elapsed).also { viewModels += it }
         await("first failure") { vm.authState == AuthState.STORAGE_RETRY }
         repeat(2) {
@@ -126,7 +277,7 @@ class SessionRecoveryTest : ViewerSessionFixture() {
         val locked = AtomicBoolean(true)
         val cipher = TokenCipher { if (locked.get()) throw ProviderException("locked") else key }
         val replacement = TokenCipher { aes.generateKey() }
-        val store = SettingsStore(db, cipher, marker, recoveryCipher = replacement)
+        val store = SettingsStore(db, cipher, marker, recoveryCipher = replacement).also { it.routes = testRoutes }
         val vm = AppViewModel(SavedStateHandle(), store, elapsed = elapsed).also { viewModels += it }
         await("first failure") { vm.authState == AuthState.STORAGE_RETRY }
         repeat(2) {
@@ -155,7 +306,7 @@ class SessionRecoveryTest : ViewerSessionFixture() {
             }
         }
         val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
-        store = SettingsStore(intermittent, TokenCipher { key }, marker)
+        store = SettingsStore(intermittent, TokenCipher { key }, marker).also { it.routes = testRoutes }
         return failed
     }
 
@@ -196,7 +347,7 @@ class SessionRecoveryTest : ViewerSessionFixture() {
         await("local sign-out") { vm.session == null }
         failed.set(false)
         blockNext.set(true)
-        runOnMain { vm.login(url(), "other", "secret", false) }
+        runOnMain { vm.login(url(), "other", "secret", false, consentKey = com.jtn.frigateviewer.data.OWN_TUNNEL) }
         await("new generation committed") { committed.isCompleted }
         runOnMain { vm.foreground(true) }
         resume.complete(Unit)

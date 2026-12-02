@@ -32,7 +32,7 @@ class AppContainer(
      * so it never puts back an older value another entry point saved meanwhile.
      */
     fun resumeSession(settings: ServerSettings, scope: CoroutineScope): Session? = if (settings.canResume) {
-        Session.saving(settings) { change -> scope.launch { settingsStore.update(change) } }
+        Session.saving(settings, settingsStore.routes) { change -> scope.launch { settingsStore.update(change) } }
     } else {
         null
     }

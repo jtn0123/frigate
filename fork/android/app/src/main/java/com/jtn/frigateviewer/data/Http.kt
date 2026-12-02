@@ -33,7 +33,7 @@ import okhttp3.Response
  */
 class AuthToken(server: String, val cookieName: String, initial: String, private val onRenewed: (String) -> Unit = {}) {
     private val value = AtomicReference(initial)
-    private val origin = FrigateApi.normalizeBaseUrl(server).toHttpUrlOrNull()
+    internal val origin = FrigateApi.normalizeBaseUrl(server).toHttpUrlOrNull()
 
     /**
      * Whether a request to [url] may carry the token: only one to the server
@@ -43,6 +43,7 @@ class AuthToken(server: String, val cookieName: String, initial: String, private
     internal fun belongsTo(url: HttpUrl): Boolean =
         url.scheme == origin?.scheme && url.host == origin.host && url.port == origin.port
 
+    internal val cleartext get() = origin?.isHttps == false
     val current: String get() = value.get()
 
     internal fun renew(token: String) {
@@ -96,24 +97,44 @@ internal val baseHttpClient: OkHttpClient by lazy {
  * [baseHttpClient], whose connections and threads it shares. A [pin] limits
  * TLS to one self-signed certificate; without one the system trust store applies.
  */
-fun buildHttpClient(auth: AuthToken?, pin: CertificatePin?): OkHttpClient {
+fun buildHttpClient(auth: AuthToken?, pin: CertificatePin?, routes: CleartextRoutes = CleartextRoutes.unavailable): OkHttpClient {
+    val access = if (auth?.cleartext == true && auth.current.isNotEmpty()) {
+        CleartextAccess(routes, requireNotNull(auth.origin).host, emptySet(), passwordLogin = false)
+    } else {
+        null
+    }
+    return buildSessionClient(auth, pin, access)
+}
+
+internal fun buildSessionClient(auth: AuthToken?, pin: CertificatePin?, access: CleartextAccess?): OkHttpClient {
     val builder = baseHttpClient.newBuilder()
     // OkHttp asks the cookie jar on each hop of a redirect, WebSockets included, so the token goes only where it belongs.
-    if (auth != null) builder.cookieJar(TokenCookieJar(auth))
+    if (auth != null) builder.cookieJar(TokenCookieJar(auth, access))
+    access?.configure(builder)
     if (pin != null) builder.trustOnly(pin)
     return builder.build()
 }
 
 /** Gives [auth]'s cookie only to its server, and takes a renewed token only from it. */
-private class TokenCookieJar(private val auth: AuthToken) : CookieJar {
+private class TokenCookieJar(private val auth: AuthToken, private val access: CleartextAccess?) : CookieJar {
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
         val token = auth.current
         if (token.isEmpty() || !auth.belongsTo(url)) return emptyList()
+        if (!url.isHttps) access?.path() ?: throw UntrustedNetwork()
         return listOf(Cookie.Builder().name(auth.cookieName).value(token).hostOnlyDomain(url.host).build())
     }
 
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
-        if (!auth.belongsTo(url)) return
+        if ((!url.isHttps && auth.current.isEmpty()) || !auth.belongsTo(url)) return
+        // OkHttp still owns the response here. Discard an untrusted renewal and let the
+        // route interceptor recheck access with the response in hand so it can close it.
+        if (!url.isHttps) {
+            try {
+                access?.path() ?: return
+            } catch (_: UntrustedNetwork) {
+                return
+            }
+        }
         cookies.firstNotNullOfOrNull { cookieValue("${it.name}=${it.value}", auth.cookieName) }?.let(auth::renew)
     }
 }
@@ -241,7 +262,7 @@ internal class SessionReconnecting : IOException()
  */
 internal class ProtectedRequests(
     private val permitted: () -> Boolean,
-    private val verify: (AuthResource) -> Boolean,
+    private val verify: (AuthResource, cancelled: () -> Boolean) -> Boolean,
     private val refused: (AuthResource) -> Unit,
     private val settledGeneration: () -> Long?,
     private val unreadyGeneration: () -> Long?,
@@ -268,8 +289,8 @@ internal class ProtectedRequests(
         val category = request.authResource()
         if (synchronized(retrying) { path in retrying }) reject(category)
         // A slower sibling may deliver its original 401 just after confirmation completed.
-        val confirmed = before != confirmations.get() || verify(category)
-        if (!confirmed) throw SessionReconnecting()
+        val confirmed = before != confirmations.get() || verify(category) { chain.call().isCanceled() }
+        if (!confirmed) throw if (chain.call().isCanceled()) RequestCancelled() else SessionReconnecting()
         confirmations.compareAndSet(before, before + 1)
         rememberRetry(path)
         if (request.method != "GET") reject(category)

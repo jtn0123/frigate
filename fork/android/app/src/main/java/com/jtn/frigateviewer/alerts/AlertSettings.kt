@@ -15,7 +15,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -30,7 +29,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.jtn.frigateviewer.R
-import com.jtn.frigateviewer.container
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.data.remote
@@ -40,10 +38,17 @@ import com.jtn.frigateviewer.ui.Toggle
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun AlertSettings(session: Session, label: (String) -> String) = key(session.settings.generation) {
+internal fun AlertSettings(session: Session, preferences: AlertPreferences, label: (String) -> String) = key(session.settings.generation) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     AlertSection(expanded, onExpand = { expanded = !expanded }) {
-        AlertChoices(session, label)
+        val checked = session.settings.lastAlertCheckMs
+        val last = if (checked > 0) {
+            stringResource(R.string.alert_last_checked, java.text.DateFormat.getDateTimeInstance().format(java.util.Date(checked)))
+        } else {
+            stringResource(R.string.alert_never_checked)
+        }
+        Text(last, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyMedium)
+        AlertChoices(session, preferences, label)
     }
 }
 
@@ -64,10 +69,9 @@ internal fun AlertSection(expanded: Boolean, onExpand: () -> Unit, content: @Com
 }
 
 @Composable
-private fun AlertChoices(session: Session, label: (String) -> String) {
+private fun AlertChoices(session: Session, preferences: AlertPreferences, label: (String) -> String) {
     val context = LocalContext.current
-    val store = context.container.settingsStore
-    val saved by store.settings.collectAsState(initial = session.settings)
+    val saved = session.settings
     val scope = rememberCoroutineScope()
     val notifications = remember(context) { AlertNotifications(context) }
     var access by remember(session.client) { mutableStateOf<Remote<AlertAccess>>(Remote.Loading) }
@@ -86,7 +90,7 @@ private fun AlertChoices(session: Session, label: (String) -> String) {
     }
     fun select(camera: String, enabled: Boolean) {
         scope.launch {
-            if (!enabled || notifications.permitted) store.alerts.setEnabled(session.settings, camera, enabled, recorder?.serverNowMs())
+            if (!enabled || notifications.permitted) preferences.setEnabled(session.settings, camera, enabled, recorder?.serverNowMs())
         }
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -127,7 +131,7 @@ private fun AlertChoices(session: Session, label: (String) -> String) {
         val cursor = saved.cameraAlerts[camera]
         if (cursor != null && recorder?.cameras?.contains(camera) == true) {
             ObjectFilter(label(camera), cursor.objects, dismiss = { editing = null }) { labels ->
-                scope.launch { store.alerts.setObjects(session.settings, camera, labels, recorder?.serverNowMs()) }
+                scope.launch { preferences.setObjects(session.settings, camera, labels, recorder.serverNowMs()) }
                 editing = null
             }
         }

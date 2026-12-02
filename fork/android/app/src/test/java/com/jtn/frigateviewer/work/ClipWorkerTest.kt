@@ -161,6 +161,17 @@ class ClipWorkerTest {
         .map { it.extras.getCharSequence("android.text").toString() }
 
     @Test
+    fun untrustedCleartextRouteSkipsClipRequestsWithoutAnExpiryNotice() = runBlocking {
+        val store = ApplicationProvider.getApplicationContext<FrigateApp>().container.settingsStore
+        store.update { it.copy(token = "saved", trustedNetworks = setOf("home")) }
+        store.routes = com.jtn.frigateviewer.data.CleartextRoutes { com.jtn.frigateviewer.data.HttpPath("away") }
+        allowNotifications()
+        assertEquals(ListenableWorker.Result.retry(), worker().doWork())
+        assertTrue(asked.isEmpty())
+        assertTrue(posted().isEmpty())
+    }
+
+    @Test
     fun aSavedClipIsNotifiedAndItsUriGivenToTheScreens() {
         allowNotifications()
 

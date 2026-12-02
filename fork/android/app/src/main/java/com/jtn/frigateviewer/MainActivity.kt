@@ -24,6 +24,7 @@ import com.jtn.frigateviewer.alerts.AlertForeground
 import com.jtn.frigateviewer.alerts.AlertTarget
 import com.jtn.frigateviewer.alerts.AlertWork
 import com.jtn.frigateviewer.alerts.OpenCameraAlert
+import com.jtn.frigateviewer.alerts.expiryGeneration
 import com.jtn.frigateviewer.ui.App
 import com.jtn.frigateviewer.ui.AppViewModel
 import com.jtn.frigateviewer.ui.FrigateTheme
@@ -58,6 +59,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private var shortcut by mutableStateOf<ShortcutTarget?>(null)
+    private var expiredGeneration by mutableStateOf<Long?>(null)
     private var alertTarget by mutableStateOf<AlertTarget?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -66,6 +68,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         // Once only: a recreated activity has already opened it.
         if (savedInstanceState == null) openFromWidget(intent)
+        if (savedInstanceState?.getBoolean("expiry_pending") != false) expiredGeneration = expiryGeneration(this, intent)
         if (savedInstanceState?.getBoolean("alert_pending") != false) alertTarget = AlertTarget.from(this, intent)
         shortcut = if (intent.fromHistory) {
             null
@@ -80,6 +83,13 @@ class MainActivity : ComponentActivity() {
             FrigateTheme(vm.theme) {
                 LaunchedEffect(vm.appLock) { hideFromRecents(vm.appLock) }
                 ViewerShortcuts(vm, shortcut) { shortcut = null }
+                val unlocked = vm.loaded && !vm.locked
+                LaunchedEffect(unlocked, expiredGeneration) {
+                    if (unlocked) {
+                        expiredGeneration?.let(vm::openExpiredAlert)
+                        expiredGeneration = null
+                    }
+                }
                 AlertForeground(vm)
                 OpenCameraAlert(alertTarget, vm) {
                     alertTarget = null
@@ -109,12 +119,14 @@ class MainActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
         outState.putString("shortcut_action", shortcut?.action)
         outState.putString("shortcut_camera", shortcut?.key)
+        outState.putBoolean("expiry_pending", expiredGeneration != null)
         outState.putBoolean("alert_pending", alertTarget != null)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        expiredGeneration = expiryGeneration(this, intent)
         shortcut = ShortcutTarget.from(intent)
         alertTarget = AlertTarget.from(this, intent)
         openFromWidget(intent)

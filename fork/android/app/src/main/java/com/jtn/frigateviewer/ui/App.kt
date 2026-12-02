@@ -77,6 +77,7 @@ fun App(vm: AppViewModel) {
     }
     Surface(Modifier.fillMaxSize()) {
         val session = vm.session
+        if (session != null && !vm.locked) NetworkConsentDialog(vm)
         when {
             !vm.loaded -> SessionProgress(vm)
             session == null -> LoginScreen(vm)
@@ -169,6 +170,12 @@ private fun SignedIn(vm: AppViewModel, session: Session) {
 
     val snackbar = remember { SnackbarHostState() }
     val res = LocalResources.current
+    LaunchedEffect(vm.settingsSaveFailed) {
+        if (vm.settingsSaveFailed) {
+            snackbar.showSnackbar(res.getString(R.string.settings_save_failed), withDismissAction = true)
+            vm.settingsSaveFailed = false
+        }
+    }
     LaunchedEffect(vm.refusedResource) {
         vm.refusedResource?.let { resource ->
             snackbar.showSnackbar(res.getString(resource.message), withDismissAction = true)

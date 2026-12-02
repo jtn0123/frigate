@@ -20,7 +20,7 @@ class SessionTest {
         server.enqueue(MockResponse.Builder().addHeader("Set-Cookie", "frigate_token=renewed; Path=/").body("0.17.0").build())
         var saved = ServerSettings(baseUrl = server.url("/").toString(), username = "admin", token = "expiring", gridColumns = 2)
 
-        Session.saving(saved) { change -> saved = change(saved) }.api.version()
+        Session.saving(saved, com.jtn.frigateviewer.ui.testRoutes) { change -> saved = change(saved) }.api.version()
 
         assertEquals("renewed", saved.token)
         assertEquals("Nothing else changes", 2, saved.gridColumns)
@@ -34,7 +34,7 @@ class SessionTest {
         server.enqueue(MockResponse.Builder().body("0.17.0").build())
         var saved = ServerSettings(baseUrl = server.url("/").toString(), selfSignedCert = true)
 
-        val result = remote { Session.saving(saved) { change -> saved = change(saved) }.api.version() }
+        val result = remote { Session.saving(saved, com.jtn.frigateviewer.ui.testRoutes) { change -> saved = change(saved) }.api.version() }
 
         assertEquals(Remote.Failed(Failure.CertificateUntrusted), result)
         assertEquals("No certificate is saved unseen", "", saved.certificatePin)

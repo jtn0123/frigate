@@ -58,6 +58,8 @@ class WireGuardBackend(context: Context) : TunnelBackend {
     @Volatile private var onStopped: () -> Unit = {}
     private val runs = WireGuardRuns { onStopped() }
 
+    internal val running: Boolean get() = runs.current?.let { backend.getState(it) == Tunnel.State.UP } == true
+
     override fun watchStops(onStopped: () -> Unit) {
         this.onStopped = onStopped
     }

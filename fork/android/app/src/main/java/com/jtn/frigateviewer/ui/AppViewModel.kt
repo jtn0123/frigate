@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.ui
 
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.getValue
@@ -11,12 +12,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.jtn.frigateviewer.BuildConfig
 import com.jtn.frigateviewer.R
-import com.jtn.frigateviewer.data.AuthException
 import com.jtn.frigateviewer.data.AuthResource
 import com.jtn.frigateviewer.data.Camera
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
-import com.jtn.frigateviewer.data.InsecureLoginException
 import com.jtn.frigateviewer.data.MediaFiles
 import com.jtn.frigateviewer.data.MotionBucket
 import com.jtn.frigateviewer.data.Profile
@@ -31,10 +30,10 @@ import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.data.SettingsStore
 import com.jtn.frigateviewer.data.Severity
 import com.jtn.frigateviewer.data.SignIn
-import com.jtn.frigateviewer.data.SignInResult
 import com.jtn.frigateviewer.data.SignOutReason
 import com.jtn.frigateviewer.data.StartupGrid
 import com.jtn.frigateviewer.data.StorageState
+import com.jtn.frigateviewer.data.cleartextAccess
 import com.jtn.frigateviewer.data.freshProfile
 import com.jtn.frigateviewer.data.map
 import com.jtn.frigateviewer.data.motionActivity
@@ -42,6 +41,7 @@ import com.jtn.frigateviewer.data.profile
 import com.jtn.frigateviewer.data.ptzInfo
 import com.jtn.frigateviewer.data.remote
 import com.jtn.frigateviewer.data.review
+import com.jtn.frigateviewer.data.updateSession
 import com.jtn.frigateviewer.tunnel.RemoteAccess
 import com.jtn.frigateviewer.tunnel.RouteDecision
 import com.jtn.frigateviewer.tunnel.TunnelLog
@@ -51,6 +51,7 @@ import java.util.Base64
 import kotlin.coroutines.CoroutineContext
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -67,7 +68,6 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -91,8 +91,7 @@ class PendingCertificate(
 }
 
 /**
- * A sign-in over plain HTTP to a carrier-grade NAT address, such as
- * Tailscale's, waiting for the user to agree before the password is sent.
+ * A sign-in over plain HTTP to a private or shared address, waiting for the user to agree before the password is sent.
  * Not a data class, so the password never appears in `toString()`.
  */
 class PendingHttpLogin(
@@ -100,6 +99,8 @@ class PendingHttpLogin(
     internal val url: String,
     internal val user: String,
     internal val password: String,
+    internal val networkKey: String,
+    internal val kind: com.jtn.frigateviewer.data.NetworkKind,
 ) {
     override fun toString() = "PendingHttpLogin(host=$host, url=$url)"
 }
@@ -107,7 +108,7 @@ class PendingHttpLogin(
 class AppViewModel(
     saved: SavedStateHandle,
     private val store: SettingsStore,
-    private val signIn: SignIn = SignIn(),
+    private val signIn: SignIn = SignIn(store.routes),
     internal val media: MediaFiles? = null,
     /** The WireGuard tunnel used away from home; null where there is none, as in tests. */
     val remoteAccess: RemoteAccess? = null,
@@ -122,10 +123,11 @@ class AppViewModel(
     /** False until settings load, so the login screen does not flash on start. */
     var loaded by mutableStateOf(false)
         private set
-    var session by mutableStateOf<Session?>(null)
-        private set
-    var savedSettings by mutableStateOf(ServerSettings())
-        private set
+    private val viewerSettings = ViewerSettings()
+    private var currentSession by viewerSettings::session
+    val session get() = currentSession
+    val savedSettings get() = viewerSettings.saved
+    internal val alertPreferences get() = store.alerts
 
     internal val startup = CameraStartup(store.startup, snapshots)
     val snapshots get() = startup.snapshots
@@ -202,14 +204,9 @@ class AppViewModel(
     var serverVersion by mutableStateOf<Remote<String>>(Remote.Loading)
         private set
 
-    var loginError by mutableStateOf<UiText?>(null)
-        private set
-    var loggingIn by mutableStateOf(false)
-        private set
-
-    fun clearLoginError() {
-        loginError = null
-    }
+    val loginError get() = form.loginError
+    val loggingIn get() = form.loggingIn
+    fun clearLoginError() = form.clearLoginError()
 
     private val checks =
         SessionVerifier(sessionScope, remoteAccess, { session }, trustedRoute, ::authEvent, ::verificationFinished, { renewal?.retry() })
@@ -246,14 +243,27 @@ class AppViewModel(
         if (!loaded) {
             restoreStored(settings)
         } else {
-            session?.takeIf { it.settings.sameSession(settings) && settings.token.isNotEmpty() }?.let { current ->
-                if (renewal?.observed(settings.token) == true) current.adoptToken(settings.token)
+            val current = session
+            if (current == null) {
+                viewerSettings.disconnected = settings
+            } else if (settings.canResume && current.settings.sameSession(settings)) {
+                if (!current.canReuseClient(settings)) {
+                    startSession(settings)
+                    return@SavedSessionReader
+                }
+                if (settings.token.isNotEmpty() && renewal?.observed(settings.token) == true) current.adoptToken(settings.token)
+                val trustChanged = settings.trustedNetworks != current.settings.trustedNetworks
+                viewerSettings.apply(current, settings) { startup.attachPictures(settings, sessionScope) }
+                if (trustChanged) {
+                    networkConsent.refresh()
+                    retryAuth()
+                }
             }
         }
     }
 
     private suspend fun restoreStored(settings: ServerSettings) {
-        savedSettings = settings
+        viewerSettings.disconnected = settings
         authEvent("READ_${settings.storage.name}")
         if (!settings.canResume) store.startup.sweepUnavailable(store.settings)
         if (settings.storage != StorageState.READY) {
@@ -262,7 +272,7 @@ class AppViewModel(
             return
         }
         authState = AuthState.READY
-        loginError = settings.reason.message
+        form.loginError = settings.reason.message
         if (settings.canResume) startSession(settings, cached = store.startup.restore(settings))
         loaded = true
     }
@@ -295,7 +305,7 @@ class AppViewModel(
             } else {
                 loaded = true
                 authState = AuthState.READY
-                loginError = reason.message
+                form.loginError = reason.message
             }
         }
     }
@@ -340,60 +350,19 @@ class AppViewModel(
         }
     }
 
-    var pendingCertificate by mutableStateOf<PendingCertificate?>(null)
-        private set
-
-    var pendingHttpLogin by mutableStateOf<PendingHttpLogin?>(null)
-        private set
-
-    /**
-     * Signs in. For a self-signed server the certificate is checked first: an
-     * unknown or changed one is shown as [pendingCertificate], and nothing is
-     * sent until the user trusts it with [trustCertificate]. Plain HTTP to a
-     * carrier-grade NAT address waits as [pendingHttpLogin] for [allowHttpLogin].
-     */
+    private val form = ViewerLogin(viewModelScope, signIn, { savedSettings }, checks::route) { result, route ->
+        startSession(saveLogin(result.settings), LoginConfig(result.config, route))
+    }
+    val pendingCertificate get() = form.pendingCertificate
+    val pendingHttpLogin get() = form.pendingHttpLogin
     fun login(
         url: String,
         user: String,
         password: String,
         selfSignedCert: Boolean,
         trustedFingerprint: String? = null,
-        httpConsent: Boolean = false,
-    ) {
-        if (loggingIn) return
-        loggingIn = true
-        loginError = null
-        viewModelScope.launch {
-            try {
-                val loginRoute = checks.route()
-                when (val result = signIn.signIn(savedSettings, url, user, password, selfSignedCert, trustedFingerprint, httpConsent)) {
-                    is SignInResult.NeedsTrust ->
-                        pendingCertificate = PendingCertificate(result.fingerprint, result.changed, url, user, password)
-                    is SignInResult.NeedsHttpConsent -> pendingHttpLogin = PendingHttpLogin(result.host, url, user, password)
-                    is SignInResult.SignedIn -> {
-                        val saved = saveLogin(result.settings)
-                        savedSettings = saved
-                        startSession(saved, LoginConfig(result.config, loginRoute))
-                    }
-                }
-            } catch (_: AuthException) {
-                loginError = if (user.isBlank()) {
-                    uiText(R.string.login_needs_user)
-                } else {
-                    uiText(R.string.login_wrong_password)
-                }
-            } catch (e: InsecureLoginException) {
-                loginError = uiText(R.string.login_insecure_http, e.host)
-            } catch (e: IOException) {
-                loginError = describeError(e)
-            } catch (e: IllegalArgumentException) {
-                // An address that cannot be parsed, or a reply that is not Frigate's.
-                loginError = describeError(e)
-            } finally {
-                loggingIn = false
-            }
-        }
-    }
+        consentKey: String? = null,
+    ) = form.login(url, user, password, selfSignedCert, trustedFingerprint, consentKey)
 
     private suspend fun saveLogin(settings: ServerSettings): ServerSettings {
         // No delayed unconditional clear may join the DataStore queue behind this new login.
@@ -415,29 +384,26 @@ class AppViewModel(
         }
     }
 
-    /** Trusts the pending certificate and finishes signing in with it. */
-    fun trustCertificate() {
-        val pending = pendingCertificate ?: return
-        pendingCertificate = null
-        login(pending.url, pending.user, pending.password, selfSignedCert = true, trustedFingerprint = pending.fingerprint)
+    fun trustCertificate() = form.trustCertificate()
+    fun rejectCertificate() = form.rejectCertificate()
+    fun allowHttpLogin() = form.allowHttpLogin()
+
+    internal val networkConsent = NetworkConsent(sessionScope, { session }, checks::route, store.routes)
+
+    internal fun trustNetwork(key: String) = networkConsent.confirm(key) {
+        if (!locked) updateSettings(onFailure = { networkConsent.failed(key) }) { it.copy(trustedNetworks = it.trustedNetworks + key) }
     }
 
-    fun rejectCertificate() {
-        pendingCertificate = null
+    fun rejectHttpLogin() = form.rejectHttpLogin()
+
+    /** Verify the current credential before acting on a background refusal. */
+    internal fun openExpiredAlert(generation: Long) {
+        val current = session ?: return
+        if (!locked && current.settings.generation == generation && current.settings.alertLoginRequired) {
+            retryAuth("ALERT")
+        }
     }
 
-    /** Sends the pending password over plain HTTP, as the user agreed. */
-    fun allowHttpLogin() {
-        val pending = pendingHttpLogin ?: return
-        pendingHttpLogin = null
-        login(pending.url, pending.user, pending.password, selfSignedCert = false, httpConsent = true)
-    }
-
-    fun rejectHttpLogin() {
-        pendingHttpLogin = null
-    }
-
-    /** An explicit way back to sign-in when an unverifiable endpoint keeps refusing the account. */
     fun leaveReconnectingSession() {
         endWrite?.cancel()
         pendingEnd = null
@@ -464,7 +430,7 @@ class AppViewModel(
     /** Signs out here and, best effort, on the server. */
     fun logout() {
         session?.let { current ->
-            val logoutSession = Session(current.settings.copy(token = current.token))
+            val logoutSession = current.isolated()
             viewModelScope.launch {
                 try {
                     logoutSession.api.logout()
@@ -507,7 +473,7 @@ class AppViewModel(
             pendingEnd = null
             if (!cleared) {
                 // A widget renewed between the profile reply and the DataStore transaction.
-                session = null
+                currentSession = null
                 loaded = false
                 authState = AuthState.STORAGE_RETRY
                 retryAuth()
@@ -520,9 +486,9 @@ class AppViewModel(
     private suspend fun showLogin(reason: SignOutReason) {
         authEvent("SIGNED_OUT_${reason.name}")
         authState = AuthState.READY
-        loginError = reason.message
-        savedSettings = savedSettings.copy(token = "", signedOut = true, reason = reason)
-        session = null
+        form.loginError = reason.message
+        viewerSettings.disconnected = savedSettings.copy(token = "", signedOut = true, reason = reason)
+        currentSession = null
         cameras = Remote.Loading
         startup.end()
         // Thumbnails and shared snapshots stay on this phone no longer than the session.
@@ -562,25 +528,36 @@ class AppViewModel(
     /** Kept here, not in the activity, so recreating the activity does not lock the app again. */
     val lock = AppLock()
 
+    internal val locked get() = appLock && lock.locked
+
     /** Whether to ask for unlocking; like the theme, it is kept through signing out. */
     val appLock: Boolean get() = savedSettings.appLock
 
     fun setAppLock(enabled: Boolean) {
         updateSettings { it.copy(appLock = enabled) }
-        session?.let { startup.attachPictures(it.settings, sessionScope) }
     }
 
     /** Whether to show review status; off for people who browse activity without reviewing it. */
     val trackReviews: Boolean get() = session?.settings?.trackReviews ?: true
 
     /** Saves a preference change; the session keeps its client because only preferences changed. */
-    private fun updateSettings(change: (ServerSettings) -> ServerSettings) {
+    var settingsSaveFailed by mutableStateOf(false)
+        internal set
+
+    private fun updateSettings(onFailure: () -> Unit = {}, change: (ServerSettings) -> ServerSettings) {
         val current = session ?: return
-        val settings = change(current.settings)
-        savedSettings = settings
-        session = current.withSettings(settings)
-        // Applied to the stored settings, so a token the widget renewed meanwhile is kept.
-        if (!unsavedSession) sessionScope.launch { store.update(change) }
+        if (unsavedSession) {
+            val next = change(current.settings)
+            viewerSettings.apply(current, next) { startup.attachPictures(next, sessionScope) }
+            networkConsent.refresh()
+        } else {
+            sessionScope.launch {
+                if (store.updateSession(current.settings, change) != StorageState.READY) {
+                    settingsSaveFailed = true
+                    onFailure()
+                }
+            }
+        }
     }
 
     private var cameraLoad: Job? = null
@@ -710,7 +687,9 @@ class AppViewModel(
         val ownScope = CoroutineScope(viewModelScope.coroutineContext + sessionJob)
         val writer = RenewalWriter(ownScope, store, settings) { authEvent("RENEWAL_${it.name}") }
         renewal = writer
-        val original = Session(settings) { token -> ownScope.launch { if (session?.token == token) writer.renewed(token) } }
+        networkConsent.reset()
+        val access = settings.cleartextAccess(store.routes) { ownScope.launch { networkConsent.refresh() } }
+        val original = Session(settings, access) { token -> ownScope.launch { if (session?.token == token) writer.renewed(token) } }
         authState = AuthState.READY
         retryDelay = INITIAL_RETRY_MS
         refusedResource = null
@@ -718,7 +697,8 @@ class AppViewModel(
         feed.newVisit()
         val requests = checks.requests(original, ownScope, writer) { refusedResource = it }
         protectedRequests = requests
-        session = original.withInterceptor(requests)
+        currentSession = original.withInterceptor(requests)
+        networkConsent.refresh()
         checks.newSession(foreground)
         authEvent("SIGNED_IN")
         cameraStatus.reset()
@@ -790,6 +770,8 @@ class AppViewModel(
             viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
                 // Connections made before the tunnel went up or down will not work on the new route.
                 access.observeCameraRoutes { path, newlyReady ->
+                    networkConsent.refresh()
+                    if (path.status == TunnelStatus.Inactive) return@observeCameraRoutes
                     if (newlyReady) {
                         startup.snapshots.routeChanged()
                         cameraLoad?.cancel()
@@ -805,6 +787,19 @@ class AppViewModel(
             }
         }
         reader.start()
+    }
+}
+
+private class ViewerSettings {
+    var session by mutableStateOf<Session?>(null)
+    var disconnected by mutableStateOf(ServerSettings())
+    val saved get() = session?.settings ?: disconnected
+
+    fun apply(current: Session, next: ServerSettings, lockChanged: () -> Unit) {
+        if (current.settings == next) return
+        val changed = current.settings.appLock != next.appLock
+        current.applySettings(next)
+        if (changed) lockChanged()
     }
 }
 
@@ -855,6 +850,7 @@ private const val INITIAL_RETRY_MS = 1000L
 private const val MAX_RETRY_MS = 30_000L
 private const val UNSAVED_GENERATION = -1L
 private const val ROUTE_WAIT_MS = 18_000L
+private const val CANCEL_POLL_MS = 250L
 private const val MAX_KEEP_ALIVE_MS = 600_000L
 
 internal fun keepAliveInterval(refreshSeconds: Int?): Long =
@@ -891,18 +887,26 @@ private fun Failure.probeResult(trusted: Boolean): ProbeResult = when (this) {
     else -> ProbeResult.UNREACHED
 }
 
-// OkHttp interceptors run synchronously on transport threads. The verifier belongs
-// to the session scope, so closing a single snapshot or socket cannot cancel it.
-private fun onNetworkThread(block: suspend () -> Boolean): Boolean = try {
-    runBlocking { withContext(Dispatchers.Main.immediate) { block() } }
-} catch (_: CancellationException) {
-    false
+// Only a refused request waits for the session's shared verification. New calls during
+// a prolonged verification fail immediately, leaving transport threads free for the probe.
+// A cancelled call stops waiting, so a closed screen does not hold a transport thread.
+private fun Deferred<Boolean>.transportResult(cancelled: () -> Boolean): Boolean {
+    if (android.os.Build.VERSION.SDK_INT > 0 && Looper.getMainLooper().isCurrentThread) return false
+    return try {
+        runBlocking {
+            withTimeoutOrNull(ROUTE_WAIT_MS) {
+                while (!isCompleted && !cancelled()) withTimeoutOrNull(CANCEL_POLL_MS) { join() }
+                isCompleted && await()
+            }
+        } == true
+    } catch (_: CancellationException) {
+        false
+    }
 }
 
 private suspend fun RemoteAccess.observeCameraRoutes(update: (RouteDecision, Boolean) -> Unit) {
     var previousReady = readyGeneration
     routeDecision.drop(1).collect { decision ->
-        if (decision.status == TunnelStatus.Inactive) return@collect
         val ready = readyGeneration
         val newlyReady = decision.routeReady && ready != previousReady
         if (decision.routeReady) previousReady = ready
@@ -941,11 +945,19 @@ private class SessionVerifier(
     private val onFinished: (ProbeResult, RouteDecision?, String) -> Unit,
     private val onRenewalRetry: () -> Unit,
 ) {
-    var authState by mutableStateOf(AuthState.READY)
+    private val transportState = MutableStateFlow(AuthState.READY)
+    private var visibleState by mutableStateOf(AuthState.READY)
+    var authState: AuthState
+        get() = visibleState
+
+        @Synchronized set(value) {
+            transportState.value = value
+            visibleState = value
+        }
     private val decisions = access?.routeDecision ?: DIRECT_ROUTE
     fun route() = decisions.value
 
-    private var verifier: Deferred<Boolean>? = null
+    @Volatile private var verifier: Deferred<Boolean>? = null
     private var keepAliveJob: Job? = null
     private var keepAliveMs = MAX_KEEP_ALIVE_MS
     private var lastKeepAlive = TimeSource.Monotonic.markNow()
@@ -958,6 +970,7 @@ private class SessionVerifier(
         }
     }
 
+    @Synchronized
     fun newSession(foreground: Boolean) {
         verifier = null
         keepAliveMs = MAX_KEEP_ALIVE_MS
@@ -990,18 +1003,11 @@ private class SessionVerifier(
     fun requests(original: Session, ownScope: CoroutineScope, writer: RenewalWriter, onRefusal: (AuthResource) -> Unit): ProtectedRequests {
         val owner = ownScope.coroutineContext.job
         return ProtectedRequests(
-            permitted = {
-                owner.isActive && when (authState) {
-                    AuthState.READY, AuthState.CHECKING -> true
-                    AuthState.VERIFYING -> onNetworkThread { verifier?.await() == true }
-                    else -> false
-                }
-            },
-            verify = { category ->
-                onNetworkThread {
-                    owner.isActive && (authState.allowsViewer || authState == AuthState.VERIFYING) &&
-                        start(original, category).await()
-                }
+            permitted = { owner.isActive && transportState.value.allowsViewer },
+            verify = { category, cancelled ->
+                val state = transportState.value
+                owner.isActive && (state.allowsViewer || state == AuthState.VERIFYING) &&
+                    start(original, category, ownerScope = ownScope).transportResult(cancelled)
             },
             refused = { category -> ownScope.launch { onRefusal(category) } },
             settledGeneration = { route().takeIf { it.isSettled }?.settledGeneration },
@@ -1017,14 +1023,22 @@ private class SessionVerifier(
         )
     }
 
-    fun start(current: Session, category: AuthResource, status: String = "401"): Deferred<Boolean> {
+    @Synchronized
+    fun start(
+        current: Session,
+        category: AuthResource,
+        status: String = "401",
+        ownerScope: CoroutineScope = CoroutineScope(scope.coroutineContext),
+    ): Deferred<Boolean> {
+        if (!ownerScope.coroutineContext.job.isActive) return CompletableDeferred(false)
         verifier?.takeIf { it.isActive }?.let { return it }
         authEvent("${category.name} $status ${route().state}")
         authState = if (authState.allowsViewer) AuthState.CHECKING else AuthState.VERIFYING
-        return scope.async {
-            val gate = launch {
+        return ownerScope.async(Dispatchers.Default, start = CoroutineStart.LAZY) {
+            val challenge = coroutineContext.job
+            val gate = ownerScope.launch {
                 delay(QUIET_VERIFY_MS)
-                if (authState == AuthState.CHECKING) authState = AuthState.VERIFYING
+                showVerification(challenge)
             }
             try {
                 var result: ProbeResult
@@ -1038,12 +1052,34 @@ private class SessionVerifier(
                     authEvent("PROFILE_${result.name} ${route().state}")
                     attempts++
                 } while (result == ProbeResult.STALE && attempts < MAX_PROBE_ATTEMPTS)
-                onFinished(result, settled, token)
+                if (!publishResult(challenge, result)) return@async false
+                ownerScope.launch {
+                    if (verifier !== challenge) return@launch
+                    // A late UI delivery cannot apply a refusal from a different route or credential.
+                    val stale = result == ProbeResult.REFUSED && (route() != settled || current.token != token)
+                    onFinished(if (stale) ProbeResult.STALE else result, settled, token)
+                }
                 result == ProbeResult.VALID
             } finally {
                 gate.cancel()
             }
-        }.also { verifier = it }
+        }.also {
+            verifier = it
+            it.start()
+        }
+    }
+
+    @Synchronized
+    private fun showVerification(challenge: Job) {
+        if (verifier === challenge && transportState.value == AuthState.CHECKING) authState = AuthState.VERIFYING
+    }
+
+    @Synchronized
+    private fun publishResult(challenge: Job, result: ProbeResult): Boolean {
+        if (challenge !== verifier || !challenge.isActive) return false
+        // Transport retries can run before Main delivers the rest of the transition.
+        if (result == ProbeResult.VALID) transportState.value = AuthState.READY
+        return true
     }
 
     suspend fun probe(
@@ -1051,7 +1087,7 @@ private class SessionVerifier(
         path: RouteDecision = route(),
         token: String = current.token,
     ): ProbeResult {
-        val isolated = Session(current.settings.copy(token = token))
+        val isolated = current.isolated(token)
         val response = remote { isolated.freshProfile() }
         authEvent("PROFILE ${response.httpStatus()} ${path.state}")
         val sameLogin = session()?.settings?.let(current.settings::sameSession) == true
@@ -1111,9 +1147,7 @@ private class SavedSessionReader(
                 onRead(ServerSettings(storage = migration))
                 return@launch
             }
-            store.settings.distinctUntilChanged { old, new ->
-                old.generation == new.generation && old.token == new.token && old.storage == new.storage
-            }.collect { stored ->
+            store.settings.distinctUntilChanged().collect { stored ->
                 onRead(if (migration == StorageState.UNREADABLE) stored.copy(storage = migration) else stored)
             }
         }

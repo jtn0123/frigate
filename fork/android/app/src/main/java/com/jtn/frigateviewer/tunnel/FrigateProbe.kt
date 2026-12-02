@@ -68,6 +68,7 @@ internal suspend fun requestVersion(
     }
 }
 
+// A matching HTTP response establishes reachability only. It never authorizes sending credentials.
 private fun versionAnswer(response: Response): OriginAnswer = when {
     response.code == HTTP_UNAUTHORIZED && (response.handshake != null || response.hasFrigateAuthError()) -> OriginAnswer.SIGN_IN
     response.isSuccessful && response.hasVersion() -> OriginAnswer.VERSION
