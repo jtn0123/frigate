@@ -227,7 +227,7 @@ class TestPendingReviewSegment(ClipsDirMixin):
         )
 
         with (
-            patch.object(maintainer_module.cv2, "imwrite", return_value=False),
+            patch.object(maintainer_module, "write_image", return_value=False),
             self.assertLogs(maintainer_module.logger, "ERROR") as logs,
         ):
             segment.update_frame(self.camera_config, yuv_frame(), [tracked()])
@@ -253,7 +253,7 @@ class TestPendingReviewSegment(ClipsDirMixin):
         )
 
         with (
-            patch.object(maintainer_module.cv2, "imwrite", return_value=False),
+            patch.object(maintainer_module, "write_image", return_value=False),
             self.assertLogs(maintainer_module.logger, "ERROR") as logs,
         ):
             segment.save_full_frame(self.camera_config, yuv_frame())

@@ -138,6 +138,9 @@ class TestLoadRegistry(unittest.TestCase):
                     spinning = None
 
                 self.assertEqual(spinning, expected)
+                self.assertEqual(
+                    options.enable_cpu_mem_arena, provider != "CPUExecutionProvider"
+                )
 
 
 class TestLoadedDeviceSnapshot(unittest.TestCase):
