@@ -88,9 +88,12 @@ These decisions predate the last hosted scan. Links refer to the historical issu
 
 | Finding | Where | Status | Reason |
 |---|---|---|---|
-| Seven alerts, including two critical `tinypool` and two high (`@faker-js/faker`, `serialize-javascript`) | `docs/package-lock.json` | Accepted for the deployment, upgrades wanted | Documentation build and dev-server dependencies. The fork does not ship the docs tooling in its image or host the site. |
-| One high `minimatch` and one medium `glob` | `web/package-lock.json` | Open | Review the affected dependency paths and validate upgrades with local web CI. |
-| 16 `onnx` alerts (seven high) and two high `protobuf` alerts | `docker/tensorrt/requirements-models-arm64.txt`, `docker/tensorrt/requirements-amd64.txt` | Open | These are upstream accelerator inputs. Check their consumers separately from the fork's standard image. |
+| One high `@faker-js/faker` 5.5.3 alert (code execution through `helpers.fake`), dismissed on GitHub as a tolerable risk | `docs/package-lock.json` | Accepted | `postman-collection` 5.3.1, the latest release, pins faker 5.5.3 and reads its v5 generators when it loads, so faker 10.5.0 breaks the API docs build. The build never calls `helpers.fake` and converts only the repository's own API spec, so no untrusted template reaches it. The fork does not ship the docs tooling or host the site. Revisit when `postman-collection` moves off faker 5. |
+| 16 `onnx` alerts (seven high), dismissed on GitHub as not used | `docker/tensorrt/requirements-models-arm64.txt` | Accepted | Only the NVIDIA Jetson (arm64 TensorRT) image installs this file, and the fork never builds or ships that image. Upstream pins the same onnx 1.14.0. The fixed 1.22.0 cannot be tested against JetPack's TensorRT here. Reopen the alerts if the fork starts building the Jetson image. |
 
 GitHub marked all seven previously recorded audio trial alerts (#234 through
 #240, `transformers` and `torch`) fixed on 2026-10-17.
+
+Fixed on 2026-12-02: the web lock's `minimatch` and `glob` alerts (F23), six
+docs lock alerts for `tinypool`, `serialize-javascript` and `uuid` (F24), and
+the two TensorRT amd64 `protobuf` alerts (F25).
