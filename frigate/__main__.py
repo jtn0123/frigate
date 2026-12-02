@@ -45,6 +45,8 @@ def main() -> None:
     # Load the configuration.
     try:
         config = FrigateConfig.load(install=True)
+    except OSError as error:
+        sys.exit(f"Could not read or write the Frigate configuration: {error}")
     except ValidationError as e:
         print(_LOG_SEPARATOR)
         print(_LOG_SEPARATOR)

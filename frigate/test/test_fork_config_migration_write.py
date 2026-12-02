@@ -44,6 +44,30 @@ class TestWriteMigratedConfig(unittest.TestCase):
         self.assertEqual(self.path.read_text(), "version: '0.14'\ncameras: {}\n")
         self.assertEqual([p.name for p in self.path.parent.iterdir()], ["config.yml"])
 
+    def test_other_replace_errors_preserve_the_original(self) -> None:
+        original = self.path.read_bytes()
+        error = OSError(errno.EROFS, "Read-only file system")
+        with (
+            patch("frigate.fork.config_persistence.os.replace", side_effect=error),
+            self.assertRaises(OSError) as raised,
+        ):
+            write_migrated_config(str(self.path), migration_yaml(), {"version": "0.14"})
+        self.assertIs(raised.exception, error)
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_busy_sync_does_not_trigger_in_place_write(self) -> None:
+        original = self.path.read_bytes()
+        with (
+            patch(
+                "frigate.fork.config_persistence.os.fsync",
+                side_effect=OSError(errno.EBUSY, "Device or resource busy"),
+            ),
+            self.assertRaises(OSError),
+        ):
+            write_migrated_config(str(self.path), migration_yaml(), {"version": "0.14"})
+        self.assertEqual(self.path.read_bytes(), original)
+
     def test_a_mount_that_cannot_be_replaced_is_written_in_place(self) -> None:
         before = self.path.stat()
         busy = OSError(errno.EBUSY, "Device or resource busy")
