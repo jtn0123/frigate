@@ -157,11 +157,12 @@ class TestDiagnosticRequests(unittest.IsolatedAsyncioTestCase):
         diagnostics._cache.clear()
         diagnostics._inflight.clear()
         self.request = SimpleNamespace(
+            headers={"remote-role": "admin"},
             app=SimpleNamespace(
                 frigate_config=SimpleNamespace(
                     go2rtc=unittest.mock.Mock(), ffmpeg=SimpleNamespace(path="default")
                 )
-            )
+            ),
         )
         self.request.app.frigate_config.go2rtc.model_dump.return_value = {
             "streams": {"yard": [], "side": [], "door": []}

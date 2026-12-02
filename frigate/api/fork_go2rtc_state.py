@@ -60,7 +60,8 @@ async def go2rtc_state(
     snapshot: dict[str, Any] = await asyncio.to_thread(get_reader(request.app).read)
 
     stream_names = camera_stream_names(config)
-    if request.headers.get("remote-role") != "admin":
+    is_admin = request.headers.get("remote-role") == "admin"
+    if not is_admin:
         allowed = set(allowed_cameras)
         stream_names = {
             name: streams for name, streams in stream_names.items() if name in allowed
@@ -71,5 +72,20 @@ async def go2rtc_state(
     pings = getattr(request.app.state, "fork_camera_ping", {})
     for name, camera in content["cameras"].items():
         camera["ping"] = pings.get(name)
+        if not is_admin:
+            # The snapshot is shared with admin requests and metrics scrapes.
+            camera["streams"] = [
+                {
+                    key: stream[key]
+                    for key in (
+                        "name",
+                        "configured",
+                        "connected",
+                        "codecs",
+                        "producers",
+                    )
+                }
+                for stream in camera["streams"]
+            ]
 
     return JSONResponse(content=content)

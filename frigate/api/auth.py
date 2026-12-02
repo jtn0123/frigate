@@ -723,9 +723,9 @@ def resolve_role(
         # A mapped role that was deleted or renamed denies rather than
         # widening to the default role
         if matched_roles:
-            resolved = next(
-                (r for r in config_roles if r.lower() in matched_roles), "none"
-            )
+            if len(matched_roles) != 1:
+                return "none"
+            resolved = roles_by_name.get(matched_roles.pop(), "none")
             logger.debug("Resolved role (with role_map) to '%s'.", resolved)
             return resolved
 
@@ -742,10 +742,12 @@ def resolve_role(
     ]
     logger.debug("Parsed roles directly from header: %s", roles_from_header)
 
-    resolved = next(
-        (r for r in config_roles if r.lower() in roles_from_header),
-        validated_default,
-    )
+    matches = roles_by_name.keys() & roles_from_header
+    if "admin" in matches:
+        return "admin"
+    if len(matches) > 1:
+        return "none"
+    resolved = roles_by_name[matches.pop()] if matches else validated_default
     if resolved == validated_default and roles_from_header:
         logger.debug(
             "Provided proxy role header values '%s' did not contain a valid role. Using validated default role '%s'.",

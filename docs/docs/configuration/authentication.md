@@ -280,6 +280,7 @@ In this example:
 **Note on matching semantics:**
 
 - Admin precedence: if the `admin` mapping matches, Frigate resolves the session to `admin` to avoid accidental downgrade when a user belongs to multiple groups (for example both `admin` and `viewer` groups).
+- Without an admin match, multiple distinct matching roles are ambiguous and access is denied.
 
 :::note
 

@@ -165,7 +165,7 @@ def _resolve_clip(
 
     second = parts[1]
 
-    if second in ("thumbs", "previews", "triggers"):
+    if second in ("thumbs", "previews"):
         if len(parts) == 2:
             return MediaAuthResolution.LISTING_MULTI_CAMERA, None
         return MediaAuthResolution.CAMERA, parts[2]
@@ -178,16 +178,21 @@ def _resolve_clip(
             return MediaAuthResolution.CAMERA, camera
         return MediaAuthResolution.UNRESOLVED_MEDIA, None
 
-    if second == "export" and len(parts) == 3:
-        return _export_camera(
-            Export.thumb_path, os.path.join(CLIPS_DIR, "export", parts[2])
-        )
-
     if second in ("faces", "genai-requests", "preview_restart_cache"):
         return MediaAuthResolution.ADMIN_ONLY, None
 
     if len(parts) >= 3 and parts[2] in ("train", "dataset"):
         return MediaAuthResolution.ADMIN_ONLY, None
+
+    if second == "triggers":
+        if len(parts) == 2:
+            return MediaAuthResolution.LISTING_MULTI_CAMERA, None
+        return MediaAuthResolution.CAMERA, parts[2]
+
+    if second == "export" and len(parts) == 3:
+        return _export_camera(
+            Export.thumb_path, os.path.join(CLIPS_DIR, "export", parts[2])
+        )
 
     if len(parts) == 2:
         camera = _camera_from_clip_filename(second, frigate_config)

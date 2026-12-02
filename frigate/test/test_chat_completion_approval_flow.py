@@ -153,13 +153,17 @@ class TestJsonCompletion(ChatFlowTestCase):
         client, payload = self._pause()
 
         self.assertEqual(payload["finish_reason"], "approval_required")
-        self.assertEqual(payload["message"]["tool_calls"], [WRITE_CALL])
+        call_id = payload["message"]["tool_calls"][0]["id"]
+        self.assertNotEqual(call_id, WRITE_CALL["id"])
+        self.assertEqual(
+            payload["message"]["tool_calls"], [{**WRITE_CALL, "id": call_id}]
+        )
         self.assertEqual(self.executed, [])
         # the chain the client resends starts with the pinned system prompt
         # and ends with the pending assistant call
         messages = payload["messages"]
         self.assertEqual(messages[0], {"role": "system", "content": "system prompt"})
-        self.assertEqual(messages[-1]["tool_calls"][0]["id"], "call_w")
+        self.assertEqual(messages[-1]["tool_calls"][0]["id"], call_id)
         # the provider never sees Frigate's access field
         for tool in client.calls[0]["tools"]:
             self.assertNotIn("access", tool)
@@ -169,7 +173,9 @@ class TestJsonCompletion(ChatFlowTestCase):
         client = ScriptedClient(_final("Detect is off."))
 
         response = self.complete(
-            client, paused["messages"], tool_decisions={"call_w": "approve"}
+            client,
+            paused["messages"],
+            tool_decisions={paused["message"]["tool_calls"][0]["id"]: "approve"},
         )
         payload = json.loads(response.body)
 
@@ -183,11 +189,28 @@ class TestJsonCompletion(ChatFlowTestCase):
         self.assertEqual(sent[-1]["role"], "tool")
         self.assertEqual(json.loads(sent[-1]["content"]), {"ok": "set_camera_state"})
 
+    def test_repeated_write_from_provider_requires_a_new_decision(self):
+        _, first = self._pause()
+        approved = first["message"]["tool_calls"][0]["id"]
+        response = self.complete(
+            ScriptedClient(_tool_turn(WRITE_CALL)),
+            first["messages"],
+            tool_decisions={approved: "approve"},
+        )
+        second = json.loads(response.body)
+        self.assertEqual(self.executed, [("set_camera_state", WRITE_CALL["arguments"])])
+        self.assertEqual(second["finish_reason"], "approval_required")
+        self.assertNotEqual(second["message"]["tool_calls"][0]["id"], approved)
+
     def test_resume_reports_a_rejected_call_without_running_it(self):
         _, paused = self._pause()
         client = ScriptedClient(_final("Okay, I left it on."))
 
-        self.complete(client, paused["messages"], tool_decisions={"call_w": "reject"})
+        self.complete(
+            client,
+            paused["messages"],
+            tool_decisions={paused["message"]["tool_calls"][0]["id"]: "reject"},
+        )
 
         self.assertEqual(self.executed, [])
         sent = client.calls[0]["messages"]
@@ -284,8 +307,10 @@ class TestStreamingCompletion(ChatFlowTestCase):
             ["reasoning", "content", "stats", "messages", "approval_required", "done"],
         )
         self.assertEqual(events[2], {"type": "stats", "prompt_tokens": 3})
-        self.assertEqual(events[4]["tool_calls"], [WRITE_CALL])
-        self.assertEqual(events[3]["messages"][-1]["tool_calls"][0]["id"], "call_w")
+        call_id = events[4]["tool_calls"][0]["id"]
+        self.assertNotEqual(call_id, WRITE_CALL["id"])
+        self.assertEqual(events[4]["tool_calls"], [{**WRITE_CALL, "id": call_id}])
+        self.assertEqual(events[3]["messages"][-1]["tool_calls"][0]["id"], call_id)
         self.assertEqual(self.executed, [])
 
     def test_stream_resume_runs_the_call_then_answers(self):
@@ -293,7 +318,9 @@ class TestStreamingCompletion(ChatFlowTestCase):
         chain = paused[3]["messages"]
         client = StreamingClient([("message", _final("Detect is off."))])
 
-        events = self.stream(client, chain, tool_decisions={"call_w": "approve"})
+        events = self.stream(
+            client, chain, tool_decisions={paused[4]["tool_calls"][0]["id"]: "approve"}
+        )
 
         self.assertEqual(self.executed, [("set_camera_state", WRITE_CALL["arguments"])])
         self.assertEqual([e["type"] for e in events], ["messages", "messages", "done"])

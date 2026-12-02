@@ -19,18 +19,16 @@ from zeep.exceptions import Fault, TransportError
 from zeep.transports import AsyncTransport
 
 from frigate.api.auth import (
-    _get_stream_owner_cameras,
     allow_any_authenticated,
-    get_current_user,
     require_go2rtc_stream_access,
     require_role,
 )
 from frigate.api.camera_config import remove_camera_from_config
 from frigate.api.defs.request.app_body import CameraSetBody
 from frigate.api.defs.tags import Tags
+from frigate.api.fork_config_scope import visible_config_names
 from frigate.api.stream_diagnostics import router as stream_diagnostics_router
 from frigate.config import FrigateConfig
-from frigate.models import User
 from frigate.util.builtin import clean_camera_user_pass, get_record_segment_time
 from frigate.util.camera_cleanup import cleanup_camera_db, cleanup_camera_files
 from frigate.util.camera_discovery import get_reolink_main_stream, query_reolink
@@ -97,26 +95,12 @@ async def go2rtc_streams(request: Request):
         )
     stream_data = r.json()
 
-    # Roles with an explicit camera list see only streams owned by an allowed
-    # camera. Admin and full-access roles (no list / empty list) see all streams.
-    current_user = await get_current_user(request)
-    if not isinstance(current_user, JSONResponse):
-        role = current_user["role"]
-        roles_dict = request.app.frigate_config.auth.roles
-        if role != "admin" and roles_dict.get(role):
-            all_camera_names = set(request.app.frigate_config.cameras.keys())
-            allowed_cameras = set(
-                User.get_allowed_cameras(role, roles_dict, all_camera_names)
-            )
-            stream_data = {
-                name: data
-                for name, data in stream_data.items()
-                if _get_stream_owner_cameras(request, name) & allowed_cameras
-            }
-
+    _, allowed_streams = visible_config_names(request, stream_data)
     return JSONResponse(
         content={
-            name: _clean_stream(request, data) for name, data in stream_data.items()
+            name: _clean_stream(request, data)
+            for name, data in stream_data.items()
+            if name in allowed_streams
         }
     )
 

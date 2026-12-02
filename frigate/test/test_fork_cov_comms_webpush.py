@@ -422,7 +422,7 @@ class TestSendTriggerAndMonitoring(WebPushTestBase):
             kwargs["message"],
             "Thumbnail trigger fired for Front Door with score 0.91",
         )
-        self.assertEqual(kwargs["image"], "clips/triggers/front_door/ev1.webp")
+        self.assertEqual(kwargs["image"], "api/events/ev1/thumbnail.webp")
         self.assertEqual(kwargs["direct_url"], "/explore?event_id=ev1")
 
     def test_send_trigger_access_email_and_cooldown(self) -> None:

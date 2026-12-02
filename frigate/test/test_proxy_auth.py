@@ -56,6 +56,24 @@ class TestProxyRoleResolution(unittest.TestCase):
         role = resolve_role(headers, config, self.config_roles)
         self.assertEqual(role, "admin")
 
+    def test_non_admin_matches_must_identify_one_role(self):
+        roles = {"admin", "viewer", "Garage"}
+        header = {"x-remote-role": "first|second"}
+        for second in ("viewer", "deleted"):
+            with self.subTest(second=second):
+                self.proxy_config.header_map.role_map = {
+                    "Garage": ["first"],
+                    second: ["second"],
+                }
+                self.assertEqual(resolve_role(header, self.proxy_config, roles), "none")
+
+        self.proxy_config.header_map.role_map = None
+        for values in ("GARAGE|viewer", "viewer|Garage"):
+            self.assertEqual(
+                resolve_role({"x-remote-role": values}, self.proxy_config, roles),
+                "none",
+            )
+
     def test_invalid_role_header(self):
         config = self.proxy_config
         config.header_map.role_map = None

@@ -363,6 +363,8 @@ class TestDenyResponseForMediaUri(unittest.TestCase):
             "/clips/faces/alice/ref.webp",
             "/clips/genai-requests/x/0.jpg",
             "/clips/preview_restart_cache/x.mp4",
+            "/clips/triggers/train/x.jpg",
+            "/clips/export/dataset",
             "/clips/some_model/train/x.jpg",
             "/clips/some_model/dataset/cat/x.jpg",
         ):

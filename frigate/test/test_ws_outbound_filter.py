@@ -545,12 +545,14 @@ class TestMaterializeForWs(unittest.TestCase):
     def test_stats_non_admin_gets_no_cmdline(self):
         for role in ("viewer", "house_only"):
             message = self._materialize(_ws(role), "stats", self._stats_payload())
-            inner = json.loads(json.loads(message)["payload"])  # type: ignore[arg-type]
+            assert message is not None
+            inner = json.loads(json.loads(message)["payload"])
             self.assertEqual(inner["cpu_usages"], {"1234": {"cpu": "1.0"}})
             self.assertNotIn("bandwidth_usages", inner)
 
         message = self._materialize(_ws("viewer"), "stats", self._stats_payload())
-        inner = json.loads(json.loads(message)["payload"])  # type: ignore[arg-type]
+        assert message is not None
+        inner = json.loads(json.loads(message)["payload"])
         self.assertIn("garage", inner["cameras"])
 
     def test_stats_restricted_with_no_allowed_cameras_still_sends_aggregates(self):
