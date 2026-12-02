@@ -1,7 +1,9 @@
 """Regression tests for runtime camera add and delete handling."""
 
 import asyncio
+import os
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -23,6 +25,7 @@ from frigate.embeddings.maintainer import (
 from frigate.ptz.autotrack import PtzAutoTracker
 from frigate.review.maintainer import ReviewSegmentMaintainer
 from frigate.track.object_processing import TrackedObjectProcessor
+from frigate.util import camera_cleanup
 
 # the processor modules, looked up once the maintainer has loaded them
 audio_transcription = sys.modules[AudioTranscriptionPostProcessor.__module__]
@@ -382,3 +385,80 @@ class TestPostProcessorsUnknownCamera(unittest.TestCase):
             )
 
         audio.assert_called_once_with(ffmpeg, "front", 100.0, 130.0, sample_rate=16000)
+
+
+class TestCameraRecordingCleanup(unittest.TestCase):
+    def test_delete_removes_recordings_and_keeps_colliding_dirs(self):
+        own = [
+            "recordings/2026-11-22/10/front/00.00.mp4",
+            "recordings/2026-11-22/10/front@sub/00.00.mp4",
+            "recordings/2026-11-23/03/front/10.00.mp4",
+            "clips/thumbs/front/a.webp",
+            "clips/previews/front/1.mp4",
+            "clips/lpr/front/a/1.jpg",
+            "clips/triggers/front/t.webp",
+        ]
+        other = [
+            "recordings/2026-11-22/10/front_door/00.00.mp4",
+            "recordings/front/keep.mp4",
+            "recordings/archive/10/front/keep.mp4",
+            "recordings/2026-11-22/24/front/keep.mp4",
+            "outside/front/keep.mp4",
+            "clips/front/dataset/a.jpg",
+            "clips/thumbs/front_door/b.webp",
+        ]
+
+        with tempfile.TemporaryDirectory() as root:
+            for name in own + other:
+                path = os.path.join(root, name)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                open(path, "w").close()
+
+            os.symlink(
+                os.path.join(root, "outside"),
+                os.path.join(root, "recordings", "2026-11-22", "11"),
+            )
+            clips = os.path.join(root, "clips")
+            with patch.multiple(
+                camera_cleanup,
+                CLIPS_DIR=clips,
+                RECORD_DIR=os.path.join(root, "recordings"),
+                THUMB_DIR=os.path.join(clips, "thumbs"),
+            ):
+                camera_cleanup.cleanup_camera_files("front")
+
+            remaining = [
+                n for n in own + other if os.path.exists(os.path.join(root, n))
+            ]
+
+        self.assertEqual(remaining, other)
+
+
+class TestCameraFileCleanup(unittest.TestCase):
+    def test_delete_keeps_media_of_camera_sharing_name_prefix(self):
+        own = [
+            "front-1700000000.123456-abc123.jpg",
+            "front-1700000000.123456-abc123-clean.webp",
+            "review/thumb-front-1700000000.5-abc123.webp",
+        ]
+        other = [
+            "front-door-1700000000.123456-def456.jpg",
+            "front-door-1700000000.123456-def456-clean.webp",
+            "review/thumb-front-door-1700000000.5-def456.webp",
+        ]
+
+        with tempfile.TemporaryDirectory() as clips:
+            os.makedirs(os.path.join(clips, "review"))
+            for name in own + other:
+                open(os.path.join(clips, name), "w").close()
+
+            with patch.multiple(
+                camera_cleanup, CLIPS_DIR=clips, RECORD_DIR=clips, THUMB_DIR=clips
+            ):
+                camera_cleanup.cleanup_camera_files("front")
+
+            remaining = [
+                n for n in own + other if os.path.exists(os.path.join(clips, n))
+            ]
+
+        self.assertEqual(remaining, other)

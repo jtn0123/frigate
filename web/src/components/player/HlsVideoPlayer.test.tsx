@@ -58,7 +58,7 @@ const FakeHls = vi.hoisted(
 vi.mock("hls.js", () => ({ default: FakeHls }));
 vi.mock("swr", () => ({ default: () => ({ data: {} }) }));
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ i18n: { language: "en" }, t: (key: string) => key }),
 }));
 vi.mock("sonner", () => ({ toast: { error: state.toast, success: vi.fn() } }));
 vi.mock("react-zoom-pan-pinch", () => ({

@@ -34,7 +34,6 @@ EXPLORE_COLUMNS = (
     Event.has_clip,
     Event.has_snapshot,
     Event.plus_id,
-    Event.retain_indefinitely,
     Event.sub_label,
     Event.top_score,
     Event.false_positive,

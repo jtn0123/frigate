@@ -41,7 +41,6 @@ function event(id: string, description: string) {
     thumbnail: null,
     has_clip: true,
     has_snapshot: true,
-    retain_indefinitely: false,
     plus_id: null,
     data: {
       top_score: 0.9,

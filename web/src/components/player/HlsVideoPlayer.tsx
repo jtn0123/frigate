@@ -25,6 +25,7 @@ import ObjectTrackOverlay from "@/components/overlay/ObjectTrackOverlay";
 import { usePhoneDetailControls } from "@/hooks/fork/use-phone-detail-controls";
 import { phoneFixes } from "@/lib/fork/phone";
 import { useIsAdmin } from "@/hooks/use-is-admin";
+import { usePlusRateLimit } from "@/hooks/use-plus-rate-limit";
 
 // Android native hls does not seek correctly
 const USE_NATIVE_HLS = false;
@@ -142,6 +143,7 @@ export default function HlsVideoPlayer({
   transformedOverlay,
 }: Readonly<HlsVideoPlayerProps>) {
   const { t } = useTranslation("components/player");
+  const { getRateLimitMessage } = usePlusRateLimit();
   const { data: config } = useSWR<FrigateConfig>("config");
   const isAdmin = useIsAdmin();
 
@@ -556,18 +558,26 @@ export default function HlsVideoPlayer({
           onUploadFrame={wrapAsync(async () => {
             const frameTime = getVideoTime();
 
-            if (frameTime && onUploadFrame) {
+            if (!frameTime || !onUploadFrame) {
+              return;
+            }
+
+            try {
               const resp = await onUploadFrame(frameTime);
 
-              if (resp?.status == 200) {
-                toast.success(t("toast.success.submittedFrigatePlus"), {
-                  position: "top-center",
-                });
-              } else {
-                toast.success(t("toast.error.submitFrigatePlusFailed"), {
-                  position: "top-center",
-                });
+              if (resp?.status !== 200) {
+                throw new Error();
               }
+
+              toast.success(t("toast.success.submittedFrigatePlus"), {
+                position: "top-center",
+              });
+            } catch (error) {
+              toast.error(
+                getRateLimitMessage(error) ??
+                  t("toast.error.submitFrigatePlusFailed"),
+                { position: "top-center" },
+              );
             }
           })}
           onSnapshot={onSnapshot ? wrapAsync(handleSnapshot) : undefined}
