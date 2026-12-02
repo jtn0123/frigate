@@ -1,3 +1,10 @@
+// Kover generates its coverage reports with FreeMarker.
+buildscript {
+    dependencies.constraints {
+        classpath(libs.freemarker)
+    }
+}
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.serialization)
@@ -111,6 +118,16 @@ kotlin {
 }
 
 dependencies {
+    constraints {
+        implementation(libs.guava.android)
+        // Lint runs its own copy of the Android SDK tools.
+        add("androidLintTool", libs.guava.jre)
+        add("androidLintTool", libs.bcprov)
+        add("androidLintTool", libs.bcpkix)
+        add("androidLintTool", libs.commons.lang3)
+        add("androidLintTool", libs.httpclient)
+    }
+
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.ui.tooling.preview)

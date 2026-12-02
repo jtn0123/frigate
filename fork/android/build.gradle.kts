@@ -1,3 +1,16 @@
+// AGP loads these libraries on the build JVM.
+buildscript {
+    dependencies.constraints {
+        classpath(libs.guava.jre)
+        classpath(libs.kotlin.gradle.plugin)
+        classpath(libs.bcprov)
+        classpath(libs.bcpkix)
+        classpath(libs.commons.lang3)
+        classpath(libs.jose4j)
+        classpath(libs.jdom2)
+    }
+}
+
 // Root build file. Plugins are declared (not applied) here so the version
 // catalog resolves them once for every module.
 plugins {
