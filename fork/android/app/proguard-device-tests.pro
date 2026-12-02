@@ -690,15 +690,6 @@
 -keep interface androidx.compose.ui.window.DialogWindowProvider {
   public android.view.Window getWindow();
 }
--keep class androidx.concurrent.futures.AbstractResolvableFuture {
-  public void addListener(java.lang.Runnable, java.util.concurrent.Executor);
-  public boolean cancel(boolean);
-  public java.lang.Object get();
-  public java.lang.Object get(long, java.util.concurrent.TimeUnit);
-  static java.lang.Object getUninterruptibly(java.util.concurrent.Future);
-  public boolean isCancelled();
-  public boolean isDone();
-}
 -keep class androidx.concurrent.futures.CallbackToFutureAdapter$Completer {
   public boolean set(java.lang.Object);
   public boolean setException(java.lang.Throwable);
@@ -709,13 +700,9 @@
 -keep class androidx.concurrent.futures.CallbackToFutureAdapter {
   public static com.google.common.util.concurrent.ListenableFuture getFuture(androidx.concurrent.futures.CallbackToFutureAdapter$Resolver);
 }
--keep enum androidx.concurrent.futures.DirectExecutor {
-  androidx.concurrent.futures.DirectExecutor INSTANCE;
-}
--keep class androidx.concurrent.futures.ResolvableFuture {
-  public static androidx.concurrent.futures.ResolvableFuture create();
-  public boolean set(java.lang.Object);
-  public boolean setException(java.lang.Throwable);
+-keep class androidx.concurrent.futures.SuspendToFutureAdapter {
+  public static com.google.common.util.concurrent.ListenableFuture launchFuture$default(androidx.concurrent.futures.SuspendToFutureAdapter, kotlin.coroutines.CoroutineContext, boolean, kotlin.jvm.functions.Function2, int, java.lang.Object);
+  androidx.concurrent.futures.SuspendToFutureAdapter INSTANCE;
 }
 -keep class androidx.core.os.ConfigurationCompat {
   public static androidx.core.os.LocaleListCompat getLocales(android.content.res.Configuration);
@@ -786,14 +773,18 @@
 -keep class com.jtn.frigateviewer.MainActivity {
 }
 -keep class com.jtn.frigateviewer.data.ServerSettings {
-  public <init>(java.lang.String, java.lang.String, java.lang.String, java.lang.String, boolean, java.lang.String, int, boolean, boolean, java.lang.String, boolean, boolean, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public <init>(java.lang.String, java.lang.String, java.lang.String, java.lang.String, boolean, java.lang.String, int, boolean, boolean, java.lang.String, boolean, boolean, long, com.jtn.frigateviewer.data.SignOutReason, com.jtn.frigateviewer.data.StorageState, long, boolean, boolean, java.util.Set, java.util.Map, int, kotlin.jvm.internal.DefaultConstructorMarker);
   public java.lang.String getBaseUrl();
   public java.lang.String getToken();
 }
 -keep class com.jtn.frigateviewer.data.SettingsStore {
-  public <init>(androidx.datastore.core.DataStore, com.jtn.frigateviewer.data.TokenCipher, kotlinx.coroutines.CoroutineDispatcher, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public <init>(androidx.datastore.core.DataStore, com.jtn.frigateviewer.data.TokenCipher, androidx.datastore.core.DataStore, kotlinx.coroutines.CoroutineDispatcher, com.jtn.frigateviewer.data.TokenCipher, com.jtn.frigateviewer.data.TokenCipher, int, kotlin.jvm.internal.DefaultConstructorMarker);
   public kotlinx.coroutines.flow.Flow getSettings();
   public java.lang.Object save(com.jtn.frigateviewer.data.ServerSettings, kotlin.coroutines.Continuation);
+}
+-keep enum com.jtn.frigateviewer.data.SignOutReason {
+}
+-keep enum com.jtn.frigateviewer.data.StorageState {
 }
 -keep class com.jtn.frigateviewer.data.TokenCipher$Companion {
   public com.jtn.frigateviewer.data.TokenCipher androidKeystore();
@@ -979,9 +970,6 @@
   public kotlin.coroutines.CoroutineContext minusKey(kotlin.coroutines.CoroutineContext$Key);
   public void releaseInterceptedContinuation(kotlin.coroutines.Continuation);
   kotlin.coroutines.ContinuationInterceptor$Key Key;
-}
--keep class kotlin.coroutines.ContinuationKt {
-  public static kotlin.coroutines.Continuation createCoroutine(kotlin.jvm.functions.Function1, kotlin.coroutines.Continuation);
 }
 -keep class kotlin.coroutines.CoroutineContext$Element$DefaultImpls {
   public static java.lang.Object fold(kotlin.coroutines.CoroutineContext$Element, java.lang.Object, kotlin.jvm.functions.Function2);
@@ -1232,14 +1220,10 @@
   public java.lang.String toString();
 }
 -keep class kotlinx.coroutines.BuildersKt {
-  public static kotlinx.coroutines.Deferred async(kotlinx.coroutines.CoroutineScope, kotlin.coroutines.CoroutineContext, kotlinx.coroutines.CoroutineStart, kotlin.jvm.functions.Function2);
   public static kotlinx.coroutines.Job launch$default(kotlinx.coroutines.CoroutineScope, kotlin.coroutines.CoroutineContext, kotlinx.coroutines.CoroutineStart, kotlin.jvm.functions.Function2, int, java.lang.Object);
   public static java.lang.Object runBlocking(kotlin.coroutines.CoroutineContext, kotlin.jvm.functions.Function2);
   public static java.lang.Object runBlockingK$default(kotlin.coroutines.CoroutineContext, kotlin.jvm.functions.Function2, int, java.lang.Object);
   public static java.lang.Object withContext(kotlin.coroutines.CoroutineContext, kotlin.jvm.functions.Function2, kotlin.coroutines.Continuation);
-}
--keep class kotlinx.coroutines.CancellableContinuation$DefaultImpls {
-  public static boolean cancel$default(kotlinx.coroutines.CancellableContinuation, java.lang.Throwable, int, java.lang.Object);
 }
 -keep interface kotlinx.coroutines.CancellableContinuation {
   public void invokeOnCancellation(kotlin.jvm.functions.Function1);
@@ -1305,9 +1289,6 @@
 -keep class kotlinx.coroutines.DefaultExecutorKt {
   public static kotlinx.coroutines.Delay getDefaultDelay();
 }
--keep interface kotlinx.coroutines.Deferred {
-  public java.lang.Object await(kotlin.coroutines.Continuation);
-}
 -keep interface kotlinx.coroutines.Delay {
   public java.lang.Object delay(long, kotlin.coroutines.Continuation);
   public kotlinx.coroutines.DisposableHandle invokeOnTimeout(long, java.lang.Runnable, kotlin.coroutines.CoroutineContext);
@@ -1326,7 +1307,6 @@
   public static kotlinx.coroutines.CoroutineDispatcher getDefault();
   public static kotlinx.coroutines.CoroutineDispatcher getIO();
   public static kotlinx.coroutines.MainCoroutineDispatcher getMain();
-  public static kotlinx.coroutines.CoroutineDispatcher getUnconfined();
 }
 -keep interface kotlinx.coroutines.DisposableHandle {
   public void dispose();
@@ -1335,9 +1315,6 @@
   public static kotlinx.coroutines.CoroutineDispatcher from(java.util.concurrent.Executor);
 }
 -keep @interface kotlinx.coroutines.ExperimentalCoroutinesApi {
-}
--keep class kotlinx.coroutines.Job$DefaultImpls {
-  public static void cancel$default(kotlinx.coroutines.Job, java.util.concurrent.CancellationException, int, java.lang.Object);
 }
 -keep class kotlinx.coroutines.Job$Key {
 }
@@ -1472,4 +1449,3 @@
 }
 -keep @interface org.jetbrains.annotations.Nullable {
 }
--keeppackagenames androidx.concurrent.futures
