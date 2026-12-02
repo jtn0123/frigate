@@ -206,6 +206,23 @@ class AlertDeliveryTest {
     }
 
     @Test
+    fun aValidProfileRearmsExpiryEvenWhenACameraPageFails() = runBlocking {
+        allow()
+        store.save(ServerSettings(baseUrl = server.server.url("/").toString(), token = "saved"))
+        optIn("yard")
+        server.server.enqueue(MockResponse.Builder().code(401).build())
+        check.run()
+        assertTrue(store.settings.first().alertExpiryNotified)
+        profile()
+        server.server.enqueue(MockResponse.Builder().code(500).build())
+        check.run()
+        val settings = store.settings.first()
+        assertFalse(settings.alertExpiryNotified)
+        assertFalse(settings.alertLoginRequired)
+        assertEquals(0L, settings.lastAlertCheckMs)
+    }
+
+    @Test
     fun aDifferentRecorderProfileCannotProvideCamerasForTheSavedLogin() = runBlocking {
         val named = ServerSettings(baseUrl = server.server.url("/").toString(), username = "owner", token = "test")
         store.save(named)

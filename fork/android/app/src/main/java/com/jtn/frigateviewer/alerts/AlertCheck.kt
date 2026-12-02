@@ -34,7 +34,20 @@ internal class AlertCheck(
             if (profile == Remote.Failed(Failure.SessionExpired)) notifyExpired(saved)
             return@coroutineScope
         }
+        rearmExpiry(saved)
         poll(session.api, saved, profile.value)
+    }
+
+    // The recorder accepted this login. Clearing the marker withdraws a notice left by a
+    // transient refusal, and lets a later real expiry notify again.
+    private suspend fun rearmExpiry(saved: ServerSettings) {
+        store.alerts.update(saved) { current ->
+            if (current.token == saved.token && (current.alertLoginRequired || current.alertExpiryNotified)) {
+                current.copy(alertLoginRequired = false, alertExpiryNotified = false)
+            } else {
+                current
+            }
+        }
     }
 
     private suspend fun poll(api: FrigateApi, saved: ServerSettings, access: AlertAccess) {
@@ -58,11 +71,7 @@ internal class AlertCheck(
                 if (it.appLock || it.cameraAlerts.isEmpty() || it.token != saved.token) {
                     it
                 } else {
-                    it.copy(
-                        lastAlertCheckMs = clock(),
-                        alertLoginRequired = false,
-                        alertExpiryNotified = false,
-                    )
+                    it.copy(lastAlertCheckMs = clock())
                 }
             }
         }
