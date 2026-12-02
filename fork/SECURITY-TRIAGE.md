@@ -4,8 +4,8 @@ The standing record of what the fork decided about each open scanner
 finding, so an accepted risk can be told apart from one nobody looked at.
 Reporting instructions are in [`SECURITY.md`](../SECURITY.md).
 
-**Reviewed:** 2026-09-28, on `next` at `49540f110`.
-**Next review:** by 2026-12-28, or when a scanner reports a new finding.
+**Reviewed:** 2026-12-01, on `next` at `39064133f`.
+**Next review:** by 2027-03-01, or when a scanner reports a new finding.
 
 ## Keeping it current
 
@@ -18,14 +18,54 @@ Reporting instructions are in [`SECURITY.md`](../SECURITY.md).
 - Revisit every row at the review date above. An accepted risk whose
   reasoning no longer holds becomes Open again.
 
+At each quarterly review, run `fork/scripts/security-scan.sh` from the repo.
+It uses uvx to run pinned Semgrep with the Python, TypeScript and Kotlin
+registry rules. Install [OSV-Scanner v2](https://google.github.io/osv-scanner/installation/)
+to include the Python locks, npm locks and Gradle verification metadata.
+A missing OSV binary is recorded as a skipped dependency scan.
+
+The gitignored `.codex-output/security-scan/` holds a dated directory for each
+run with the scanner reports and `summary.txt`. Exit 1 means a new high or
+critical finding. Exit 2 means the scan failed. To compare against previously
+reviewed findings, pass `--reviewed <file>`. Use one exact finding ID per line
+(the text after `NEW ` or `REVIEWED `), and record its disposition here first.
+Without that file every high finding needs review. Keep the raw reports local.
+
 ## Current status
 
-| Source | Open findings |
-|---|---|
-| GitHub code scanning (CodeQL) | 0 |
-| SonarCloud vulnerabilities, `next` | 10, below |
-| SonarCloud security hotspots to review, `next` | 0 |
-| Dependabot alerts | 99: 92 in `docs/`, 7 in `fork/audio_trial/` |
+GitHub API results checked 2026-12-01. The Actions permission is enabled,
+but the December 1 CodeQL and Dependabot update jobs sampled were queued.
+An alert can arrive even while its update job is waiting.
+
+| Source | Latest evidence | Open findings |
+|---|---|---|
+| [CodeQL](https://github.com/jtn0123/frigate/security/code-scanning) | Last completed analyses on `next`: 2026-11-06 for Python, JavaScript/TypeScript and Actions, 2026-10-31 for Java/Kotlin | 11. One high clear-text logging alert (#54 in `frigate/api/auth.py`), nine medium workflow permission alerts and one medium socket binding alert. Open pending a fresh analysis. |
+| SonarCloud, `next` | Last analysis 2026-11-06. Dormant. The local coverage gate checks coverage only. | The saved branch analysis lists zero unresolved vulnerabilities and zero hotspots to review. Historical decisions are below. |
+| [Dependabot](https://github.com/jtn0123/frigate/security/dependabot) | Active. Newest alert created 2026-12-01. Security updates enabled. | 27 alerts: 2 critical, 12 high, 11 medium, 2 low. See below. |
+| GitHub secret scanning | Secret scanning and push protection enabled on 2026-12-01. The alert API returned an empty list. | 0 alerts. The API response gives no last scan date. |
+
+### Local scan, 2026-12-01
+
+| Source | Result | Disposition |
+|---|---|---|
+| Semgrep 1.187.0 | 235 rules. One high (`ERROR`) and nine warnings. 55 partial-parse diagnostics. | Open: explicit HTTP camera discovery at `frigate/util/camera_discovery.py:36` sends camera credentials without transport encryption when HTTP is selected. Six warnings concern logging, two HTML rendering in docs, and one file permissions. |
+| OSV-Scanner 2.7.1 | 14 lockfiles. 39 advisory groups counted per locked package and source. 26 high or critical by CVSS (7.0 or above) or advisory severity. | Open: 15 in docs tooling, three in the web lock (cross-spawn, minimatch, ws) and eight in Gradle metadata (Guava, jose4j, Bouncy Castle, FreeMarker, JDOM). The two critical Android matches are Bouncy Castle and FreeMarker. Check which configurations use each component before assigning app impact. The Python locks returned no matches. |
+
+### H11 authentication findings
+
+Source and regression test review on `39064133f`:
+
+- **Logout and password changes.** [Session handling](../frigate/fork/sessions.py)
+  revokes the current session ID on logout. Password changes revoke the user's
+  sessions and persist an issue-time cutoff that also covers older tokens
+  without a session ID. A legacy token needs a refresh to acquire its own ID.
+  The [session tests](../frigate/test/http_api/test_http_fork_sessions.py)
+  cover a copied token after logout, other sessions, password reset and restart.
+- **Login throttling.** The default is 10 failures per minute and 100 per
+  hour per client. An explicit null disables it. The
+  [budget check](../frigate/fork/login_throttle.py) runs before password work
+  and charges failures only. The [HTTP tests](../frigate/test/http_api/test_http_login_throttle.py)
+  cover both windows, successful logins, proxy handling and the opt-out.
 
 Earlier Sonar batches and their fixes are described in
 `fork/SONAR-BLOCKERS-SECURITY.md`, `fork/SONAR-SECURITY-RELIABILITY.md`,
@@ -33,7 +73,7 @@ Earlier Sonar batches and their fixes are described in
 
 ## SonarCloud
 
-Links open the issue on the `next` branch.
+These decisions predate the last hosted scan. Links refer to the historical issues.
 
 | Finding | Where | Status | Reason |
 |---|---|---|---|
@@ -48,6 +88,9 @@ Links open the issue on the `next` branch.
 
 | Finding | Where | Status | Reason |
 |---|---|---|---|
-| 92 alerts (2 critical: `shell-quote`, `websocket-driver`), for example [#74](https://github.com/jtn0123/frigate/security/dependabot/74) and [#92](https://github.com/jtn0123/frigate/security/dependabot/92) | `docs/package-lock.json` | Accepted, bumps welcome | The Docusaurus documentation site's build and dev-server tooling. It is not installed in the Frigate image, and the fork does not host the docs, so no deployed service parses untrusted input with these packages. Merge Dependabot's `docs/` bumps when they pass CI rather than tracking each alert. |
-| `transformers` 4.57.6: [#234](https://github.com/jtn0123/frigate/security/dependabot/234), [#237](https://github.com/jtn0123/frigate/security/dependabot/237), [#238](https://github.com/jtn0123/frigate/security/dependabot/238), [#240](https://github.com/jtn0123/frigate/security/dependabot/240) | `fork/audio_trial/requirements.in` | Mitigated, upgrade wanted | Only the optional audio trial companion installs it. `infer.py` loads CLAP with `local_files_only=True` from the snapshot pinned by SHA-256 in `models.lock.json`, so no remote or unverified model reaches the code-execution paths. It never calls `save_pretrained`. Upgrade to 5.10 or later once the trial's benchmark confirms CLAP results are unchanged. |
-| `torch` 2.8.0: [#235](https://github.com/jtn0123/frigate/security/dependabot/235), [#236](https://github.com/jtn0123/frigate/security/dependabot/236), [#239](https://github.com/jtn0123/frigate/security/dependabot/239) | `fork/audio_trial/requirements.in` | Mitigated, upgrade wanted | Memory corruption in `unpack_sequence`, `lstm_cell` and `torch.jit.script`, which the trial does not call with untrusted input: it runs a pinned local model on audio from Frigate's own recordings. Upgrade together with `transformers`. |
+| Seven alerts, including two critical `tinypool` and two high (`@faker-js/faker`, `serialize-javascript`) | `docs/package-lock.json` | Accepted for the deployment, upgrades wanted | Documentation build and dev-server dependencies. The fork does not ship the docs tooling in its image or host the site. |
+| One high `minimatch` and one medium `glob` | `web/package-lock.json` | Open | Review the affected dependency paths and validate upgrades with local web CI. |
+| 16 `onnx` alerts (seven high) and two high `protobuf` alerts | `docker/tensorrt/requirements-models-arm64.txt`, `docker/tensorrt/requirements-amd64.txt` | Open | These are upstream accelerator inputs. Check their consumers separately from the fork's standard image. |
+
+GitHub marked all seven previously recorded audio trial alerts (#234 through
+#240, `transformers` and `torch`) fixed on 2026-10-17.

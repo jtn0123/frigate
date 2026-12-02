@@ -5,7 +5,7 @@
 # or inline any of it the app itself does not need, and the tests then fail on a
 # missing class or method. R8's TraceReferences reads the compiled tests and lists
 # exactly those references. Run it after changing the device tests or the
-# dependencies; a stale file fails the minified run in "Fork - Android device tests".
+# dependencies. A stale file fails the minified device tests in local CI.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

@@ -14,7 +14,7 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        // The on-device smoke tests in src/androidTest, run by the Android device workflow.
+        // Local CI uses this runner for the on-device smoke tests in src/androidTest.
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         applicationId = "com.jtn.frigateviewer"
         minSdk = 29
@@ -25,7 +25,7 @@ android {
 
     // The device tests in src/androidTest run against the debug build unless
     // -Pfrigate.testBuildType=minified points them at the minified one below,
-    // as the Android device workflow does too.
+    // as local CI does for the second device run.
     testBuildType = providers.gradleProperty("frigate.testBuildType").getOrElse("debug")
 
     // Release signing: a dedicated key when its four FRIGATE_RELEASE_* values

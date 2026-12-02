@@ -7,32 +7,26 @@ Tooling that exists only in this fork. Nothing here is shipped in the image.
   the reviewed architecture runtime lock without a full application image build.
   Dev tools and the complete runtime dependency lock are installed
   before the sources are copied, so a Python edit rebuilds it in about a second.
-  Used by `make test-py` and `.github/workflows/fork-checks.yml`.
+  Used by `make test-py` and local CI.
 - `scripts/check.sh` runs every CI gate locally (`make check`), or only what
   changed since `origin/next` (`make check-fast`). Host gates run one after
   another, the Docker gates beside them; see the script header for why.
 - `scripts/local_ci.py` runs CI on this machine and posts the result to the
   pull request as its "Checks passed" status (`make ci PR=<n>`, or
-  `make ci-watch` for every open pull request and `next`). See `LOCAL-CI.md`.
+  `make ci-watch` for every open pull request and `next`). See [local CI](LOCAL-CI.md).
 - `scripts/release_notes.py` writes a release's notes from the fork's own
-  commits (tests: `scripts/test_release_notes.py`). "Fork - Build image" runs it
-  for every `main` build and publishes the GitHub Release.
-- `scripts/release_local.py` builds and pushes `main`'s amd64 image and
-  publishes its release from this machine (`make release-local`), for when
-  Actions does not run. See `LOCAL-CI.md`, "Publishing a release".
+  commits (tests: `scripts/test_release_notes.py`).
+- `scripts/release_local.py` checks that `main` passed checks, builds and pushes
+  its amd64 image, then publishes the GitHub Release with those notes
+  (`make release-local`). See [publishing a release](LOCAL-CI.md#publishing-a-release).
 - `scripts/promote.sh` moves `main` to `next` (`make promote`) once
   "Checks passed" is green on `next`, after previewing the release notes.
 - `scripts/py-checks.sh` runs mypy, the API spec check and unittest in the test
   image at the same time (`make check-py`, CI "Python - mypy, API spec, unittest").
   unittest includes the `audio_trial` and `monitoring` suites, as in CI.
-- `scripts/sonar-token-expiry.py` warns in CI before the `SONAR_TOKEN` secret
-  expires (date in `sonar-token.env`; tests: `scripts/test_sonar_token_expiry.py`).
-- `scripts/ci-changes.sh` tells "Fork - Checks" which suites a change needs:
-  web, the light Python job (which alone checks the ledger), the backend
-  suite, and the two coverage suites with the Sonar scan. Docs-only and
-  Android-only pull requests skip all but the light job. Every push runs the
-  backend and coverage suites, and a push to `next` also runs the web jobs:
-  Sonar's branch gate needs their browser coverage (see `SONAR-CI.md`).
+- `scripts/ci-changes.sh` selects the suites local CI runs for each change.
+  The coverage gate enforces the floors and 80% coverage of changed lines.
+- `scripts/sonar-token-expiry.py` belongs to the dormant SonarCloud workflow.
 - `scripts/wt.sh` creates a section worktree with node_modules and its own e2e
   port (`make wt NAME=<name>`).
 - `scripts/e2e-port.py` reserves ports 4190-4299 under a shared Git lock,
@@ -60,7 +54,7 @@ make test-web                              # vitest
 make e2e                                   # playwright, fully mocked (port from web/.e2e-port)
 make test-py TESTS=frigate.test.test_x     # backend unittest in the thin image
 make check-py                              # mypy + API spec drift + unittest, in parallel
-make promote                               # release: main := next, image + GitHub Release
+make promote                               # owner moves main to the checked next revision
 make release-local                         # main's image + release from this Mac
 make demo-up                               # local overlay Frigate on 127.0.0.1:8971
 make demo-down
@@ -69,8 +63,10 @@ make demo-logs
 
 ## Owner setup
 
-Things only the repository owner can do, because they need GitHub or
-SonarCloud admin rights. Agents never create, read or print these tokens.
+The workflows under `.github/workflows/` have been dormant since 2026-11-06.
+For current CI and releases, use [the local runbook](LOCAL-CI.md). The token
+instructions below apply only if the owner restores Actions. Agents never
+create, read or print these tokens.
 
 ### `FORK_SYNC_TOKEN` (upstream sync)
 
@@ -98,10 +94,7 @@ the same step warns.
    open "Upstream sync failed" issue.
 
 The token configured on 2026-09-20 expired on 2026-10-20, and the next run
-(2026-11-01, issue #186) failed in the checkout. Rotate it with the steps
-above. A green run's first step prints the new expiry date; the run warns from
-14 days before it, and once it passes the same issue comes back: repeat the
-steps with a new token.
+(2026-11-01, issue #186) failed in the checkout. Rotate it before restarting the sync workflow.
 
 ### `SONAR_TOKEN` (rotation)
 
@@ -109,7 +102,8 @@ The token cannot be asked for its expiry, so the setting lives in
 `fork/sonar-token.env`. The `sonar` job of "Fork - Checks" warns from 14 days
 before a fixed date and verifies authentication once it has passed (I30).
 The token rotated on 2026-10-16 has no fixed expiry. SonarCloud revokes it
-after 60 days of inactivity, so CI verifies authentication on every run.
+after 60 days of inactivity. With Actions dormant, the workflow cannot verify
+authentication. If the owner restores SonarCloud, check the token first.
 To rotate it:
 
 1. SonarCloud (`sonarcloud.io`, signed in as the project admin) > My Account >
