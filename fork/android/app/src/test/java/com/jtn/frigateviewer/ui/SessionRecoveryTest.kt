@@ -125,10 +125,15 @@ class SessionRecoveryTest : ViewerSessionFixture() {
         val generation = runOnMain { vm.savedSettings.generation }
         runBlocking { store.update { it.copy(alertExpiryNotified = true, alertLoginRequired = true) } }
         await("expiry marker observed") { vm.savedSettings.alertLoginRequired }
+        runBlocking { store.update { it.copy(appLock = true) } }
+        await("lock enabled") { vm.appLock }
+        runOnMain { vm.openExpiredAlert(generation) }
+        assertFalse(runOnMain { vm.authHistory.entries.any { "API ALERT" in it.text } })
+        runOnMain { vm.lock.unlocked() }
         runOnMain { vm.openExpiredAlert(generation - 1) }
         assertTrue(runOnMain { vm.session != null })
         runOnMain { vm.openExpiredAlert(generation) }
-        await("valid profile checked") { vm.authHistory.entries.any { "PROFILE_VALID" in it.text } }
+        await("valid profile checked") { vm.authState == AuthState.READY && vm.authHistory.entries.any { "TRANSITION_READY" in it.text } }
         assertTrue(runOnMain { vm.session != null })
         failing["/api/profile"] = 401
         runOnMain { vm.openExpiredAlert(generation) }

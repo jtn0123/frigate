@@ -55,7 +55,15 @@ internal class AlertCheck(
         }
         if (complete) {
             store.alerts.update(saved) {
-                if (it.appLock || it.cameraAlerts.isEmpty()) it else it.copy(lastAlertCheckMs = clock(), alertLoginRequired = false, alertExpiryNotified = false)
+                if (it.appLock || it.cameraAlerts.isEmpty() || it.token != saved.token) {
+                    it
+                } else {
+                    it.copy(
+                        lastAlertCheckMs = clock(),
+                        alertLoginRequired = false,
+                        alertExpiryNotified = false,
+                    )
+                }
             }
         }
     }
