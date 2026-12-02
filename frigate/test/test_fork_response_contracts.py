@@ -134,6 +134,35 @@ class TestForkResponseContracts(unittest.TestCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.json(), expected)
 
+    def test_cached_diagnostics_redact_viewer_fields_without_changing_admin_result(
+        self,
+    ):
+        result = {
+            "id": "probe",
+            "stream": "front",
+            "status": "healthy",
+            "codecs": ["H264"],
+            "elapsed_ms": 10,
+            "received_bytes": 20,
+            "decoder_detail": "decoder details",
+        }
+        with patch.object(
+            diagnostics,
+            "collect_diagnostics",
+            new_callable=AsyncMock,
+            return_value=result,
+        ):
+            for role in ("viewer", "admin"):
+                response = self.client.post(
+                    "/go2rtc/streams/front/diagnostics",
+                    json={},
+                    headers={"remote-user": role, "remote-role": role},
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["codecs"], ["H264"])
+                self.assertEqual("received_bytes" in response.json(), role == "admin")
+                self.assertEqual("decoder_detail" in response.json(), role == "admin")
+
     def test_invalid_audio_timestamp_falls_back_without_server_error(self):
         with (
             tempfile.TemporaryDirectory() as directory,

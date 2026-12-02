@@ -147,7 +147,10 @@ export default function CameraSourceState({
               const rate = receiveRate(stream.bytes_per_second);
               const details: string[] = [];
               if (stream.source) details.push(stream.source);
-              if (status === "connected") {
+              if (
+                status === "connected" &&
+                stream.bytes_per_second !== undefined
+              ) {
                 details.push(
                   rate
                     ? t(`cameraHealth.source.rate.${rate.unit}`, {
@@ -156,7 +159,10 @@ export default function CameraSourceState({
                     : t("cameraHealth.source.measuring"),
                 );
               }
-              if (status !== "notConfigured") {
+              if (
+                status !== "notConfigured" &&
+                stream.consumers !== undefined
+              ) {
                 details.push(
                   t("cameraHealth.source.consumers", {
                     count: stream.consumers,

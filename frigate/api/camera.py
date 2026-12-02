@@ -6,6 +6,7 @@ import logging
 import re
 from importlib.util import find_spec
 from pathlib import Path
+from typing import Any
 
 import httpx
 import requests
@@ -18,18 +19,16 @@ from zeep.exceptions import Fault, TransportError
 from zeep.transports import AsyncTransport
 
 from frigate.api.auth import (
-    _get_stream_owner_cameras,
     allow_any_authenticated,
-    get_current_user,
     require_go2rtc_stream_access,
     require_role,
 )
 from frigate.api.camera_config import remove_camera_from_config
 from frigate.api.defs.request.app_body import CameraSetBody
 from frigate.api.defs.tags import Tags
+from frigate.api.fork_config_scope import visible_config_names
 from frigate.api.stream_diagnostics import router as stream_diagnostics_router
 from frigate.config import FrigateConfig
-from frigate.models import User
 from frigate.util.builtin import clean_camera_user_pass, get_record_segment_time
 from frigate.util.camera_cleanup import cleanup_camera_db, cleanup_camera_files
 from frigate.util.camera_discovery import get_reolink_main_stream, query_reolink
@@ -68,6 +67,23 @@ def _is_valid_host(host: str) -> bool:
     return not separator or 1 <= int(port) <= 65535
 
 
+def _clean_stream(request: Request, stream: dict[str, Any]) -> dict[str, Any]:
+    """Mask producer urls for admins; others get only producer medias.
+
+    Producer and consumer urls and sources can carry credentials that masking
+    misses, and the non-admin UI only reads producer medias.
+    """
+    producers = stream.get("producers") or []
+
+    if request.headers.get("remote-role") != "admin":
+        return {"producers": [{"medias": p.get("medias")} for p in producers]}
+
+    for producer in producers:
+        producer["url"] = clean_camera_user_pass(producer.get("url", ""))
+
+    return stream
+
+
 @router.get("/go2rtc/streams", dependencies=[Depends(allow_any_authenticated())])
 async def go2rtc_streams(request: Request):
     r = await asyncio.to_thread(requests.get, _GO2RTC_STREAMS_URL)
@@ -79,27 +95,14 @@ async def go2rtc_streams(request: Request):
         )
     stream_data = r.json()
 
-    # Roles with an explicit camera list see only streams owned by an allowed
-    # camera. Admin and full-access roles (no list / empty list) see all streams.
-    current_user = await get_current_user(request)
-    if not isinstance(current_user, JSONResponse):
-        role = current_user["role"]
-        roles_dict = request.app.frigate_config.auth.roles
-        if role != "admin" and roles_dict.get(role):
-            all_camera_names = set(request.app.frigate_config.cameras.keys())
-            allowed_cameras = set(
-                User.get_allowed_cameras(role, roles_dict, all_camera_names)
-            )
-            stream_data = {
-                name: data
-                for name, data in stream_data.items()
-                if _get_stream_owner_cameras(request, name) & allowed_cameras
-            }
-
-    for data in stream_data.values():
-        for producer in data.get("producers") or []:
-            producer["url"] = clean_camera_user_pass(producer.get("url", ""))
-    return JSONResponse(content=stream_data)
+    _, allowed_streams = visible_config_names(request, stream_data)
+    return JSONResponse(
+        content={
+            name: _clean_stream(request, data)
+            for name, data in stream_data.items()
+            if name in allowed_streams
+        }
+    )
 
 
 @router.get(
@@ -139,10 +142,7 @@ def go2rtc_camera_stream(request: Request, stream_name: str):
             content=({"success": False, "message": _ERROR_FETCHING_STREAM_DATA}),
             status_code=500,
         )
-    stream_data = r.json()
-    for producer in stream_data.get("producers", []):
-        producer["url"] = clean_camera_user_pass(producer.get("url", ""))
-    return JSONResponse(content=stream_data)
+    return JSONResponse(content=_clean_stream(request, r.json()))
 
 
 @router.put(

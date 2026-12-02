@@ -3450,7 +3450,7 @@ export interface paths {
         put?: never;
         /**
          * Submit Recording Snapshot To Plus
-         * @description **Access:** Authenticated user with access to the referenced camera.
+         * @description **Access:** Admin role required.
          */
         post: operations["submit_recording_snapshot_to_plus__camera_name__plus__frame_time__post"];
         delete?: never;
@@ -6587,12 +6587,12 @@ export interface components {
             connected: boolean;
             /**
              * Bytes Received
-             * @description Bytes received across all producers
+             * @description Bytes received across all producers (admin only)
              */
-            bytes_received: number;
+            bytes_received?: number | null;
             /**
              * Bytes Per Second
-             * @description Receive rate since the previous sample, null when there is none
+             * @description Admin receive rate, null before the second sample
              */
             bytes_per_second?: number | null;
             /**
@@ -6602,9 +6602,9 @@ export interface components {
             producers: number;
             /**
              * Consumers
-             * @description Number of readers currently attached
+             * @description Number of readers currently attached (admin only)
              */
-            consumers: number;
+            consumers?: number | null;
             /**
              * Codecs
              * @description Codecs the connected producers offer
@@ -6612,7 +6612,7 @@ export interface components {
             codecs: string[];
             /**
              * Source
-             * @description Scheme and host of the source, never credentials, path or query
+             * @description Scheme and host of the source (admin only)
              */
             source?: string | null;
         };
@@ -12806,7 +12806,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                camera_name: string | null;
+                camera_name: string;
                 frame_time: string;
             };
             cookie?: never;
