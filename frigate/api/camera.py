@@ -36,6 +36,7 @@ from frigate.util.env import UnknownVariableError, substitute_frigate_vars
 from frigate.util.image import run_ffmpeg_snapshot
 from frigate.util.live_streams import (
     generated_transcode_streams,
+    is_valid_go2rtc_stream_name,
     measure_stream_bitrate,
     sync_transcode_streams,
 )
@@ -150,6 +151,11 @@ def go2rtc_camera_stream(request: Request, stream_name: str):
 )
 def go2rtc_add_stream(request: Request, stream_name: str, src: str = ""):
     """Add or update a go2rtc stream configuration."""
+    if not is_valid_go2rtc_stream_name(stream_name):
+        return JSONResponse(
+            content={"success": False, "message": "Invalid go2rtc stream name"},
+            status_code=400,
+        )
     if src and is_restricted_go2rtc_api_source(src):
         logger.warning(
             "Rejected go2rtc stream %s with restricted source type (echo/expr/exec)",

@@ -318,7 +318,7 @@ def apply_live_transcode_streams(
 
         if not is_valid_go2rtc_stream_name(transcode.source):
             raise ValueError(
-                f"Camera {camera_config.name} transcodes go2rtc stream {transcode.source}, whose name contains '#', whitespace or quotes."
+                f"Camera {camera_config.name} transcodes go2rtc stream {transcode.source}, whose name contains '#', '$', whitespace or quotes."
             )
 
         generated = transcode_streams(

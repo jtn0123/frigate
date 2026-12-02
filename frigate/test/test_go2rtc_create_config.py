@@ -68,9 +68,11 @@ class TestGo2rtcCreateConfig(unittest.TestCase):
         # templates already in the config file keep working
         self.assertEqual(output["ffmpeg"]["global"], "-hide_banner")
 
-    def test_ngrok_is_dropped(self):
+    def test_final_config_disables_ngrok_and_limits_exec_and_echo(self):
         output = self._run({"go2rtc": {"ngrok": {"command": "/bin/sh -c id"}}})
-        self.assertNotIn("ngrok", output)
+        self.assertEqual(output["ngrok"], {"command": ""})
+        for section in ("exec", "echo"):
+            self.assertEqual(output[section], {"allow_paths": [DEFAULT_FFMPEG]})
 
     def test_unsafe_ffmpeg_path_falls_back_to_default(self):
         output = self._run({"ffmpeg": {"path": "/bin/sh -c id;#"}})

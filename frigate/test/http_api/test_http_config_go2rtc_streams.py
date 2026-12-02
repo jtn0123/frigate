@@ -360,6 +360,15 @@ class TestConfigGo2rtcStreamRestrictions(BaseTestHttp):
         assert resp.status_code == 400
         assert self._read_config() == before
 
+    def test_api_rejects_exec_and_echo_options(self):
+        for section in ("exec", "echo"):
+            for save in (self._save_go2rtc, self._set_go2rtc):
+                with self.subTest(section=section, save=save.__name__):
+                    resp = save({section: {"allow_paths": ["/opt/custom"]}})
+                    self.assertEqual(resp.status_code, 400)
+                    self.assertIn(f"{section}.allow_paths", resp.json()["message"])
+                    self.assertNotIn("allow_paths", self._read_config())
+
     def test_save_rejects_ngrok(self):
         before = self._read_config()
         resp = self._save_go2rtc({"ngrok": {"command": "/bin/sh -c id"}})
