@@ -1087,10 +1087,10 @@ class TestZoomAmount(unittest.TestCase):
             tracker._get_zoom_amount(CAMERA, _obj(), _obj().obj_data["box"], 0), 0
         )
 
-    def test_absolute_holds_level_on_initial_move(self) -> None:
+    def test_absolute_skips_zoom_on_initial_move(self) -> None:
         tracker = self._tracker("absolute")
         self.assertEqual(
-            tracker._get_zoom_amount(CAMERA, _obj(), _obj().obj_data["box"], 0), 0.5
+            tracker._get_zoom_amount(CAMERA, _obj(), _obj().obj_data["box"], 0), 0
         )
 
     def test_absolute_steps_in_and_out(self) -> None:
@@ -1433,7 +1433,10 @@ class TestCameraMaintenance(unittest.IsolatedAsyncioTestCase):
         tracker.onvif.get_camera_status.side_effect = status
 
         await tracker.camera_maintenance(CAMERA)
-        self.assertGreaterEqual(len(polls), 3)
+        self.assertEqual(len(polls), 2)
+        self.assertFalse(metrics.motor_stopped.is_set())
+        await tracker.camera_maintenance(CAMERA)
+        self.assertEqual(len(polls), 3)
 
         tracker.onvif._move_to_preset.assert_awaited_once_with(CAMERA, "home")
         self.assertTrue(metrics.motor_stopped.is_set())

@@ -320,7 +320,6 @@ class TestSendAlert(WebPushTestBase):
         sent = self._sent()
         self.assertEqual({s["user"] for s in sent}, {"admin", "viewer"})
         first = sent[0]
-        # labels come from a set, so their order in the title is not stable
         labels, zones = first["title"].split(" detected in ")
         self.assertEqual(set(labels.split(", ")), {"Bob", "Person"})
         self.assertEqual(zones, "The Porch, Side Gate")
@@ -332,10 +331,13 @@ class TestSendAlert(WebPushTestBase):
         self.client.cleanup_registrations.assert_called_once()
 
     def test_alert_skips_users_without_access(self) -> None:
-        self.client.send_alert(_review(camera="back_yard", zones=[]))
+        review = _review(camera="back_yard", zones=[])
+        review["after"]["data"]["audio"] = ["bark"]
+        self.client.send_alert(review)
         sent = self._sent()
         self.assertEqual([s["user"] for s in sent], ["admin"])
         self.assertEqual(sent[0]["message"], "Detected on Back Yard Cam")
+        self.assertEqual(sent[0]["title"], "Bob, Bark, Person detected")
 
     def test_end_alert_links_to_review(self) -> None:
         self.client.send_alert(_review(state="end", objects=["person"]))

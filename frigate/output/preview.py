@@ -22,7 +22,12 @@ from frigate.ffmpeg_presets import (
     parse_preset_hardware_acceleration_encode,
 )
 from frigate.models import Previews
-from frigate.util.image import copy_yuv_to_position, get_blank_yuv_frame, get_yuv_crop
+from frigate.util.image import (
+    copy_yuv_to_position,
+    get_blank_yuv_frame,
+    get_yuv_crop,
+    write_image,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -371,7 +376,7 @@ class PreviewRecorder:
         )
         cache_path = get_cache_image_name(self.camera_name, frame_time)
 
-        if not cv2.imwrite(
+        if not write_image(
             cache_path,
             small_frame,
             [

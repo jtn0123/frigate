@@ -9,13 +9,20 @@ import ruamel.yaml
 
 from frigate.models import Event, Recordings, ReviewSegment
 from frigate.test.http_api.base_http_test import AuthTestClient, BaseTestHttp
-from frigate.util.env import FRIGATE_ENV_VARS
+from frigate.util.env import (
+    _CONFIG_ENV_VARS,
+    _CONTAINER_ENV,
+    apply_config_env_vars,
+    reload_sources,
+)
 
 # shape of the source in GHSA-qjjw-3v66-279f, with the payload replaced
 _INJECTED_SRC = "ffmpeg:#input='-f''h264''-i''data:placeholder''-c''copy'"
 
 # an unrestricted ffmpeg: source the operator already has in the file on disk
 _EXISTING_SRC = "ffmpeg:rtsp://10.0.0.1:554/video#raw=-vn"
+
+_PLACEHOLDER_SRC = "ffmpeg:rtsp://10.0.0.1:554/{FRIGATE_CAM_PATH}"
 
 _CONFIG = {
     "mqtt": {"host": "mqtt"},
@@ -101,6 +108,28 @@ class TestConfigGo2rtcStreamRestrictions(BaseTestHttp):
                 content=_dump(config),
                 headers={"Content-Type": "text/plain"},
             )
+
+    def _save(self, config: dict):
+        with AuthTestClient(self.app) as client:
+            return client.post(
+                "/config/save?save_option=saveonly",
+                content=_dump(config),
+                headers={"Content-Type": "text/plain"},
+            )
+
+    def _start_with_placeholder_source(self) -> dict:
+        """Write and install a config whose stream reads FRIGATE_CAM_PATH from
+        environment_vars, as if Frigate had started with it."""
+        config = copy.deepcopy(_CONFIG)
+        config["environment_vars"] = {"FRIGATE_CAM_PATH": "video"}
+        config["go2rtc"]["streams"]["front_door"].append(_PLACEHOLDER_SRC)
+        with open(self.config_path, "w") as f:
+            f.write(_dump(config))
+
+        apply_config_env_vars(config["environment_vars"])
+        self.addCleanup(reload_sources, warn=False)
+        self.addCleanup(_CONFIG_ENV_VARS.clear)
+        return config
 
     # --- config/set ---
 
@@ -193,7 +222,7 @@ class TestConfigGo2rtcStreamRestrictions(BaseTestHttp):
 
     def test_set_rejects_unresolvable_placeholder(self):
         before = self._read_config()
-        with patch.dict(FRIGATE_ENV_VARS, {"FRIGATE_RTSP_USER": "user"}):
+        with patch.dict(_CONTAINER_ENV, {"FRIGATE_RTSP_USER": "user"}):
             for src, message in (
                 (
                     "{FRIGATE_RTSP_USER!r}fmpeg:front_door#raw=-vn",
@@ -228,7 +257,7 @@ class TestConfigGo2rtcStreamRestrictions(BaseTestHttp):
 
     def test_set_allows_resolvable_placeholder(self):
         src = "rtsp://{FRIGATE_RTSP_USER}@10.0.0.2:554/video"
-        with patch.dict(FRIGATE_ENV_VARS, {"FRIGATE_RTSP_USER": "user"}):
+        with patch.dict(_CONTAINER_ENV, {"FRIGATE_RTSP_USER": "user"}):
             resp = self._set_streams({"new_stream": [src]})
         assert resp.status_code == 200, resp.text
         assert src in self._read_config()
@@ -240,6 +269,52 @@ class TestConfigGo2rtcStreamRestrictions(BaseTestHttp):
         for call in opened.call_args_list:
             mode = call.args[1] if len(call.args) > 1 else call.kwargs.get("mode", "r")
             self.assertNotIn("w", mode)
+
+    def test_save_rejects_changed_env_var_in_existing_source(self):
+        config = self._start_with_placeholder_source()
+        before = self._read_config()
+        config["environment_vars"]["FRIGATE_CAM_PATH"] = "video#raw=-vn"
+        resp = self._save(config)
+        assert resp.status_code == 400
+        assert "Restricted go2rtc stream source" in resp.json()["message"]
+        assert self._read_config() == before
+
+    def test_save_allows_safe_env_var_change_in_existing_source(self):
+        config = self._start_with_placeholder_source()
+        config["environment_vars"]["FRIGATE_CAM_PATH"] = "video2"
+        resp = self._save(config)
+        assert resp.status_code == 200, resp.text
+
+    def test_save_resubmitting_placeholder_source_allowed(self):
+        config = self._start_with_placeholder_source()
+        resp = self._save(config)
+        assert resp.status_code == 200, resp.text
+
+    def test_save_rejects_removed_env_var_in_existing_source(self):
+        config = self._start_with_placeholder_source()
+        before = self._read_config()
+        del config["environment_vars"]
+        resp = self._save(config)
+        assert resp.status_code == 400
+        assert self._read_config() == before
+
+    def test_save_allows_env_var_added_with_its_source(self):
+        config = copy.deepcopy(_CONFIG)
+        config["environment_vars"] = {"FRIGATE_NEW_PATH": "video"}
+        config["go2rtc"]["streams"]["new_stream"] = (
+            "ffmpeg:rtsp://10.0.0.2:554/{FRIGATE_NEW_PATH}"
+        )
+        resp = self._save(config)
+        assert resp.status_code == 200, resp.text
+
+    def test_save_rejects_unsafe_env_var_added_with_its_source(self):
+        config = copy.deepcopy(_CONFIG)
+        config["environment_vars"] = {"FRIGATE_NEW_PATH": "video#raw=-vn"}
+        config["go2rtc"]["streams"]["new_stream"] = (
+            "ffmpeg:rtsp://10.0.0.2:554/{FRIGATE_NEW_PATH}"
+        )
+        resp = self._save(config)
+        assert resp.status_code == 400
 
     # --- go2rtc ffmpeg and ngrok options ---
 

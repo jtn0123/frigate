@@ -54,7 +54,7 @@ from frigate.embeddings import EmbeddingProcess, EmbeddingsContext
 from frigate.events.audio import AudioProcessor
 from frigate.events.cleanup import EventCleanup
 from frigate.events.maintainer import EventProcessor
-from frigate.fork.database_backup import backup_database
+from frigate.fork.database_backup import backup_database, find_unwritable_database_path
 from frigate.jobs.export import reap_stale_exports
 from frigate.jobs.motion_search import stop_all_motion_search_jobs
 from frigate.log import _stop_logging
@@ -199,8 +199,22 @@ class FrigateApp:
             except PermissionError:
                 logger.error("Unable to write to /config to save DB state")
 
+        db_path = self.config.database.path
+        unwritable = find_unwritable_database_path(
+            (db_path, f"{db_path}-wal", f"{db_path}-shm")
+        )
+        if unwritable is not None:
+            logger.error(
+                "Frigate is running as uid %s, gid %s and cannot write to %s. "
+                "Grant the runtime user access to the database and its directory",
+                os.getuid(),
+                os.getgid(),
+                unwritable,
+            )
+            raise SystemExit(1)
+
         # Migrate DB schema
-        migrate_db = SqliteExtDatabase(self.config.database.path)
+        migrate_db = SqliteExtDatabase(db_path)
 
         # Run migrations
         del logging.getLogger("peewee_migrate").handlers[:]
