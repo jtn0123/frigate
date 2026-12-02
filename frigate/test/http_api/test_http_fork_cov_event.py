@@ -45,7 +45,7 @@ class _EventHttpTestCase(BaseTestHttp):
         ]
 
 
-class TestEventGetAndRetain(_EventHttpTestCase):
+class TestEventGet(_EventHttpTestCase):
     def test_get_event_by_id(self):
         self.insert_mock_event("e1")
         with AuthTestClient(self.app) as client:
@@ -56,20 +56,12 @@ class TestEventGetAndRetain(_EventHttpTestCase):
         assert found.json()["id"] == "e1"
         assert missing.status_code == 404
 
-    def test_retain_and_unretain(self):
+    def test_legacy_retain_routes_are_removed(self):
         self.insert_mock_event("e1")
         with AuthTestClient(self.app) as client:
-            retained = client.post("/events/e1/retain")
-            assert retained.status_code == 200
-            assert Event.get_by_id("e1").retain_indefinitely is True
-
-            released = client.delete("/events/e1/retain")
-            assert released.status_code == 200
-            assert released.json()["message"] == "Event e1 un-retained"
-            assert Event.get_by_id("e1").retain_indefinitely is False
-
-            assert client.post("/events/missing/retain").status_code == 404
-            assert client.delete("/events/missing/retain").status_code == 404
+            self.assertNotIn("retain_indefinitely", client.get("/events/e1").json())
+            self.assertEqual(client.post("/events/e1/retain").status_code, 404)
+            self.assertEqual(client.delete("/events/e1/retain").status_code, 404)
 
 
 class TestEventPlus(_EventHttpTestCase):
