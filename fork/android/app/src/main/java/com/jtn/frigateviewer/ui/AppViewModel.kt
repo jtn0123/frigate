@@ -12,12 +12,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.jtn.frigateviewer.BuildConfig
 import com.jtn.frigateviewer.R
-import com.jtn.frigateviewer.data.AuthException
 import com.jtn.frigateviewer.data.AuthResource
 import com.jtn.frigateviewer.data.Camera
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
-import com.jtn.frigateviewer.data.InsecureLoginException
 import com.jtn.frigateviewer.data.MediaFiles
 import com.jtn.frigateviewer.data.MotionBucket
 import com.jtn.frigateviewer.data.Profile
@@ -32,10 +30,10 @@ import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.data.SettingsStore
 import com.jtn.frigateviewer.data.Severity
 import com.jtn.frigateviewer.data.SignIn
-import com.jtn.frigateviewer.data.SignInResult
 import com.jtn.frigateviewer.data.SignOutReason
 import com.jtn.frigateviewer.data.StartupGrid
 import com.jtn.frigateviewer.data.StorageState
+import com.jtn.frigateviewer.data.cleartextAccess
 import com.jtn.frigateviewer.data.freshProfile
 import com.jtn.frigateviewer.data.map
 import com.jtn.frigateviewer.data.motionActivity
@@ -93,8 +91,7 @@ class PendingCertificate(
 }
 
 /**
- * A sign-in over plain HTTP to a carrier-grade NAT address, such as
- * Tailscale's, waiting for the user to agree before the password is sent.
+ * A sign-in over plain HTTP to a private or shared address, waiting for the user to agree before the password is sent.
  * Not a data class, so the password never appears in `toString()`.
  */
 class PendingHttpLogin(
@@ -102,6 +99,7 @@ class PendingHttpLogin(
     internal val url: String,
     internal val user: String,
     internal val password: String,
+    internal val networkKey: String?,
 ) {
     override fun toString() = "PendingHttpLogin(host=$host, url=$url)"
 }
@@ -109,7 +107,7 @@ class PendingHttpLogin(
 class AppViewModel(
     saved: SavedStateHandle,
     private val store: SettingsStore,
-    private val signIn: SignIn = SignIn(),
+    private val signIn: SignIn = SignIn(store.routes),
     internal val media: MediaFiles? = null,
     /** The WireGuard tunnel used away from home; null where there is none, as in tests. */
     val remoteAccess: RemoteAccess? = null,
@@ -205,14 +203,9 @@ class AppViewModel(
     var serverVersion by mutableStateOf<Remote<String>>(Remote.Loading)
         private set
 
-    var loginError by mutableStateOf<UiText?>(null)
-        private set
-    var loggingIn by mutableStateOf(false)
-        private set
-
-    fun clearLoginError() {
-        loginError = null
-    }
+    val loginError get() = form.loginError
+    val loggingIn get() = form.loggingIn
+    fun clearLoginError() = form.clearLoginError()
 
     private val checks =
         SessionVerifier(sessionScope, remoteAccess, { session }, trustedRoute, ::authEvent, ::verificationFinished, { renewal?.retry() })
@@ -255,6 +248,7 @@ class AppViewModel(
             } else if (settings.canResume && current.settings.sameSession(settings)) {
                 if (settings.token.isNotEmpty() && renewal?.observed(settings.token) == true) current.adoptToken(settings.token)
                 viewerSettings.apply(current, settings) { startup.attachPictures(settings, sessionScope) }
+                if (settings.trustedNetworks != current.settings.trustedNetworks) retryAuth()
             }
         }
     }
@@ -269,7 +263,7 @@ class AppViewModel(
             return
         }
         authState = AuthState.READY
-        loginError = settings.reason.message
+        form.loginError = settings.reason.message
         if (settings.canResume) startSession(settings, cached = store.startup.restore(settings))
         loaded = true
     }
@@ -302,7 +296,7 @@ class AppViewModel(
             } else {
                 loaded = true
                 authState = AuthState.READY
-                loginError = reason.message
+                form.loginError = reason.message
             }
         }
     }
@@ -347,18 +341,11 @@ class AppViewModel(
         }
     }
 
-    var pendingCertificate by mutableStateOf<PendingCertificate?>(null)
-        private set
-
-    var pendingHttpLogin by mutableStateOf<PendingHttpLogin?>(null)
-        private set
-
-    /**
-     * Signs in. For a self-signed server the certificate is checked first: an
-     * unknown or changed one is shown as [pendingCertificate], and nothing is
-     * sent until the user trusts it with [trustCertificate]. Plain HTTP to a
-     * carrier-grade NAT address waits as [pendingHttpLogin] for [allowHttpLogin].
-     */
+    private val form = ViewerLogin(viewModelScope, signIn, { savedSettings }, checks::route) { result, route ->
+        startSession(saveLogin(result.settings), LoginConfig(result.config, route))
+    }
+    val pendingCertificate get() = form.pendingCertificate
+    val pendingHttpLogin get() = form.pendingHttpLogin
     fun login(
         url: String,
         user: String,
@@ -366,40 +353,7 @@ class AppViewModel(
         selfSignedCert: Boolean,
         trustedFingerprint: String? = null,
         httpConsent: Boolean = false,
-    ) {
-        if (loggingIn) return
-        loggingIn = true
-        loginError = null
-        viewModelScope.launch {
-            try {
-                val loginRoute = checks.route()
-                when (val result = signIn.signIn(savedSettings, url, user, password, selfSignedCert, trustedFingerprint, httpConsent)) {
-                    is SignInResult.NeedsTrust ->
-                        pendingCertificate = PendingCertificate(result.fingerprint, result.changed, url, user, password)
-                    is SignInResult.NeedsHttpConsent -> pendingHttpLogin = PendingHttpLogin(result.host, url, user, password)
-                    is SignInResult.SignedIn -> {
-                        val saved = saveLogin(result.settings)
-                        startSession(saved, LoginConfig(result.config, loginRoute))
-                    }
-                }
-            } catch (_: AuthException) {
-                loginError = if (user.isBlank()) {
-                    uiText(R.string.login_needs_user)
-                } else {
-                    uiText(R.string.login_wrong_password)
-                }
-            } catch (e: InsecureLoginException) {
-                loginError = uiText(R.string.login_insecure_http, e.host)
-            } catch (e: IOException) {
-                loginError = describeError(e)
-            } catch (e: IllegalArgumentException) {
-                // An address that cannot be parsed, or a reply that is not Frigate's.
-                loginError = describeError(e)
-            } finally {
-                loggingIn = false
-            }
-        }
-    }
+    ) = form.login(url, user, password, selfSignedCert, trustedFingerprint, httpConsent)
 
     private suspend fun saveLogin(settings: ServerSettings): ServerSettings {
         // No delayed unconditional clear may join the DataStore queue behind this new login.
@@ -421,27 +375,18 @@ class AppViewModel(
         }
     }
 
-    /** Trusts the pending certificate and finishes signing in with it. */
-    fun trustCertificate() {
-        val pending = pendingCertificate ?: return
-        pendingCertificate = null
-        login(pending.url, pending.user, pending.password, selfSignedCert = true, trustedFingerprint = pending.fingerprint)
+    fun trustCertificate() = form.trustCertificate()
+    fun rejectCertificate() = form.rejectCertificate()
+    fun allowHttpLogin() = form.allowHttpLogin()
+
+    internal val networkConsent = NetworkConsent()
+
+    internal fun trustNetwork(key: String) {
+        if (key != store.routes.current()?.fingerprint) return
+        updateSettings { it.copy(trustedNetworks = it.trustedNetworks + key) }
     }
 
-    fun rejectCertificate() {
-        pendingCertificate = null
-    }
-
-    /** Sends the pending password over plain HTTP, as the user agreed. */
-    fun allowHttpLogin() {
-        val pending = pendingHttpLogin ?: return
-        pendingHttpLogin = null
-        login(pending.url, pending.user, pending.password, selfSignedCert = false, httpConsent = true)
-    }
-
-    fun rejectHttpLogin() {
-        pendingHttpLogin = null
-    }
+    fun rejectHttpLogin() = form.rejectHttpLogin()
 
     /** An explicit way back to sign-in when an unverifiable endpoint keeps refusing the account. */
     fun leaveReconnectingSession() {
@@ -470,7 +415,7 @@ class AppViewModel(
     /** Signs out here and, best effort, on the server. */
     fun logout() {
         session?.let { current ->
-            val logoutSession = Session(current.settings.copy(token = current.token))
+            val logoutSession = current.isolated()
             viewModelScope.launch {
                 try {
                     logoutSession.api.logout()
@@ -526,7 +471,7 @@ class AppViewModel(
     private suspend fun showLogin(reason: SignOutReason) {
         authEvent("SIGNED_OUT_${reason.name}")
         authState = AuthState.READY
-        loginError = reason.message
+        form.loginError = reason.message
         viewerSettings.disconnected = savedSettings.copy(token = "", signedOut = true, reason = reason)
         currentSession = null
         cameras = Remote.Loading
@@ -716,7 +661,9 @@ class AppViewModel(
         val ownScope = CoroutineScope(viewModelScope.coroutineContext + sessionJob)
         val writer = RenewalWriter(ownScope, store, settings) { authEvent("RENEWAL_${it.name}") }
         renewal = writer
-        val original = Session(settings) { token -> ownScope.launch { if (session?.token == token) writer.renewed(token) } }
+        networkConsent.reset()
+        val access = settings.cleartextAccess(store.routes) { key -> ownScope.launch { networkConsent.ask(key) } }
+        val original = Session(settings, access) { token -> ownScope.launch { if (session?.token == token) writer.renewed(token) } }
         authState = AuthState.READY
         retryDelay = INITIAL_RETRY_MS
         refusedResource = null
@@ -968,6 +915,7 @@ private class SessionVerifier(
     private var visibleState by mutableStateOf(AuthState.READY)
     var authState: AuthState
         get() = visibleState
+
         @Synchronized set(value) {
             transportState.value = value
             visibleState = value
@@ -1080,7 +1028,10 @@ private class SessionVerifier(
             } finally {
                 gate.cancel()
             }
-        }.also { verifier = it; it.start() }
+        }.also {
+            verifier = it
+            it.start()
+        }
     }
 
     suspend fun probe(
@@ -1088,7 +1039,7 @@ private class SessionVerifier(
         path: RouteDecision = route(),
         token: String = current.token,
     ): ProbeResult {
-        val isolated = Session(current.settings.copy(token = token))
+        val isolated = current.isolated(token)
         val response = remote { isolated.freshProfile() }
         authEvent("PROFILE ${response.httpStatus()} ${path.state}")
         val sameLogin = session()?.settings?.let(current.settings::sameSession) == true

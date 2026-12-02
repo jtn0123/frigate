@@ -77,6 +77,7 @@ fun App(vm: AppViewModel) {
     }
     Surface(Modifier.fillMaxSize()) {
         val session = vm.session
+        if (session != null) NetworkConsentDialog(vm)
         when {
             !vm.loaded -> SessionProgress(vm)
             session == null -> LoginScreen(vm)

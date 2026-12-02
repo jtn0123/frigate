@@ -43,6 +43,7 @@ class AuthToken(server: String, val cookieName: String, initial: String, private
     internal fun belongsTo(url: HttpUrl): Boolean =
         url.scheme == origin?.scheme && url.host == origin.host && url.port == origin.port
 
+    internal val cleartext get() = origin?.isHttps == false
     val current: String get() = value.get()
 
     internal fun renew(token: String) {
@@ -96,24 +97,36 @@ internal val baseHttpClient: OkHttpClient by lazy {
  * [baseHttpClient], whose connections and threads it shares. A [pin] limits
  * TLS to one self-signed certificate; without one the system trust store applies.
  */
-fun buildHttpClient(auth: AuthToken?, pin: CertificatePin?): OkHttpClient {
+fun buildHttpClient(auth: AuthToken?, pin: CertificatePin?, routes: CleartextRoutes = CleartextRoutes.unavailable): OkHttpClient {
+    val access = if (auth?.cleartext == true && auth.current.isNotEmpty()) {
+        CleartextAccess(routes, emptySet(), passwordLogin = false)
+    } else {
+        null
+    }
+    return buildSessionClient(auth, pin, access)
+}
+
+internal fun buildSessionClient(auth: AuthToken?, pin: CertificatePin?, access: CleartextAccess?): OkHttpClient {
     val builder = baseHttpClient.newBuilder()
     // OkHttp asks the cookie jar on each hop of a redirect, WebSockets included, so the token goes only where it belongs.
-    if (auth != null) builder.cookieJar(TokenCookieJar(auth))
+    if (auth != null) builder.cookieJar(TokenCookieJar(auth, access))
+    access?.configure(builder)
     if (pin != null) builder.trustOnly(pin)
     return builder.build()
 }
 
 /** Gives [auth]'s cookie only to its server, and takes a renewed token only from it. */
-private class TokenCookieJar(private val auth: AuthToken) : CookieJar {
+private class TokenCookieJar(private val auth: AuthToken, private val access: CleartextAccess?) : CookieJar {
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
         val token = auth.current
         if (token.isEmpty() || !auth.belongsTo(url)) return emptyList()
+        if (!url.isHttps) access?.path() ?: throw UntrustedNetwork()
         return listOf(Cookie.Builder().name(auth.cookieName).value(token).hostOnlyDomain(url.host).build())
     }
 
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
-        if (!auth.belongsTo(url)) return
+        if ((!url.isHttps && auth.current.isEmpty()) || !auth.belongsTo(url)) return
+        if (!url.isHttps) access?.path() ?: throw UntrustedNetwork()
         cookies.firstNotNullOfOrNull { cookieValue("${it.name}=${it.value}", auth.cookieName) }?.let(auth::renew)
     }
 }

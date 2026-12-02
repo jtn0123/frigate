@@ -174,13 +174,16 @@ fun LoginScreen(vm: AppViewModel) {
     vm.pendingHttpLogin?.let { HttpLoginDialog(it.host, onAllow = vm::allowHttpLogin, onCancel = vm::rejectHttpLogin) }
 }
 
-/** Asks before a password goes over plain HTTP to a carrier-grade NAT address, which Tailscale and mobile carriers both use. */
+/** Asks before a password goes over plain HTTP to a private or shared address. */
 @Composable
 internal fun HttpLoginDialog(host: String, onAllow: () -> Unit, onCancel: () -> Unit) {
     AlertDialog(
         onDismissRequest = onCancel,
         title = { Text(stringResource(R.string.login_http_title)) },
-        text = { Text(stringResource(R.string.login_http_detail, host), style = MaterialTheme.typography.bodyMedium) },
+        text = {
+            val detail = if (com.jtn.frigateviewer.data.isSharedAddress(host)) R.string.login_http_detail else R.string.http_password
+            Text(stringResource(detail, host), style = MaterialTheme.typography.bodyMedium)
+        },
         confirmButton = { TextButton(onClick = onAllow) { Text(stringResource(R.string.login_http_allow)) } },
         dismissButton = { TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) } },
     )

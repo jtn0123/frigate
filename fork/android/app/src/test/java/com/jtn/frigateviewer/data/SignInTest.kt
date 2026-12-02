@@ -218,7 +218,7 @@ class SignInTest {
         )
         assertNull("No password, nothing to protect", plainHttpCheck(https = false, host = "100.101.102.103", user = " ", consent = false))
         assertNull(plainHttpCheck(https = true, host = "100.101.102.103", user = "admin", consent = false))
-        assertNull(plainHttpCheck(https = false, host = "192.168.1.10", user = "admin", consent = false))
+        assertEquals(SignInResult.NeedsHttpConsent("192.168.1.10"), plainHttpCheck(false, "192.168.1.10", "admin", false))
         val failure = runCatching { plainHttpCheck(https = false, host = "203.0.113.5", user = "admin", consent = true) }.exceptionOrNull()
         assertTrue("Consent never covers a public address, got $failure", failure is InsecureLoginException)
     }

@@ -25,6 +25,8 @@ import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.MediaFiles
 import com.jtn.frigateviewer.data.Remote
+import com.jtn.frigateviewer.data.UntrustedNetwork
+import com.jtn.frigateviewer.data.cleartextAccess
 import com.jtn.frigateviewer.data.failureOf
 import com.jtn.frigateviewer.data.recoverExport
 import com.jtn.frigateviewer.data.saveClip
@@ -64,8 +66,19 @@ class ClipWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
 
     override suspend fun doWork(): Result {
         val request = clipRequestOf(inputData) ?: return Result.failure()
-        promote(request, downloading = false)
+        return saveRequest(request)
+    }
+
+    private suspend fun saveRequest(request: ClipRequest): Result {
         val container = applicationContext.container
+        val saved = container.settingsStore.settings.first()
+        val access = saved.cleartextAccess(container.settingsStore.routes)
+        try {
+            access?.path()
+        } catch (_: UntrustedNetwork) {
+            return if (runAttemptCount < MAX_RETRIES) Result.retry() else Result.failure(Failure.Offline.toData())
+        }
+        promote(request, downloading = false)
         // Only a test's container has nowhere to save.
         val media = container.mediaFiles ?: return Result.failure()
         // The tunnel stays up while the clip saves, though the app has gone to the background.

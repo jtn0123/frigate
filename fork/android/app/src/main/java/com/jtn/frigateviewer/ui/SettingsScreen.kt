@@ -129,6 +129,7 @@ fun SettingsScreen(vm: AppViewModel, session: Session) {
                 Group(stringResource(R.string.set_group_appearance)) {
                     ThemePicker(selected = vm.theme, onSelect = vm::setTheme)
                 }
+                UnencryptedConnection(session)
                 AlertSettings(session, vm.alertPreferences, vm::cameraLabel)
                 Group(stringResource(R.string.set_group_about)) {
                     Info(Icons.Outlined.Info, stringResource(R.string.set_app_version), BuildConfig.VERSION_NAME)

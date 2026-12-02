@@ -8,27 +8,46 @@ import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 
 /** A connected server: its settings and the client built from them. */
-class Session private constructor(val settings: ServerSettings, private val auth: AuthToken, val client: OkHttpClient) {
-    private constructor(settings: ServerSettings, auth: AuthToken) : this(
+class Session private constructor(
+    val settings: ServerSettings,
+    private val auth: AuthToken,
+    val client: OkHttpClient,
+    internal val cleartext: CleartextAccess?,
+    val api: FrigateApi = FrigateApi(client, settings.baseUrl),
+) {
+    private constructor(settings: ServerSettings, auth: AuthToken, access: CleartextAccess?) : this(
         settings,
         auth,
         // With no saved pin a self-signed server is not trusted; signing in again shows its certificate.
-        buildHttpClient(auth, if (settings.selfSignedCert) CertificatePin(settings.certificatePin) else null),
+        buildSessionClient(auth, if (settings.selfSignedCert) CertificatePin(settings.certificatePin) else null, access),
+        access,
     )
 
     /** [onTokenRenewed] receives each token Frigate issues in place of an expiring one. */
     constructor(
         settings: ServerSettings,
         onTokenRenewed: (String) -> Unit = {},
-    ) : this(settings, AuthToken(settings.baseUrl, settings.tokenCookie, settings.token, onTokenRenewed))
+    ) : this(
+        settings,
+        AuthToken(settings.baseUrl, settings.tokenCookie, settings.token, onTokenRenewed),
+        settings.cleartextAccess(CleartextRoutes.unavailable),
+    )
 
-    val api = FrigateApi(client, settings.baseUrl)
+    internal constructor(settings: ServerSettings, access: CleartextAccess?, renewed: (String) -> Unit = {}) :
+        this(settings, AuthToken(settings.baseUrl, settings.tokenCookie, settings.token, renewed), access)
 
-    fun withInterceptor(interceptor: Interceptor) = Session(settings, auth, client.newBuilder().addInterceptor(interceptor).build())
+    internal fun isolated(token: String = this.token) = Session(settings.copy(token = token), access = cleartext)
+
+    fun withInterceptor(interceptor: Interceptor) =
+        Session(settings, auth, client.newBuilder().addInterceptor(interceptor).build(), cleartext)
 
     fun acceptRenewal(original: String, replacement: String) = auth.renewIfCurrent(original, replacement)
 
-    fun withSettings(settings: ServerSettings) = Session(settings, auth, client)
+    fun withSettings(settings: ServerSettings): Session {
+        cleartext?.trusted = settings.trustedNetworks
+        val endpoint = if (this.settings.baseUrl == settings.baseUrl) api else FrigateApi(client, settings.baseUrl)
+        return Session(settings, auth, client, cleartext, endpoint)
+    }
 
     /** The token currently sent, which renewals replace. */
     val token: String get() = auth.current
@@ -42,9 +61,14 @@ class Session private constructor(val settings: ServerSettings, private val auth
          * the next launch does not start with an expired one. Renewals arrive
          * on OkHttp's threads.
          */
-        fun saving(settings: ServerSettings, update: (change: (ServerSettings) -> ServerSettings) -> Unit) = Session(
+        fun saving(
+            settings: ServerSettings,
+            routes: CleartextRoutes = CleartextRoutes.unavailable,
+            update: (change: (ServerSettings) -> ServerSettings) -> Unit,
+        ) = Session(
             settings,
-            onTokenRenewed = { token -> update { if (settings.sameSession(it)) it.copy(token = token) else it } },
+            access = settings.cleartextAccess(routes),
+            renewed = { token -> update { if (settings.sameSession(it)) it.copy(token = token) else it } },
         )
     }
 }

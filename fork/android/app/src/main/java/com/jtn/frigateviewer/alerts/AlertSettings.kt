@@ -124,7 +124,7 @@ private fun AlertChoices(session: Session, preferences: AlertPreferences, label:
         val cursor = saved.cameraAlerts[camera]
         if (cursor != null && recorder?.cameras?.contains(camera) == true) {
             ObjectFilter(label(camera), cursor.objects, dismiss = { editing = null }) { labels ->
-                scope.launch { preferences.setObjects(session.settings, camera, labels, recorder?.serverNowMs()) }
+                scope.launch { preferences.setObjects(session.settings, camera, labels, recorder.serverNowMs()) }
                 editing = null
             }
         }

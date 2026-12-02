@@ -25,7 +25,7 @@ internal object WidgetSessionCheck {
     suspend fun verify(session: Session, token: String): Remote<Profile> = lock.withLock {
         val key = widgetKey(requireNotNull(session.settings.widgetOwner), token)
         if (lastKey == key && SystemClock.elapsedRealtime() - checkedAt in 0 until INTERVAL_MS) return@withLock result
-        val probe = Session(session.settings.copy(token = token))
+        val probe = session.isolated(token)
         val reply = remote { probe.freshProfile() }
         val checked = if (reply is Remote.Ready && !reply.value.matches(session.settings.username)) {
             Remote.Failed(Failure.BadResponse)

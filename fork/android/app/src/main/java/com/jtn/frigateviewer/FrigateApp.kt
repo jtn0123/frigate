@@ -34,7 +34,8 @@ class FrigateApp : Application() {
         }
 
     private fun create(): AppContainer {
-        val store = SettingsStore.create(this)
+        val backend = WireGuardBackend(this)
+        val store = SettingsStore.create(this) { backend.running }
         val privacyErrors =
             CoroutineExceptionHandler { _, error -> Log.w("FrigateWidget", "Privacy observer failed: ${error.javaClass.simpleName}") }
         MainScope().launch(Dispatchers.IO + privacyErrors) { WidgetUpdates(this@FrigateApp).observePrivacy(store.settings) }
@@ -43,7 +44,7 @@ class FrigateApp : Application() {
             RemoteAccess(
                 MainScope(),
                 store,
-                WireGuardBackend(this),
+                backend,
                 AndroidDirectRoute(this),
                 packageName,
                 log = tunnelLog(),

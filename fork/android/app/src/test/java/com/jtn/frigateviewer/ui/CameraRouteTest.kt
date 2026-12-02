@@ -78,7 +78,7 @@ class CameraRouteTest : ViewerSessionFixture() {
         }
         val original = remote.routeDecision.value
         try {
-            runOnMain { vm.login(url(), "admin", "secret", selfSignedCert = false) }
+            runOnMain { vm.login(url(), "admin", "secret", selfSignedCert = false, httpConsent = true) }
             assertTrue(verified.await(5, TimeUnit.SECONDS))
             runOnMain { remote.check() }
             await("new settled route") { remote.routeDecision.value.settledGeneration > original.settledGeneration }

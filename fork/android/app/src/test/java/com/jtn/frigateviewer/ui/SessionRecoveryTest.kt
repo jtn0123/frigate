@@ -81,6 +81,33 @@ class SessionRecoveryTest : ViewerSessionFixture() {
     }
 
     @Test
+    fun cleartextLoginAndNewNetworkEachRequireConsentBeforeSendingCredentials() {
+        var network = "home"
+        store.routes = com.jtn.frigateviewer.data.CleartextRoutes { com.jtn.frigateviewer.data.HttpPath(network) }
+        val vm = viewModel()
+        runOnMain { vm.login(url(), "admin", "secret", false) }
+        await("private HTTP requires consent") { vm.pendingHttpLogin != null }
+        assertTrue(paths.isEmpty())
+        runOnMain { vm.allowHttpLogin() }
+        await("trusted login") { vm.serverVersion is com.jtn.frigateviewer.data.Remote.Ready }
+        assertEquals(setOf("home"), runOnMain { vm.savedSettings.trustedNetworks })
+        network = "away"
+        val session = runOnMain { vm.session!! }
+        assertTrue(runBlocking { runCatching { session.api.version() }.exceptionOrNull() } is com.jtn.frigateviewer.data.UntrustedNetwork)
+        await("new network prompt") { vm.networkConsent.pending == "away" }
+        runOnMain { vm.networkConsent.dismiss() }
+        runBlocking { runCatching { session.api.version() } }
+        assertEquals(null, runOnMain { vm.networkConsent.pending })
+        network = "guest"
+        runBlocking { runCatching { session.api.version() } }
+        await("next network prompt") { vm.networkConsent.pending == "guest" }
+        runOnMain { vm.trustNetwork("guest") }
+        await("second network saved") { vm.savedSettings.trustedNetworks == setOf("home", "guest") }
+        assertEquals("0.17.0", runBlocking { session.isolated().api.version() })
+        assertEquals("frigate_token=jwt1", cookies.last())
+    }
+
+    @Test
     fun alertScreenEditsReachTheExistingSessionAndViewModel() {
         val vm = readySession()
         val original = runOnMain { vm.session!! }
@@ -116,7 +143,7 @@ class SessionRecoveryTest : ViewerSessionFixture() {
         val resets = AtomicInteger()
         val replacement = TokenCipher(deleteKey = { resets.incrementAndGet() }) { aes.generateKey() }
         val wrongKey = aes.generateKey()
-        val broken = SettingsStore(db, TokenCipher { wrongKey }, marker, recoveryCipher = replacement)
+        val broken = SettingsStore(db, TokenCipher { wrongKey }, marker, recoveryCipher = replacement).also { it.routes = testRoutes }
         val vm = AppViewModel(SavedStateHandle(), broken, elapsed = elapsed).also { viewModels += it }
         await("first failure") { vm.authState == AuthState.STORAGE_RETRY }
         repeat(2) {
@@ -149,7 +176,7 @@ class SessionRecoveryTest : ViewerSessionFixture() {
         val locked = AtomicBoolean(true)
         val cipher = TokenCipher { if (locked.get()) throw ProviderException("locked") else key }
         val replacement = TokenCipher { aes.generateKey() }
-        val store = SettingsStore(db, cipher, marker, recoveryCipher = replacement)
+        val store = SettingsStore(db, cipher, marker, recoveryCipher = replacement).also { it.routes = testRoutes }
         val vm = AppViewModel(SavedStateHandle(), store, elapsed = elapsed).also { viewModels += it }
         await("first failure") { vm.authState == AuthState.STORAGE_RETRY }
         repeat(2) {
@@ -178,7 +205,7 @@ class SessionRecoveryTest : ViewerSessionFixture() {
             }
         }
         val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
-        store = SettingsStore(intermittent, TokenCipher { key }, marker)
+        store = SettingsStore(intermittent, TokenCipher { key }, marker).also { it.routes = testRoutes }
         return failed
     }
 
@@ -219,7 +246,7 @@ class SessionRecoveryTest : ViewerSessionFixture() {
         await("local sign-out") { vm.session == null }
         failed.set(false)
         blockNext.set(true)
-        runOnMain { vm.login(url(), "other", "secret", false) }
+        runOnMain { vm.login(url(), "other", "secret", false, httpConsent = true) }
         await("new generation committed") { committed.isCompleted }
         runOnMain { vm.foreground(true) }
         resume.complete(Unit)

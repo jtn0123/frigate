@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.data
 
+import com.jtn.frigateviewer.ui.testRoutes
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -21,12 +22,21 @@ class AuthCookieTest {
     private val other: MockWebServer get() = otherRule.server
 
     @Test
+    fun aStandaloneCleartextClientWithoutRouteAuthorityFailsBeforeSendingAnything() = runTest {
+        val base = frigate.url("/").toString()
+        val auth = AuthToken(base, "frigate_token", "tok")
+        val result = remote { FrigateApi(buildHttpClient(auth, null), base).version() }
+        assertEquals(Remote.Failed(Failure.Offline), result)
+        assertEquals(0, frigate.requestCount)
+    }
+
+    @Test
     fun aRedirectToAnotherServerDoesNotCarryTheCookie() = runTest {
         frigate.enqueue(MockResponse.Builder().code(302).addHeader("Location", other.url("/api/version").toString()).build())
         other.enqueue(MockResponse.Builder().body("0.17.0").build())
         val auth = AuthToken(frigate.url("/").toString(), "frigate_token", "tok")
 
-        assertEquals("0.17.0", FrigateApi(buildHttpClient(auth, pin = null), frigate.url("/").toString()).version())
+        assertEquals("0.17.0", FrigateApi(buildHttpClient(auth, pin = null, testRoutes), frigate.url("/").toString()).version())
 
         assertEquals("frigate_token=tok", frigate.takeRequest().headers["Cookie"])
         assertNull("The other server got the token", other.takeRequest().headers["Cookie"])
@@ -39,7 +49,7 @@ class AuthCookieTest {
         val renewed = mutableListOf<String>()
         val auth = AuthToken(frigate.url("/").toString(), "frigate_token", "tok", renewed::add)
 
-        FrigateApi(buildHttpClient(auth, pin = null), frigate.url("/").toString()).version()
+        FrigateApi(buildHttpClient(auth, pin = null, testRoutes), frigate.url("/").toString()).version()
 
         assertEquals("tok", auth.current)
         assertTrue(renewed.isEmpty())
@@ -51,7 +61,7 @@ class AuthCookieTest {
         frigate.enqueue(MockResponse.Builder().body("0.17.0").build())
         val auth = AuthToken(frigate.url("/").toString(), "frigate_token", "tok")
 
-        FrigateApi(buildHttpClient(auth, pin = null), frigate.url("/").toString()).version()
+        FrigateApi(buildHttpClient(auth, pin = null, testRoutes), frigate.url("/").toString()).version()
 
         assertEquals("frigate_token=tok", frigate.takeRequest().headers["Cookie"])
         assertEquals("frigate_token=tok", frigate.takeRequest().headers["Cookie"])

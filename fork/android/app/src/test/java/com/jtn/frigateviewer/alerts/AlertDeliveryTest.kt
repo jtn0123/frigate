@@ -83,6 +83,17 @@ class AlertDeliveryTest {
     private fun reviews(vararg items: ReviewItem) = server.server.enqueue(json(Json.encodeToString(items.toList())))
 
     @Test
+    fun aForeignNetworkCannotReceiveTheAlertWorkerCookie() = runBlocking {
+        store.save(ServerSettings(baseUrl = server.server.url("/").toString(), token = "saved", trustedNetworks = setOf("home")))
+        store.routes = com.jtn.frigateviewer.data.CleartextRoutes { com.jtn.frigateviewer.data.HttpPath("away") }
+        allow()
+        optIn("yard")
+        check.run()
+        assertEquals(0, server.server.requestCount)
+        assertTrue(manager.activeNotifications.isEmpty())
+    }
+
+    @Test
     fun defaultPermissionAndLockGateWorkBeforeNetworkAccess() = runBlocking {
         check.run()
         optIn("yard")

@@ -128,7 +128,7 @@ abstract class ViewerSessionFixture {
     protected fun <T> runOnMain(block: () -> T): T = runBlocking(main) { block() }
 
     protected fun signIn(vm: AppViewModel) {
-        runOnMain { vm.login(url(), "admin", "secret", selfSignedCert = false) }
+        runOnMain { vm.login(url(), "admin", "secret", selfSignedCert = false, httpConsent = true) }
         await("session") { vm.session != null }
     }
 

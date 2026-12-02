@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.preferencesOf
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.jtn.frigateviewer.alerts.AlertCursor
 import com.jtn.frigateviewer.alerts.AlertPreferences
@@ -62,6 +63,7 @@ data class ServerSettings(
     val generation: Long = 0,
     val reason: SignOutReason = SignOutReason.NONE,
     val storage: StorageState = StorageState.READY,
+    val trustedNetworks: Set<String> = emptySet(),
     val cameraAlerts: Map<String, AlertCursor> = emptyMap(),
 ) {
     val isConfigured: Boolean get() = baseUrl.isNotBlank()
@@ -123,6 +125,8 @@ class SettingsStore(
     private val recoveryCipher: TokenCipher = TokenCipher.recoveredSession,
     private val spareCipher: TokenCipher = TokenCipher.spareSession,
 ) {
+    internal var routes = CleartextRoutes.unavailable
+
     private object Keys {
         val spareKey = booleanPreferencesKey("spare_session_key")
         val migratedTunnel = booleanPreferencesKey("migrated_tunnel_key")
@@ -142,6 +146,7 @@ class SettingsStore(
         val tunnelConfig = stringPreferencesKey("tunnel_config")
         val tunnelName = stringPreferencesKey("tunnel_name")
         val tunnelEnabled = booleanPreferencesKey("tunnel_enabled")
+        val trustedNetworks = stringSetPreferencesKey("trusted_http_networks")
         val signedOut = booleanPreferencesKey("signed_out")
 
         fun metadata(p: Preferences) = ServerSettings(
@@ -159,6 +164,7 @@ class SettingsStore(
             appLock = p[appLock] ?: false,
             signedOut = p[signedOut] ?: false,
             cameraAlerts = p.cameraAlerts(),
+            trustedNetworks = p[trustedNetworks].orEmpty(),
         )
 
         fun removeTunnel(p: MutablePreferences) {
@@ -173,6 +179,7 @@ class SettingsStore(
 
     private val lifecycleWrites = Mutex()
     internal val alerts = AlertPreferences(::updateSession)
+
     private val generationFloor = marker.data.map { it[allowedGeneration] }
     internal val startup = StartupCache(dataStore, lifecycleWrites, io) { read(it, generationFloor.first()) }
     private val readable = dataStore.data.map<Preferences, Preferences?> { it }
@@ -301,6 +308,7 @@ class SettingsStore(
         p[Keys.trackReviews] = settings.trackReviews
         p[Keys.theme] = settings.theme
         p.writeAlerts(settings.cameraAlerts)
+        p[Keys.trustedNetworks] = settings.trustedNetworks
         p[Keys.appLock] = settings.appLock
         p[Keys.signedOut] = settings.signedOut
     }
@@ -389,12 +397,13 @@ class SettingsStore(
         /** The app's settings file, with the token encrypted by a key in the Android Keystore. */
         fun create(
             context: Context,
+            legacyVpnRunning: () -> Boolean = { false },
         ) = SettingsStore(context.dataStore, TokenCipher.androidKeystore(), context.loginMarker).also {
+            it.routes = CleartextRoutes.android(context, legacyVpnRunning)
             it.startup.frames.directory = File(context.noBackupFilesDir, "startup-pictures")
         }
     }
 }
-
 
 internal suspend fun SettingsStore.updateSession(expected: ServerSettings, change: (ServerSettings) -> ServerSettings) =
     update { if (it.canResume && expected.sameSession(it)) change(it) else it }

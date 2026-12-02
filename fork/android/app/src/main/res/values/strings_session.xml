@@ -1,0 +1,8 @@
+<resources>
+    <string name="http_password">The connection to %1$s is unencrypted. Send your password and trust this network for future requests?</string>
+    <string name="http_network_title">Trust this network?</string>
+    <string name="http_network_detail">Your recorder uses HTTP. Sending your session cookie here could expose your login to someone on this network.</string>
+    <string name="http_trust">Trust network</string>
+    <string name="http_connection">Unencrypted connection</string>
+    <string name="http_connection_detail">HTTP exposes your login to the network. The viewer uses your session only on a trusted route.</string>
+</resources>
