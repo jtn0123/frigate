@@ -280,13 +280,13 @@ private val plainFailures: Map<String, Failure> = listOf(
 
 /** [Failure] as work output, for the screen following the work to say what happened. */
 internal fun Failure.toData(): Data = when (this) {
-    is Failure.Http -> workDataOf(KEY_FAILURE to "Http", KEY_CODE to code, KEY_PATH to path)
+    is Failure.Http -> workDataOf(KEY_FAILURE to "Http", KEY_CODE to code, KEY_PATH to path, KEY_DETAIL to reason)
     is Failure.Other -> workDataOf(KEY_FAILURE to "Other", KEY_DETAIL to detail)
     else -> workDataOf(KEY_FAILURE to toString())
 }
 
 internal fun failureOf(data: Data): Failure = when (val kind = data.getString(KEY_FAILURE)) {
-    "Http" -> Failure.Http(data.getInt(KEY_CODE, 0), data.getString(KEY_PATH))
+    "Http" -> Failure.Http(data.getInt(KEY_CODE, 0), data.getString(KEY_PATH), data.getString(KEY_DETAIL))
     "Other" -> Failure.Other(data.getString(KEY_DETAIL).orEmpty())
     else -> plainFailures[kind] ?: Failure.Other("")
 }

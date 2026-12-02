@@ -51,7 +51,7 @@ class AuthException(message: String) : IOException(message)
  * not an [AuthException]: Frigate sends it when this account may not see a
  * camera or do something, while the session itself stays good.
  */
-class HttpException(val code: Int, message: String, val path: String? = null) : IOException(message)
+class HttpException(val code: Int, message: String, val path: String? = null, val reason: String? = null) : IOException(message)
 
 /** The JWT from a login and the name of the cookie Frigate delivered it in (`auth.cookie_name`). */
 data class LoginToken(val cookieName: String, val token: String)
@@ -143,6 +143,7 @@ class FrigateApi(private val client: OkHttpClient, baseUrl: String) {
                                 response.code,
                                 "HTTP ${response.code} for ${request.url.encodedPath}",
                                 request.url.encodedPath,
+                                response.serverReason(),
                             )
                             else -> read(response)
                         }

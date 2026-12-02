@@ -367,6 +367,8 @@ class ClipWorkerTest {
     @Test
     fun failuresSurviveTheirTripThroughWorkData() {
         val failures = listOf(Failure.Offline, Failure.SessionExpired, Failure.Http(500, "/api/export"), Failure.Other("detail"))
+        val rejected = Failure.Http(503, "/api/export", "Queue full")
+        assertEquals(rejected, failureOf(rejected.toData()))
         failures.forEach { assertEquals(it, failureOf(it.toData())) }
         assertEquals(request, clipRequestOf(request.toData()))
     }
