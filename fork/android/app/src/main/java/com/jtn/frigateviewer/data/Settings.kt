@@ -324,7 +324,7 @@ class SettingsStore(
         p[Keys.trackReviews] = settings.trackReviews
         p[Keys.theme] = settings.theme
         p[Keys.lastAlertCheckMs] = settings.lastAlertCheckMs
-        p[Keys.alertExpiryNotified] = settings.alertExpiryNotified
+        p[Keys.alertExpiryNotified] = !token && settings.alertExpiryNotified
         p[Keys.alertLoginRequired] = !token && settings.alertLoginRequired
         p.writeAlerts(settings.cameraAlerts)
         p[Keys.trustedNetworks] = settings.trustedNetworks

@@ -68,7 +68,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         // Once only: a recreated activity has already opened it.
         if (savedInstanceState == null) openFromWidget(intent)
-        expiredGeneration = expiryGeneration(this, intent)
+        if (savedInstanceState?.getBoolean("expiry_pending") != false) expiredGeneration = expiryGeneration(this, intent)
         if (savedInstanceState?.getBoolean("alert_pending") != false) alertTarget = AlertTarget.from(this, intent)
         shortcut = if (intent.fromHistory) {
             null
@@ -83,8 +83,9 @@ class MainActivity : ComponentActivity() {
             FrigateTheme(vm.theme) {
                 LaunchedEffect(vm.appLock) { hideFromRecents(vm.appLock) }
                 ViewerShortcuts(vm, shortcut) { shortcut = null }
-                LaunchedEffect(vm.loaded, expiredGeneration) {
-                    if (vm.loaded) {
+                val unlocked = vm.loaded && !(vm.appLock && vm.lock.locked)
+                LaunchedEffect(unlocked, expiredGeneration) {
+                    if (unlocked) {
                         expiredGeneration?.let(vm::openExpiredAlert)
                         expiredGeneration = null
                     }
@@ -118,6 +119,7 @@ class MainActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
         outState.putString("shortcut_action", shortcut?.action)
         outState.putString("shortcut_camera", shortcut?.key)
+        outState.putBoolean("expiry_pending", expiredGeneration != null)
         outState.putBoolean("alert_pending", alertTarget != null)
     }
 

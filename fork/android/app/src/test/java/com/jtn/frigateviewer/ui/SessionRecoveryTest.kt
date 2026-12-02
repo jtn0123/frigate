@@ -127,8 +127,12 @@ class SessionRecoveryTest : ViewerSessionFixture() {
         runOnMain { vm.openExpiredAlert(generation - 1) }
         assertTrue(runOnMain { vm.session != null })
         runOnMain { vm.openExpiredAlert(generation) }
+        await("valid profile checked") { vm.authHistory.entries.any { "PROFILE_VALID" in it.text } }
+        assertTrue(runOnMain { vm.session != null })
+        failing["/api/profile"] = 401
+        runOnMain { vm.openExpiredAlert(generation) }
         await("notification opened sign-in") { vm.session == null }
-        assertEquals(uiText(R.string.failure_session_expired), runOnMain { vm.loginError })
+        assertEquals(uiText(R.string.auth_server_ended), runOnMain { vm.loginError })
     }
 
     @Test

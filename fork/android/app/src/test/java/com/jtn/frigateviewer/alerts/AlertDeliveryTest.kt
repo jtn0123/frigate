@@ -191,7 +191,16 @@ class AlertDeliveryTest {
             assertTrue(manager.activeNotifications.isEmpty())
             assertEquals(now - 1_000, store.settings.first().lastAlertCheckMs)
             assertTrue(store.settings.first().alertLoginRequired)
+            profile()
+            reviews()
+            check.run()
+            assertFalse(store.settings.first().alertExpiryNotified)
+            server.server.enqueue(MockResponse.Builder().code(401).build())
+            check.run()
+            assertEquals(1, manager.activeNotifications.size)
+            manager.cancelAll()
             store.update { it.copy(token = "renewed") }
+            assertFalse(store.settings.first().alertExpiryNotified)
             assertFalse(store.settings.first().alertLoginRequired)
         }
     }
