@@ -49,6 +49,11 @@ class Session private constructor(
 
     fun acceptRenewal(original: String, replacement: String) = auth.renewIfCurrent(original, replacement)
 
+    internal fun canReuseClient(next: ServerSettings): Boolean =
+        settings.tokenCookie == next.tokenCookie && settings.selfSignedCert == next.selfSignedCert &&
+            (!next.selfSignedCert || settings.certificatePin == next.certificatePin) &&
+            (cleartext != null) == (!api.base.isHttps && next.token.isNotEmpty())
+
     internal fun applySettings(next: ServerSettings) {
         require(settings.sameSession(next))
         cleartext?.trusted = next.trustedNetworks

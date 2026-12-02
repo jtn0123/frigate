@@ -247,6 +247,10 @@ class AppViewModel(
                 viewerSettings.disconnected = settings
             } else if (settings.canResume && current.settings.sameSession(settings)) {
                 if (settings.token.isNotEmpty() && renewal?.observed(settings.token) == true) current.adoptToken(settings.token)
+                if (!current.canReuseClient(settings)) {
+                    startSession(settings)
+                    return@SavedSessionReader
+                }
                 val trustChanged = settings.trustedNetworks != current.settings.trustedNetworks
                 viewerSettings.apply(current, settings) { startup.attachPictures(settings, sessionScope) }
                 if (trustChanged) retryAuth()

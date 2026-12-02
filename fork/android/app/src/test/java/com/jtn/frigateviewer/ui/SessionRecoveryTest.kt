@@ -114,9 +114,14 @@ class SessionRecoveryTest : ViewerSessionFixture() {
         val original = runOnMain { vm.session!! }
         runBlocking { vm.alertPreferences.setEnabled(original.settings, "yard", true, null) }
         await("alert preference observed") { "yard" in vm.savedSettings.cameraAlerts }
+        assertTrue(runOnMain { original === vm.session })
         runBlocking { store.update { it.copy(lastAlertCheckMs = 123L, token = "changed") } }
         await("check and renewal observed") { vm.savedSettings.lastAlertCheckMs == 123L && original.token == "changed" }
         assertTrue(runOnMain { original === vm.session && "yard" in original.settings.cameraAlerts })
+        runBlocking { store.update { it.copy(tokenCookie = "replacement_cookie") } }
+        await("new client for changed cookie configuration") {
+            original !== vm.session && vm.session?.settings?.tokenCookie == "replacement_cookie"
+        }
     }
 
     @Test
