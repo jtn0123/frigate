@@ -193,7 +193,7 @@ class TestDependencyImages(unittest.TestCase):
             self.assertIn("docker/fork-dependencies.hcl", run.call_args.args[0])
             self.assertFalse((Path(directory) / "results.json").exists())
 
-    def amd64_only(self, directory, digests):
+    def amd64_only(self, directory, digests, attest=False):
         """Run main without --rocm-tags; returns the inspected tags and bakes."""
         argv = [
             "dependency_images.py",
@@ -206,6 +206,8 @@ class TestDependencyImages(unittest.TestCase):
             "--output",
             directory,
         ]
+        if attest:
+            argv.append("--attest")
         with (
             patch.object(sys, "argv", argv),
             patch.object(dependencies, "dependency_key", return_value="test-key"),
@@ -222,7 +224,9 @@ class TestDependencyImages(unittest.TestCase):
     def test_amd64_only_build_never_builds_or_requires_rocm(self):
         digest = "example.invalid/image@sha256:" + "a" * 64
         with tempfile.TemporaryDirectory() as directory:
-            inspected, bakes = self.amd64_only(directory, [None, None, digest, digest])
+            inspected, bakes = self.amd64_only(
+                directory, [None, None, digest, digest], attest=True
+            )
         self.assertEqual(
             inspected,
             [
@@ -233,6 +237,9 @@ class TestDependencyImages(unittest.TestCase):
         )
         self.assertEqual(len(bakes), 2)
         prepare, application = (bake.args[0] for bake in bakes)
+        for command in (prepare, application):
+            self.assertIn("--provenance=mode=max", command)
+            self.assertIn("--sbom=true", command)
         self.assertEqual(prepare[-2:], ["amd64-runtime", "web"])
         self.assertEqual(application[-1], "amd64")
         env = bakes[1].kwargs["env"]

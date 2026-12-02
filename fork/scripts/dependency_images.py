@@ -143,6 +143,9 @@ def main() -> None:
     )
     parser.add_argument("--context", help="Docker context; omit to use the current one")
     parser.add_argument("--builder")
+    parser.add_argument(
+        "--attest", action="store_true", help="Attach release provenance and an SBOM"
+    )
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--seed-caches", type=Path)
     parser.add_argument(
@@ -163,6 +166,8 @@ def main() -> None:
         parser.error("Unknown docker context")
     docker = ["docker"] + (["--context", context] if context else [])
     bake = docker + ["buildx", "bake"]
+    if args.attest:
+        bake += ["--provenance=mode=max", "--sbom=true"]
     if args.builder:
         bake += ["--builder", args.builder]
     key = dependency_key(args.source, args.refresh)

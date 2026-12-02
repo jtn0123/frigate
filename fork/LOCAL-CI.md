@@ -81,9 +81,10 @@ from this Mac (`fork/scripts/release_local.py`):
 1. verifies "Checks passed" on the fetched `origin/main` commit or an identical
    Git tree in the fetched history of `origin/next`, then checks that commit out in a worktree of its own, `frigate-wt/release`;
 2. builds the amd64 image with `dependency_images.py`, holding the Docker
-   lock, and pushes it as `:main`, `:<version>` and `:<sha>-amd64`;
+   lock, attaches maximum BuildKit provenance and an SBOM, and pushes it as `:main`, `:<version>` and `:<sha>-amd64`;
 3. publishes the GitHub Release `fork/<version>` with `release_notes.py`'s
-   notes, which end with the build marker the app's update check reads.
+   notes and the pushed manifest digest. A rebuild refreshes the digest in
+   the existing release. The notes end with the build marker the app's update check reads.
 
 Versions are `<upstream base>-<date>.local<n>`, so they never collide with the
 workflow's `<date>.<run number>`. A commit that already has a release keeps
@@ -91,6 +92,12 @@ its version and gets no second one. There is no ROCm image: the server does
 not use it. `make release-local ARGS=--dry-run` prints the plan and stops;
 `ARGS=--rebuild-dependencies` refreshes the system packages. Build logs go to
 `~/.cache/frigate-release/builds/`.
+
+The release prints the repository and immutable digest from Bake metadata.
+To sign it, install `cosign` and set `FORK_COSIGN_KEY` in the release
+environment to your existing cosign key reference (a key file path or KMS URI).
+Cosign handles the key. If either setting is missing, the script reports the
+image as unsigned. A signing error stops publication of the release notes.
 
 The build runs under amd64 emulation, so a cold one (dependencies included)
 takes hours; a build that reuses the month's dependency image is much

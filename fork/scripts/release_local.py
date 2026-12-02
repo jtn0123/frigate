@@ -29,6 +29,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -254,6 +255,7 @@ def build(release: Plan, source: Path, output: Path, rebuild: bool) -> None:
         release.image,
         "--cache",
         f"{release.image}:cache",
+        "--attest",
         "--amd64-tags",
         ",".join(release.tags),
         "--builder",
@@ -268,24 +270,80 @@ def build(release: Plan, source: Path, output: Path, rebuild: bool) -> None:
         release_lock(DOCKER_LOCK)
 
 
-def publish(repo: str, release: Plan, repo_root: Path, output: Path) -> None:
-    """Publishes the GitHub Release fork/<version> at sha, as the workflow does."""
-    notes = run(
-        [
-            sys.executable,
-            str(SCRIPTS / "release_notes.py"),
-            "--ref",
-            release.sha,
-            "--upstream",
-            "origin/dev",
-            "--image",
-            f"{release.image}:{release.version}",
-        ]
-        + (["--previous", release.previous] if release.previous else []),
-        cwd=repo_root,
+def pushed_image(release: Plan, output: Path) -> str:
+    """Read the pushed manifest digest from this build's Bake metadata."""
+    try:
+        metadata = json.loads((output / "application-metadata.json").read_text())
+        digest = metadata["amd64"]["containerimage.digest"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ReleaseError(
+            "Missing amd64 digest in the release build metadata"
+        ) from error
+    if not isinstance(digest, str) or not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
+        raise ReleaseError("Invalid amd64 digest in the release build metadata")
+    return f"{release.image}@{digest}"
+
+
+def sign(image: str) -> None:
+    """Sign the immutable image reference when owner signing is configured."""
+    key = os.environ.get("FORK_COSIGN_KEY")
+    cosign = shutil.which("cosign")
+    if not key or not cosign:
+        print("Release image is unsigned (requires cosign and FORK_COSIGN_KEY)")
+        return
+    result = subprocess.run(
+        [cosign, "sign", "--yes", "--key", key, image],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
     )
+    if result.returncode:
+        raise ReleaseError("Cosign failed to sign the pushed image")
+
+
+def publish(
+    repo: str, release: Plan, repo_root: Path, output: Path, image: str
+) -> None:
+    """Publish release notes or refresh the digest in existing release notes."""
+    tag = SERVER_TAG_PREFIX + release.version
+    if release.released:
+        notes = run(
+            [
+                "gh",
+                "release",
+                "view",
+                tag,
+                "-R",
+                repo,
+                "--json",
+                "body",
+                "--jq",
+                ".body",
+            ]
+        )
+    else:
+        notes = run(
+            [
+                sys.executable,
+                str(SCRIPTS / "release_notes.py"),
+                "--ref",
+                release.sha,
+                "--upstream",
+                "origin/dev",
+                "--image",
+                f"{release.image}:{release.version}",
+            ]
+            + (["--previous", release.previous] if release.previous else []),
+            cwd=repo_root,
+        )
+    # Keep the app's build marker at the end and retain owner edits on rebuild.
+    prefix = "Published image digest: "
+    if notes.startswith(prefix):
+        notes = notes.partition("\n")[2].removeprefix("\n")
     notes_file = output / "notes.md"
-    notes_file.write_text(notes + "\n")
+    notes_file.write_text(f"{prefix}`{image}`\n\n{notes}\n")
+    if release.released:
+        run(["gh", "release", "edit", tag, "-R", repo, "--notes-file", str(notes_file)])
+        return
     run(
         [
             "gh",
@@ -354,8 +412,10 @@ def main(argv: list[str] | None = None) -> int:
         output.mkdir(parents=True)
         checkout(repo_root, worktree, sha)
         build(release, worktree, output, args.rebuild_dependencies)
-        if not release.released:
-            publish(REPO, release, repo_root, output)
+        image = pushed_image(release, output)
+        print(f"Pushed {image}", flush=True)
+        sign(image)
+        publish(REPO, release, repo_root, output, image)
     except ReleaseError as error:
         print(f"release-local: {error}", file=sys.stderr)
         return 1

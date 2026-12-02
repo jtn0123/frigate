@@ -17,6 +17,9 @@ SHA = "0c76d56b3d3371374b9932450f7ed9f0e878d964"
 IMAGE = "ghcr.io/jtn0123/frigate"
 
 
+PIN = IMAGE + "@sha256:" + "a" * 64
+
+
 def a_plan(released: bool = False, previous: str | None = "fork/0.18.2-1.57") -> Plan:
     version = "0.18.2-20261113.local1"
     return Plan(
@@ -267,6 +270,7 @@ class TestSteps(unittest.TestCase):
         take.assert_called_once_with(release_local.DOCKER_LOCK, "release build")
         rmdir.assert_called_once_with(release_local.DOCKER_LOCK)
         command = run.call_args.args[0]
+        self.assertIn("--attest", command)
         self.assertNotIn("--rocm-tags", command)
         self.assertNotIn("--rebuild-dependencies", command)
         self.assertEqual(
@@ -280,10 +284,10 @@ class TestSteps(unittest.TestCase):
             patch.object(release_local, "run", return_value="notes") as run,
         ):
             release_local.publish(
-                "jtn0123/frigate", a_plan(), Path("/repo"), Path(directory)
+                "jtn0123/frigate", a_plan(), Path("/repo"), Path(directory), PIN
             )
             notes = (Path(directory) / "notes.md").read_text()
-        self.assertEqual(notes, "notes\n")
+        self.assertEqual(notes, f"Published image digest: `{PIN}`\n\nnotes\n")
         notes_command, create = (c.args[0] for c in run.call_args_list)
         self.assertEqual(
             notes_command[notes_command.index("--previous") + 1], "fork/0.18.2-1.57"
@@ -294,6 +298,60 @@ class TestSteps(unittest.TestCase):
         )
         self.assertEqual(create[create.index("--target") + 1], SHA)
         self.assertIn("--latest", create)
+
+
+class TestSupplyChain(unittest.TestCase):
+    def test_digest_must_be_from_final_amd64_manifest_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "application-metadata.json"
+            for data in [{}, {"amd64": {"containerimage.digest": "mutable"}}]:
+                path.write_text(json.dumps(data))
+                with self.assertRaises(ReleaseError):
+                    release_local.pushed_image(a_plan(), path.parent)
+            path.write_text(
+                json.dumps({"amd64": {"containerimage.digest": PIN.split("@")[1]}})
+            )
+            self.assertEqual(release_local.pushed_image(a_plan(), path.parent), PIN)
+
+    def test_signing_requires_both_settings_and_reports_failures(self):
+        for key, executable in [("", "cosign"), ("ref", None), ("ref", "cosign")]:
+            out = io.StringIO()
+            with (
+                patch.dict(os.environ, FORK_COSIGN_KEY=key),
+                patch.object(release_local.shutil, "which", return_value=executable),
+                patch.object(release_local.subprocess, "run") as run,
+                redirect_stdout(out),
+            ):
+                run.return_value.returncode = 0
+                release_local.sign(PIN)
+                if key and executable:
+                    self.assertEqual(
+                        run.call_args.args[0],
+                        ["cosign", "sign", "--yes", "--key", key, PIN],
+                    )
+                    run.return_value.returncode = 1
+                    with self.assertRaisesRegex(ReleaseError, "failed to sign"):
+                        release_local.sign(PIN)
+                else:
+                    run.assert_not_called()
+                    self.assertIn("unsigned", out.getvalue())
+
+    def test_rebuild_refreshes_one_digest_and_preserves_existing_notes(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(
+                release_local,
+                "run",
+                return_value="Published image digest: old\n\nowner notes\n<!-- fork-build: abc -->",
+            ) as run,
+        ):
+            root = Path(directory)
+            release_local.publish("repo", a_plan(True), root, root, PIN)
+            notes = (root / "notes.md").read_text()
+            self.assertEqual(notes.count("Published image digest:"), 1)
+            self.assertIn(PIN, notes)
+            self.assertTrue(notes.endswith("owner notes\n<!-- fork-build: abc -->\n"))
+            self.assertEqual(run.call_args.args[0][:3], ["gh", "release", "edit"])
 
 
 class TestMain(unittest.TestCase):
@@ -310,12 +368,15 @@ class TestMain(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         self.steps = MagicMock()
+        self.steps.pushed_image.return_value = PIN
         for name in (
             "require_checked_main",
             "preflight",
             "ensure_builder",
             "checkout",
             "build",
+            "pushed_image",
+            "sign",
             "publish",
         ):
             patcher = patch.object(release_local, name, getattr(self.steps, name))
@@ -362,6 +423,8 @@ class TestMain(unittest.TestCase):
                 "ensure_builder",
                 "checkout",
                 "build",
+                "pushed_image",
+                "sign",
                 "publish",
             ],
         )
@@ -369,7 +432,7 @@ class TestMain(unittest.TestCase):
 
     def test_a_released_commit_is_rebuilt_but_not_released_again(self):
         self.assertEqual(self.main(a_plan(released=True)), 0)
-        self.assertNotIn("publish", self.called())
+        self.assertTrue(self.steps.publish.call_args.args[1].released)
         self.assertIn("build", self.called())
         self.assertIn("not publishing it again", self.output.getvalue())
 
