@@ -93,6 +93,29 @@ class TestMigrationWrites(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
+    def test_startup_reports_a_failed_migration(self) -> None:
+        from frigate import __main__ as entry
+
+        Path(self.config_file).write_text("mqtt: {}\ncameras: {}\n")
+        with (
+            patch.object(entry.mp, "get_context"),
+            patch.object(entry.signal, "signal"),
+            patch.object(entry, "setup_logging"),
+            patch.object(entry.threading, "current_thread"),
+            patch.object(entry.sys, "argv", ["frigate"]),
+            patch(
+                "frigate.config.config.find_config_file", return_value=self.config_file
+            ),
+            patch(
+                "frigate.fork.config_persistence.os.replace",
+                side_effect=OSError(errno.EROFS, "Read-only file system"),
+            ),
+            self.assertRaisesRegex(
+                SystemExit, "Frigate configuration.*Read-only file system"
+            ),
+        ):
+            entry.main()
+
     def test_no_step_truncates_the_config_in_place(self) -> None:
         with open(self.config_file, "w") as f:
             f.write("mqtt:\n  host: mqtt\ncameras: {}\n")
