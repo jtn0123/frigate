@@ -1,0 +1,5 @@
+<resources>
+    <string name="server_version_older">This server is older than the Frigate %1$s series tested with this app. Some screens may not work.</string>
+    <string name="server_version_newer">This server is newer than the Frigate %1$s series tested with this app. Some screens may not work.</string>
+    <string name="server_notice_dismiss">Dismiss</string>
+</resources>

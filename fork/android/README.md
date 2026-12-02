@@ -2,6 +2,7 @@
 
 A native Android client for a [Frigate NVR](https://frigate.video) server, built with
 Kotlin and Jetpack Compose.
+Tested server range: Frigate 0.18.x (fork base 0.18.2).
 
 ## Features
 
