@@ -298,13 +298,15 @@ test.describe("Media sync (UI112) @medium", () => {
 
 test.describe("Frigate+ status (UI113) @medium", () => {
   test(
-    "no key reads as not connected with how to connect",
+    "missing key shows configuration instructions",
     { tag: "@desktop-only" },
     async ({ frigateApp }) => {
       const { page } = frigateApp;
       await openSettings(page, "frigateplus");
 
-      await expect(page.getByText("Not connected")).toBeVisible();
+      await expect(
+        page.getByText("No usable API key configured"),
+      ).toBeVisible();
       await expect(page.getByTestId("plus-key-help")).toContainText(
         "PLUS_API_KEY",
       );

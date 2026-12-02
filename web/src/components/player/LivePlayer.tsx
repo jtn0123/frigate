@@ -253,20 +253,22 @@ export default function LivePlayer({
     cameraActive,
   ]);
 
-  useEffect(() => {
-    setLiveReady(false);
-  }, [preferredLiveMode]);
-
   const [key, setKey] = useState(0);
-
-  // the stream is part of the MSE and WebRTC keys, so a stream change
-  // remounts them in the same render and the new player is hidden until it
-  // plays. jsmpeg plays the camera, not the stream, and keeps playing
-  const [renderedStream, setRenderedStream] = useState(streamName);
-  if (renderedStream !== streamName) {
-    setRenderedStream(streamName);
-    if (preferredLiveMode !== "jsmpeg") {
+  const [renderedPlayer, setRenderedPlayer] = useState({
+    streamName,
+    preferredLiveMode,
+  });
+  const [switchFrame, setSwitchFrame] = useState<HTMLCanvasElement>();
+  const modeChanged = renderedPlayer.preferredLiveMode !== preferredLiveMode;
+  if (modeChanged || renderedPlayer.streamName !== streamName) {
+    setRenderedPlayer({ streamName, preferredLiveMode });
+    // JSMpeg plays the camera directly, so changing streams alone keeps it playing.
+    if (modeChanged || preferredLiveMode !== "jsmpeg") {
       setLiveReady(false);
+      // Capture before React replaces the outgoing video.
+      if (!showStillWithoutActivity && liveReady) {
+        setSwitchFrame(captureVideoFrame(overlayRef.current));
+      }
     }
   }
 
@@ -279,11 +281,13 @@ export default function LivePlayer({
   const { onPlaying: markPlaybackStarted } = playback;
   const playerIsPlaying = useCallback(() => {
     setLiveReady(true);
+    setSwitchFrame(undefined);
     markPlaybackStarted();
   }, [markPlaybackStarted]);
 
   const playerError = (reason: LivePlayerError, code?: number) => {
     setLiveReady(false);
+    setSwitchFrame(undefined);
     // The parent tries its next mode (MSE, then WebRTC, then jsmpeg). A mode
     // change resets the playback status, so the error card only stays once the
     // parent has nothing left to try.
@@ -446,6 +450,17 @@ export default function LivePlayer({
           </div>
         )}
       <Suspense fallback={null}>{player}</Suspense>
+      {cameraEnabled &&
+        !offline &&
+        switchFrame &&
+        !liveReady &&
+        !playback.failure && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0"
+            ref={(node) => node?.replaceChildren(switchFrame)}
+          />
+        )}
       {playback.failure && (
         <LivePlaybackError
           streamName={streamName}
@@ -461,6 +476,7 @@ export default function LivePlayer({
         !offline &&
         (!showStillWithoutActivity || isReEnabling) &&
         !liveReady &&
+        !switchFrame &&
         !playback.failure && (
           <div className="absolute inset-0 flex items-center justify-center">
             <ActivityIndicator className={"w-full [.bg-black_&]:text-white"} />
@@ -615,4 +631,24 @@ export default function LivePlayer({
       )}
     </div>
   );
+}
+
+function captureVideoFrame(container: HTMLElement | null) {
+  const video = container?.querySelector("video");
+  if (
+    !video ||
+    video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA ||
+    !video.videoWidth ||
+    !video.videoHeight
+  )
+    return undefined;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+  canvas.className = "size-full object-contain";
+  const context = canvas.getContext("2d");
+  if (!context) return undefined;
+  context.drawImage(video, 0, 0);
+  return canvas;
 }

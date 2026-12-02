@@ -11,25 +11,25 @@ import { Trans, useTranslation } from "react-i18next";
 import StatusPill from "./StatusPill";
 
 type PlusKeyStatusProps = {
-  connected: boolean;
+  configured: boolean;
 };
 
 export default function PlusKeyStatus({
-  connected,
+  configured,
 }: Readonly<PlusKeyStatusProps>) {
   const { t } = useTranslation(["fork"]);
 
   return (
     <div className="flex flex-col items-start gap-2">
       <StatusPill
-        active={connected}
+        active={configured}
         label={
-          connected
-            ? t("plusKeyStatus.connected")
-            : t("plusKeyStatus.notConnected")
+          configured
+            ? t("plusKeyStatus.configured")
+            : t("plusKeyStatus.notConfigured")
         }
       />
-      {!connected && (
+      {!configured && (
         <p
           className="text-sm text-muted-foreground"
           data-testid="plus-key-help"
