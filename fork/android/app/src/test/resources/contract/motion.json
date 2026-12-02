@@ -1,0 +1,12 @@
+[
+  {
+    "camera": "front_door",
+    "motion": 40.0,
+    "start_time": 1700000000
+  },
+  {
+    "camera": "front_door",
+    "motion": 100.0,
+    "start_time": 1700000015
+  }
+]

@@ -1,0 +1,28 @@
+[
+  {
+    "camera": "front_door",
+    "data": {
+      "attributes": [
+        {
+          "label": "face"
+        }
+      ],
+      "description": "Guest at door",
+      "recognized_license_plate": "SAMPLE"
+    },
+    "end_time": 1700000020,
+    "has_clip": true,
+    "has_snapshot": true,
+    "id": "event-id",
+    "label": "person",
+    "plus_id": null,
+    "search_distance": 0.25,
+    "search_source": "description",
+    "start_time": 1700000000,
+    "sub_label": "guest",
+    "thumb_path": "/media/frigate/clips/review/view.webp",
+    "thumbnail": "",
+    "top_score": 100.0,
+    "zones": []
+  }
+]

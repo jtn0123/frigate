@@ -1,0 +1,22 @@
+[
+  {
+    "duration": 10.0,
+    "end_time": 1700000010,
+    "id": "segment-a",
+    "motion": 2,
+    "motion_heatmap": null,
+    "objects": null,
+    "segment_size": 0.0,
+    "start_time": 1700000000
+  },
+  {
+    "duration": 10.0,
+    "end_time": 1700000025,
+    "id": "segment-b",
+    "motion": 5,
+    "motion_heatmap": null,
+    "objects": null,
+    "segment_size": 0.0,
+    "start_time": 1700000015
+  }
+]

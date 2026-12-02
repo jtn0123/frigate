@@ -1,0 +1,15 @@
+[
+  {
+    "day": "2023-11-14",
+    "events": 1,
+    "hours": [
+      {
+        "duration": 20,
+        "events": 1,
+        "hour": "22",
+        "motion": 7,
+        "objects": null
+      }
+    ]
+  }
+]

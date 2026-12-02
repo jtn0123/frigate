@@ -1,0 +1,55 @@
+{
+  "codecs_compatible": true,
+  "spans": [
+    {
+      "end_time": 1700000010,
+      "start_time": 1700000000,
+      "streams": [
+        "main"
+      ]
+    },
+    {
+      "end_time": 1700000025,
+      "start_time": 1700000015,
+      "streams": [
+        "main"
+      ]
+    }
+  ],
+  "streams": {
+    "main": {
+      "audio_codec": null,
+      "audio_rate": null,
+      "bitrate": null,
+      "has_audio": null,
+      "video_codec": null
+    }
+  },
+  "timelines": {
+    "auto": [
+      {
+        "duration": 10000,
+        "end_time": 1700000010,
+        "start_time": 1700000000
+      },
+      {
+        "duration": 10000,
+        "end_time": 1700000025,
+        "start_time": 1700000015
+      }
+    ],
+    "main": [
+      {
+        "duration": 10000,
+        "end_time": 1700000010,
+        "start_time": 1700000000
+      },
+      {
+        "duration": 10000,
+        "end_time": 1700000025,
+        "start_time": 1700000015
+      }
+    ],
+    "sub": []
+  }
+}
