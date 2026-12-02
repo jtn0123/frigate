@@ -169,7 +169,7 @@ def create_fastapi_app(
         app.state.camera_ping_task = asyncio.create_task(camera_ping_sampler(app))
         app.state.replay_watchdog_task = asyncio.create_task(
             debug_replay_auto_stop_watchdog(
-                replay_manager, frigate_config, config_publisher
+                replay_manager, lambda: app.frigate_config, config_publisher
             )
         )
 
