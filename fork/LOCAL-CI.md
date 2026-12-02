@@ -29,7 +29,7 @@ python3 fork/scripts/local_ci.py pr 252 --device   # also the instrumented Andro
    | python | ruff, mypy_fork, scripts, locks (Python - Lint) |
    | backend | runtime (non-root NVR runtime), audio (Audio companion) |
 
-   A change under `fork/android` also runs `fork/android/scripts/check.sh`
+   A change under `fork/android` or to `docs/static/frigate-api.yaml` also runs `fork/android/scripts/check.sh`
    (Fork - Android). A `ref` run, like a push, runs everything.
 3. Posts "Checks passed" as pending, then success or failure. The full log is
    in `~/.cache/frigate-ci/logs/`.
@@ -59,8 +59,12 @@ uncovered lines by file. With no diff, only the floors apply.
 
 - The Sonar quality gate: it needs the owner's `SONAR_TOKEN`. Every success
   description says "Sonar not run".
-- The Android release APK and mapping artifacts. The device tests run only with
-  `--device`, on a device or emulator that `adb devices` already lists.
+- The Android release APK and mapping artifacts. Device tests run for app keep rules, the app
+  build file, version catalog, instrumented tests and their workflow. CI uses
+  an online emulator for debug and then the R8-minified build under one lock.
+  `--device` requests both tests for any change and permits a connected phone
+  when no emulator is online. If no eligible device is available, the final
+  status says "device tests not run".
 - The audio gate builds an amd64 image, which on Apple silicon needs Colima's
   amd64 binfmt registered (it is lost when Colima restarts). The gate checks
   first and prints the command that registers it.

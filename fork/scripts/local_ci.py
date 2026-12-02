@@ -16,8 +16,8 @@ A pull request is tested as CI tests it: its head merged into its base, in a
 worktree of its own (frigate-wt/ci), with the jobs fork/scripts/ci-changes.sh
 picks for the change. Those run through fork/scripts/check.sh --gates from
 this checkout, so the gate list is always the current one. A change under
-fork/android also runs the Android gate, and --device adds the instrumented
-tests on a connected device or emulator. A push (ref) runs every job.
+fork/android also runs the Android gate. Device-sensitive paths run the
+instrumented tests on an emulator, and --device also permits a phone. A push (ref) runs every job.
 
 Not run here: the Sonar quality gate, which needs the owner's SONAR_TOKEN.
 The status description says so.
@@ -47,7 +47,13 @@ CONTEXT = "Checks passed"
 SCRIPTS = Path(__file__).resolve().parent
 DOCKER_LOCK = "/tmp/frigate-docker.lock"
 ANDROID_LOCK = "/tmp/frigate-android.lock"
-ANDROID_RE = re.compile(r"^(fork/android/|\.github/workflows/fork-android\.yml$)")
+ANDROID_RE = re.compile(
+    r"^(fork/android/|docs/static/frigate-api\.yaml$|\.github/workflows/fork-android\.yml$)"
+)
+ANDROID_DEVICE_RE = re.compile(
+    r"^(fork/android/(app/(proguard-[^/]*\.pro$|build\.gradle\.kts$|src/androidTest/)"
+    r"|gradle/libs\.versions\.toml$)|\.github/workflows/fork-android-device\.yml$)"
+)
 # Every gate check.sh --gates knows, in the order CI's jobs list them.
 ALL_GATES = (
     "gitleaks",
@@ -127,7 +133,9 @@ def touches_android(files: list[str]) -> bool:
     return any(ANDROID_RE.match(name) for name in files)
 
 
-def description(state: str, gates: list[str], android: bool) -> str:
+def description(
+    state: str, gates: list[str], android: bool, device_skipped: bool = False
+) -> str:
     """The status line GitHub shows next to "Checks passed".
 
     It names no machine: the status is public, and host names carry user names.
@@ -138,7 +146,10 @@ def description(state: str, gates: list[str], android: bool) -> str:
         "success": f"Local CI: {jobs} jobs passed (Sonar not run)",
         "failure": f"Local CI: failed ({jobs} jobs run)",
     }
-    return words.get(state, f"Local CI: {state}")[:DESCRIPTION_MAX]
+    status = words.get(state, f"Local CI: {state}")
+    if device_skipped:
+        status += ", device tests not run"
+    return status[:DESCRIPTION_MAX]
 
 
 def check_trusted(pr: dict[str, object], owner: str) -> None:
@@ -486,11 +497,16 @@ class Runner:
             return False
         areas, files = self.changes(target)
         gates = gates_for(areas, target.everything)
-        android = target.everything or touches_android(files)
+        device_wanted = self.device or any(ANDROID_DEVICE_RE.match(f) for f in files)
+        android = target.everything or touches_android(files) or device_wanted
         self.post(target.sha, "pending", description("pending", gates, android))
         ok = self.run_jobs(gates, android, log)
+        device_result = self.device_tests(log) if device_wanted else True
+        ok = ok and device_result is not False
         state = "success" if ok else "failure"
-        self.post(target.sha, state, description(state, gates, android))
+        self.post(
+            target.sha, state, description(state, gates, android, device_result is None)
+        )
         print(f"   {state}: {log}", flush=True)
         return ok
 
@@ -526,10 +542,45 @@ class Runner:
                 == 0
                 and ok
             )
-            if self.device:
-                cmd = ["./gradlew", ":app:connectedDebugAndroidTest"]
-                ok = self.locked(ANDROID_LOCK, cmd, log, cwd=app, env=env) == 0 and ok
         return ok
+
+    def device_tests(self, log: Path) -> bool | None:
+        """Run both variants on one eligible device, or return None if absent."""
+        take(ANDROID_LOCK, "Android device tests")
+        try:
+            env = dict(os.environ)
+            sdk = env.setdefault(
+                "ANDROID_HOME", str(Path.home() / "Library/Android/sdk")
+            )
+            adb = shutil.which("adb") or str(Path(sdk) / "platform-tools/adb")
+            try:
+                devices = run([adb, "devices"])
+            except FileNotFoundError:
+                return None
+            online = [
+                parts[0]
+                for line in devices.splitlines()
+                if len(parts := line.split()) == 2 and parts[1] == "device"
+            ]
+            serial = next((s for s in online if s.startswith("emulator-")), None)
+            if serial is None and self.device and online:
+                serial = online[0]
+            if serial is None:
+                return None
+            env["ANDROID_SERIAL"] = serial
+            app = self.worktree / "fork/android"
+            for args in (
+                [":app:connectedDebugAndroidTest"],
+                [
+                    "-Pfrigate.testBuildType=minified",
+                    ":app:connectedMinifiedAndroidTest",
+                ],
+            ):
+                if self.logged(["./gradlew", *args], log, cwd=app, env=env):
+                    return False
+            return True
+        finally:
+            release(ANDROID_LOCK)
 
     def watch(self, interval: int, once: bool) -> None:
         """Tests every open pull request (and next) that has no result yet."""

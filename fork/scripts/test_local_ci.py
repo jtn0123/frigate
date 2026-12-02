@@ -9,7 +9,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import ci_lock
 
@@ -133,6 +133,82 @@ class TestLocks(unittest.TestCase):
         self.assertEqual(result.returncode, 3)
         self.assertEqual(json.loads(result.stdout)["purpose"], "gate")
         self.assertFalse(self.lock.exists())
+
+
+class TestDevice(unittest.TestCase):
+    def test_device_paths_match_the_workflow(self):
+        for path in (
+            "app/proguard-rules.pro",
+            "app/build.gradle.kts",
+            "gradle/libs.versions.toml",
+            "app/src/androidTest/java/Test.kt",
+        ):
+            self.assertRegex("fork/android/" + path, local_ci.ANDROID_DEVICE_RE)
+        self.assertRegex(
+            ".github/workflows/fork-android-device.yml", local_ci.ANDROID_DEVICE_RE
+        )
+        self.assertNotRegex(
+            "fork/android/app/src/test/Test.kt", local_ci.ANDROID_DEVICE_RE
+        )
+        self.assertTrue(local_ci.touches_android(["docs/static/frigate-api.yaml"]))
+
+    def attempt(self, listing, explicit=False, results=(0, 0)):
+        runner = object.__new__(local_ci.Runner)
+        runner.worktree = Path("/repo")
+        runner.device = explicit
+        runner.logged = MagicMock(side_effect=results)
+        with tempfile.TemporaryDirectory() as temp:
+            lock = Path(temp) / "lock"
+            with (
+                patch.object(local_ci, "ANDROID_LOCK", lock),
+                patch.object(local_ci, "run", return_value=listing) as run,
+            ):
+                result = runner.device_tests(Path("log"))
+            self.assertFalse(lock.exists())
+            self.assertEqual(run.call_args.args[0][-1], "devices")
+        return result, runner.logged
+
+    def test_automatic_runs_debug_then_minified_on_same_emulator(self):
+        ok, logged = self.attempt("phone device\nemulator-1 offline\nemulator-2 device")
+        self.assertTrue(ok)
+        self.assertEqual(
+            [c.args[0][1:] for c in logged.call_args_list],
+            [
+                [":app:connectedDebugAndroidTest"],
+                [
+                    "-Pfrigate.testBuildType=minified",
+                    ":app:connectedMinifiedAndroidTest",
+                ],
+            ],
+        )
+        for call in logged.call_args_list:
+            self.assertEqual(call.kwargs["env"]["ANDROID_SERIAL"], "emulator-2")
+
+    def test_phone_requires_explicit_request_and_failure_counts(self):
+        ok, logged = self.attempt("phone device")
+        self.assertIsNone(ok)
+        logged.assert_not_called()
+        ok, logged = self.attempt("phone device", explicit=True, results=(0, 1))
+        self.assertFalse(ok)
+        self.assertEqual(logged.call_args.kwargs["env"]["ANDROID_SERIAL"], "phone")
+
+    def test_missing_emulator_is_reported_in_final_status(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runner = object.__new__(local_ci.Runner)
+            runner.home = Path(directory)
+            runner.device = False
+            runner.prepare = MagicMock(return_value=True)
+            runner.changes = MagicMock(
+                return_value=({}, [".github/workflows/fork-android-device.yml"])
+            )
+            runner.run_jobs = MagicMock(return_value=True)
+            runner.device_tests = MagicMock(return_value=None)
+            runner.post = MagicMock()
+            self.assertTrue(
+                runner.test_locked(local_ci.Target("pr", "abc", "next", False))
+            )
+            self.assertIn("device tests not run", runner.post.call_args.args[2])
+            self.assertEqual(runner.post.call_args.args[1], "success")
 
 
 class TestTrust(unittest.TestCase):
