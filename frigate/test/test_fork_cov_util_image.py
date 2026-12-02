@@ -778,7 +778,7 @@ class TestFfmpegSnapshot(unittest.TestCase):
         cmd = run.call_args.args[0]
         self.assertEqual(cmd[0], "/usr/bin/ffmpeg")
         self.assertIn("00:00:1.5", cmd)
-        self.assertEqual(cmd[-5:-3], ["-vf", "scale=-1:240"])
+        self.assertEqual(cmd[-5:-3], ["-vf", "scale=-1:'min(240,ih)'"])
         self.assertEqual(cmd[-1], "-")
         self.assertEqual(run.call_args.kwargs["timeout"], 5)
 
@@ -817,7 +817,8 @@ class TestFfmpegSnapshot(unittest.TestCase):
             )
         cmd = run.call_args.args[0]
         self.assertIn("00:00:2.0", cmd)
-        self.assertIn("scale=-1:100", cmd)
+        self.assertIn("scale=-1:'min(100,ih)'", cmd)
+        self.assertEqual(run.call_args.kwargs["timeout"], 30)
 
 
 class TestEncodingHelpers(unittest.TestCase):

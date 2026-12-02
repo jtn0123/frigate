@@ -120,7 +120,6 @@ class TestHttpEventsExplore(BaseTestHttp):
                         "has_clip": row["has_clip"],
                         "has_snapshot": row["has_snapshot"],
                         "plus_id": None,
-                        "retain_indefinitely": False,
                         "sub_label": row["sub_label"],
                         "top_score": row["top_score"],
                         "false_positive": row["false_positive"],

@@ -227,7 +227,8 @@ class TestRateLimit(unittest.TestCase):
 
         self.assertAlmostEqual(self.api.rate_limit_remaining(), max(waits), delta=1)
 
-    def test_the_client_can_be_sent_to_a_worker_process(self):
+    @patch("frigate.plus.time.time", return_value=1000.0)
+    def test_the_client_can_be_sent_to_a_worker_process(self, _clock):
         # worker processes start from the forkserver, which pickles the
         # config and the Frigate+ client it holds
         self.api._note_rate_limit(60)
@@ -236,7 +237,7 @@ class TestRateLimit(unittest.TestCase):
             worker_copy = workers.apply(copy, (self.api,))
 
         self.assertAlmostEqual(worker_copy.rate_limit_remaining(), 60, delta=1)
-        copy._note_rate_limit(120)
+        worker_copy._note_rate_limit(120)
         self.assertAlmostEqual(worker_copy.rate_limit_remaining(), 120, delta=1)
 
     def test_a_429_without_retry_after_is_not_remembered(self):

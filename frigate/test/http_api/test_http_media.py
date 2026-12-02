@@ -600,10 +600,14 @@ class TestHttpMedia(BaseTestHttp):
         with AuthTestClient(self.app) as client:
             self._insert_recording("only", 1000, 1100)
 
-            response = client.get(
-                "/recordings/unavailable",
-                params={"after": 1, "before": 10**12, "scale": 1},
+            # B36 bounds the public request. Exercise the upstream algorithm at
+            # its original scale as well as the fork's production boundary.
+            params = {"after": 1, "before": 10**12, "scale": 1}
+            self.assertEqual(
+                client.get("/recordings/unavailable", params=params).status_code, 400
             )
+            with patch("frigate.api.record.MAX_UNAVAILABLE_SEGMENTS", 10**12):
+                response = client.get("/recordings/unavailable", params=params)
             assert response.status_code == 200
             assert response.json() == [
                 {"start_time": 1, "end_time": 1000},

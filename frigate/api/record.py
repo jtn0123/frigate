@@ -421,8 +421,10 @@ def no_recordings(
     after = params.after or (datetime.now() - timedelta(hours=1)).timestamp()
     scale = params.scale
 
-    # the scan below takes one step per segment, so refuse a range that would
-    # take millions of them (scale=1 from the epoch) instead of tying up a worker
+    if before <= after:
+        return JSONResponse(content=[])
+
+    # Preserve the fork's maximum requested range at the selected scale (B36).
     if (before - after) / scale > MAX_UNAVAILABLE_SEGMENTS:
         return JSONResponse(
             content={

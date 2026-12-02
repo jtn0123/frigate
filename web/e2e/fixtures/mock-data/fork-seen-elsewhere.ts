@@ -23,7 +23,6 @@ export type MockTrackedObject = {
   thumbnail: null;
   has_clip: boolean;
   has_snapshot: boolean;
-  retain_indefinitely: boolean;
   plus_id: null;
   model_hash: string;
   detector_type: string;
@@ -60,7 +59,6 @@ export function trackedObject(
     thumbnail: null,
     has_clip: true,
     has_snapshot: true,
-    retain_indefinitely: false,
     plus_id: null,
     model_hash: "abc123",
     detector_type: "cpu",

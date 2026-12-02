@@ -11,6 +11,7 @@ beforeAll(() => {
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
+    i18n: { language: "en" },
     t: (key: string, options?: { count?: number }) =>
       options?.count === undefined ? key : `${key}:${options.count}`,
   }),

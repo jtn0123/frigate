@@ -234,7 +234,6 @@ export function spotlightPlateEvents(now: number) {
     thumbnail: null,
     has_clip: true,
     has_snapshot: true,
-    retain_indefinitely: false,
     plus_id: null,
     model_hash: "abc123",
     detector_type: "cpu",

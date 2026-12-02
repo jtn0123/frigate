@@ -73,11 +73,13 @@ export function ModelSourcePicker({
     data: availableModels,
     error: modelsError,
     isLoading,
-  } = useSWR<Record<string, FrigatePlusModel>>(
+  } = useSWR<Record<string, FrigatePlusModel>, unknown>(
     plusEnabled ? "/plus/models" : null,
     {
       fetcher: async (url) => {
-        const res = await axios.get(url, { withCredentials: true });
+        const res = await axios.get<FrigatePlusModel[]>(url, {
+          withCredentials: true,
+        });
         return res.data.reduce(
           (obj: Record<string, FrigatePlusModel>, model: FrigatePlusModel) => {
             obj[model.id] = model;

@@ -11,7 +11,10 @@ import { useDateLocale } from "@/hooks/use-date-locale";
  * or undefined when the error is not a rate limit
  */
 export function getPlusRetryAfter(error: unknown): number | null | undefined {
-  if (!axios.isAxiosError(error) || error.response?.status !== 429) {
+  if (
+    !axios.isAxiosError<{ retry_after?: unknown } | null>(error) ||
+    error.response?.status !== 429
+  ) {
     return undefined;
   }
 
