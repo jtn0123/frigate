@@ -7279,23 +7279,17 @@ export interface components {
             id: string;
             /** Camera */
             camera: string;
-            /**
-             * Start Time
-             * Format: date-time
-             */
-            start_time: string;
-            /**
-             * End Time
-             * Format: date-time
-             */
-            end_time: string;
-            /** Has Been Reviewed */
-            has_been_reviewed: boolean;
+            /** Start Time */
+            start_time: number;
+            /** End Time */
+            end_time: number | null;
             severity: components["schemas"]["SeverityEnum"];
             /** Thumb Path */
             thumb_path: string;
             /** Data */
-            data: unknown;
+            data: {
+                [key: string]: unknown;
+            };
         };
         /**
          * ReviewSummaryResponse
@@ -7829,6 +7823,26 @@ export interface components {
              * @default 0
              */
             restored: number;
+        };
+        /** UserReviewSegmentResponse */
+        UserReviewSegmentResponse: {
+            /** Id */
+            id: string;
+            /** Camera */
+            camera: string;
+            /** Start Time */
+            start_time: number;
+            /** End Time */
+            end_time: number | null;
+            severity: components["schemas"]["SeverityEnum"];
+            /** Thumb Path */
+            thumb_path: string;
+            /** Data */
+            data: {
+                [key: string]: unknown;
+            };
+            /** Has Been Reviewed */
+            has_been_reviewed: boolean;
         };
         /**
          * VLMMonitorRequest
@@ -9689,7 +9703,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ReviewSegmentResponse"][];
+                    "application/json": components["schemas"]["UserReviewSegmentResponse"][];
                 };
             };
             /** @description Validation Error */

@@ -5,9 +5,7 @@
  * `/config`) so these hooks share cache with remaining `useSWR` calls.
  * Response shapes for `/config` and `/stats` are still the hand-written
  * types because the spec documents those 200s as empty objects. `/review`
- * is overlaid too: the spec uses date-time strings and omits
- * `significant_motion`, but the app and the live server use unix seconds
- * and that severity. B2 replaces the overlays when the spec matches.
+ * uses the UI model for the nested review data and timeline severities.
  */
 import useSWR, { type SWRConfiguration, type SWRResponse } from "swr";
 import axios from "axios";

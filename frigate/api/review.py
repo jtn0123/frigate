@@ -31,6 +31,7 @@ from frigate.api.defs.response.review_response import (
     ReviewActivityMotionResponse,
     ReviewSegmentResponse,
     ReviewSummaryResponse,
+    UserReviewSegmentResponse,
 )
 from frigate.api.defs.tags import Tags
 from frigate.api.fork_bulk import delete_reviews_data
@@ -60,7 +61,7 @@ def get_label_clause(label: str):
 
 @router.get(
     "/review",
-    response_model=list[ReviewSegmentResponse],
+    response_model=list[UserReviewSegmentResponse],
     dependencies=[Depends(allow_any_authenticated())],
 )
 def review(
@@ -94,7 +95,7 @@ def review(
         requested = set(cameras.split(","))
         filtered = requested.intersection(allowed_cameras)
         if not filtered:
-            return JSONResponse(content=[])
+            return []
         camera_list = list(filtered)
     else:
         camera_list = allowed_cameras
@@ -162,7 +163,7 @@ def review(
         .iterator()
     )
 
-    return JSONResponse(content=list(review_query))
+    return list(review_query)
 
 
 @router.get(
@@ -659,7 +660,7 @@ async def get_review_from_event(request: Request, event_id: str):
             ReviewSegment.data["detections"].cast("text") % f'*"{event_id}"*',
         )
         await require_camera_access(review.camera, request=request)
-        return JSONResponse(model_to_dict(review))
+        return model_to_dict(review)
     except DoesNotExist:
         return JSONResponse(
             content={"success": False, "message": "Review item not found"},
@@ -678,7 +679,7 @@ async def get_review(request: Request, review_id: str):
             ReviewSegment.get, ReviewSegment.id == review_id
         )
         await require_camera_access(review.camera, request=request)
-        return JSONResponse(content=model_to_dict(review))
+        return model_to_dict(review)
     except DoesNotExist:
         return JSONResponse(
             content={"success": False, "message": "Review item not found"},
