@@ -57,7 +57,7 @@ class LiveFeedTest {
         val socket = AtomicReference<WebSocket>()
         val vm = compose.showApp(serverRule.server, temp.root, scope) { request ->
             when (request.url.encodedPath) {
-                "/api/config" -> json(config)
+                "/api/fork/app/config" -> json(config)
                 "/ws" -> MockResponse.Builder().webSocketUpgrade(object : WebSocketListener() {
                     override fun onMessage(webSocket: WebSocket, text: String) {
                         if ("onConnect" in text && socket.compareAndSet(null, webSocket)) {
@@ -85,7 +85,7 @@ class LiveFeedTest {
         val vm = compose.showApp(serverRule.server, temp.root, scope) { request ->
             if (request.url.encodedPath == "/api/review") reviewFetches.incrementAndGet()
             when (request.url.encodedPath) {
-                "/api/config" -> json(config)
+                "/api/fork/app/config" -> json(config)
                 "/ws" -> MockResponse.Builder().webSocketUpgrade(frigate).build()
                 else -> null
             }

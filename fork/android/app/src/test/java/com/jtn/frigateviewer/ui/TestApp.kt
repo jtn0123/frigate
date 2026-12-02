@@ -47,7 +47,7 @@ fun ComposeContentTestRule.showApp(
 ): AppViewModel {
     server.dispatcher = object : Dispatcher() {
         override fun dispatch(request: RecordedRequest): MockResponse = routes(request) ?: when (request.url.encodedPath) {
-            "/api/config" -> json("""{"cameras": {}}""")
+            "/api/fork/app/config" -> json("""{"cameras": {}}""")
             "/api/review" -> json("[]")
             "/api/version" -> json("0.17.0")
             else -> json("{}")

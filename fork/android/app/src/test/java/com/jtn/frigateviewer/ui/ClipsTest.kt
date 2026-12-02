@@ -112,7 +112,7 @@ class ClipsTest {
             val path = request.url.encodedPath
             requests += "${request.method} $path"
             when {
-                path == "/api/config" -> json("""{"cameras": {"driveway": {"friendly_name": "Drive way!"}}}""")
+                path == "/api/fork/app/config" -> json("""{"cameras": {"driveway": {"friendly_name": "Drive way!"}}}""")
                 path == "/api/review" -> json(reviews)
                 path.startsWith("/api/export/") -> json("""{"export_id": "driveway_abc", "status": "queued"}""", code = exportStatus)
                 path == "/api/jobs/export/driveway_abc" -> {

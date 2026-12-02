@@ -60,7 +60,7 @@ class SignInTest {
         assertEquals("admin", settings.username)
         assertEquals("jwt1", settings.token)
         assertEquals("frigate_token", settings.tokenCookie)
-        assertEquals(listOf("/api/login", "/api/config"), paths())
+        assertEquals(listOf("/api/login", "/api/fork/app/config"), paths())
     }
 
     @Test
@@ -86,7 +86,7 @@ class SignInTest {
         val settings = (result as SignInResult.SignedIn).settings
         assertEquals(fingerprint, settings.certificatePin)
         assertEquals("Preferences carry over", 2, settings.gridColumns)
-        assertEquals(listOf("/api/login", "/api/config"), paths())
+        assertEquals(listOf("/api/login", "/api/fork/app/config"), paths())
     }
 
     @Test
@@ -125,7 +125,7 @@ class SignInTest {
         assertTrue(probes.isEmpty())
         assertEquals("", settings.certificatePin)
         assertEquals("", settings.token)
-        assertEquals(listOf("/api/config"), paths())
+        assertEquals(listOf("/api/fork/app/config"), paths())
     }
 
     @Test

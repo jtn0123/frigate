@@ -70,7 +70,7 @@ class AppScreenTest {
     private fun show(saved: SavedStateHandle = SavedStateHandle(), markStatus: Int = 500, reviewStatus: Int = 200): AppViewModel {
         serverRule.server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
-                "/api/config" -> MockResponse.Builder().body("""{"cameras": {}}""").build()
+                "/api/fork/app/config" -> MockResponse.Builder().body("""{"cameras": {}}""").build()
                 "/api/review" -> MockResponse.Builder().code(reviewStatus).body(review).build()
                 "/api/review/gone" -> json("{}", 404)
                 "/api/review/historical" -> if (historicalReads.incrementAndGet() == 1) {

@@ -7925,6 +7925,26 @@ paths:
       security:
         - frigateAdminAuth: []
       x-required-role: admin
+  /fork/app/config:
+    get:
+      tags:
+        - App
+      summary: Viewer Config
+      description: |-
+        **Access:** Any authenticated user.
+
+        Return camera presentation settings and server capabilities for the viewer.
+      operationId: viewer_config_fork_app_config_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ViewerConfig'
+      security:
+        - frigateUserAuth: []
+      x-required-role: any
   /fork/camera_history:
     get:
       tags:
@@ -12700,6 +12720,127 @@ components:
         - msg
         - type
       title: ValidationError
+    ViewerCamera:
+      properties:
+        friendly_name:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Friendly Name
+        enabled:
+          type: boolean
+          title: Enabled
+        ui:
+          $ref: '#/components/schemas/ViewerCameraUi'
+        detect:
+          $ref: '#/components/schemas/ViewerDetectSize'
+        live:
+          $ref: '#/components/schemas/ViewerLiveStreams'
+        onvif_configured:
+          type: boolean
+          title: Onvif Configured
+      type: object
+      required:
+        - friendly_name
+        - enabled
+        - ui
+        - detect
+        - live
+        - onvif_configured
+      title: ViewerCamera
+    ViewerCameraUi:
+      properties:
+        order:
+          type: integer
+          title: Order
+        dashboard:
+          type: boolean
+          title: Dashboard
+      type: object
+      required:
+        - order
+        - dashboard
+      title: ViewerCameraUi
+    ViewerConfig:
+      properties:
+        cameras:
+          additionalProperties:
+            $ref: '#/components/schemas/ViewerCamera'
+          type: object
+          title: Cameras
+        stream_names:
+          anyOf:
+            - items:
+                type: string
+              type: array
+            - type: 'null'
+          title: Stream Names
+        models:
+          items:
+            $ref: '#/components/schemas/ViewerModelAttributes'
+          type: array
+          title: Models
+        refresh_time:
+          type: integer
+          title: Refresh Time
+        semantic_search_enabled:
+          type: boolean
+          title: Semantic Search Enabled
+      type: object
+      required:
+        - cameras
+        - stream_names
+        - models
+        - refresh_time
+        - semantic_search_enabled
+      title: ViewerConfig
+    ViewerDetectSize:
+      properties:
+        width:
+          anyOf:
+            - type: integer
+            - type: 'null'
+          title: Width
+        height:
+          anyOf:
+            - type: integer
+            - type: 'null'
+          title: Height
+      type: object
+      required:
+        - width
+        - height
+      title: ViewerDetectSize
+    ViewerLiveStreams:
+      properties:
+        streams:
+          additionalProperties:
+            type: string
+          type: object
+          title: Streams
+      type: object
+      required:
+        - streams
+      title: ViewerLiveStreams
+    ViewerModelAttributes:
+      properties:
+        all_attributes:
+          items:
+            type: string
+          type: array
+          title: All Attributes
+        attributes_map:
+          additionalProperties:
+            items:
+              type: string
+            type: array
+          type: object
+          title: Attributes Map
+      type: object
+      required:
+        - all_attributes
+        - attributes_map
+      title: ViewerModelAttributes
     VodStreamPreference:
       type: string
       enum:

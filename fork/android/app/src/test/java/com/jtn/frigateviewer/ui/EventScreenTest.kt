@@ -83,7 +83,7 @@ class EventScreenTest {
     private fun show(window: DpSize? = null, markOnOpen: Boolean = true): AppViewModel {
         serverRule.server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
-                "/api/config" -> MockResponse.Builder().body(config).build()
+                "/api/fork/app/config" -> MockResponse.Builder().body(config).build()
                 "/api/review" -> MockResponse.Builder().body(reviews).build()
                 else -> MockResponse.Builder().body("{}").build()
             }

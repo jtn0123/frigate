@@ -101,7 +101,12 @@ class FrigateApi(private val client: OkHttpClient, baseUrl: String) {
 
     suspend fun version(): String = getBody(url("api/version")) { it.trim() }
 
-    suspend fun config(): ServerConfig = getBody(url("api/config"), ::parseConfig)
+    suspend fun config(): ServerConfig = try {
+        getBody(url("api/fork/app/config"), ::parseConfig)
+    } catch (e: HttpException) {
+        if (e.code != java.net.HttpURLConnection.HTTP_NOT_FOUND) throw e
+        getBody(url("api/config"), ::parseConfig)
+    }
 
     suspend fun stats(): ServerStats = getBody(url("api/stats"), ::parseStats)
 
@@ -189,9 +194,12 @@ class FrigateApi(private val client: OkHttpClient, baseUrl: String) {
             return ServerConfig(
                 cameras = parseCameras(root),
                 objectAttributes = parseObjectAttributes(root),
-                refreshSeconds = root.obj("auth")?.get("refresh_time").primitive()?.intOrNull,
-                liveStreams = root.obj("go2rtc")?.obj("streams")?.keys,
-                semanticSearch = root.obj("semantic_search")?.get("enabled").primitive()?.booleanOrNull ?: false,
+                refreshSeconds = (root["refresh_time"] ?: root.obj("auth")?.get("refresh_time")).primitive()?.intOrNull,
+                liveStreams = (root["stream_names"] as? kotlinx.serialization.json.JsonArray)
+                    ?.mapNotNull { it.primitive()?.contentOrNull }?.toSet()
+                    ?: root.obj("go2rtc")?.obj("streams")?.keys,
+                semanticSearch = (root["semantic_search_enabled"] ?: root.obj("semantic_search")?.get("enabled"))
+                    .primitive()?.booleanOrNull ?: false,
             )
         }
 
@@ -222,7 +230,8 @@ class FrigateApi(private val client: OkHttpClient, baseUrl: String) {
                     liveStreams = streams,
                     width = detect?.get("width").primitive()?.intOrNull ?: 0,
                     height = detect?.get("height").primitive()?.intOrNull ?: 0,
-                    onvif = !cam.obj("onvif")?.get("host").primitive()?.contentOrNull.isNullOrBlank(),
+                    onvif = cam["onvif_configured"].primitive()?.booleanOrNull
+                        ?: !cam.obj("onvif")?.get("host").primitive()?.contentOrNull.isNullOrBlank(),
                 ).takeIf { ui?.get("dashboard").primitive()?.booleanOrNull != false }
             }.sortedWith(compareBy({ it.order }, { it.label }))
         }

@@ -58,14 +58,14 @@ class RouteReplayTest {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     val path = request.url.encodedPath
                     val count = calls.merge(path, 1, Int::plus)
-                    if (path in setOf("/api/profile", "/api/config") && count == 1) {
+                    if (path in setOf("/api/profile", "/api/fork/app/config") && count == 1) {
                         pending.countDown()
                         check(release.await(15, TimeUnit.SECONDS))
                         finished.countDown()
                         return MockResponse.Builder().code(401).build()
                     }
                     val body = when (path) {
-                        "/api/config" -> """{"cameras":{"front":{},"other":{}}}"""
+                        "/api/fork/app/config" -> """{"cameras":{"front":{},"other":{}}}"""
                         "/api/profile" -> """{"username":"viewer","role":"viewer","allowed_cameras":["front"]}"""
                         "/api/review" -> "[]"
                         else -> "0.18.0"
@@ -100,7 +100,7 @@ class RouteReplayTest {
             assertNotNull(runBlocking(main) { vm.session })
             assertEquals("test-session", runBlocking { store.settings.first().token })
             assertEquals(2, calls["/api/profile"])
-            assertEquals(2, calls["/api/config"])
+            assertEquals(2, calls["/api/fork/app/config"])
         } finally {
             release.countDown()
             runBlocking(main) {

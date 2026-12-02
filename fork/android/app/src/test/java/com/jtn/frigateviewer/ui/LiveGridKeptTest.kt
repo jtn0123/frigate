@@ -78,7 +78,7 @@ class LiveGridKeptTest {
     ) { request ->
         val path = request.url.encodedPath
         when {
-            path == "/api/config" -> json(config)
+            path == "/api/fork/app/config" -> json(config)
             // A stream that connects and stays quiet, so no player fails and is retried.
             path == "/live/mse/api/ws" -> {
                 request.url.queryParameter("src")?.let(streams::add)

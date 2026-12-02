@@ -88,7 +88,7 @@ class MainActivityTest {
 
     private val routes = object : Dispatcher() {
         override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
-            "/api/config" -> json("""{"cameras": {"driveway": {"friendly_name": "Driveway"}}}""")
+            "/api/fork/app/config" -> json("""{"cameras": {"driveway": {"friendly_name": "Driveway"}}}""")
             "/api/review" -> json("[]")
             else -> json("{}")
         }
@@ -213,7 +213,7 @@ class MainActivityTest {
             val intent = requireNotNull(launcher.dynamicShortcuts.single().intent)
             serverRule.server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest) =
-                    if (request.url.encodedPath == "/api/config") json("""{"cameras":{}}""") else routes.dispatch(request)
+                    if (request.url.encodedPath == "/api/fork/app/config") json("""{"cameras":{}}""") else routes.dispatch(request)
             }
             lateinit var activity: MainActivity
             scenario.onActivity { activity = it }
@@ -252,7 +252,7 @@ class MainActivityTest {
         useServer()
         serverRule.server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest) =
-                if (request.url.encodedPath == "/api/config") json("{}", 503) else routes.dispatch(request)
+                if (request.url.encodedPath == "/api/fork/app/config") json("{}", 503) else routes.dispatch(request)
         }
         ActivityScenario.launch<MainActivity>(timelineIntent()).use {
             awaitLooper(what = "offline timeline notice") {
@@ -269,7 +269,7 @@ class MainActivityTest {
         val release = CountDownLatch(1)
         serverRule.server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
-                if (request.url.encodedPath == "/api/config") check(release.await(15, TimeUnit.SECONDS))
+                if (request.url.encodedPath == "/api/fork/app/config") check(release.await(15, TimeUnit.SECONDS))
                 return routes.dispatch(request)
             }
         }

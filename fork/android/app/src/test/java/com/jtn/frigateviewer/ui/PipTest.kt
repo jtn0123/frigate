@@ -62,7 +62,7 @@ class PipTest {
     private fun show(): Pair<AppViewModel, PipController> {
         serverRule.server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
-                "/api/config" -> json("""{"cameras": {"driveway": {"friendly_name": "Driveway"}}}""")
+                "/api/fork/app/config" -> json("""{"cameras": {"driveway": {"friendly_name": "Driveway"}}}""")
                 "/api/review" -> json("[]")
                 else -> json("{}")
             }

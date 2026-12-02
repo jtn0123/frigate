@@ -4306,6 +4306,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/fork/app/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Viewer Config
+         * @description **Access:** Any authenticated user.
+         *
+         *     Return camera presentation settings and server capabilities for the viewer.
+         */
+        get: operations["viewer_config_fork_app_config_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/fork/camera_history": {
         parameters: {
             query?: never;
@@ -7881,6 +7903,63 @@ export interface components {
             input?: unknown;
             /** Context */
             ctx?: Record<string, never>;
+        };
+        /** ViewerCamera */
+        ViewerCamera: {
+            /** Friendly Name */
+            friendly_name: string | null;
+            /** Enabled */
+            enabled: boolean;
+            ui: components["schemas"]["ViewerCameraUi"];
+            detect: components["schemas"]["ViewerDetectSize"];
+            live: components["schemas"]["ViewerLiveStreams"];
+            /** Onvif Configured */
+            onvif_configured: boolean;
+        };
+        /** ViewerCameraUi */
+        ViewerCameraUi: {
+            /** Order */
+            order: number;
+            /** Dashboard */
+            dashboard: boolean;
+        };
+        /** ViewerConfig */
+        ViewerConfig: {
+            /** Cameras */
+            cameras: {
+                [key: string]: components["schemas"]["ViewerCamera"];
+            };
+            /** Stream Names */
+            stream_names: string[] | null;
+            /** Models */
+            models: components["schemas"]["ViewerModelAttributes"][];
+            /** Refresh Time */
+            refresh_time: number;
+            /** Semantic Search Enabled */
+            semantic_search_enabled: boolean;
+        };
+        /** ViewerDetectSize */
+        ViewerDetectSize: {
+            /** Width */
+            width: number | null;
+            /** Height */
+            height: number | null;
+        };
+        /** ViewerLiveStreams */
+        ViewerLiveStreams: {
+            /** Streams */
+            streams: {
+                [key: string]: string;
+            };
+        };
+        /** ViewerModelAttributes */
+        ViewerModelAttributes: {
+            /** All Attributes */
+            all_attributes: string[];
+            /** Attributes Map */
+            attributes_map: {
+                [key: string]: string[];
+            };
         };
         /**
          * VodStreamPreference
@@ -14114,6 +14193,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DebugReplayStopResponse"];
+                };
+            };
+        };
+    };
+    viewer_config_fork_app_config_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ViewerConfig"];
                 };
             };
         };

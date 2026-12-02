@@ -59,7 +59,7 @@ class CameraStatusTest {
         try {
             val vm = compose.showApp(server.server, temp.root, scope, waitForReviews = false) { request ->
                 when (request.url.encodedPath) {
-                    "/api/config" -> json(config)
+                    "/api/fork/app/config" -> json(config)
                     "/api/review", "/api/version" -> {
                         check(release.await(10, TimeUnit.SECONDS))
                         json("[]")
@@ -86,7 +86,7 @@ class CameraStatusTest {
         val release = CountDownLatch(1)
         val vm = compose.showApp(server.server, temp.root, scope) { request ->
             when (request.url.encodedPath) {
-                "/api/config" -> when (configs.incrementAndGet()) {
+                "/api/fork/app/config" -> when (configs.incrementAndGet()) {
                     2 -> {
                         check(release.await(10, TimeUnit.SECONDS))
                         json("{}", 503)
@@ -122,7 +122,7 @@ class CameraStatusTest {
         val release = CountDownLatch(1)
         val vm = compose.showApp(server.server, temp.root, scope) { request ->
             when (request.url.encodedPath) {
-                "/api/config" -> {
+                "/api/fork/app/config" -> {
                     configs.incrementAndGet()
                     json(config)
                 }
@@ -187,7 +187,7 @@ class CameraStatusTest {
         }
         val vm = compose.showApp(server.server, temp.root, scope) { request ->
             when (request.url.encodedPath) {
-                "/api/config" -> json(config)
+                "/api/fork/app/config" -> json(config)
                 "/api/review" -> json(page)
                 else -> null
             }
@@ -220,7 +220,7 @@ class CameraStatusTest {
         val release = CountDownLatch(1)
         val vm = compose.showApp(server.server, temp.root, scope) { request ->
             when (request.url.encodedPath) {
-                "/api/config" -> json(config)
+                "/api/fork/app/config" -> json(config)
                 "/api/review" -> when (reviews.incrementAndGet()) {
                     1 -> json("{}", 503)
                     2 -> {

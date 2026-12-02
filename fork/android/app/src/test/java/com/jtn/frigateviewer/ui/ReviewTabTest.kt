@@ -53,7 +53,7 @@ class ReviewTabTest {
     private fun show() {
         val vm = compose.showApp(serverRule.server, temp.root, scope) { request ->
             when (request.url.encodedPath) {
-                "/api/config" -> json("""{"cameras": {"cam1": {}}}""")
+                "/api/fork/app/config" -> json("""{"cameras": {"cam1": {}}}""")
                 "/api/review" -> json(alert)
                 else -> null
             }

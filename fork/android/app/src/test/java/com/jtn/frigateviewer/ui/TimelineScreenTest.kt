@@ -120,7 +120,7 @@ class TimelineScreenTest {
                 }
                 path == "/api/driveway/recordings/summary" -> summaryReply(request.url)
                 path.startsWith("/api/driveway/recordings") -> recordings(request).also { asked += request.url }
-                path == "/api/config" -> json("""{"cameras": {"driveway": {"friendly_name": "Driveway"}}}""")
+                path == "/api/fork/app/config" -> json("""{"cameras": {"driveway": {"friendly_name": "Driveway"}}}""")
                 path == "/api/review" -> reviewReply(request.url)
                 path == "/api/review/activity/motion" -> json("""[{"start_time": ${now - 600}.0, "motion": 40, "camera": "driveway"}]""")
                 else -> null

@@ -77,7 +77,7 @@ class CameraControlsTest {
     private fun show(role: String): AppViewModel {
         val vm = compose.showApp(serverRule.server, temp.root, scope) { request ->
             when (request.url.encodedPath) {
-                "/api/config" -> json(config)
+                "/api/fork/app/config" -> json(config)
                 "/api/profile" -> json("""{"username": "someone", "role": "$role"}""")
                 "/api/porch/ptz/info" -> if (ptzFails) {
                     json("{}", code = 500)

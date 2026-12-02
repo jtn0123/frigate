@@ -84,7 +84,7 @@ abstract class ViewerSessionFixture {
 
             private fun defaultAnswer(path: String): MockResponse = when (path) {
                 "/api/login" -> MockResponse.Builder().addHeader("Set-Cookie", "frigate_token=jwt1; Path=/").body("{}").build()
-                "/api/config" -> MockResponse.Builder().body("""{"cameras": {}}""").build()
+                "/api/fork/app/config" -> MockResponse.Builder().body("""{"cameras": {}}""").build()
                 "/api/review" -> MockResponse.Builder().body("[]").build()
                 "/api/version" -> MockResponse.Builder().body("0.17.0").build()
                 else -> MockResponse.Builder().code(200).body("{}").build()

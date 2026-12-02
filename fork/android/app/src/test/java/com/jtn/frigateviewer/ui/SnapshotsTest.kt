@@ -237,7 +237,7 @@ class SnapshotsTest {
     fun aRefusedPictureWithAValidProfileShowsAnErrorAndKeepsTheSession() {
         val vm = compose.showApp(serverRule.server, temp.root, scope, settings = { it.copy(token = "jwt1") }) { request ->
             when (request.url.encodedPath) {
-                "/api/config" -> json("""{"cameras": {"driveway": {"friendly_name": "Driveway"}}}""")
+                "/api/fork/app/config" -> json("""{"cameras": {"driveway": {"friendly_name": "Driveway"}}}""")
                 "/api/driveway/latest.jpg" -> json("{}", code = 401)
                 else -> null
             }
@@ -250,7 +250,7 @@ class SnapshotsTest {
     fun aForbiddenPictureKeepsTheSession() {
         val vm = compose.showApp(serverRule.server, temp.root, scope) { request ->
             when (request.url.encodedPath) {
-                "/api/config" -> json("""{"cameras": {"driveway": {"friendly_name": "Driveway"}}}""")
+                "/api/fork/app/config" -> json("""{"cameras": {"driveway": {"friendly_name": "Driveway"}}}""")
                 "/api/driveway/latest.jpg" -> json("{}", code = 403)
                 else -> null
             }
@@ -284,7 +284,7 @@ class SnapshotsTest {
         val down = AtomicBoolean(false)
         val vm = compose.showApp(serverRule.server, temp.root, scope, snapshots = Snapshots(clock = { now })) { request ->
             when (request.url.encodedPath) {
-                "/api/config" -> json("""{"cameras": {"driveway": {"friendly_name": "Driveway"}}}""")
+                "/api/fork/app/config" -> json("""{"cameras": {"driveway": {"friendly_name": "Driveway"}}}""")
                 "/api/driveway/latest.jpg" -> MockResponse.Builder().apply {
                     if (down.get()) addHeader("X-Frigate-Offline", "true")
                 }.body(Buffer().write(png)).build()
@@ -322,7 +322,7 @@ class SnapshotsTest {
         val snapshots = Snapshots(clock = { now })
         val vm = compose.showApp(serverRule.server, temp.root, scope, snapshots = snapshots) { request ->
             when (request.url.encodedPath) {
-                "/api/config" -> json("""{"cameras": {"driveway": {"friendly_name": "Driveway"}}}""")
+                "/api/fork/app/config" -> json("""{"cameras": {"driveway": {"friendly_name": "Driveway"}}}""")
                 "/api/driveway/latest.jpg" ->
                     if (down.get()) json("{}", code = 503) else MockResponse.Builder().body(Buffer().write(png)).build()
                 else -> null

@@ -45,7 +45,7 @@ class HealthScreenTest {
         val vm = compose.showApp(serverRule.server, temp.root, scope) { request ->
             when (request.url.encodedPath) {
                 "/api/stats" -> json(stats)
-                "/api/config" -> json(config)
+                "/api/fork/app/config" -> json(config)
                 else -> null
             }
         }

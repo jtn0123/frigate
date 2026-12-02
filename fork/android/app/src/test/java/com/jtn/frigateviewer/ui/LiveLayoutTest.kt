@@ -60,7 +60,7 @@ class LiveLayoutTest {
             },
         ) { request ->
             when (request.url.encodedPath) {
-                "/api/config" -> json(config)
+                "/api/fork/app/config" -> json(config)
                 // A stream that connects and stays quiet, so no player fails and is retried.
                 "/live/mse/api/ws" -> MockResponse.Builder().webSocketUpgrade(object : WebSocketListener() {}).build()
                 else -> null

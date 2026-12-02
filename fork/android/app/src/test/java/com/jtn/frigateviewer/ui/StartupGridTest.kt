@@ -33,11 +33,11 @@ class StartupGridTest : ViewerSessionFixture() {
         runBlocking { store.startup.save(saved, grid) }
 
         val releaseConfig = CountDownLatch(1)
-        hooks["/api/config"] = {
+        hooks["/api/fork/app/config"] = {
             check(releaseConfig.await(10, TimeUnit.SECONDS))
             null
         }
-        bodies["/api/config"] = """{"cameras":{"new":{},"restricted":{}}}"""
+        bodies["/api/fork/app/config"] = """{"cameras":{"new":{},"restricted":{}}}"""
         bodies["/api/profile"] = """{"username":"viewer","allowed_cameras":["new"]}"""
         val vm = viewModel()
         try {

@@ -87,7 +87,7 @@ class VodPlaybackTest {
         },
     ) { request ->
         when (request.url.encodedPath) {
-            "/api/config" -> json("""{"cameras": {"driveway": {"friendly_name": "$label"}}}""")
+            "/api/fork/app/config" -> json("""{"cameras": {"driveway": {"friendly_name": "$label"}}}""")
             "/api/review" -> json(review())
             else -> if (request.url.encodedPath.endsWith(".m3u8")) playlist?.invoke() else null
         }

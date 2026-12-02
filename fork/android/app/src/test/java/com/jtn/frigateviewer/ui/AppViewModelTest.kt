@@ -58,7 +58,7 @@ class AppViewModelTest : ViewerSessionFixture() {
 
         assertEquals("jwt1", runBlocking { store.settings.first() }.token)
         await("cameras after sign-in") { vm.cameras is Remote.Ready }
-        assertEquals("Reuse the verified config", 1, paths.count { it == "/api/config" })
+        assertEquals("Reuse the verified config", 1, paths.count { it == "/api/fork/app/config" })
         assertTrue("Stored encrypted", file.readBytes().decodeToString().contains("v1:"))
         assertFalse("Not stored in plain text", file.readBytes().decodeToString().contains("jwt1"))
     }
@@ -74,7 +74,7 @@ class AppViewModelTest : ViewerSessionFixture() {
         )
         val blocked = CountDownLatch(1)
         val finish = CountDownLatch(1)
-        hooks["/api/config"] = {
+        hooks["/api/fork/app/config"] = {
             blocked.countDown()
             check(finish.await(5, TimeUnit.SECONDS))
             MockResponse.Builder().code(503).build()
@@ -300,7 +300,7 @@ class AppViewModelTest : ViewerSessionFixture() {
             if (request.headers["Cache-Control"] == "no-cache") confirmations.incrementAndGet()
             MockResponse.Builder().code(401).build()
         }
-        failing["/api/config"] = 401
+        failing["/api/fork/app/config"] = 401
         failing["/api/review"] = 401
         failing["/api/version"] = 401
 
@@ -511,14 +511,14 @@ class AppViewModelTest : ViewerSessionFixture() {
         val vm = readySession()
         val waiting = CountDownLatch(1)
         val finish = CountDownLatch(1)
-        hooks["/api/config"] = {
+        hooks["/api/fork/app/config"] = {
             waiting.countDown()
             check(finish.await(5, TimeUnit.SECONDS))
             MockResponse.Builder().code(503).build()
         }
         val old = runOnMain { vm.refreshCameras()!! }
         assertTrue(waiting.await(5, TimeUnit.SECONDS))
-        hooks["/api/config"] = { json("""{"cameras":{"front":{}}}""") }
+        hooks["/api/fork/app/config"] = { json("""{"cameras":{"front":{}}}""") }
         try {
             val newer = runOnMain { vm.refreshCameras()!! }
             runBlocking { newer.join() }
@@ -540,7 +540,7 @@ class AppViewModelTest : ViewerSessionFixture() {
         signIn(vm)
         await("initial reads") { vm.cameras is Remote.Ready }
         runBlocking { store.saveTunnel(TunnelSettings(tunnelFile(), "test", true)) }
-        val initialReads = paths.count { it == "/api/config" }
+        val initialReads = paths.count { it == "/api/fork/app/config" }
         runOnMain { remote.foreground() }
         await("unsettled tunnel") { remote.status == TunnelStatus.Connecting }
         val session = runOnMain { vm.session!! }
@@ -555,7 +555,7 @@ class AppViewModelTest : ViewerSessionFixture() {
         Snapshot.sendApplyNotifications()
         assertNull(runOnMain { vm.refreshCameras() })
         assertFalse("No probe until routing has finished", started.await(150, TimeUnit.MILLISECONDS))
-        assertEquals(initialReads, paths.count { it == "/api/config" })
+        assertEquals(initialReads, paths.count { it == "/api/fork/app/config" })
         backend.answers = true
         await("new route settled") { remote.status == TunnelStatus.Connected }
         Snapshot.sendApplyNotifications()
@@ -588,7 +588,7 @@ class AppViewModelTest : ViewerSessionFixture() {
 
     @Test
     fun keepAliveUsesTheShortWindowAndSavesItsRenewalOnlyWhileForeground() {
-        bodies["/api/config"] = """{"cameras":{},"auth":{"refresh_time":1}}"""
+        bodies["/api/fork/app/config"] = """{"cameras":{},"auth":{"refresh_time":1}}"""
         val vm = readySession()
         val renewed = CountDownLatch(1)
         hooks["/api/profile"] = { req ->
@@ -627,7 +627,7 @@ class AppViewModelTest : ViewerSessionFixture() {
     @Test
     fun onlyTheCamerasTheAccountMaySeeAreListed() {
         runBlocking { store.save(ServerSettings(baseUrl = url(), username = "viewer", token = "jwt1")) }
-        bodies["/api/config"] = """{"cameras": {"front": {}, "back": {}, "garage": {}}}"""
+        bodies["/api/fork/app/config"] = """{"cameras": {"front": {}, "back": {}, "garage": {}}}"""
         bodies["/api/profile"] = """{"username": "viewer", "role": "family", "allowed_cameras": ["front", "garage"]}"""
 
         val vm = viewModel()
@@ -639,7 +639,7 @@ class AppViewModelTest : ViewerSessionFixture() {
     @Test
     fun theProfileIsReadOnceASessionForTheCamerasAndTheControls() {
         runBlocking { store.save(ServerSettings(baseUrl = url(), username = "admin", token = "jwt1")) }
-        bodies["/api/config"] = """{"cameras": {"front": {}, "back": {}}}"""
+        bodies["/api/fork/app/config"] = """{"cameras": {"front": {}, "back": {}}}"""
         bodies["/api/profile"] = """{"username": "admin", "role": "admin", "allowed_cameras": ["front", "side"]}"""
 
         val vm = viewModel()
@@ -647,18 +647,18 @@ class AppViewModelTest : ViewerSessionFixture() {
         val firstRefresh = runOnMain { requireNotNull(vm.refreshCameras()) }
         runBlocking { firstRefresh.join() }
         // Change the response only after the preceding refresh has consumed its own fixture.
-        bodies["/api/config"] = """{"cameras": {"front": {}, "back": {}, "side": {}}}"""
+        bodies["/api/fork/app/config"] = """{"cameras": {"front": {}, "back": {}, "side": {}}}"""
         runOnMain { vm.refreshCameras() }
         await("the last refresh") { (vm.cameras as? Remote.Ready)?.value?.map { it.name } == listOf("front", "side") }
 
         assertEquals("Read once, not per refresh or for the controls", 1, paths.count { it == "/api/profile" })
-        assertEquals(3, paths.count { it == "/api/config" })
+        assertEquals(3, paths.count { it == "/api/fork/app/config" })
     }
 
     @Test
     fun aProfileThatCouldNotBeReachedIsReadAgainOnTheNextRefresh() {
         runBlocking { store.save(ServerSettings(baseUrl = url(), username = "admin", token = "jwt1")) }
-        bodies["/api/config"] = """{"cameras": {"front": {}, "back": {}}}"""
+        bodies["/api/fork/app/config"] = """{"cameras": {"front": {}, "back": {}}}"""
         bodies["/api/profile"] = """{"username": "admin", "role": "admin", "allowed_cameras": ["front"]}"""
         val unreachable = AtomicBoolean(true)
         hooks["/api/profile"] = {
