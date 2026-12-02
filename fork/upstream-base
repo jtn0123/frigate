@@ -3,4 +3,4 @@
 # it when it is newer than what git describe finds (I78). Move it only after
 # the "Upstream moved" issue, run against that release's tag, lists none of
 # its commits as missing. See fork/scripts/upstream_base.py.
-v0.18.2
+v0.18.3
