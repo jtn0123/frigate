@@ -1,5 +1,8 @@
 package com.jtn.frigateviewer.data
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -9,12 +12,15 @@ import okhttp3.OkHttpClient
 
 /** A connected server: its settings and the client built from them. */
 class Session private constructor(
-    val settings: ServerSettings,
+    settings: ServerSettings,
     private val auth: AuthToken,
     val client: OkHttpClient,
     internal val cleartext: CleartextAccess?,
     val api: FrigateApi = FrigateApi(client, settings.baseUrl),
 ) {
+    var settings by mutableStateOf(settings)
+        private set
+
     private constructor(settings: ServerSettings, auth: AuthToken, access: CleartextAccess?) : this(
         settings,
         auth,
@@ -43,10 +49,10 @@ class Session private constructor(
 
     fun acceptRenewal(original: String, replacement: String) = auth.renewIfCurrent(original, replacement)
 
-    fun withSettings(settings: ServerSettings): Session {
-        cleartext?.trusted = settings.trustedNetworks
-        val endpoint = if (this.settings.baseUrl == settings.baseUrl) api else FrigateApi(client, settings.baseUrl)
-        return Session(settings, auth, client, cleartext, endpoint)
+    internal fun applySettings(next: ServerSettings) {
+        require(settings.sameSession(next))
+        cleartext?.trusted = next.trustedNetworks
+        settings = next
     }
 
     /** The token currently sent, which renewals replace. */

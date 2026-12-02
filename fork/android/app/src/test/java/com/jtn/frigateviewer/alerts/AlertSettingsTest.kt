@@ -103,7 +103,7 @@ class AlertSettingsTest {
         compose.setContent {
             CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
                 val settings by store.settings.collectAsState(session.settings)
-                AlertSettings(session.withSettings(settings), store.alerts, String::uppercase)
+                AlertSettings(session.apply { applySettings(settings) }, store.alerts, String::uppercase)
             }
         }
         compose.onNodeWithText("Choose cameras").assertExists()
@@ -181,7 +181,7 @@ class AlertSettingsTest {
         server.server.enqueue(json("""{"allowed_cameras":["yard"]}"""))
         compose.setContent {
             val settings by store.settings.collectAsState(session.settings)
-            AlertSettings(session.withSettings(settings), store.alerts, String::uppercase)
+            AlertSettings(session.apply { applySettings(settings) }, store.alerts, String::uppercase)
         }
         compose.onNodeWithText("Choose cameras").performClick()
         compose.awaitText("Paused by Android notification settings")

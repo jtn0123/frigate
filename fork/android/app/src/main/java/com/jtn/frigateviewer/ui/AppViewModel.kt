@@ -247,8 +247,9 @@ class AppViewModel(
                 viewerSettings.disconnected = settings
             } else if (settings.canResume && current.settings.sameSession(settings)) {
                 if (settings.token.isNotEmpty() && renewal?.observed(settings.token) == true) current.adoptToken(settings.token)
+                val trustChanged = settings.trustedNetworks != current.settings.trustedNetworks
                 viewerSettings.apply(current, settings) { startup.attachPictures(settings, sessionScope) }
-                if (settings.trustedNetworks != current.settings.trustedNetworks) retryAuth()
+                if (trustChanged) retryAuth()
             }
         }
     }
@@ -531,13 +532,21 @@ class AppViewModel(
     val trackReviews: Boolean get() = session?.settings?.trackReviews ?: true
 
     /** Saves a preference change; the session keeps its client because only preferences changed. */
-    private fun updateSettings(change: (ServerSettings) -> ServerSettings) {
+    var settingsSaveFailed by mutableStateOf(false)
+        internal set
+
+    private fun updateSettings(onFailure: () -> Unit = {}, change: (ServerSettings) -> ServerSettings) {
         val current = session ?: return
         if (unsavedSession) {
             val next = change(current.settings)
             viewerSettings.apply(current, next) { startup.attachPictures(next, sessionScope) }
         } else {
-            sessionScope.launch { store.updateSession(current.settings, change) }
+            sessionScope.launch {
+                if (store.updateSession(current.settings, change) != StorageState.READY) {
+                    settingsSaveFailed = true
+                    onFailure()
+                }
+            }
         }
     }
 
@@ -775,8 +784,9 @@ private class ViewerSettings {
 
     fun apply(current: Session, next: ServerSettings, lockChanged: () -> Unit) {
         if (current.settings == next) return
-        session = current.withSettings(next)
-        if (current.settings.appLock != next.appLock) lockChanged()
+        val changed = current.settings.appLock != next.appLock
+        current.applySettings(next)
+        if (changed) lockChanged()
     }
 }
 
