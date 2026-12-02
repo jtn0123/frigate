@@ -99,7 +99,8 @@ class PendingHttpLogin(
     internal val url: String,
     internal val user: String,
     internal val password: String,
-    internal val networkKey: String?,
+    internal val networkKey: String,
+    internal val kind: com.jtn.frigateviewer.data.NetworkKind,
 ) {
     override fun toString() = "PendingHttpLogin(host=$host, url=$url)"
 }
@@ -246,14 +247,17 @@ class AppViewModel(
             if (current == null) {
                 viewerSettings.disconnected = settings
             } else if (settings.canResume && current.settings.sameSession(settings)) {
-                if (settings.token.isNotEmpty() && renewal?.observed(settings.token) == true) current.adoptToken(settings.token)
                 if (!current.canReuseClient(settings)) {
                     startSession(settings)
                     return@SavedSessionReader
                 }
+                if (settings.token.isNotEmpty() && renewal?.observed(settings.token) == true) current.adoptToken(settings.token)
                 val trustChanged = settings.trustedNetworks != current.settings.trustedNetworks
                 viewerSettings.apply(current, settings) { startup.attachPictures(settings, sessionScope) }
-                if (trustChanged) retryAuth()
+                if (trustChanged) {
+                    networkConsent.refresh()
+                    retryAuth()
+                }
             }
         }
     }
@@ -357,8 +361,8 @@ class AppViewModel(
         password: String,
         selfSignedCert: Boolean,
         trustedFingerprint: String? = null,
-        httpConsent: Boolean = false,
-    ) = form.login(url, user, password, selfSignedCert, trustedFingerprint, httpConsent)
+        consentKey: String? = null,
+    ) = form.login(url, user, password, selfSignedCert, trustedFingerprint, consentKey)
 
     private suspend fun saveLogin(settings: ServerSettings): ServerSettings {
         // No delayed unconditional clear may join the DataStore queue behind this new login.
@@ -384,11 +388,10 @@ class AppViewModel(
     fun rejectCertificate() = form.rejectCertificate()
     fun allowHttpLogin() = form.allowHttpLogin()
 
-    internal val networkConsent = NetworkConsent()
+    internal val networkConsent = NetworkConsent(sessionScope, { session }, checks::route, store.routes)
 
-    internal fun trustNetwork(key: String) {
-        if (key != store.routes.current()?.fingerprint) return
-        updateSettings { it.copy(trustedNetworks = it.trustedNetworks + key) }
+    internal fun trustNetwork(key: String) = networkConsent.confirm(key) {
+        if (!locked) updateSettings(onFailure = { networkConsent.failed(key) }) { it.copy(trustedNetworks = it.trustedNetworks + key) }
     }
 
     fun rejectHttpLogin() = form.rejectHttpLogin()
@@ -396,7 +399,7 @@ class AppViewModel(
     /** Verify the current credential before acting on a background refusal. */
     internal fun openExpiredAlert(generation: Long) {
         val current = session ?: return
-        if (!(appLock && lock.locked) && current.settings.generation == generation && current.settings.alertLoginRequired) {
+        if (!locked && current.settings.generation == generation && current.settings.alertLoginRequired) {
             retryAuth("ALERT")
         }
     }
@@ -525,6 +528,8 @@ class AppViewModel(
     /** Kept here, not in the activity, so recreating the activity does not lock the app again. */
     val lock = AppLock()
 
+    internal val locked get() = appLock && lock.locked
+
     /** Whether to ask for unlocking; like the theme, it is kept through signing out. */
     val appLock: Boolean get() = savedSettings.appLock
 
@@ -544,6 +549,7 @@ class AppViewModel(
         if (unsavedSession) {
             val next = change(current.settings)
             viewerSettings.apply(current, next) { startup.attachPictures(next, sessionScope) }
+            networkConsent.refresh()
         } else {
             sessionScope.launch {
                 if (store.updateSession(current.settings, change) != StorageState.READY) {
@@ -682,7 +688,7 @@ class AppViewModel(
         val writer = RenewalWriter(ownScope, store, settings) { authEvent("RENEWAL_${it.name}") }
         renewal = writer
         networkConsent.reset()
-        val access = settings.cleartextAccess(store.routes) { key -> ownScope.launch { networkConsent.ask(key) } }
+        val access = settings.cleartextAccess(store.routes) { ownScope.launch { networkConsent.refresh() } }
         val original = Session(settings, access) { token -> ownScope.launch { if (session?.token == token) writer.renewed(token) } }
         authState = AuthState.READY
         retryDelay = INITIAL_RETRY_MS
@@ -692,6 +698,7 @@ class AppViewModel(
         val requests = checks.requests(original, ownScope, writer) { refusedResource = it }
         protectedRequests = requests
         currentSession = original.withInterceptor(requests)
+        networkConsent.refresh()
         checks.newSession(foreground)
         authEvent("SIGNED_IN")
         cameraStatus.reset()
@@ -763,6 +770,8 @@ class AppViewModel(
             viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
                 // Connections made before the tunnel went up or down will not work on the new route.
                 access.observeCameraRoutes { path, newlyReady ->
+                    networkConsent.refresh()
+                    if (path.status == TunnelStatus.Inactive) return@observeCameraRoutes
                     if (newlyReady) {
                         startup.snapshots.routeChanged()
                         cameraLoad?.cancel()
@@ -888,11 +897,9 @@ private fun Deferred<Boolean>.transportResult(): Boolean {
     }
 }
 
-
 private suspend fun RemoteAccess.observeCameraRoutes(update: (RouteDecision, Boolean) -> Unit) {
     var previousReady = readyGeneration
     routeDecision.drop(1).collect { decision ->
-        if (decision.status == TunnelStatus.Inactive) return@collect
         val ready = readyGeneration
         val newlyReady = decision.routeReady && ready != previousReady
         if (decision.routeReady) previousReady = ready

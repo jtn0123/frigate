@@ -78,7 +78,7 @@ class CameraRouteTest : ViewerSessionFixture() {
         }
         val original = remote.routeDecision.value
         try {
-            runOnMain { vm.login(url(), "admin", "secret", selfSignedCert = false, httpConsent = true) }
+            runOnMain { vm.login(url(), "admin", "secret", selfSignedCert = false, consentKey = com.jtn.frigateviewer.data.OWN_TUNNEL) }
             assertTrue(verified.await(5, TimeUnit.SECONDS))
             runOnMain { remote.check() }
             await("new settled route") { remote.routeDecision.value.settledGeneration > original.settledGeneration }
@@ -342,6 +342,20 @@ class CameraRouteTest : ViewerSessionFixture() {
         Snapshot.sendApplyNotifications()
         await("current route failure") { vm.cameras is Remote.Failed && !vm.cameraStatus.refreshing }
         assertTrue(paths.count { it == "/api/config" } >= 2)
+    }
+
+    @Test
+    fun untrustedWifiWaitsForThePendingTunnelDecision() {
+        val route = FakeRoute(Reach.NOT_DIRECT)
+        val remote = tunnel(FakeBackend().apply { answers = false }, route)
+        await("tunnel handshake pending") { remote.status == TunnelStatus.Connecting }
+        store.routes = com.jtn.frigateviewer.data.CleartextRoutes { com.jtn.frigateviewer.data.HttpPath("untrusted") }
+        val vm = viewModel(remoteAccess = remote)
+        await("startup request denied") { vm.serverVersion is Remote.Failed }
+        assertEquals(null, runOnMain { vm.networkConsent.pending })
+        route.reach = Reach.DIRECT
+        runOnMain { remote.check() }
+        await("settled direct network prompts") { vm.networkConsent.pending == "untrusted" }
     }
 
     @Test

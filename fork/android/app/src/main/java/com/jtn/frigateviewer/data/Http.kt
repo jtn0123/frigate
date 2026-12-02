@@ -33,7 +33,7 @@ import okhttp3.Response
  */
 class AuthToken(server: String, val cookieName: String, initial: String, private val onRenewed: (String) -> Unit = {}) {
     private val value = AtomicReference(initial)
-    private val origin = FrigateApi.normalizeBaseUrl(server).toHttpUrlOrNull()
+    internal val origin = FrigateApi.normalizeBaseUrl(server).toHttpUrlOrNull()
 
     /**
      * Whether a request to [url] may carry the token: only one to the server
@@ -99,7 +99,7 @@ internal val baseHttpClient: OkHttpClient by lazy {
  */
 fun buildHttpClient(auth: AuthToken?, pin: CertificatePin?, routes: CleartextRoutes = CleartextRoutes.unavailable): OkHttpClient {
     val access = if (auth?.cleartext == true && auth.current.isNotEmpty()) {
-        CleartextAccess(routes, emptySet(), passwordLogin = false)
+        CleartextAccess(routes, requireNotNull(auth.origin).host, emptySet(), passwordLogin = false)
     } else {
         null
     }
@@ -126,7 +126,15 @@ private class TokenCookieJar(private val auth: AuthToken, private val access: Cl
 
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
         if ((!url.isHttps && auth.current.isEmpty()) || !auth.belongsTo(url)) return
-        if (!url.isHttps) access?.path() ?: throw UntrustedNetwork()
+        // OkHttp still owns the response here. Discard an untrusted renewal and let the
+        // route interceptor recheck access with the response in hand so it can close it.
+        if (!url.isHttps) {
+            try {
+                access?.path() ?: return
+            } catch (_: UntrustedNetwork) {
+                return
+            }
+        }
         cookies.firstNotNullOfOrNull { cookieValue("${it.name}=${it.value}", auth.cookieName) }?.let(auth::renew)
     }
 }

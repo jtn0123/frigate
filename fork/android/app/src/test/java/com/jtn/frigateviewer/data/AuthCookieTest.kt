@@ -43,6 +43,29 @@ class AuthCookieTest {
     }
 
     @Test
+    fun losingTrustDuringTheResponseDiscardsTheCookieAndReleasesTheConnection() = runTest {
+        val base = frigate.url("/").toString()
+        val path = java.util.concurrent.atomic.AtomicReference(HttpPath("home"))
+        val session = Session(
+            ServerSettings(baseUrl = base, token = "old"),
+            CleartextAccess(CleartextRoutes { path.get() }, frigate.url("/").host, setOf("home"), false),
+        )
+        val released = java.util.concurrent.atomic.AtomicBoolean()
+        val client = session.client.newBuilder().eventListener(object : okhttp3.EventListener() {
+            override fun responseHeadersEnd(call: okhttp3.Call, response: okhttp3.Response) {
+                path.set(HttpPath("away"))
+            }
+            override fun connectionReleased(call: okhttp3.Call, connection: okhttp3.Connection) {
+                released.set(true)
+            }
+        }).build()
+        frigate.enqueue(MockResponse.Builder().addHeader("Set-Cookie", "frigate_token=new").body("body").build())
+        assertEquals(Remote.Failed(Failure.Offline), remote { FrigateApi(client, base).version() })
+        assertEquals("old", session.token)
+        assertTrue(released.get())
+    }
+
+    @Test
     fun anotherServerCannotReplaceTheToken() = runTest {
         frigate.enqueue(MockResponse.Builder().code(302).addHeader("Location", other.url("/api/version").toString()).build())
         other.enqueue(MockResponse.Builder().addHeader("Set-Cookie", "frigate_token=planted; Path=/").body("0.17.0").build())

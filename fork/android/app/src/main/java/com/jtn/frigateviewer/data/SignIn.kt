@@ -1,6 +1,8 @@
 package com.jtn.frigateviewer.data
 
 import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** What signing in came to. Failures are thrown: [AuthException] for a refused login. */
@@ -19,7 +21,7 @@ sealed interface SignInResult {
      * The private or shared address would receive a password over HTTP.
      * Consent applies to the network seen when this prompt was prepared.
      */
-    data class NeedsHttpConsent(val host: String, val networkKey: String? = null) : SignInResult
+    data class NeedsHttpConsent(val host: String, val networkKey: String, val kind: NetworkKind) : SignInResult
 }
 
 /**
@@ -37,7 +39,7 @@ class SignIn(
      * [previous] are the saved settings: their pin counts only for the same
      * address with self-signed on, and their preferences carry over.
      * [trustedFingerprint] is the certificate the user just accepted, and
-     * [httpConsent] that they agreed to send the password over plain HTTP to
+     * [consentKey] that they agreed to send the password over plain HTTP to
      * a private or shared address.
      */
     suspend fun signIn(
@@ -47,19 +49,14 @@ class SignIn(
         password: String,
         selfSignedCert: Boolean,
         trustedFingerprint: String? = null,
-        httpConsent: Boolean = false,
         consentKey: String? = null,
     ): SignInResult {
         val base = FrigateApi.normalizeBaseUrl(url)
         // The parsed scheme, not the text, so no spelling of it skips a check.
         val parsed = base.toHttpUrlOrNull() ?: throw InvalidAddressException()
-        val host = parsed.host
-        val key = loginNetwork(parsed.isHttps, user)
+        val network = loginNetwork(parsed, user)
         val known = previous.trustedNetworks.takeIf { previous.baseUrl == base && previous.username == user.trim() }.orEmpty()
-        val confirmed = httpConsent && (consentKey == null || consentKey == key.orEmpty())
-        plainHttpCheck(parsed.isHttps, host, user, confirmed || key in known)?.let {
-            return it.copy(networkKey = key)
-        }
+        if (network != null && consentKey != network.networkKey && network.networkKey !in known) return network
         var pin = ""
         if (selfSignedCert && parsed.isHttps) {
             val saved = previous.pinFor(base)
@@ -67,7 +64,7 @@ class SignIn(
             pin = trustedFingerprint ?: saved ?: return SignInResult.NeedsTrust(certificateOf(base), changed = false)
         }
         return try {
-            val networks = known + setOfNotNull(key)
+            val networks = known + setOfNotNull(network?.networkKey?.takeUnless { it == OWN_TUNNEL })
             val probe = ServerSettings(baseUrl = base, selfSignedCert = selfSignedCert, certificatePin = pin, trustedNetworks = networks)
             signIn(previous, probe, user, password)
         } catch (e: IOException) {
@@ -77,10 +74,14 @@ class SignIn(
         }
     }
 
-    private fun ServerSettings.pinFor(base: String) = certificatePin.takeIf { baseUrl == base && selfSignedCert && it.isNotEmpty() }
+    private suspend fun loginNetwork(url: okhttp3.HttpUrl, user: String): SignInResult.NeedsHttpConsent? {
+        if (!requiresHttpConsent(url.isHttps, url.host, user)) return null
+        val path = withContext(Dispatchers.IO) { routes.current(url.host) } ?: throw UntrustedNetwork()
+        val key = if (path.ownTunnel) OWN_TUNNEL else path.fingerprint ?: throw UntrustedNetwork()
+        return SignInResult.NeedsHttpConsent(url.host, key, if (path.ownTunnel) NetworkKind.VPN else path.kind)
+    }
 
-    private fun loginNetwork(https: Boolean, user: String) =
-        if (https || user.isBlank()) null else routes.current()?.takeUnless { it.ownTunnel }?.fingerprint
+    private fun ServerSettings.pinFor(base: String) = certificatePin.takeIf { baseUrl == base && selfSignedCert && it.isNotEmpty() }
 
     /** Logs in to the server [probe] names, trusting the certificate it pins, and checks the result works. */
     private suspend fun signIn(previous: ServerSettings, probe: ServerSettings, user: String, password: String): SignInResult {
@@ -108,10 +109,10 @@ class SignIn(
  * HTTPS permits password login. Private and shared HTTP addresses require
  * explicit consent, and public HTTP addresses cannot receive a password.
  */
-internal fun plainHttpCheck(https: Boolean, host: String, user: String, consent: Boolean): SignInResult.NeedsHttpConsent? {
-    if (https || user.isBlank()) return null
+internal fun requiresHttpConsent(https: Boolean, host: String, user: String): Boolean {
+    if (https || user.isBlank()) return false
     if (!isPrivateHost(host) && !isSharedAddress(host)) throw InsecureLoginException(host)
-    return if (consent) null else SignInResult.NeedsHttpConsent(host)
+    return true
 }
 
 /** Signing in over plain HTTP to [host], which is not on a private network, would expose the password. */
@@ -139,6 +140,8 @@ fun isPrivateHost(host: String): Boolean {
  * customers, so plain HTTP to one may or may not leave the user's own network.
  */
 fun isSharedAddress(host: String): Boolean = ipv4(host.trimEnd('.'))?.let(SHARED_IPV4::contains) ?: false
+
+internal const val OWN_TUNNEL = "own-tunnel"
 
 private val LOCAL_SUFFIXES = listOf(".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain")
 

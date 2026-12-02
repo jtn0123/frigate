@@ -83,12 +83,20 @@ class SessionRecoveryTest : ViewerSessionFixture() {
 
     @Test
     fun cleartextLoginAndNewNetworkEachRequireConsentBeforeSendingCredentials() {
+        val failWrites = interruptibleStorage()
         var network = "home"
         store.routes = com.jtn.frigateviewer.data.CleartextRoutes { com.jtn.frigateviewer.data.HttpPath(network) }
         val vm = viewModel()
         runOnMain { vm.login(url(), "admin", "secret", false) }
         await("private HTTP requires consent") { vm.pendingHttpLogin != null }
         assertTrue(paths.isEmpty())
+        network = "different"
+        runOnMain { vm.allowHttpLogin() }
+        await("old consent rejected") { vm.pendingHttpLogin?.networkKey == "different" }
+        assertTrue(paths.isEmpty())
+        network = "home"
+        runOnMain { vm.allowHttpLogin() }
+        await("home prompt restored") { vm.pendingHttpLogin?.networkKey == "home" }
         runOnMain { vm.allowHttpLogin() }
         await("trusted login") { vm.serverVersion is com.jtn.frigateviewer.data.Remote.Ready }
         assertEquals(setOf("home"), runOnMain { vm.savedSettings.trustedNetworks })
@@ -99,6 +107,15 @@ class SessionRecoveryTest : ViewerSessionFixture() {
         runOnMain { vm.networkConsent.dismiss() }
         runBlocking { runCatching { session.api.version() } }
         assertEquals(null, runOnMain { vm.networkConsent.pending })
+        runOnMain { vm.networkConsent.reopen() }
+        assertEquals("away", runOnMain { vm.networkConsent.pending })
+        failWrites.set(true)
+        runOnMain {
+            vm.networkConsent.dismiss()
+            vm.trustNetwork("away")
+        }
+        await("failed save permits retry") { vm.settingsSaveFailed && vm.networkConsent.pending == "away" }
+        failWrites.set(false)
         network = "guest"
         runBlocking { runCatching { session.api.version() } }
         await("next network prompt") { vm.networkConsent.pending == "guest" }
@@ -302,7 +319,7 @@ class SessionRecoveryTest : ViewerSessionFixture() {
         await("local sign-out") { vm.session == null }
         failed.set(false)
         blockNext.set(true)
-        runOnMain { vm.login(url(), "other", "secret", false, httpConsent = true) }
+        runOnMain { vm.login(url(), "other", "secret", false, consentKey = com.jtn.frigateviewer.data.OWN_TUNNEL) }
         await("new generation committed") { committed.isCompleted }
         runOnMain { vm.foreground(true) }
         resume.complete(Unit)

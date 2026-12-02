@@ -171,18 +171,20 @@ fun LoginScreen(vm: AppViewModel) {
     }
 
     vm.pendingCertificate?.let { CertificateDialog(it, onTrust = vm::trustCertificate, onCancel = vm::rejectCertificate) }
-    vm.pendingHttpLogin?.let { HttpLoginDialog(it.host, onAllow = vm::allowHttpLogin, onCancel = vm::rejectHttpLogin) }
+    if (!vm.locked) vm.pendingHttpLogin?.let { HttpLoginDialog(it, onAllow = vm::allowHttpLogin, onCancel = vm::rejectHttpLogin) }
 }
 
 /** Asks before a password goes over plain HTTP to a private or shared address. */
 @Composable
-internal fun HttpLoginDialog(host: String, onAllow: () -> Unit, onCancel: () -> Unit) {
+internal fun HttpLoginDialog(pending: PendingHttpLogin, onAllow: () -> Unit, onCancel: () -> Unit) {
     AlertDialog(
         onDismissRequest = onCancel,
         title = { Text(stringResource(R.string.login_http_title)) },
         text = {
-            val detail = if (com.jtn.frigateviewer.data.isSharedAddress(host)) R.string.login_http_detail else R.string.http_password
-            Text(stringResource(detail, host), style = MaterialTheme.typography.bodyMedium)
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (com.jtn.frigateviewer.data.isSharedAddress(pending.host)) Text(stringResource(R.string.login_http_detail, pending.host))
+                Text(stringResource(R.string.http_password, pending.host, stringResource(pending.kind.label)))
+            }
         },
         confirmButton = { TextButton(onClick = onAllow) { Text(stringResource(R.string.login_http_allow)) } },
         dismissButton = { TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) } },

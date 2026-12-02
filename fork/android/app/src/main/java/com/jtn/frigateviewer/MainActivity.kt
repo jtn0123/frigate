@@ -83,7 +83,7 @@ class MainActivity : ComponentActivity() {
             FrigateTheme(vm.theme) {
                 LaunchedEffect(vm.appLock) { hideFromRecents(vm.appLock) }
                 ViewerShortcuts(vm, shortcut) { shortcut = null }
-                val unlocked = vm.loaded && !(vm.appLock && vm.lock.locked)
+                val unlocked = vm.loaded && !vm.locked
                 LaunchedEffect(unlocked, expiredGeneration) {
                     if (unlocked) {
                         expiredGeneration?.let(vm::openExpiredAlert)

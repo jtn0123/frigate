@@ -128,7 +128,7 @@ abstract class ViewerSessionFixture {
     protected fun <T> runOnMain(block: () -> T): T = runBlocking(main) { block() }
 
     protected fun signIn(vm: AppViewModel) {
-        runOnMain { vm.login(url(), "admin", "secret", selfSignedCert = false, httpConsent = true) }
+        runOnMain { vm.login(url(), "admin", "secret", selfSignedCert = false, consentKey = com.jtn.frigateviewer.data.OWN_TUNNEL) }
         await("session") { vm.session != null }
     }
 

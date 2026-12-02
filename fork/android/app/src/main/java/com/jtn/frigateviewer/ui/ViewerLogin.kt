@@ -47,7 +47,6 @@ internal class ViewerLogin(
         password: String,
         selfSignedCert: Boolean,
         trustedFingerprint: String? = null,
-        httpConsent: Boolean = false,
         consentKey: String? = null,
     ) {
         if (loggingIn) return
@@ -56,13 +55,13 @@ internal class ViewerLogin(
         scope.launch {
             try {
                 val loginRoute = route()
-                val result = signIn.signIn(settings(), url, user, password, selfSignedCert, trustedFingerprint, httpConsent, consentKey)
+                val result = signIn.signIn(settings(), url, user, password, selfSignedCert, trustedFingerprint, consentKey)
                 when (result) {
                     is SignInResult.NeedsTrust ->
                         pendingCertificate = PendingCertificate(result.fingerprint, result.changed, url, user, password)
                     is SignInResult.NeedsHttpConsent ->
                         pendingHttpLogin =
-                            PendingHttpLogin(result.host, url, user, password, result.networkKey)
+                            PendingHttpLogin(result.host, url, user, password, result.networkKey, result.kind)
                     is SignInResult.SignedIn -> connected(result, loginRoute)
                 }
             } catch (_: AuthException) {
@@ -104,8 +103,7 @@ internal class ViewerLogin(
             pending.user,
             pending.password,
             selfSignedCert = false,
-            httpConsent = true,
-            consentKey = pending.networkKey.orEmpty(),
+            consentKey = pending.networkKey,
         )
     }
 

@@ -11,24 +11,84 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.res.stringResource
 import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.data.CleartextRoutes
+import com.jtn.frigateviewer.data.HttpPath
+import com.jtn.frigateviewer.data.NetworkKind
 import com.jtn.frigateviewer.data.Session
+import com.jtn.frigateviewer.tunnel.RouteDecision
+import com.jtn.frigateviewer.tunnel.TunnelStatus
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-internal class NetworkConsent {
+internal class NetworkConsent(
+    private val scope: CoroutineScope,
+    private val session: () -> Session?,
+    private val route: () -> RouteDecision,
+    private val routes: CleartextRoutes,
+) {
+    private var lookup: Job? = null
+
+    fun refresh() {
+        lookup?.cancel()
+        val owner = session()
+        val decision = route()
+        if (owner?.cleartext == null || !decision.canPrompt) {
+            update(null)
+            return
+        }
+        lookup = scope.launch {
+            val path = currentPath(owner)
+            if (session() === owner && route() == decision) update(path)
+        }
+    }
+
+    fun confirm(key: String, save: () -> Unit) {
+        val owner = session() ?: return
+        scope.launch {
+            val path = currentPath(owner)
+            if (route().canPrompt && session() === owner && path?.fingerprint == key) save() else refresh()
+        }
+    }
+
+    private suspend fun currentPath(owner: Session) = withContext(Dispatchers.IO) {
+        routes.current(owner.api.base.host)?.takeUnless { it.ownTunnel || it.fingerprint in owner.settings.trustedNetworks }
+    }
+
     private val asked = mutableSetOf<String>()
     var pending by mutableStateOf<String?>(null)
         private set
 
-    fun ask(key: String) {
-        if (asked.add(key)) pending = key
+    var current by mutableStateOf<String?>(null)
+        private set
+    var kind by mutableStateOf(NetworkKind.WIFI)
+        private set
+
+    fun update(path: HttpPath?) {
+        current = path?.fingerprint
+        if (path != null) kind = path.kind
+        pending = current?.takeUnless(asked::contains)
+    }
+
+    fun reopen() {
+        pending = current
     }
 
     fun dismiss() {
+        pending?.let(asked::add)
         pending = null
+    }
+
+    fun failed(key: String) {
+        asked.remove(key)
+        if (current == key) reopen()
     }
 
     fun reset() {
         asked.clear()
-        dismiss()
+        update(null)
     }
 }
 
@@ -39,7 +99,7 @@ internal fun NetworkConsentDialog(vm: AppViewModel) {
     AlertDialog(
         onDismissRequest = consent::dismiss,
         title = { Text(stringResource(R.string.http_network_title)) },
-        text = { Text(stringResource(R.string.http_network_detail)) },
+        text = { Text(stringResource(R.string.http_network_detail, stringResource(consent.kind.label))) },
         confirmButton = {
             TextButton(onClick = {
                 consent.dismiss()
@@ -51,10 +111,23 @@ internal fun NetworkConsentDialog(vm: AppViewModel) {
 }
 
 @Composable
-internal fun UnencryptedConnection(session: Session) {
+internal fun UnencryptedConnection(vm: AppViewModel, session: Session) {
     if (!session.api.base.isHttps) {
         Group(null) {
             Info(Icons.Outlined.Info, stringResource(R.string.http_connection), stringResource(R.string.http_connection_detail))
+            if (vm.networkConsent.current != null) {
+                TextButton(onClick = vm.networkConsent::reopen) { Text(stringResource(R.string.http_trust)) }
+            }
         }
     }
 }
+
+internal val NetworkKind.label
+    get() = when (this) {
+        NetworkKind.WIFI -> R.string.network_wifi
+        NetworkKind.MOBILE -> R.string.network_mobile
+        NetworkKind.ETHERNET -> R.string.network_ethernet
+        NetworkKind.VPN -> R.string.network_vpn
+    }
+
+private val RouteDecision.canPrompt get() = status is TunnelStatus.ServerRoute || status == TunnelStatus.OtherVpnInTheWay
