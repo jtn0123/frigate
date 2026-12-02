@@ -1095,7 +1095,7 @@ test.describe("System - Health notices sources @medium", () => {
       config: { cameras: { garage: { detect_resolution_source: "default" } } },
       stats: QUIET_STATS,
     });
-    await frigateApp.goto("/system#health");
+    await frigateApp.goto("/system#notices");
 
     const row = frigateApp.page.getByTestId(
       "health-problem-config:detect:detect-resolution-not-probed:camera.garage",
@@ -1134,7 +1134,7 @@ test.describe("System - Health notices sources @medium", () => {
       ffprobe: { backyard: noSize, front_door: noSize, garage: noSize },
       stats: QUIET_STATS,
     });
-    await frigateApp.goto("/system#health");
+    await frigateApp.goto("/system#notices");
 
     await frigateApp.page
       .getByRole("button", { name: "Run stream checks" })

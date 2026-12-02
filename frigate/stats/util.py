@@ -371,7 +371,7 @@ def stats_snapshot(
             "dropped_pct": frame_percent(
                 camera_stats.dropped_fps.value,
                 current_fps,
-                config.cameras[name].enabled,
+                camera_config.enabled,
             ),
             "detection_fps": round(camera_stats.detection_fps.value, 2),
             "detection_enabled": camera_config.detect.enabled,

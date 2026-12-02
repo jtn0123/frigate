@@ -127,6 +127,7 @@
         },
         "width": 1920
       },
+      "detect_resolution_source": "config",
       "enabled": true,
       "enabled_in_config": true,
       "face_recognition": {

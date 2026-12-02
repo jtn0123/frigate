@@ -11,6 +11,8 @@
       "detect_cpu": null,
       "detection_enabled": false,
       "detection_fps": 3,
+      "dropped_fps": 0.5,
+      "dropped_pct": 10.0,
       "expected_fps": 5,
       "ffmpeg_cpu": null,
       "ffmpeg_pid": 11,
@@ -47,6 +49,7 @@
       "pid": null
     }
   },
+  "dropped_fps": 0.5,
   "embeddings": {},
   "gpu_usages": {
     "gpu": {

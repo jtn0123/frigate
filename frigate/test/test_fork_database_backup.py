@@ -33,6 +33,24 @@ class TestMigrationBackup(unittest.TestCase):
                 FrigateApp.init_database(app)
         return router
 
+    def test_unwritable_database_stops_before_migrations(self):
+        directory = self.directory / "missing"
+        app = SimpleNamespace(
+            config=SimpleNamespace(
+                database=SimpleNamespace(path=str(directory / "events.db"))
+            )
+        )
+        with (
+            patch("frigate.app.Router") as router,
+            self.assertLogs("frigate.app", "ERROR") as logged,
+            self.assertRaises(SystemExit) as stopped,
+        ):
+            FrigateApp.init_database(app)
+        self.assertEqual(stopped.exception.code, 1)
+        self.assertIn(str(directory), logged.output[0])
+        self.assertIn(f"uid {os.getuid()}, gid {os.getgid()}", logged.output[0])
+        router.assert_not_called()
+
     def test_custom_filename_reaches_migrations_with_recoverable_backup(self):
         path = self.directory / "events.sqlite"
         with sqlite3.connect(path) as source:

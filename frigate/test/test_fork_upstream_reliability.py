@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from frigate.output.preview import get_most_recent_preview_frame
 from frigate.track.norfair_tracker import NorfairTracker
+from frigate.track.stationary_classifier import StationaryMotionClassifier
 
 
 class TestPreviewCameraIdentity(unittest.TestCase):
@@ -50,6 +51,9 @@ class TestTrackerDeregistration(unittest.TestCase):
                 subject = NorfairTracker.__new__(NorfairTracker)
                 subject.tracked_objects = {"one": {"label": "car"}}
                 subject.disappeared = {"one": 0}
+                subject.positions = {"one": {}, "two": {}}
+                subject.stationary_box_history = {"one": [], "two": []}
+                subject.stationary_classifier = StationaryMotionClassifier()
                 subject.track_id_map = {"1": "one"}
                 subject.detect_config = SimpleNamespace(
                     stationary=SimpleNamespace(
@@ -64,6 +68,8 @@ class TestTrackerDeregistration(unittest.TestCase):
                 )
                 self.assertEqual(subject.tracked_objects, {})
                 self.assertEqual(subject.disappeared, {})
+                self.assertEqual(subject.positions, {"two": {}})
+                self.assertEqual(subject.stationary_box_history, {"two": []})
                 self.assertEqual(subject.track_id_map, {})
 
 
