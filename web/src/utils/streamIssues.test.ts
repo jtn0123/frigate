@@ -32,6 +32,21 @@ describe("stream probe interpretation", () => {
     expect(lastErrorLine(" intro\n \n denied \n")).toBe("denied");
     expect(lastErrorLine(undefined)).toBe("");
   });
+  it("prefers reported stream types over codec guesses", () => {
+    const result = ffprobeToTestResult({
+      return_code: 0,
+      stdout: {
+        streams: [
+          { codec_name: "mp3" },
+          { codec_type: "data", codec_name: "h264" },
+          { codec_type: "audio", codec_name: "pcm_mulaw" },
+        ],
+      },
+    });
+    expect(result.audioCodec).toBe("pcm_mulaw");
+    expect(result.videoCodec).toBeUndefined();
+  });
+
   it("extracts video, audio and rational frame rates with codec fallbacks", () => {
     expect(
       ffprobeToTestResult({

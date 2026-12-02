@@ -97,6 +97,25 @@ describe("CameraSourceState", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("shows the viewer's connection and codecs without hidden measurements", () => {
+    show(
+      state([
+        {
+          name: "front_door",
+          configured: true,
+          connected: true,
+          producers: 1,
+          codecs: ["H264"],
+        },
+      ]),
+    );
+    const row = screen.getByTestId("source-state-stream");
+    expect(row).toHaveTextContent("cameraHealth.source.state.connected");
+    expect(row).toHaveTextContent("H264");
+    expect(row).not.toHaveTextContent("cameraHealth.source.measuring");
+    expect(row).not.toHaveTextContent("cameraHealth.source.consumers");
+  });
+
   it("says the rate is still being measured on the first sample", () => {
     show(state([stream({ bytes_per_second: null })]));
     expect(screen.getByTestId("source-state-stream")).toHaveTextContent(

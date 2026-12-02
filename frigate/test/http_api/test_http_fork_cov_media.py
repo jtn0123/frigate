@@ -235,6 +235,17 @@ class TestSnapshotFromRecording(_MediaHttpTestCase):
 
 
 class TestSubmitRecordingSnapshotToPlus(_MediaHttpTestCase):
+    def test_viewer_cannot_upload_a_frame_from_an_allowed_camera(self):
+        with patch.object(
+            type(self.app.frigate_config.plus_api), "upload_image"
+        ) as upload:
+            with AuthTestClient(self.app) as client:
+                response = client.post(
+                    "/front_door/plus/1003", headers={"remote-role": "viewer"}
+                )
+        self.assertEqual(response.status_code, 403)
+        upload.assert_not_called()
+
     def test_uploads_decoded_frame(self):
         self.insert_mock_recording("/media/rec1.mp4", start_time=1000, end_time=1010)
         plus = self.app.frigate_config.plus_api

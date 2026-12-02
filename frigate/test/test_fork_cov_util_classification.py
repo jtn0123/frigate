@@ -649,7 +649,8 @@ class TestCollectStateExamples(_TempDirsMixin, _DbMixin, unittest.TestCase):
             return real_imread(path, *args)
 
         def fake_rmtree(path, *args, **kwargs):
-            if path.endswith("temp"):
+            if os.path.basename(path).startswith("frigate-examples-"):
+                self.addCleanup(real_rmtree, path)
                 raise OSError("busy")
             return real_rmtree(path, *args, **kwargs)
 
@@ -781,8 +782,8 @@ class TestCollectObjectExamples(_TempDirsMixin, unittest.TestCase):
         with self._patch_events([]), self.assertLogs(cls.logger, level="WARNING"):
             collect_object_classification_examples("pets", "dog")
         self.assertFalse(os.path.exists(os.path.join(self.clips, "pets", "train")))
-        self.assertTrue(
-            os.path.isdir(os.path.join(self.clips, "pets", "dataset", "temp"))
+        self.assertFalse(
+            os.path.exists(os.path.join(self.clips, "pets", "dataset", "temp"))
         )
 
     def test_pipeline_writes_train_examples(self) -> None:
@@ -820,7 +821,8 @@ class TestCollectObjectExamples(_TempDirsMixin, unittest.TestCase):
             return real_imread(path, *args)
 
         def fake_rmtree(path, *args, **kwargs):
-            if path.endswith("temp"):
+            if os.path.basename(path).startswith("frigate-examples-"):
+                self.addCleanup(real_rmtree, path)
                 raise OSError("busy")
             return real_rmtree(path, *args, **kwargs)
 

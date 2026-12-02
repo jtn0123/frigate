@@ -1042,6 +1042,73 @@ class TestRunLoop(MaintainerTestCase):
         self.assertEqual(segment.last_alert_time, 30.0)
         self.assertEqual(segment.last_detection_time, 30.0)
 
+    def test_ending_event_after_its_segment_closed_is_ignored(self) -> None:
+        self.run_loop(
+            manual(DetectionTypeEnum.api, ManualEventState.start, 1, event_id="m1"),
+            None,
+            self.end_event("m1", 20),
+            manual(
+                DetectionTypeEnum.api,
+                ManualEventState.complete,
+                30,
+                label="person",
+                event_id="m2",
+                end_time=35,
+            ),
+            updates=[{}, {"record": [CAMERA]}, {}, {}],
+        )
+        self.assertEqual(self.finished_reviews(), [("end", "alert")])
+        self.assertEqual(
+            self.maintainer.active_review_segments[CAMERA].detections, {"m2": "person"}
+        )
+
+    def test_ending_event_after_its_segment_ended_early_clears_it(self) -> None:
+        cutoff = self.maintainer.config.cameras[CAMERA].review.alerts.cutoff_time
+        self.run_loop(
+            manual(DetectionTypeEnum.api, ManualEventState.start, 1, event_id="m1"),
+            manual(
+                DetectionTypeEnum.api,
+                ManualEventState.complete,
+                2,
+                event_id="m2",
+                end_time=7,
+            ),
+            video(8, []),
+            video(8 + cutoff, []),
+        )
+        self.assertIsNone(self.maintainer.active_review_segments.get(CAMERA))
+        self.run_loop(
+            self.end_event("m1", 100),
+            manual(DetectionTypeEnum.api, ManualEventState.start, 200, event_id="m3"),
+            self.end_event("m3", 210),
+            video(211 + cutoff, []),
+        )
+        self.assertEqual(self.maintainer.indefinite_events[CAMERA], {})
+        self.assertIsNone(self.maintainer.active_review_segments.get(CAMERA))
+        self.assertEqual(self.finished_reviews(), [("end", "alert"), ("end", "alert")])
+
+    def end_event(self, event_id: str, end_time: float) -> tuple:
+        return (
+            DetectionTypeEnum.api.value,
+            (
+                CAMERA,
+                end_time,
+                {
+                    "state": ManualEventState.end,
+                    "event_id": event_id,
+                    "end_time": end_time,
+                },
+            ),
+        )
+
+    def finished_reviews(self) -> list[tuple[str, str]]:
+        reviews = (json.loads(message) for message in self.sent("reviews"))
+        return [
+            (r["type"], r["after"]["severity"])
+            for r in reviews
+            if r["type"] != "update"
+        ]
+
     def test_end_keeps_segment_open_while_other_events_run(self) -> None:
         segment = self.segment(SeverityEnum.alert)
         self.maintainer.indefinite_events[CAMERA] = {"a": "x", "b": "y"}

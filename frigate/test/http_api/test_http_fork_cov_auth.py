@@ -435,8 +435,8 @@ class TestRoleGates(unittest.TestCase):
         proxy.default_role = "garage"
 
         self.assertEqual(resolve_role({}, proxy, {"admin", "garage"}), "garage")
-        self.assertEqual(resolve_role({}, proxy, set()), "viewer")
-        self.assertEqual(resolve_role({}, proxy, {"admin"}), "viewer")
+        self.assertEqual(resolve_role({}, proxy, set()), "none")
+        self.assertEqual(resolve_role({}, proxy, {"admin"}), "none")
 
     def test_resolve_role_from_mapped_groups(self):
         proxy = FrigateConfig(**_config_dict()).proxy

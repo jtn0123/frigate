@@ -11,6 +11,12 @@ import {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("processCameraName", () => {
+  it("keeps a reserved replay name only as the friendly name", () => {
+    const result = processCameraName("_Replay_Porch");
+    expect(result.finalCameraName).toMatch(/^cam_/);
+    expect(result.friendlyName).toBe("_Replay_Porch");
+  });
+
   it("keeps a valid id without a friendly name", () => {
     expect(processCameraName("front_door")).toEqual({
       finalCameraName: "front_door",

@@ -90,7 +90,7 @@ vi.mock("@/hooks/use-camera-previews", () => ({
 }));
 vi.mock("react-i18next", async (importOriginal) => ({
   ...(await importOriginal<typeof import("react-i18next")>()),
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ i18n: { language: "en" }, t: (key: string) => key }),
 }));
 vi.mock("react-zoom-pan-pinch", () => ({
   TransformWrapper: ({ children }: { children: ReactNode }) => children,

@@ -8,20 +8,7 @@ import {
 } from "@/utils/webrtcUtil";
 
 function metadata(medias: string[]): LiveStreamMetadata {
-  return {
-    producers: [
-      {
-        type: "RTSP",
-        url: "",
-        remote_addr: "",
-        user_agent: "",
-        sdp: "",
-        recv: 0,
-        medias,
-      },
-    ],
-    consumers: [],
-  };
+  return { producers: [{ medias }] };
 }
 
 beforeEach(() => {
