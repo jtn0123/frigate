@@ -850,6 +850,7 @@ private const val INITIAL_RETRY_MS = 1000L
 private const val MAX_RETRY_MS = 30_000L
 private const val UNSAVED_GENERATION = -1L
 private const val ROUTE_WAIT_MS = 18_000L
+private const val CANCEL_POLL_MS = 250L
 private const val MAX_KEEP_ALIVE_MS = 600_000L
 
 internal fun keepAliveInterval(refreshSeconds: Int?): Long =
@@ -888,10 +889,16 @@ private fun Failure.probeResult(trusted: Boolean): ProbeResult = when (this) {
 
 // Only a refused request waits for the session's shared verification. New calls during
 // a prolonged verification fail immediately, leaving transport threads free for the probe.
-private fun Deferred<Boolean>.transportResult(): Boolean {
+// A cancelled call stops waiting, so a closed screen does not hold a transport thread.
+private fun Deferred<Boolean>.transportResult(cancelled: () -> Boolean): Boolean {
     if (android.os.Build.VERSION.SDK_INT > 0 && Looper.getMainLooper().isCurrentThread) return false
     return try {
-        runBlocking { withTimeoutOrNull(ROUTE_WAIT_MS) { await() } } == true
+        runBlocking {
+            withTimeoutOrNull(ROUTE_WAIT_MS) {
+                while (!isCompleted && !cancelled()) withTimeoutOrNull(CANCEL_POLL_MS) { join() }
+                isCompleted && await()
+            }
+        } == true
     } catch (_: CancellationException) {
         false
     }
@@ -997,10 +1004,10 @@ private class SessionVerifier(
         val owner = ownScope.coroutineContext.job
         return ProtectedRequests(
             permitted = { owner.isActive && transportState.value.allowsViewer },
-            verify = { category ->
+            verify = { category, cancelled ->
                 val state = transportState.value
                 owner.isActive && (state.allowsViewer || state == AuthState.VERIFYING) &&
-                    start(original, category, ownerScope = ownScope).transportResult()
+                    start(original, category, ownerScope = ownScope).transportResult(cancelled)
             },
             refused = { category -> ownScope.launch { onRefusal(category) } },
             settledGeneration = { route().takeIf { it.isSettled }?.settledGeneration },

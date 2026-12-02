@@ -23,6 +23,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import mockwebserver3.MockResponse
 import mockwebserver3.SocketEffect
 import org.junit.Assert.assertEquals
@@ -190,6 +191,30 @@ class SessionRecoveryTest : ViewerSessionFixture() {
             release.countDown()
         }
         assertEquals(2, attempts.get())
+    }
+
+    @Test
+    fun aCancelledRefusedRequestStopsWaitingForVerification() {
+        val vm = readySession()
+        val client = runOnMain { vm.session!!.client }
+        val release = CountDownLatch(1)
+        hooks["/api/version"] = { MockResponse.Builder().code(401).build() }
+        hooks["/api/profile"] = {
+            check(release.await(10, TimeUnit.SECONDS))
+            null
+        }
+        val call = client.newCall(okhttp3.Request.Builder().url("${url()}api/version").build())
+        val failure = storeScope.async { runCatching { call.execute().close() }.exceptionOrNull() }
+        try {
+            await("slow verification closed transport") { vm.authState == AuthState.VERIFYING }
+            call.cancel()
+            // The transport thread returns well before the verification or its 18-second bound ends.
+            val error = runBlocking { withTimeout(5_000) { failure.await() } }
+            assertTrue(error is IOException)
+            assertEquals(1L, release.count)
+        } finally {
+            release.countDown()
+        }
     }
 
     @Test

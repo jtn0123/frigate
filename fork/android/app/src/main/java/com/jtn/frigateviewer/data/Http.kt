@@ -262,7 +262,7 @@ internal class SessionReconnecting : IOException()
  */
 internal class ProtectedRequests(
     private val permitted: () -> Boolean,
-    private val verify: (AuthResource) -> Boolean,
+    private val verify: (AuthResource, cancelled: () -> Boolean) -> Boolean,
     private val refused: (AuthResource) -> Unit,
     private val settledGeneration: () -> Long?,
     private val unreadyGeneration: () -> Long?,
@@ -289,8 +289,8 @@ internal class ProtectedRequests(
         val category = request.authResource()
         if (synchronized(retrying) { path in retrying }) reject(category)
         // A slower sibling may deliver its original 401 just after confirmation completed.
-        val confirmed = before != confirmations.get() || verify(category)
-        if (!confirmed) throw SessionReconnecting()
+        val confirmed = before != confirmations.get() || verify(category) { chain.call().isCanceled() }
+        if (!confirmed) throw if (chain.call().isCanceled()) RequestCancelled() else SessionReconnecting()
         confirmations.compareAndSet(before, before + 1)
         rememberRetry(path)
         if (request.method != "GET") reject(category)
