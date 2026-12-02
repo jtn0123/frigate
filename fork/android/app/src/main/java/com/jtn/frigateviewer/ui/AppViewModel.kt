@@ -878,13 +878,12 @@ private fun Failure.probeResult(trusted: Boolean): ProbeResult = when (this) {
 private fun Deferred<Boolean>.transportResult(): Boolean {
     if (android.os.Build.VERSION.SDK_INT > 0 && Looper.getMainLooper().isCurrentThread) return false
     return try {
-        runBlocking { withTimeoutOrNull(TRANSPORT_WAIT_MS) { await() } } == true
+        runBlocking { withTimeoutOrNull(ROUTE_WAIT_MS) { await() } } == true
     } catch (_: CancellationException) {
         false
     }
 }
 
-private const val TRANSPORT_WAIT_MS = 1_000L
 
 private suspend fun RemoteAccess.observeCameraRoutes(update: (RouteDecision, Boolean) -> Unit) {
     var previousReady = readyGeneration
@@ -1021,7 +1020,9 @@ private class SessionVerifier(
             val challenge = coroutineContext.job
             val gate = ownerScope.launch {
                 delay(QUIET_VERIFY_MS)
-                if (authState == AuthState.CHECKING) authState = AuthState.VERIFYING
+                synchronized(this@SessionVerifier) {
+                    if (verifier === challenge && authState == AuthState.CHECKING) authState = AuthState.VERIFYING
+                }
             }
             try {
                 var result: ProbeResult
@@ -1035,6 +1036,11 @@ private class SessionVerifier(
                     authEvent("PROFILE_${result.name} ${route().state}")
                     attempts++
                 } while (result == ProbeResult.STALE && attempts < MAX_PROBE_ATTEMPTS)
+                synchronized(this@SessionVerifier) {
+                    if (verifier !== challenge || !ownerScope.coroutineContext.job.isActive) return@async false
+                    // Transport retries can run before Main delivers the rest of the transition.
+                    if (result == ProbeResult.VALID) authState = AuthState.READY
+                }
                 ownerScope.launch {
                     if (verifier !== challenge) return@launch
                     // A late UI delivery cannot apply a refusal from a different route or credential.

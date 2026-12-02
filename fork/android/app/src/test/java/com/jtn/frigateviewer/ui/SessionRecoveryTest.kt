@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.KeyGenerator
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
@@ -133,6 +134,32 @@ class SessionRecoveryTest : ViewerSessionFixture() {
         runOnMain { vm.openExpiredAlert(generation) }
         await("notification opened sign-in") { vm.session == null }
         assertEquals(uiText(R.string.auth_server_ended), runOnMain { vm.loginError })
+    }
+
+    @Test
+    fun aRefusedRequestWaitsForASlowProbeAndRetriesBeforeMainHandlesCompletion() {
+        val vm = readySession()
+        val api = runOnMain { vm.session!!.api }
+        val attempts = AtomicInteger()
+        val release = CountDownLatch(1)
+        hooks["/api/version"] = {
+            if (attempts.incrementAndGet() == 1) MockResponse.Builder().code(401).build() else null
+        }
+        hooks["/api/profile"] = {
+            check(release.await(10, TimeUnit.SECONDS))
+            null
+        }
+        val call = storeScope.async { api.version() }
+        try {
+            await("slow verification closed transport") { vm.authState == AuthState.VERIFYING }
+            runOnMain {
+                release.countDown()
+                assertEquals("0.17.0", runBlocking { call.await() })
+            }
+        } finally {
+            release.countDown()
+        }
+        assertEquals(2, attempts.get())
     }
 
     @Test
