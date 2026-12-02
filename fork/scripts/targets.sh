@@ -49,6 +49,7 @@ py_script_tests=(
   test_unittest_shard.py
   test_release_local.py
   test_security_scan.py
+  test_android_outdated.py
 )
 
 main() {
