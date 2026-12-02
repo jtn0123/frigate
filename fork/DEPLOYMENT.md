@@ -6,14 +6,12 @@ of the actual server; the local demo is a separate installation.
 
 ## Select a release
 
-Read the release notes and confirm the desired variant finished successfully
-in **Fork - Build**. GitHub releases are named `fork/<version>`, but container
-images are `ghcr.io/jtn0123/frigate:<version>` for the standard build and
-`ghcr.io/jtn0123/frigate:<version>-rocm` for AMD ROCm. Do not put `fork/` in an
-image tag. Match the architecture and acceleration of the existing deployment.
+Read the GitHub Release notes for `fork/<version>`. The standard amd64 image
+is `ghcr.io/jtn0123/frigate:<version>`. The owner publishes it and the moving
+`main` tag with `make release-local` after the promoted commit passes checks.
+The `main-rocm` and `<version>-rocm` tags are frozen at their last Actions
+builds. Match the image to the architecture and acceleration of the deployment.
 
-The `main` and `main-rocm` tags move on promotion. Version tags are better for
-repeatable deployment, but a workflow rerun can publish the version again.
 For an exact pin, resolve and save the image digest and use
 `ghcr.io/jtn0123/frigate@sha256:<digest>` in the deployment definition. Record
 which variant the digest belongs to. Keep the previous digest locally available.
@@ -21,7 +19,7 @@ which variant the digest belongs to. Keep the previous digest locally available.
 Promotion is a separate owner action (`make promote`). It checks the required
 checks on the exact `next` revision and moves the release branch. Deploying an
 already published image does not require another promotion. See
-[`promote.sh`](scripts/promote.sh) and [the build workflow](../.github/workflows/fork-build.yml).
+[`promote.sh`](scripts/promote.sh) and [local CI and release publishing](LOCAL-CI.md).
 
 ## Before changing the server
 

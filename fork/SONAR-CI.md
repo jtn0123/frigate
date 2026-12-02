@@ -1,5 +1,9 @@
 # Sonar coverage and quality gate
 
+**Status (2026-12-01).** SonarCloud is dormant while GitHub Actions is disabled.
+Local CI enforces the coverage floors and 80% coverage of changed lines. See
+[local CI](LOCAL-CI.md). The rest of this page describes the Actions workflow.
+
 `Fork - Checks` generates Python XML and frontend LCOV coverage for the same
 revision whenever the scan runs: on every push, and on every pull request that
 changes a file Sonar analyzes. A pull request made only of Sonar's exclusions
