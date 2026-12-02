@@ -209,7 +209,7 @@ internal class ReviewFetches(
             val hadCompleteDay = held() is Remote.Ready && !capped
             val initialClock = clockGeneration
             val result = read {
-                api.reviewDay(limit, window()) { page ->
+                api.reviewDay(limit, window(), rollingAfter = { serverNow() / 1000 - REVIEW_DAY_SECONDS }) { page ->
                     if (generation == started) {
                         observeDate(page, initialClock)
                         if (!hadCompleteDay) capped = true
