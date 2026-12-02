@@ -1020,9 +1020,7 @@ private class SessionVerifier(
             val challenge = coroutineContext.job
             val gate = ownerScope.launch {
                 delay(QUIET_VERIFY_MS)
-                synchronized(this@SessionVerifier) {
-                    if (verifier === challenge && authState == AuthState.CHECKING) authState = AuthState.VERIFYING
-                }
+                showVerification(challenge)
             }
             try {
                 var result: ProbeResult
@@ -1036,11 +1034,7 @@ private class SessionVerifier(
                     authEvent("PROFILE_${result.name} ${route().state}")
                     attempts++
                 } while (result == ProbeResult.STALE && attempts < MAX_PROBE_ATTEMPTS)
-                synchronized(this@SessionVerifier) {
-                    if (verifier !== challenge || !ownerScope.coroutineContext.job.isActive) return@async false
-                    // Transport retries can run before Main delivers the rest of the transition.
-                    if (result == ProbeResult.VALID) authState = AuthState.READY
-                }
+                if (!publishResult(challenge, result)) return@async false
                 ownerScope.launch {
                     if (verifier !== challenge) return@launch
                     // A late UI delivery cannot apply a refusal from a different route or credential.
@@ -1055,6 +1049,19 @@ private class SessionVerifier(
             verifier = it
             it.start()
         }
+    }
+
+    @Synchronized
+    private fun showVerification(challenge: Job) {
+        if (verifier === challenge && transportState.value == AuthState.CHECKING) authState = AuthState.VERIFYING
+    }
+
+    @Synchronized
+    private fun publishResult(challenge: Job, result: ProbeResult): Boolean {
+        if (challenge !== verifier || !challenge.isActive) return false
+        // Transport retries can run before Main delivers the rest of the transition.
+        if (result == ProbeResult.VALID) transportState.value = AuthState.READY
+        return true
     }
 
     suspend fun probe(
