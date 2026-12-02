@@ -43,6 +43,7 @@ import com.jtn.frigateviewer.data.profile
 import com.jtn.frigateviewer.data.ptzInfo
 import com.jtn.frigateviewer.data.remote
 import com.jtn.frigateviewer.data.review
+import com.jtn.frigateviewer.data.updateSession
 import com.jtn.frigateviewer.tunnel.RemoteAccess
 import com.jtn.frigateviewer.tunnel.RouteDecision
 import com.jtn.frigateviewer.tunnel.TunnelLog
@@ -123,10 +124,11 @@ class AppViewModel(
     /** False until settings load, so the login screen does not flash on start. */
     var loaded by mutableStateOf(false)
         private set
-    var session by mutableStateOf<Session?>(null)
-        private set
-    var savedSettings by mutableStateOf(ServerSettings())
-        private set
+    private val viewerSettings = ViewerSettings()
+    private var currentSession by viewerSettings::session
+    val session get() = currentSession
+    val savedSettings get() = viewerSettings.saved
+    internal val alertPreferences get() = store.alerts
 
     internal val startup = CameraStartup(store.startup, snapshots)
     val snapshots get() = startup.snapshots
@@ -247,14 +249,18 @@ class AppViewModel(
         if (!loaded) {
             restoreStored(settings)
         } else {
-            session?.takeIf { it.settings.sameSession(settings) && settings.token.isNotEmpty() }?.let { current ->
-                if (renewal?.observed(settings.token) == true) current.adoptToken(settings.token)
+            val current = session
+            if (current == null) {
+                viewerSettings.disconnected = settings
+            } else if (settings.canResume && current.settings.sameSession(settings)) {
+                if (settings.token.isNotEmpty() && renewal?.observed(settings.token) == true) current.adoptToken(settings.token)
+                viewerSettings.apply(current, settings) { startup.attachPictures(settings, sessionScope) }
             }
         }
     }
 
     private suspend fun restoreStored(settings: ServerSettings) {
-        savedSettings = settings
+        viewerSettings.disconnected = settings
         authEvent("READ_${settings.storage.name}")
         if (!settings.canResume) store.startup.sweepUnavailable(store.settings)
         if (settings.storage != StorageState.READY) {
@@ -373,7 +379,6 @@ class AppViewModel(
                     is SignInResult.NeedsHttpConsent -> pendingHttpLogin = PendingHttpLogin(result.host, url, user, password)
                     is SignInResult.SignedIn -> {
                         val saved = saveLogin(result.settings)
-                        savedSettings = saved
                         startSession(saved, LoginConfig(result.config, loginRoute))
                     }
                 }
@@ -508,7 +513,7 @@ class AppViewModel(
             pendingEnd = null
             if (!cleared) {
                 // A widget renewed between the profile reply and the DataStore transaction.
-                session = null
+                currentSession = null
                 loaded = false
                 authState = AuthState.STORAGE_RETRY
                 retryAuth()
@@ -522,8 +527,8 @@ class AppViewModel(
         authEvent("SIGNED_OUT_${reason.name}")
         authState = AuthState.READY
         loginError = reason.message
-        savedSettings = savedSettings.copy(token = "", signedOut = true, reason = reason)
-        session = null
+        viewerSettings.disconnected = savedSettings.copy(token = "", signedOut = true, reason = reason)
+        currentSession = null
         cameras = Remote.Loading
         startup.end()
         // Thumbnails and shared snapshots stay on this phone no longer than the session.
@@ -568,7 +573,6 @@ class AppViewModel(
 
     fun setAppLock(enabled: Boolean) {
         updateSettings { it.copy(appLock = enabled) }
-        session?.let { startup.attachPictures(it.settings, sessionScope) }
     }
 
     /** Whether to show review status; off for people who browse activity without reviewing it. */
@@ -577,11 +581,12 @@ class AppViewModel(
     /** Saves a preference change; the session keeps its client because only preferences changed. */
     private fun updateSettings(change: (ServerSettings) -> ServerSettings) {
         val current = session ?: return
-        val settings = change(current.settings)
-        savedSettings = settings
-        session = current.withSettings(settings)
-        // Applied to the stored settings, so a token the widget renewed meanwhile is kept.
-        if (!unsavedSession) sessionScope.launch { store.update(change) }
+        if (unsavedSession) {
+            val next = change(current.settings)
+            viewerSettings.apply(current, next) { startup.attachPictures(next, sessionScope) }
+        } else {
+            sessionScope.launch { store.updateSession(current.settings, change) }
+        }
     }
 
     private var cameraLoad: Job? = null
@@ -719,7 +724,7 @@ class AppViewModel(
         feed.newVisit()
         val requests = checks.requests(original, ownScope, writer) { refusedResource = it }
         protectedRequests = requests
-        session = original.withInterceptor(requests)
+        currentSession = original.withInterceptor(requests)
         checks.newSession(foreground)
         authEvent("SIGNED_IN")
         cameraStatus.reset()
@@ -806,6 +811,18 @@ class AppViewModel(
             }
         }
         reader.start()
+    }
+}
+
+private class ViewerSettings {
+    var session by mutableStateOf<Session?>(null)
+    var disconnected by mutableStateOf(ServerSettings())
+    val saved get() = session?.settings ?: disconnected
+
+    fun apply(current: Session, next: ServerSettings, lockChanged: () -> Unit) {
+        if (current.settings == next) return
+        session = current.withSettings(next)
+        if (current.settings.appLock != next.appLock) lockChanged()
     }
 }
 
@@ -1131,9 +1148,7 @@ private class SavedSessionReader(
                 onRead(ServerSettings(storage = migration))
                 return@launch
             }
-            store.settings.distinctUntilChanged { old, new ->
-                old.generation == new.generation && old.token == new.token && old.storage == new.storage
-            }.collect { stored ->
+            store.settings.distinctUntilChanged().collect { stored ->
                 onRead(if (migration == StorageState.UNREADABLE) stored.copy(storage = migration) else stored)
             }
         }

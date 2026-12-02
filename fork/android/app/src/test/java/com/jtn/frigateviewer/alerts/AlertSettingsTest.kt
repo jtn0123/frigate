@@ -7,6 +7,7 @@ import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -100,7 +101,10 @@ class AlertSettingsTest {
             override val activityResultRegistry = registry
         }
         compose.setContent {
-            CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) { AlertSettings(session, String::uppercase) }
+            CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
+                val settings by store.settings.collectAsState(session.settings)
+                AlertSettings(session.withSettings(settings), store.alerts, String::uppercase)
+            }
         }
         compose.onNodeWithText("Choose cameras").assertExists()
         assertEquals(0, server.server.requestCount)
@@ -142,6 +146,23 @@ class AlertSettingsTest {
     }
 
     @Test
+    fun changingTheAlertSwitchPublishesTheStoredChoiceToTheViewModel() {
+        val target = historicalAlert()
+        val vm = newModel()
+        compose.setContent {
+            vm.session?.let { session -> AlertSettings(session, vm.alertPreferences, String::uppercase) }
+        }
+        compose.awaitText("Choose cameras")
+        compose.onNodeWithText("Choose cameras").performClick()
+        compose.awaitText("Turn off alerts for YARD")
+        compose.onNodeWithText("Turn off alerts for YARD").performClick()
+        compose.awaitText("Alert notifications off")
+        assertEquals(target.generation, vm.savedSettings.generation)
+        assertTrue(vm.savedSettings.cameraAlerts.isEmpty())
+        assertTrue(vm.savedSettings === vm.session!!.settings)
+    }
+
+    @Test
     fun blockedChannelShowsPausedSelectionsAndAndroidSettings() {
         val app = ApplicationProvider.getApplicationContext<Application>()
         shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
@@ -155,7 +176,10 @@ class AlertSettingsTest {
             Session(store.settings.first())
         }
         server.server.enqueue(json("""{"allowed_cameras":["yard"]}"""))
-        compose.setContent { AlertSettings(session, String::uppercase) }
+        compose.setContent {
+            val settings by store.settings.collectAsState(session.settings)
+            AlertSettings(session.withSettings(settings), store.alerts, String::uppercase)
+        }
         compose.onNodeWithText("Choose cameras").performClick()
         compose.awaitText("Paused by Android notification settings")
         compose.onNodeWithText("YARD").assertIsOff()

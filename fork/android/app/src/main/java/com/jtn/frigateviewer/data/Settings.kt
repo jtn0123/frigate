@@ -172,7 +172,7 @@ class SettingsStore(
     private val preferences: Flow<Preferences> = dataStore.data.catch { if (it is IOException) emit(emptyPreferences()) else throw it }
 
     private val lifecycleWrites = Mutex()
-    internal val alerts = AlertPreferences(::update)
+    internal val alerts = AlertPreferences(::updateSession)
     private val generationFloor = marker.data.map { it[allowedGeneration] }
     internal val startup = StartupCache(dataStore, lifecycleWrites, io) { read(it, generationFloor.first()) }
     private val readable = dataStore.data.map<Preferences, Preferences?> { it }
@@ -394,3 +394,7 @@ class SettingsStore(
         }
     }
 }
+
+
+internal suspend fun SettingsStore.updateSession(expected: ServerSettings, change: (ServerSettings) -> ServerSettings) =
+    update { if (it.canResume && expected.sameSession(it)) change(it) else it }

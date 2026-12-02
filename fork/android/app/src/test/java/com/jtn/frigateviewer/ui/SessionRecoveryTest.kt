@@ -81,6 +81,15 @@ class SessionRecoveryTest : ViewerSessionFixture() {
     }
 
     @Test
+    fun alertScreenEditsReachTheExistingSessionAndViewModel() {
+        val vm = readySession()
+        val original = runOnMain { vm.session!! }
+        runBlocking { vm.alertPreferences.setEnabled(original.settings, "yard", true, null) }
+        await("alert preference observed") { "yard" in vm.savedSettings.cameraAlerts }
+        assertTrue(runOnMain { vm.savedSettings === vm.session!!.settings && original.client === vm.session!!.client })
+    }
+
+    @Test
     fun aRefusedRequestVerifiesAndRetriesWhileTheMainDispatcherIsPaused() {
         val vm = readySession()
         val api = runOnMain { vm.session!!.api }

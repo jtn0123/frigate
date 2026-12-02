@@ -5,11 +5,8 @@ import com.jtn.frigateviewer.data.StorageState
 
 /** Every alert edit, including publication, belongs to the same login that started the operation. */
 internal class AlertPreferences(
-    private val write: suspend ((ServerSettings) -> ServerSettings) -> StorageState,
+    val update: suspend (ServerSettings, (ServerSettings) -> ServerSettings) -> StorageState,
 ) {
-    suspend fun update(expected: ServerSettings, change: (ServerSettings) -> ServerSettings) =
-        write { if (it.canResume && expected.sameSession(it)) change(it) else it }
-
     suspend fun setEnabled(expected: ServerSettings, camera: String, enabled: Boolean, serverNowMs: Long?) = update(expected) { current ->
         val choices = current.cameraAlerts
         when {
