@@ -78,7 +78,8 @@ uncovered lines by file. With no diff, only the floors apply.
 `make release-local` does what "Fork - Build image" does for a `main` push,
 from this Mac (`fork/scripts/release_local.py`):
 
-1. checks `origin/main` out in a worktree of its own, `frigate-wt/release`;
+1. verifies "Checks passed" on the fetched `origin/main` commit or an identical
+   Git tree in the fetched history of `origin/next`, then checks that commit out in a worktree of its own, `frigate-wt/release`;
 2. builds the amd64 image with `dependency_images.py`, holding the Docker
    lock, and pushes it as `:main`, `:<version>` and `:<sha>-amd64`;
 3. publishes the GitHub Release `fork/<version>` with `release_notes.py`'s

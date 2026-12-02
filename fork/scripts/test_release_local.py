@@ -151,6 +151,47 @@ class TestRegistryLogin(unittest.TestCase):
         self.assertFalse(self.check(None))
 
 
+class TestCheckedMain(unittest.TestCase):
+    def test_latest_local_status_and_hosted_fallback(self):
+        for replies, expected in [
+            (["success\nfailure"], True),
+            (["pending\nsuccess"], False),
+            (["", "true"], True),
+            (["", "false"], False),
+        ]:
+            with patch.object(release_local, "run", side_effect=replies) as run:
+                self.assertIs(release_local.checks_passed("owner/repo", SHA), expected)
+                self.assertIn("Checks passed", run.call_args_list[0].args[0][-1])
+
+    def test_direct_success_needs_no_tree_search(self):
+        with (
+            patch.object(release_local, "checks_passed", return_value=True),
+            patch.object(release_local, "run") as git,
+        ):
+            release_local.require_checked_main("repo", Path("."), SHA)
+            git.assert_not_called()
+
+    def test_only_identical_checked_tree_qualifies(self):
+        for green in (True, False):
+            with (
+                patch.object(
+                    release_local, "checks_passed", side_effect=[False, green]
+                ) as status,
+                patch.object(
+                    release_local,
+                    "run",
+                    side_effect=["tree", f"{SHA} tree\na other\nb tree"],
+                ) as git,
+            ):
+                if green:
+                    release_local.require_checked_main("repo", Path("."), SHA)
+                else:
+                    with self.assertRaisesRegex(ReleaseError, "no successful"):
+                        release_local.require_checked_main("repo", Path("."), SHA)
+                self.assertEqual(status.call_args.args, ("repo", "b"))
+                self.assertIn("origin/next", git.call_args.args[0])
+
+
 class TestPreflightAndBuilder(unittest.TestCase):
     def test_docker_must_be_running(self):
         with patch.object(
@@ -269,7 +310,14 @@ class TestMain(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         self.steps = MagicMock()
-        for name in ("preflight", "ensure_builder", "checkout", "build", "publish"):
+        for name in (
+            "require_checked_main",
+            "preflight",
+            "ensure_builder",
+            "checkout",
+            "build",
+            "publish",
+        ):
             patcher = patch.object(release_local, name, getattr(self.steps, name))
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -308,7 +356,14 @@ class TestMain(unittest.TestCase):
         self.assertEqual(self.main(a_plan()), 0)
         self.assertEqual(
             self.called(),
-            ["preflight", "ensure_builder", "checkout", "build", "publish"],
+            [
+                "require_checked_main",
+                "preflight",
+                "ensure_builder",
+                "checkout",
+                "build",
+                "publish",
+            ],
         )
         self.assertEqual(self.steps.checkout.call_args.args[2], SHA)
 
@@ -318,10 +373,15 @@ class TestMain(unittest.TestCase):
         self.assertIn("build", self.called())
         self.assertIn("not publishing it again", self.output.getvalue())
 
+    def test_unchecked_main_stops_before_docker(self):
+        self.steps.require_checked_main.side_effect = ReleaseError("unchecked main")
+        self.assertEqual(self.main(a_plan()), 1)
+        self.assertEqual(self.called(), ["require_checked_main"])
+
     def test_a_failed_check_stops_before_the_build(self):
         self.steps.preflight.side_effect = ReleaseError("not signed in")
         self.assertEqual(self.main(a_plan()), 1)
-        self.assertEqual(self.called(), ["preflight"])
+        self.assertEqual(self.called(), ["require_checked_main", "preflight"])
         self.assertIn("release-local: not signed in", self.output.getvalue())
 
     def test_a_failed_build_publishes_nothing(self):

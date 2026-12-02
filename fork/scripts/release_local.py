@@ -142,6 +142,53 @@ def plan(repo: str, repo_root: Path, sha: str) -> Plan:
     )
 
 
+def checks_passed(repo: str, sha: str) -> bool:
+    """Read the current local CI status, or the hosted check of the same name."""
+    api = f"repos/{repo}/commits/{sha}"
+    states = run(
+        [
+            "gh",
+            "api",
+            "--paginate",
+            f"{api}/statuses?per_page=100",
+            "--jq",
+            '.[] | select(.context == "Checks passed") | .state',
+        ]
+    ).splitlines()
+    if states:
+        return states[0] == "success"
+    hosted = run(
+        [
+            "gh",
+            "api",
+            f"{api}/check-runs?check_name=Checks+passed",
+            "--jq",
+            '.check_runs[0] | (.status == "completed" and .conclusion == "success")',
+        ]
+    )
+    return hosted == "true"
+
+
+def require_checked_main(repo: str, root: Path, sha: str) -> None:
+    """Require success on this commit or identical contents in next's history."""
+    if checks_passed(repo, sha):
+        return
+    tree = run(["git", "rev-parse", f"{sha}^{{tree}}"], cwd=root)
+    history = run(["git", "log", "--format=%H %T", "origin/next"], cwd=root)
+    for line in history.splitlines():
+        candidate, candidate_tree = line.split()
+        if (
+            candidate != sha
+            and candidate_tree == tree
+            and checks_passed(repo, candidate)
+        ):
+            return
+    raise ReleaseError(
+        f"Cannot publish main {sha[:9]}: no successful 'Checks passed' result "
+        "for this commit or an identical tree on next"
+    )
+
+
 def preflight(docker_config: Path) -> None:
     """Fail before a long build when it could not push."""
     if subprocess.run(["docker", "info"], capture_output=True).returncode:
@@ -283,7 +330,10 @@ def main(argv: list[str] | None = None) -> int:
         Path(os.environ.get("DOCKER_CONFIG", Path.home() / ".docker")) / "config.json"
     )
     try:
-        run(["git", "fetch", "-q", "--tags", "origin", "main", "dev"], cwd=repo_root)
+        run(
+            ["git", "fetch", "-q", "--tags", "origin", "main", "next", "dev"],
+            cwd=repo_root,
+        )
         sha = run(["git", "rev-parse", "origin/main"], cwd=repo_root)
         release = plan(REPO, repo_root, sha)
         print(f"main {sha[:9]} as {release.version}", flush=True)
@@ -295,6 +345,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  release fork/{release.version} (previous: {release.previous})")
         if args.dry_run:
             return 0
+        require_checked_main(REPO, repo_root, sha)
         preflight(docker_config)
         home.mkdir(parents=True, exist_ok=True)
         ensure_builder(home)
