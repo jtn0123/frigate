@@ -10,6 +10,7 @@ import android.net.NetworkRequest
 import android.net.RouteInfo
 import android.os.Build
 import android.os.Process
+import java.io.IOException
 import java.net.ConnectException
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -39,13 +40,27 @@ internal class HttpPath(
     val network: Network? = null,
     val kind: NetworkKind = NetworkKind.WIFI,
     private val permits: (InetAddress) -> Boolean = { true },
+    internal val bindOptional: Boolean = false,
 ) {
     fun socket(): Socket = object : Socket() {
         override fun connect(endpoint: SocketAddress, timeout: Int) {
             if (!permits((endpoint as InetSocketAddress).address)) throw UntrustedNetwork()
             super.connect(endpoint, timeout)
         }
-    }.also { network?.bindSocket(it) }
+    }.also { socket -> network?.let { bindRoute(socket, bindOptional, it::bindSocket) } }
+}
+
+/**
+ * Binds [socket] to the checked network. A VPN that does not allow bypass refuses binding to
+ * another network. When that VPN does not route the server ([optional]), the system sends the
+ * unbound socket over the underlying network, which passed the same check.
+ */
+internal fun bindRoute(socket: Socket, optional: Boolean, bind: (Socket) -> Unit) {
+    try {
+        bind(socket)
+    } catch (refused: IOException) {
+        if (!optional) throw refused
+    }
 }
 
 class CleartextRoutes internal constructor(internal val current: (String) -> HttpPath?) {
@@ -80,7 +95,7 @@ class CleartextRoutes internal constructor(internal val current: (String) -> Htt
                 when {
                     !vpn -> path(active, caps, links)
                     own || active.addresses(host).any { links.routeTo(it) != null } ->
-                        path(active, caps, links, own) { links.routeTo(it) != null }
+                        path(active, caps, links, own, permits = { links.routeTo(it) != null })
                     else -> physical.firstNotNullOfOrNull { network ->
                         directPath(connectivity, network, host, links)
                     }
@@ -101,10 +116,10 @@ class CleartextRoutes internal constructor(internal val current: (String) -> Htt
         private fun directPath(cm: ConnectivityManager, network: Network, host: String, vpn: LinkProperties): HttpPath? {
             val caps = cm.getNetworkCapabilities(network)?.takeUnless { it.hasTransport(NetworkCapabilities.TRANSPORT_VPN) } ?: return null
             val links = cm.getLinkProperties(network) ?: return null
-            val direct = { peer: InetAddress ->
-                vpn.routeTo(peer) == null && links.routeTo(peer)?.let { !it.isDefaultRoute && !it.hasGateway() } == true
-            }
-            return if (network.addresses(host).any(direct)) path(network, caps, links, permits = direct) else null
+            // A server the VPN leaves out goes over the physical network, as it would with no VPN,
+            // including one behind the router on another subnet.
+            val direct = { peer: InetAddress -> vpn.routeTo(peer) == null && links.routeTo(peer) != null }
+            return if (network.addresses(host).any(direct)) path(network, caps, links, permits = direct, bindOptional = true) else null
         }
 
         private fun path(
@@ -113,6 +128,7 @@ class CleartextRoutes internal constructor(internal val current: (String) -> Htt
             links: LinkProperties,
             own: Boolean = false,
             permits: (InetAddress) -> Boolean = { true },
+            bindOptional: Boolean = false,
         ): HttpPath {
             val transports = listOf(
                 NetworkCapabilities.TRANSPORT_WIFI,
@@ -133,7 +149,7 @@ class CleartextRoutes internal constructor(internal val current: (String) -> Htt
                 NetworkCapabilities.TRANSPORT_CELLULAR in transports -> NetworkKind.MOBILE
                 else -> NetworkKind.WIFI
             }
-            return HttpPath(key, own, network, kind, permits)
+            return HttpPath(key, own, network, kind, permits, bindOptional)
         }
 
         private fun fingerprint(value: String) = MessageDigest.getInstance("SHA-256")

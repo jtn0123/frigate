@@ -109,6 +109,9 @@ class SessionRecoveryTest : ViewerSessionFixture() {
         assertEquals(null, runOnMain { vm.networkConsent.pending })
         runOnMain { vm.networkConsent.reopen() }
         assertEquals("away", runOnMain { vm.networkConsent.pending })
+        // The refresh after another denied request keeps the reopened prompt.
+        runOnMain { vm.networkConsent.update(com.jtn.frigateviewer.data.HttpPath("away")) }
+        assertEquals("away", runOnMain { vm.networkConsent.pending })
         failWrites.set(true)
         runOnMain {
             vm.networkConsent.dismiss()

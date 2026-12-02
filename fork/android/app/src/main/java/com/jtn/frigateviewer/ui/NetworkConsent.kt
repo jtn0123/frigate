@@ -73,6 +73,8 @@ internal class NetworkConsent(
     }
 
     fun reopen() {
+        // Forget the earlier Cancel, or the next denied request's refresh would close the prompt again.
+        current?.let(asked::remove)
         pending = current
     }
 

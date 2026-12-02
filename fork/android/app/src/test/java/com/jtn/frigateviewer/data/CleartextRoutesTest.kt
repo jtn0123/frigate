@@ -9,6 +9,8 @@ import android.net.RouteInfo
 import androidx.test.core.app.ApplicationProvider
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.SocketException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -69,7 +71,7 @@ class CleartextRoutesTest {
     }
 
     @Test
-    fun splitVpnUsesOnlyAnOnLinkPhysicalRouteAndBindsTheCheckedNetwork() {
+    fun splitVpnUsesARoutedPhysicalNetworkAndBindsTheCheckedNetwork() {
         val cm = ApplicationProvider.getApplicationContext<Context>().getSystemService(ConnectivityManager::class.java)
         val vpn = requireNotNull(cm.activeNetwork)
         val wifi = ShadowNetwork.newInstance(123)
@@ -83,11 +85,15 @@ class CleartextRoutesTest {
         shadowOf(cm).setNetworkCapabilities(wifi, wifiCaps)
         shadowOf(cm).networkCallbacks.forEach { it.onAvailable(wifi) }
         shadowOf(cm).setLinkProperties(vpn, links("198.51.100.0/24"))
-        shadowOf(cm).setLinkProperties(wifi, links("0.0.0.0/0"))
+        shadowOf(cm).setLinkProperties(wifi, links("203.0.113.0/24"))
         assertNull(routes.current(host))
+        // A recorder on another subnet behind the router is reached through the default route.
+        shadowOf(cm).setLinkProperties(wifi, links("0.0.0.0/0"))
+        assertEquals(NetworkKind.WIFI, routes.current(host)?.kind)
         shadowOf(cm).setLinkProperties(wifi, links("192.0.2.0/24"))
         val lan = requireNotNull(routes.current(host))
         assertEquals(NetworkKind.WIFI, lan.kind)
+        assertTrue(lan.bindOptional)
         val saved = ServerSettings(baseUrl = "http://$host", token = "test")
         assertThrows(UntrustedNetwork::class.java) { saved.cleartextAccess(routes)!!.path() }
         val gate = saved.copy(trustedNetworks = setOf(requireNotNull(lan.fingerprint))).cleartextAccess(routes)!!
@@ -108,7 +114,23 @@ class CleartextRoutesTest {
         assertThrows(UntrustedNetwork::class.java) { gate.path() }
         val carried = requireNotNull(routes.current(host))
         assertEquals(NetworkKind.VPN, carried.kind)
+        assertFalse(carried.bindOptional)
         carried.socket().use { assertTrue(shadowOf(vpn).isSocketBound(it)) }
+    }
+
+    @Test
+    fun aRefusedBindFallsBackOnlyForAServerTheVpnDoesNotRoute() {
+        val refuse = { _: Socket -> throw SocketException("EPERM") }
+        Socket().use { socket ->
+            bindRoute(socket, optional = true, bind = refuse)
+            assertFalse(socket.isClosed)
+            assertThrows(SocketException::class.java) { bindRoute(socket, optional = false, bind = refuse) }
+        }
+        var bound: Socket? = null
+        Socket().use { socket ->
+            bindRoute(socket, optional = true) { bound = it }
+            assertEquals(socket, bound)
+        }
     }
 
     @Test
