@@ -24,6 +24,7 @@ import com.jtn.frigateviewer.alerts.AlertForeground
 import com.jtn.frigateviewer.alerts.AlertTarget
 import com.jtn.frigateviewer.alerts.AlertWork
 import com.jtn.frigateviewer.alerts.OpenCameraAlert
+import com.jtn.frigateviewer.alerts.expiryGeneration
 import com.jtn.frigateviewer.ui.App
 import com.jtn.frigateviewer.ui.AppViewModel
 import com.jtn.frigateviewer.ui.FrigateTheme
@@ -58,6 +59,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private var shortcut by mutableStateOf<ShortcutTarget?>(null)
+    private var expiredGeneration by mutableStateOf<Long?>(null)
     private var alertTarget by mutableStateOf<AlertTarget?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -66,6 +68,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         // Once only: a recreated activity has already opened it.
         if (savedInstanceState == null) openFromWidget(intent)
+        expiredGeneration = expiryGeneration(this, intent)
         if (savedInstanceState?.getBoolean("alert_pending") != false) alertTarget = AlertTarget.from(this, intent)
         shortcut = if (intent.fromHistory) {
             null
@@ -80,6 +83,12 @@ class MainActivity : ComponentActivity() {
             FrigateTheme(vm.theme) {
                 LaunchedEffect(vm.appLock) { hideFromRecents(vm.appLock) }
                 ViewerShortcuts(vm, shortcut) { shortcut = null }
+                LaunchedEffect(vm.loaded, expiredGeneration) {
+                    if (vm.loaded) {
+                        expiredGeneration?.let(vm::openExpiredAlert)
+                        expiredGeneration = null
+                    }
+                }
                 AlertForeground(vm)
                 OpenCameraAlert(alertTarget, vm) {
                     alertTarget = null
@@ -115,6 +124,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        expiredGeneration = expiryGeneration(this, intent)
         shortcut = ShortcutTarget.from(intent)
         alertTarget = AlertTarget.from(this, intent)
         openFromWidget(intent)

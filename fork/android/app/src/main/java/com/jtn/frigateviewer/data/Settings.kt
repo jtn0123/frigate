@@ -63,6 +63,9 @@ data class ServerSettings(
     val generation: Long = 0,
     val reason: SignOutReason = SignOutReason.NONE,
     val storage: StorageState = StorageState.READY,
+    val lastAlertCheckMs: Long = 0,
+    val alertExpiryNotified: Boolean = false,
+    val alertLoginRequired: Boolean = false,
     val trustedNetworks: Set<String> = emptySet(),
     val cameraAlerts: Map<String, AlertCursor> = emptyMap(),
 ) {
@@ -146,6 +149,9 @@ class SettingsStore(
         val tunnelConfig = stringPreferencesKey("tunnel_config")
         val tunnelName = stringPreferencesKey("tunnel_name")
         val tunnelEnabled = booleanPreferencesKey("tunnel_enabled")
+        val lastAlertCheckMs = longPreferencesKey("last_alert_check_ms")
+        val alertExpiryNotified = booleanPreferencesKey("alert_expiry_notified")
+        val alertLoginRequired = booleanPreferencesKey("alert_login_required")
         val trustedNetworks = stringSetPreferencesKey("trusted_http_networks")
         val signedOut = booleanPreferencesKey("signed_out")
 
@@ -164,6 +170,9 @@ class SettingsStore(
             appLock = p[appLock] ?: false,
             signedOut = p[signedOut] ?: false,
             cameraAlerts = p.cameraAlerts(),
+            lastAlertCheckMs = p[lastAlertCheckMs] ?: 0,
+            alertExpiryNotified = p[alertExpiryNotified] ?: false,
+            alertLoginRequired = p[alertLoginRequired] ?: false,
             trustedNetworks = p[trustedNetworks].orEmpty(),
         )
 
@@ -248,7 +257,14 @@ class SettingsStore(
         val retired = blockSavedLogin()
         val saved = dataStore.edit { p ->
             p.remove(gridKey)
-            write(p, settings.copy(cameraAlerts = emptyMap(), gridColumns = settings.columnsForLogin(Keys.metadata(p))))
+            val fresh = settings.copy(
+                cameraAlerts = emptyMap(),
+                gridColumns = settings.columnsForLogin(Keys.metadata(p)),
+                lastAlertCheckMs = 0,
+                alertExpiryNotified = false,
+                alertLoginRequired = false,
+            )
+            write(p, fresh)
             p[Keys.generation] = maxOf(retired, p[Keys.generation] ?: 0) + 1
             p.remove(reasonKey)
         }
@@ -307,6 +323,9 @@ class SettingsStore(
         p[Keys.markReviewed] = settings.markReviewedOnOpen
         p[Keys.trackReviews] = settings.trackReviews
         p[Keys.theme] = settings.theme
+        p[Keys.lastAlertCheckMs] = settings.lastAlertCheckMs
+        p[Keys.alertExpiryNotified] = settings.alertExpiryNotified
+        p[Keys.alertLoginRequired] = !token && settings.alertLoginRequired
         p.writeAlerts(settings.cameraAlerts)
         p[Keys.trustedNetworks] = settings.trustedNetworks
         p[Keys.appLock] = settings.appLock

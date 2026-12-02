@@ -5,4 +5,7 @@
     <string name="http_trust">Trust network</string>
     <string name="http_connection">Unencrypted connection</string>
     <string name="http_connection_detail">HTTP exposes your login to the network. The viewer uses your session only on a trusted route.</string>
+    <string name="alert_login_expired">Sign in again to keep camera alerts</string>
+    <string name="alert_last_checked">Last checked %1$s</string>
+    <string name="alert_never_checked">No successful check yet</string>
 </resources>

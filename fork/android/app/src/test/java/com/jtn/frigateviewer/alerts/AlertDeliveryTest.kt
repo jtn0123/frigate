@@ -61,7 +61,7 @@ class AlertDeliveryTest {
     private val manager by lazy { app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager }
     private val work get() = WorkManager.getInstance(app)
     private var now = 105_000L
-    private val check by lazy { AlertCheck(container, notices::permitted, notices::show) { now } }
+    private val check by lazy { AlertCheck(container, notices::permitted, notices::show, notices::expired) { now } }
     private val yard = ReviewItem("first", "yard", 101.0, severity = "alert", thumbPath = "")
 
     @Before
@@ -168,6 +168,35 @@ class AlertDeliveryTest {
     }
 
     @Test
+    fun expiredProfileOrReviewPostsOncePerLoginAndPreservesTheLastSuccessfulTime() = runBlocking {
+        allow()
+        for (stage in listOf("profile", "review")) {
+            val login = store.save(ServerSettings(baseUrl = server.server.url("/").toString(), token = "saved"))
+            optIn("yard")
+            profile()
+            reviews()
+            check.run()
+            assertEquals(now, store.settings.first().lastAlertCheckMs)
+            now += 1_000
+            if (stage == "review") profile()
+            server.server.enqueue(MockResponse.Builder().code(401).build())
+            check.run()
+            val notice = manager.activeNotifications.single()
+            assertEquals(android.app.Notification.VISIBILITY_SECRET, notice.notification.visibility)
+            assertEquals(login.generation, expiryGeneration(app, shadowOf(notice.notification.contentIntent).savedIntent))
+            assertEquals("Sign in again to keep camera alerts", notice.notification.extras.getCharSequence("android.title"))
+            manager.cancelAll()
+            server.server.enqueue(MockResponse.Builder().code(401).build())
+            check.run()
+            assertTrue(manager.activeNotifications.isEmpty())
+            assertEquals(now - 1_000, store.settings.first().lastAlertCheckMs)
+            assertTrue(store.settings.first().alertLoginRequired)
+            store.update { it.copy(token = "renewed") }
+            assertFalse(store.settings.first().alertLoginRequired)
+        }
+    }
+
+    @Test
     fun aDifferentRecorderProfileCannotProvideCamerasForTheSavedLogin() = runBlocking {
         val named = ServerSettings(baseUrl = server.server.url("/").toString(), username = "owner", token = "test")
         store.save(named)
@@ -197,7 +226,7 @@ class AlertDeliveryTest {
                     return json(Json.encodeToString(listOf(yard)))
                 }
             }
-            val running = async(Dispatchers.IO) { AlertCheck(container, { granted }, notices::show) { now }.run() }
+            val running = async(Dispatchers.IO) { AlertCheck(container, { granted }, notices::show, notices::expired) { now }.run() }
             try {
                 kotlinx.coroutines.withTimeout(10_000) { started.await() }
                 when (change) {

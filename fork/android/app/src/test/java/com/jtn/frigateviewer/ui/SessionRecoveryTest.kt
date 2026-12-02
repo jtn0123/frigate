@@ -117,6 +117,19 @@ class SessionRecoveryTest : ViewerSessionFixture() {
     }
 
     @Test
+    fun expiryNotificationOpensSignInOnlyForItsOwnExpiredLogin() {
+        val vm = readySession()
+        val generation = runOnMain { vm.savedSettings.generation }
+        runBlocking { store.update { it.copy(alertExpiryNotified = true, alertLoginRequired = true) } }
+        await("expiry marker observed") { vm.savedSettings.alertLoginRequired }
+        runOnMain { vm.openExpiredAlert(generation - 1) }
+        assertTrue(runOnMain { vm.session != null })
+        runOnMain { vm.openExpiredAlert(generation) }
+        await("notification opened sign-in") { vm.session == null }
+        assertEquals(uiText(R.string.failure_session_expired), runOnMain { vm.loginError })
+    }
+
+    @Test
     fun aRefusedRequestVerifiesAndRetriesWhileTheMainDispatcherIsPaused() {
         val vm = readySession()
         val api = runOnMain { vm.session!!.api }

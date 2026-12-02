@@ -154,6 +154,9 @@ class AlertSettingsTest {
         }
         compose.awaitText("Choose cameras")
         compose.onNodeWithText("Choose cameras").performClick()
+        compose.awaitText("No successful check yet")
+        runBlocking { store.update { it.copy(lastAlertCheckMs = 100_000L) } }
+        compose.awaitText("Last checked", substring = true)
         compose.awaitText("Turn off alerts for YARD")
         compose.onNodeWithText("Turn off alerts for YARD").performClick()
         compose.awaitText("Alert notifications off")

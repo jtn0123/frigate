@@ -389,6 +389,13 @@ class AppViewModel(
     fun rejectHttpLogin() = form.rejectHttpLogin()
 
     /** An explicit way back to sign-in when an unverifiable endpoint keeps refusing the account. */
+    internal fun openExpiredAlert(generation: Long) {
+        val current = session ?: return
+        if (current.settings.generation == generation && current.settings.alertLoginRequired && current.token == current.settings.token) {
+            endSession(SignOutReason.EXPIRED)
+        }
+    }
+
     fun leaveReconnectingSession() {
         endWrite?.cancel()
         pendingEnd = null

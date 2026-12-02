@@ -41,6 +41,13 @@ import kotlinx.coroutines.launch
 internal fun AlertSettings(session: Session, preferences: AlertPreferences, label: (String) -> String) = key(session.settings.generation) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     AlertSection(expanded, onExpand = { expanded = !expanded }) {
+        val checked = session.settings.lastAlertCheckMs
+        val last = if (checked > 0) {
+            stringResource(R.string.alert_last_checked, java.text.DateFormat.getDateTimeInstance().format(java.util.Date(checked)))
+        } else {
+            stringResource(R.string.alert_never_checked)
+        }
+        Text(last, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyMedium)
         AlertChoices(session, preferences, label)
     }
 }
