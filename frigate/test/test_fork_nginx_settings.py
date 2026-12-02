@@ -61,8 +61,10 @@ class TestGetNginxSettings(unittest.TestCase):
             {
                 "internal": 5000,
                 "internal_port": 5000,
+                "internal_ipv6": None,
                 "external": 8971,
                 "external_port": 8971,
+                "external_ipv6": None,
             },
         )
         self.assertTrue(settings["tls"]["enabled"])
@@ -82,6 +84,15 @@ class TestGetNginxSettings(unittest.TestCase):
         self.assertEqual(listen["internal_port"], 5001)
         self.assertEqual(listen["external"], "[2001:db8::1]:8443")
         self.assertEqual(listen["external_port"], 8443)
+
+    def test_ipv6_adds_a_listener_only_for_the_wildcard_port(self):
+        listen = self._settings(
+            "networking:\n"
+            "  ipv6: {enabled: true}\n"
+            "  listen: {internal: '127.0.0.1:5000', external: 8971}\n"
+        )["listen"]
+        self.assertIsNone(listen["internal_ipv6"])
+        self.assertEqual(listen["external_ipv6"], "[::]:8971")
 
     def test_json_config_is_read(self):
         settings = self._settings(

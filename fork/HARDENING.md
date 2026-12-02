@@ -78,7 +78,9 @@ fork does not do it (see the recommendations below).
   `telemetry.stats.network_bandwidth` stat needs nethogs with `CAP_NET_ADMIN`
   and `CAP_NET_RAW` as root, so it cannot work in the main image; leave it off.
 - A custom TLS certificate mounted at `/etc/letsencrypt/live/frigate` must be
-  readable by uid 65534, because nginx runs as that user. The generated
+  readable by uid 65534, because nginx runs as that user. Grant its group
+  read access to both files and search access to their parent directories
+  and any certbot symlink target directories on the host. The generated
   self-signed pair is only written when neither file exists, so a mounted pair
   is never modified.
 - A read-only root filesystem is not supported: nginx's start script edits

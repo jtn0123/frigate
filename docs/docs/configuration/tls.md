@@ -47,6 +47,8 @@ frigate:
 
 Within the folder, the private key is expected to be named `privkey.pem` and the certificate is expected to be named `fullchain.pem`.
 
+The main fork image runs nginx as UID and GID 65534 by default. On the host, grant the runtime group read access to both files and search access to their parent directories, including the targets of any symlinks. Certbot preserves the key's group and group-read permission on renewal. Frigate leaves mounted certificate ownership and modes unchanged.
+
 Note that certbot uses symlinks, and those can't be followed by the container unless it has access to the targets as well, so if using certbot you'll also have to mount the `archive` folder for your domain, e.g.:
 
 ```yaml {3-5}
