@@ -46,7 +46,7 @@ sealed interface Failure {
     data object Forbidden : Failure
 
     /** Another unsuccessful status [code], for the request to [path]. */
-    data class Http(val code: Int, val path: String?) : Failure
+    data class Http(val code: Int, val path: String?, val reason: String? = null) : Failure
 
     /** The reply is not what Frigate sends, as after a server upgrade changed it. */
     data object BadResponse : Failure
@@ -80,7 +80,7 @@ fun failureOf(e: Exception): Failure = foregroundFailure(e) ?: certificateFailur
     e is ConnectException -> Failure.Offline
     e is SocketTimeoutException -> Failure.Timeout
     e is HttpException && e.code == HTTP_FORBIDDEN -> Failure.Forbidden
-    e is HttpException -> Failure.Http(e.code, e.path)
+    e is HttpException -> Failure.Http(e.code, e.path, e.reason)
     e is InvalidAddressException -> Failure.InvalidAddress
     // Includes SerializationException: a reply that is not what Frigate sends.
     e is IllegalArgumentException -> Failure.BadResponse

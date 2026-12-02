@@ -35,12 +35,10 @@ val Failure.text: UiText
         Failure.Offline -> uiText(R.string.failure_offline)
         Failure.Timeout -> uiText(R.string.failure_timeout)
         Failure.Forbidden -> uiText(R.string.failure_forbidden)
-        is Failure.Http -> if (path !=
-            null
-        ) {
-            uiText(R.string.failure_http_path, code.toString(), path)
-        } else {
-            uiText(R.string.failure_http, code)
+        is Failure.Http -> when {
+            reason != null -> UiText.Plain(reason)
+            path != null -> uiText(R.string.failure_http_path, code.toString(), path)
+            else -> uiText(R.string.failure_http, code)
         }
         Failure.BadResponse -> uiText(R.string.failure_bad_response)
         Failure.InvalidAddress -> uiText(R.string.failure_invalid_address)

@@ -138,9 +138,9 @@ internal fun SavedClipsScreen(vm: AppViewModel, session: Session, playingId: Str
     }
 }
 
-private fun Failure.deleteMessage() = when (this) {
+internal fun Failure.deleteMessage() = when (this) {
     Failure.Forbidden, is Failure.Refused -> uiText(R.string.clips_delete_forbidden)
-    is Failure.Http -> when (code) {
+    is Failure.Http -> reason?.let(UiText::Plain) ?: when (code) {
         400 -> uiText(R.string.clips_delete_in_use)
         404 -> uiText(R.string.clips_unavailable)
         else -> clipMessage

@@ -83,6 +83,7 @@ fun SettingsScreen(vm: AppViewModel, session: Session) {
                         stringResource(R.string.set_signed_in_as),
                         settings.username.ifEmpty { stringResource(R.string.set_no_login) },
                     )
+                    ServerVersionNotice(session.client, vm.serverVersion)
                     Info(Icons.Outlined.Storage, stringResource(R.string.set_frigate_version), versionText(vm.serverVersion).resolve())
                     Info(
                         Icons.Outlined.MonitorHeart,

@@ -31,6 +31,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -98,12 +99,13 @@ fun CameraControls(vm: AppViewModel, camera: Camera) {
             )
         }
         shown.forEach { switch ->
-            val on = state[switch.key] == true
+            val pending = control.switches.value(camera.name, switch.key)
+            val on = pending ?: (state[switch.key] == true)
             Toggle(
                 stringResource(switch.title),
                 stringResource(switch.description),
                 checked = on,
-                enabled = control.commands != null,
+                enabled = control.commands != null && pending == null,
                 padding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
                 onChange = { turnOn ->
                     if (!turnOn && switch.confirmOff) confirming = switch else control.setSwitch(camera.name, switch.key, turnOn)
@@ -112,7 +114,9 @@ fun CameraControls(vm: AppViewModel, camera: Camera) {
         }
         if (camera.onvif) {
             when (val ptz = vm.ptz[camera.name]) {
-                is Remote.Ready -> ptz.value.takeIf { it.any }?.let { PtzPad(it) { command -> control.ptz(camera.name, command) } }
+                is Remote.Ready -> ptz.value.takeIf { it.any }?.let { info ->
+                    key(camera.name) { PtzPad(info) { command -> control.ptz(camera.name, command) } }
+                }
                 is Remote.Failed -> RetryLine(stringResource(R.string.cam_ptz_unavailable), Modifier.padding(start = 20.dp, end = 8.dp)) {
                     api?.let { vm.ptz.retry(it, camera.name) }
                 }
