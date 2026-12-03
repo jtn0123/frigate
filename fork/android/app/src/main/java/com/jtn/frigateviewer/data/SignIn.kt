@@ -99,6 +99,7 @@ class SignIn(
             certificatePin = probe.certificatePin,
             signedOut = false,
             trustedNetworks = probe.trustedNetworks,
+            noLoginConfirmed = if (user.isBlank()) previous.noLoginConfirmed + probe.baseUrl else previous.noLoginConfirmed,
         )
         // Prove the credentials work before they are saved.
         return SignInResult.SignedIn(settings, Session(settings, settings.cleartextAccess(routes)).api.config())

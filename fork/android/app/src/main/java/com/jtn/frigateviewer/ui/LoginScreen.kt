@@ -52,6 +52,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.data.FrigateApi
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 @Composable
 fun LoginScreen(vm: AppViewModel) {
@@ -61,8 +63,18 @@ fun LoginScreen(vm: AppViewModel) {
     // Not saveable: saved instance state is written outside the app's encrypted settings.
     var password by remember { mutableStateOf("") }
     var selfSigned by rememberSaveable { mutableStateOf(saved.selfSignedCert) }
+    var confirmNoLogin by rememberSaveable { mutableStateOf<String?>(null) }
+    var acceptedNoLogin by rememberSaveable { mutableStateOf<String?>(null) }
     val canConnect = url.isNotBlank() && !vm.loggingIn
-    val connect = { vm.login(url, user, password, selfSigned) }
+    val connect = {
+        val confirmed = vm.savedSettings.noLoginConfirmed + setOfNotNull(acceptedNoLogin)
+        val unconfirmed = unconfirmedNoLoginUrl(url, user, confirmed)
+        if (unconfirmed != null) {
+            confirmNoLogin = unconfirmed
+        } else {
+            vm.login(url, user, password, selfSigned)
+        }
+    }
 
     Column(
         Modifier
@@ -171,7 +183,38 @@ fun LoginScreen(vm: AppViewModel) {
     }
 
     vm.pendingCertificate?.let { CertificateDialog(it, onTrust = vm::trustCertificate, onCancel = vm::rejectCertificate) }
-    if (!vm.locked) vm.pendingHttpLogin?.let { HttpLoginDialog(it, onAllow = vm::allowHttpLogin, onCancel = vm::rejectHttpLogin) }
+    if (!vm.locked) {
+        vm.pendingHttpLogin?.let { HttpLoginDialog(it, onAllow = vm::allowHttpLogin, onCancel = vm::rejectHttpLogin) }
+        confirmNoLogin?.let { pendingUrl ->
+            NoLoginDialog(
+                onConnect = {
+                    acceptedNoLogin = pendingUrl
+                    confirmNoLogin = null
+                    vm.login(url, user, password, selfSigned)
+                },
+                onCancel = { confirmNoLogin = null },
+            )
+        }
+    }
+}
+
+/** Normalized server URL that still needs confirmation before connecting without a username, or null. */
+internal fun unconfirmedNoLoginUrl(url: String, user: String, confirmed: Set<String>): String? {
+    if (user.isNotBlank()) return null
+    val base = FrigateApi.normalizeBaseUrl(url)
+    return base.takeIf { it.toHttpUrlOrNull() != null && it !in confirmed }
+}
+
+/** Asks before connecting to Frigate's unauthenticated port with a blank username. */
+@Composable
+internal fun NoLoginDialog(onConnect: () -> Unit, onCancel: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text(stringResource(R.string.set_login_no_login_title)) },
+        text = { Text(stringResource(R.string.set_login_no_login_detail)) },
+        confirmButton = { TextButton(onClick = onConnect) { Text(stringResource(R.string.set_login_no_login_confirm)) } },
+        dismissButton = { TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) } },
+    )
 }
 
 /** Asks before a password goes over plain HTTP to a private or shared address. */

@@ -15,7 +15,7 @@
     <string name="set_group_about">About</string>
     <string name="set_address">Address</string>
     <string name="set_signed_in_as">Signed in as</string>
-    <string name="set_no_login">No login (unauthenticated port)</string>
+    <string name="set_no_login">No login (anyone on your network has full control)</string>
     <string name="set_frigate_version">Frigate version</string>
     <string name="set_server_health">Server health</string>
     <string name="set_server_health_detail">Uptime, load, detectors and cameras</string>
@@ -98,7 +98,7 @@
     <string name="set_log_report_title">Frigate tunnel report</string>
 
     <!-- Signing in (ui/LoginScreen.kt). -->
-    <string name="set_login_intro">Connect to your Frigate server. Use port 8971 with your Frigate login, or port 5000 without one.</string>
+    <string name="set_login_intro">Connect to your Frigate server. Port 8971 with your Frigate login is recommended. Port 5000 has no login: anyone on your network has full control.</string>
     <string name="set_login_group">Login</string>
     <string name="set_login_address">Server address</string>
     <string name="set_login_self_signed">Self-signed certificate</string>
@@ -106,6 +106,9 @@
     <string name="set_login_username">Username (optional)</string>
     <string name="set_login_password">Password</string>
     <string name="set_login_connect">Connect</string>
+    <string name="set_login_no_login_title">Connect without a login?</string>
+    <string name="set_login_no_login_detail">With no username, Frigate\'s unauthenticated port gives anyone on your network full control of your server. Use port 8971 with a Frigate login instead if you can.</string>
+    <string name="set_login_no_login_confirm">Connect anyway</string>
     <string name="set_cert_changed">Certificate changed</string>
     <string name="set_cert_trust_title">Trust this certificate?</string>
     <string name="set_cert_changed_detail">This server now presents a different certificate from the one you trusted. Continue only if you replaced it, for example by reinstalling Frigate.</string>

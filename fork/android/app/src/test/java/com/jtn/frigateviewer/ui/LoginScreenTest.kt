@@ -1,6 +1,10 @@
 package com.jtn.frigateviewer.ui
 
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -16,13 +20,19 @@ import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.SavedStateHandle
+import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.SignOutReason
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -168,6 +178,110 @@ class LoginScreenTest {
             assertFalse(vm.loggingIn)
             assertNull(vm.loginError)
         }
+    }
+
+    @Test
+    fun introRecommendsAuthenticatedPortAndWarnsAboutNoLoginPort() {
+        show()
+
+        compose.onNode(hasTextContaining("Port 8971 with your Frigate login is recommended")).assertExists()
+        compose.onNode(hasTextContaining("Port 5000 has no login: anyone on your network has full control")).assertExists()
+    }
+
+    @Test
+    fun blankUsernameAsksForConfirmationAndCancelingSendsNothing() {
+        MockWebServer().use { server ->
+            server.start()
+            show()
+            compose.onNodeWithText("Server address").performTextReplacement(server.url("/").toString())
+            compose.onNodeWithText("Connect").performScrollTo().performClick()
+
+            compose.onNodeWithText("Connect without a login?").assertExists()
+            compose.onNode(hasTextContaining("anyone on your network full control")).assertExists()
+            assertEquals("Nothing sent before confirming", 0, server.requestCount)
+
+            compose.onNodeWithText("Cancel").performClick()
+
+            compose.onNodeWithText("Connect without a login?").assertDoesNotExist()
+            assertEquals(0, server.requestCount)
+        }
+    }
+
+    @Test
+    fun connectingWithAUsernameDoesNotShowTheNoLoginConfirmation() {
+        show()
+        compose.onNodeWithText("Server address").performTextReplacement("http://100.101.102.103:5000")
+        compose.onNodeWithText("Username (optional)").performTextReplacement("admin")
+        compose.onNodeWithText("Password").performTextReplacement("secret")
+        compose.onNodeWithText("Connect").performScrollTo().performClick()
+
+        compose.onNodeWithText("Connect without a login?").assertDoesNotExist()
+    }
+
+    @Test
+    fun acceptingBlankUsernameConnectsAndIsRememberedForThatServer() {
+        MockWebServer().use { server ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
+                    "/api/fork/app/config" -> json("""{"cameras": {}}""")
+                    "/api/review" -> json("[]")
+                    "/api/version" -> MockResponse.Builder().body("0.18.0").build()
+                    else -> json("{}", code = 404)
+                }
+            }
+            server.start()
+            val url = server.url("/").toString()
+            val store = testSettingsStore(File(temp.root, "nologin.preferences_pb"), storeScope)
+            val vm = AppViewModel(SavedStateHandle(), store)
+            var current by mutableStateOf(vm)
+            compose.setContent { key(current) { LoginScreen(current) } }
+            compose.awaitMain { vm.loaded }
+
+            compose.onNodeWithText("Server address").performTextReplacement(url)
+            compose.onNodeWithText("Connect").performScrollTo().performClick()
+            compose.onNodeWithText("Connect without a login?").assertExists()
+
+            compose.onNodeWithText("Connect anyway").performClick()
+
+            compose.awaitMain { vm.session != null }
+            assertTrue(FrigateApi.normalizeBaseUrl(url) in runBlocking { store.settings.first() }.noLoginConfirmed)
+
+            compose.runOnIdle { vm.logout() }
+            compose.awaitMain { vm.session == null && runBlocking { store.settings.first() }.signedOut }
+
+            val restarted = AppViewModel(SavedStateHandle(), store)
+            compose.runOnIdle { current = restarted }
+            compose.awaitMain { restarted.loaded }
+
+            compose.onNodeWithText("Server address").performTextReplacement(url)
+            compose.onNodeWithText("Connect").performScrollTo().performClick()
+
+            compose.onNodeWithText("Connect without a login?").assertDoesNotExist()
+            compose.awaitMain { restarted.session != null }
+        }
+    }
+
+    @Test
+    fun anotherServerStillAsksForNoLoginConfirmation() {
+        val store = testSettingsStore(File(temp.root, "other.preferences_pb"), storeScope)
+        runBlocking {
+            store.save(
+                com.jtn.frigateviewer.data.ServerSettings(
+                    baseUrl = "http://192.168.1.10:5000/",
+                    signedOut = true,
+                    noLoginConfirmed = setOf("http://192.168.1.10:5000/"),
+                ),
+            )
+            store.clearSession()
+        }
+        val vm = AppViewModel(SavedStateHandle(), store)
+        compose.setContent { LoginScreen(vm) }
+        compose.awaitMain { vm.loaded }
+
+        compose.onNodeWithText("Server address").performTextReplacement("http://192.168.1.20:5000")
+        compose.onNodeWithText("Connect").performScrollTo().performClick()
+
+        compose.onNodeWithText("Connect without a login?").assertExists()
     }
 
     private fun hasTextContaining(text: String) = androidx.compose.ui.test.hasText(text, substring = true)
