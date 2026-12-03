@@ -195,6 +195,7 @@ internal const val ETHERNET = "Ethernet"
  */
 class AndroidDirectRoute(context: Context) : DirectRoute {
     private val connectivity = context.applicationContext.getSystemService(ConnectivityManager::class.java)
+    private val resolver by lazy { createDnsResolver(context.applicationContext) }
     private val myUid = Process.myUid()
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
     private var physicalDefault: Network? = null
@@ -271,7 +272,7 @@ class AndroidDirectRoute(context: Context) : DirectRoute {
             ?: (planProbe(null, networks.mapValues { view(it.value) }, true) as? ProbePlan.Over)?.network
             ?: throw UnknownHostException("No underlying network")
         return withTimeoutOrNull(PROBE_MS.toLong()) {
-            resolvePeers(config, preferIpv6) { host -> networkAddresses(physical, host, fresh = true) }
+            resolvePeers(config, preferIpv6) { host -> freshAddresses(resolver, physical, host) }
         } ?: throw UnknownHostException("VPN endpoint lookup timed out")
     }
 

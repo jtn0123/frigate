@@ -73,6 +73,7 @@ fun LiveVideo(
     modifier: Modifier = Modifier,
     route: Int = 0,
     covered: Boolean = false,
+    minimumSnapshotMs: Long = LocalSnapshotIntervals.current.detail,
     onState: (LiveState) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -238,7 +239,7 @@ fun LiveVideo(
             FittedLiveFrame(
                 api = session.api,
                 camera = camera,
-                intervalMs = if (state.fallback) FAILED_SNAPSHOT_MS else CONNECTING_SNAPSHOT_MS,
+                intervalMs = maxOf(minimumSnapshotMs, if (state.fallback) FAILED_SNAPSHOT_MS else CONNECTING_SNAPSHOT_MS),
                 modifier = Modifier.fillMaxSize(),
                 active = !covered,
             )

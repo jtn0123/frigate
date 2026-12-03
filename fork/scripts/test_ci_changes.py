@@ -57,9 +57,23 @@ def jobs_for(*changed: str, event: dict[str, str] | None = None) -> dict[str, st
     return dict(line.split("=", 1) for line in result.stdout.split())
 
 
-def outputs(web: bool, python: bool, backend: bool, coverage: bool) -> dict[str, str]:
-    """The four outputs as the script writes them."""
-    flags = {"web": web, "python": python, "backend": backend, "coverage": coverage}
+def outputs(
+    web: bool,
+    python: bool,
+    backend: bool,
+    coverage: bool,
+    android: bool = False,
+    android_device: bool = False,
+) -> dict[str, str]:
+    """The area outputs as the script writes them."""
+    flags = {
+        "web": web,
+        "python": python,
+        "backend": backend,
+        "coverage": coverage,
+        "android": android,
+        "android_device": android_device,
+    }
     return {name: str(value).lower() for name, value in flags.items()}
 
 
@@ -122,14 +136,70 @@ class TestCiChanges(unittest.TestCase):
                 "fork/android/README.md",
                 "fork/ledger/AN10.md",
             ),
-            outputs(web=False, python=True, backend=False, coverage=False),
+            outputs(
+                web=False,
+                python=True,
+                backend=False,
+                coverage=False,
+                android=True,
+                android_device=True,
+            ),
         )
         # Without a ledger row nothing in this workflow covers it; Fork -
         # Android does.
         self.assertEqual(
             jobs_for("fork/android/app/src/main/java/com/jtn/frigateviewer/App.kt"),
-            outputs(web=False, python=False, backend=False, coverage=False),
+            outputs(
+                web=False, python=False, backend=False, coverage=False, android=True
+            ),
         )
+
+    def test_android_and_device_paths(self):
+        # I168: the rules local_ci.py's ANDROID_RE and ANDROID_DEVICE_RE held,
+        # now in this one place. Device paths always run the Android gate too,
+        # and check.sh holds the gate, so it runs it (I37).
+        for path, android, device in (
+            ("fork/android/app/proguard-rules.pro", True, True),
+            ("fork/android/app/build.gradle.kts", True, True),
+            ("fork/android/gradle/libs.versions.toml", True, True),
+            ("fork/android/app/src/androidTest/java/Test.kt", True, True),
+            ("fork/android/app/src/test/Test.kt", True, False),
+            ("fork/android/README.md", True, False),
+            ("docs/static/frigate-api.yaml", True, False),
+            (".github/workflows/fork-android.yml", True, False),
+            (".github/workflows/fork-android-device.yml", True, True),
+            ("fork/scripts/check.sh", True, False),
+            ("fork/scripts/promote.sh", False, False),
+            ("web/src/App.tsx", False, False),
+            ("fork/ledger/X1.md", False, False),
+        ):
+            with self.subTest(path=path):
+                result = jobs_for(path)
+                self.assertEqual(result["android"], str(android).lower())
+                self.assertEqual(result["android_device"], str(device).lower())
+
+    def test_files_on_stdin_select_what_a_commit_of_them_would(self):
+        # check.sh --fast passes its changed files, uncommitted ones included.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GITHUB_")}
+        for changed in (
+            ("fork/android/app/src/main/java/App.kt",),
+            ("fork/android/app/build.gradle.kts", "fork/ledger/AN10.md"),
+            ("web/src/App.tsx", "fork/PLAN.md"),
+            ("fork/scripts/ledger.py",),
+            ("fork/PLAN.md",),
+        ):
+            with self.subTest(changed=changed), tempfile.TemporaryDirectory() as tmp:
+                result = subprocess.run(
+                    ["bash", str(SCRIPT), "--files"],
+                    input="\n".join(changed) + "\n",
+                    cwd=tmp,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                )
+                stdin = dict(line.split("=", 1) for line in result.stdout.split())
+                self.assertEqual(stdin, jobs_for(*changed))
 
     def test_an_npm_lock_runs_the_lock_audit(self):
         # F29: the locks gate in the light Python job audits these locks.
@@ -174,7 +244,13 @@ class TestCiChanges(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(
                     jobs_for(path),
-                    outputs(web=False, python=False, backend=False, coverage=True),
+                    outputs(
+                        web=False,
+                        python=False,
+                        backend=False,
+                        coverage=True,
+                        android=path.endswith("fork-android.yml"),
+                    ),
                 )
 
     def test_the_coverage_floor_runs_everything(self):
@@ -184,23 +260,32 @@ class TestCiChanges(unittest.TestCase):
     def test_a_push_to_next_runs_everything(self):
         for path in ("fork/PLAN.md", "fork/android/README.md", "web/src/App.tsx"):
             with self.subTest(path=path):
-                self.assertEqual(jobs_for(path, event=PUSH_TO_NEXT), EVERYTHING)
+                self.assertEqual(
+                    jobs_for(path, event=PUSH_TO_NEXT),
+                    {**EVERYTHING, "android": "true"},
+                )
 
     def test_a_push_elsewhere_keeps_the_backend_and_coverage_suites(self):
         push_to_main = {"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/main"}
         self.assertEqual(
             jobs_for("fork/android/README.md", event=push_to_main),
-            outputs(web=False, python=True, backend=True, coverage=True),
+            outputs(web=False, python=True, backend=True, coverage=True, android=True),
         )
 
     def test_workflow_dispatch_runs_everything(self):
         dispatch = {"GITHUB_EVENT_NAME": "workflow_dispatch"}
-        self.assertEqual(jobs_for("fork/PLAN.md", event=dispatch), EVERYTHING)
+        self.assertEqual(
+            jobs_for("fork/PLAN.md", event=dispatch),
+            {**EVERYTHING, "android": "true", "android_device": "true"},
+        )
 
     def test_a_gate_shell_script_runs_everything(self):
         for name in ("check.sh", "promote.sh", "py-checks.sh", "ci-changes.sh"):
             with self.subTest(name=name):
-                self.assertEqual(jobs_for(f"fork/scripts/{name}"), EVERYTHING)
+                self.assertEqual(
+                    jobs_for(f"fork/scripts/{name}"),
+                    {**EVERYTHING, "android": str(name == "check.sh").lower()},
+                )
 
     def test_the_sonar_expiry_file_runs_everything(self):
         self.assertEqual(jobs_for("fork/sonar-token.env"), EVERYTHING)

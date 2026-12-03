@@ -34,7 +34,7 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
-import org.robolectric.shadows.ShadowSensor
+import org.robolectric.shadows.SensorBuilder
 
 /** Leaving fullscreen, Back in it, a camera's settings in it, and trying failed live video again. */
 @RunWith(RobolectricTestRunner::class)
@@ -69,7 +69,7 @@ class FullscreenControlsTest {
     fun setUp() {
         // A phone has one, so the screen can wait for it to be turned before handing rotation back.
         val sensors = compose.activity.getSystemService(SensorManager::class.java)
-        shadowOf(sensors).addSensor(ShadowSensor.newInstance(Sensor.TYPE_ACCELEROMETER))
+        shadowOf(sensors).addSensor(SensorBuilder.newBuilder().setType(Sensor.TYPE_ACCELEROMETER).build())
     }
 
     @After

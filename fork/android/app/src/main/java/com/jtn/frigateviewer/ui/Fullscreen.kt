@@ -68,7 +68,7 @@ fun rememberFullscreenToggle(): (Boolean) -> Unit {
             request = { activity?.requestedOrientation = it },
             watch = { on ->
                 val watching = on && sensor?.canDetectOrientation() == true
-                if (watching) sensor?.enable() else sensor?.disable()
+                if (watching) sensor.enable() else sensor?.disable()
                 watching
             },
             autoRotate = { activity?.let(::autoRotateOn) ?: false },

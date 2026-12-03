@@ -10,6 +10,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,7 +34,7 @@ import com.jtn.frigateviewer.ui.LockGate
 import com.jtn.frigateviewer.ui.LockScreen
 import com.jtn.frigateviewer.ui.PipController
 import com.jtn.frigateviewer.ui.Tab
-import com.jtn.frigateviewer.ui.hideFromRecents
+import com.jtn.frigateviewer.ui.protectScreenCapture
 import com.jtn.frigateviewer.widget.CameraWidget
 import com.jtn.frigateviewer.widget.refreshOnForeground
 import com.jtn.frigateviewer.work.WorkClipJobs
@@ -81,7 +82,12 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             FrigateTheme(vm.theme) {
-                LaunchedEffect(vm.appLock) { hideFromRecents(vm.appLock) }
+                // Protected until the settings are read, so no frame is captured before the lock is known.
+                val captureProtected = !vm.loaded || vm.appLock
+                DisposableEffect(captureProtected) {
+                    protectScreenCapture(captureProtected)
+                    onDispose {}
+                }
                 ViewerShortcuts(vm, shortcut) { shortcut = null }
                 val unlocked = vm.loaded && !vm.locked
                 LaunchedEffect(unlocked, expiredGeneration) {

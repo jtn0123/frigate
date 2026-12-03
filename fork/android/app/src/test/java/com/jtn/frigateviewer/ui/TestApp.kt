@@ -31,6 +31,7 @@ fun json(body: String, code: Int = 200): MockResponse = MockResponse.Builder().c
 /**
  * Shows the whole app, with its settings in [folder], signed in to [server], which answers with [routes] and
  * otherwise with an empty config, an empty review list or `{}`. [content] wraps the app, to provide what a test needs.
+ * The phone is on unmetered Wi-Fi at home, so pictures refresh at [SnapshotIntervals.DIRECT].
  */
 fun ComposeContentTestRule.showApp(
     server: MockWebServer,
@@ -53,6 +54,7 @@ fun ComposeContentTestRule.showApp(
             else -> json("{}")
         }
     }
+    useDefaultNetwork(networkCapabilities(metered = false))
     val settingsStore = testSettingsStore(File(folder, "server.preferences_pb"), scope)
     runBlocking { settingsStore.save(settings(ServerSettings(baseUrl = server.url("/").toString()))) }
     val vm = AppViewModel(saved, settingsStore, media = media, snapshots = snapshots)
