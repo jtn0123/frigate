@@ -3,6 +3,7 @@ import { initReactI18next } from "react-i18next";
 import HttpBackend from "i18next-http-backend";
 import { EventType } from "@/types/search";
 import { localeLoadPath } from "@/lib/fork/locale-path";
+import { baseUrl } from "@/api/baseUrl";
 
 export const getTranslatedLabel = (
   label: string,
@@ -39,7 +40,7 @@ void i18n
       // /share/locales/... and rendered untranslated keys. The English-only
       // fork namespace always loads from en
       loadPath: localeLoadPath(
-        window.baseUrl || "/",
+        baseUrl,
         import.meta.env.VITE_GIT_COMMIT_HASH || "unknown",
       ),
     },

@@ -19,6 +19,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import requests
 
 from frigate.config import GenAIConfig, GenAIProviderEnum
@@ -327,6 +328,76 @@ class TestOpenAIProvider(unittest.TestCase):
         async_client.close.assert_awaited_once()
 
 
+class TestOpenAIContextSize(unittest.TestCase):
+    """Context size lookup from an OpenAI-compatible /models endpoint."""
+
+    # Neither model name contains "gpt", so the name-based default is 8192 and
+    # any other value must have come from the /models response.
+    MODEL = "google/gemini-2.5-flash"
+
+    def _client_with_models(self, *entries, provider_options=None):
+        client = _make_client(
+            "openai",
+            model=self.MODEL,
+            api_key="k",
+            base_url="https://openrouter.ai/api/v1",
+            provider_options=provider_options or {},
+        )
+        client.provider.models.list = MagicMock(
+            return_value=SimpleNamespace(data=list(entries))
+        )
+        return client
+
+    def test_vllm_max_model_len(self):
+        client = self._client_with_models(
+            SimpleNamespace(id=self.MODEL, max_model_len=32768)
+        )
+        self.assertEqual(client.get_context_size(), 32768)
+
+    def test_openrouter_prefers_top_provider_context_length(self):
+        # The top-level value is the largest any provider offers; the routed
+        # provider's smaller window is the one requests must fit in.
+        client = self._client_with_models(
+            SimpleNamespace(id="other/model", context_length=4096),
+            SimpleNamespace(
+                id=self.MODEL,
+                context_length=1048576,
+                top_provider={"context_length": 262144},
+            ),
+        )
+        self.assertEqual(client.get_context_size(), 262144)
+
+    def test_openrouter_falls_back_to_context_length(self):
+        client = self._client_with_models(
+            SimpleNamespace(
+                id=self.MODEL,
+                context_length=1048576,
+                top_provider={"context_length": None},
+            )
+        )
+        self.assertEqual(client.get_context_size(), 1048576)
+
+    def test_default_when_model_reports_no_context(self):
+        client = self._client_with_models(SimpleNamespace(id=self.MODEL))
+        self.assertEqual(client.get_context_size(), 8192)
+
+    def test_provider_options_override_api(self):
+        client = self._client_with_models(
+            SimpleNamespace(id=self.MODEL, context_length=1048576),
+            provider_options={"context_size": 16000},
+        )
+        self.assertEqual(client.get_context_size(), 16000)
+        client.provider.models.list.assert_not_called()
+
+    def test_result_is_cached(self):
+        client = self._client_with_models(
+            SimpleNamespace(id=self.MODEL, context_length=1048576)
+        )
+        client.get_context_size()
+        client.get_context_size()
+        client.provider.models.list.assert_called_once()
+
+
 # ---------------------------------------------------------------------------
 # Gemini
 # ---------------------------------------------------------------------------
@@ -429,6 +500,42 @@ class TestGeminiProvider(unittest.TestCase):
         )
         final = _final_message(_collect(client, MULTIMODAL_MESSAGES))
         self.assertEqual(final["content"], "ok")
+
+    def test_tool_response_name_resolves_from_call_id(self):
+        from google.genai.types import FinishReason
+
+        client = self._client()
+        self._patch_stream(
+            client,
+            [
+                _gemini_chunk(
+                    parts=[_gemini_part(text="ok")], finish_reason=FinishReason.STOP
+                )
+            ],
+        )
+        messages = [
+            {"role": "user", "content": "turn off recordings"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_abc",
+                        "type": "function",
+                        "function": {"name": "set_camera_state", "arguments": "{}"},
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "call_abc", "content": "{}"},
+        ]
+        _collect(client, messages)
+
+        contents = client.provider.aio.models.generate_content_stream.call_args.kwargs[
+            "contents"
+        ]
+        self.assertEqual(
+            contents[-1].parts[0].function_response.name, "set_camera_state"
+        )
 
 
 class TestGeminiImageTokens(unittest.TestCase):
@@ -761,6 +868,13 @@ class TestOllamaProvider(unittest.TestCase):
 
         self.assertEqual(client.embed(images=[self._webp_bytes()]), [])
 
+    def test_embed_transport_error_returns_empty(self):
+        client = self._client()
+        client.provider = MagicMock()
+        client.provider._request_raw.side_effect = httpx.ReadError("reset")
+
+        self.assertEqual(client.embed(texts=["a person"]), [])
+
 
 # ---------------------------------------------------------------------------
 # llama.cpp
@@ -914,6 +1028,23 @@ class TestLlamaCppProvider(unittest.TestCase):
     def test_provider_options_context_size_overrides_server(self):
         client = self._validated_client(4096, {"context_size": 32768})
         self.assertEqual(client.get_context_size(), 32768)
+
+    def test_base_url_strips_only_trailing_v1(self):
+        client = _make_client(
+            "llamacpp", model="m", base_url="http://v1-gpu.lan:8080/v1/"
+        )
+        self.assertEqual(client.provider, "http://v1-gpu.lan:8080")
+
+    def test_models_url_strips_v1_when_init_failed(self):
+        client = self._client()
+        client.provider = None
+        client.genai_config.base_url = "http://host:8080/v1"
+
+        with patch.object(client, "_get") as get:
+            get.return_value.json.return_value = {"data": []}
+            client._fetch_models_data()
+
+        self.assertEqual(get.call_args.args[0], "http://host:8080/v1/models")
 
     @staticmethod
     def _embeddings_response(vectors):

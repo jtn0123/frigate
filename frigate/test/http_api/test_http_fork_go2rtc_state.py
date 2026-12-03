@@ -162,6 +162,18 @@ class TestHttpForkGo2rtcState(BaseTestHttp):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(set(response.json()["cameras"]), {"front_door"})
         self.assertNotIn("private", response.text)
+        self.assertEqual(
+            response.json()["cameras"]["front_door"]["streams"],
+            [
+                {
+                    "name": "front_door",
+                    "configured": True,
+                    "connected": True,
+                    "codecs": ["H264", "PCMA"],
+                    "producers": 1,
+                }
+            ],
+        )
         self.assertNotIn("unowned", response.text)
         self.assertNotIn("10.0.0.2", response.text)
         self.assert_no_secret(response)

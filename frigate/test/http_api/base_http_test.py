@@ -1,7 +1,10 @@
 import datetime
 import logging
 import os
+import struct
+import tempfile
 import unittest
+import zoneinfo
 from unittest.mock import patch
 
 from fastapi import Request
@@ -21,6 +24,13 @@ from frigate.models import Event, Recordings, ReviewSegment
 from frigate.review.types import SeverityEnum
 from frigate.test.const import TEST_DB, TEST_DB_CLEANUPS, TEST_DB_PRAGMAS
 
+# Minimal TZif file for a zone fixed at UTC+0 named "UTC".
+UTC_TZIF = (
+    struct.pack(">4s16x6l", b"TZif", 0, 0, 0, 0, 1, 4)
+    + struct.pack(">lBB", 0, 0, 0)
+    + b"UTC\0"
+)
+
 
 class AuthTestClient(TestClient):
     """TestClient that automatically adds auth headers to all requests."""
@@ -37,6 +47,24 @@ class AuthTestClient(TestClient):
 
 
 class BaseTestHttp(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+
+        # Docker mounts of the host's /etc/localtime can overwrite the system
+        # zoneinfo/Etc/UTC file with a local zone. Shadow "UTC" with a known
+        # good file so the API's ZoneInfo("UTC") is real UTC.
+        tz_dir = tempfile.TemporaryDirectory()
+        with open(os.path.join(tz_dir.name, "UTC"), "wb") as f:
+            f.write(UTC_TZIF)
+
+        original_tzpath = zoneinfo.TZPATH
+        zoneinfo.reset_tzpath(to=[tz_dir.name, *original_tzpath])
+        zoneinfo.ZoneInfo.clear_cache(only_keys=["UTC"])
+        cls.addClassCleanup(tz_dir.cleanup)
+        cls.addClassCleanup(zoneinfo.ZoneInfo.clear_cache, only_keys=["UTC"])
+        cls.addClassCleanup(zoneinfo.reset_tzpath, original_tzpath)
+
     def setUp(self, models):
         # Failed-login budgets are per application in production. Test apps
         # share the module-level limiter, so each fixture needs a fresh store.

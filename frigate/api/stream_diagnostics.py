@@ -211,4 +211,10 @@ async def stream_diagnostics(
         safe_log_value(body.reason),
         body.media_error_code,
     )
+    if request.headers.get("remote-role") != "admin":
+        return {
+            key: value
+            for key, value in result.items()
+            if key not in ("received_bytes", "decoder_detail")
+        }
     return result

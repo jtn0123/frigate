@@ -3021,38 +3021,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/events/{event_id}/retain": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Set event retain indefinitely.
-         * @description **Access:** Admin role required.
-         *
-         *     Sets an event to retain indefinitely.
-         *         Returns a success message or an error if the event is not found.
-         *         NOTE: This is a legacy endpoint and is not supported in the frontend.
-         */
-        post: operations["set_retain_events__event_id__retain_post"];
-        /**
-         * Stop event from being retained indefinitely
-         * @description **Access:** Admin role required.
-         *
-         *     Stops an event from being retained indefinitely.
-         *         Returns a success message or an error if the event is not found.
-         *         NOTE: This is a legacy endpoint and is not supported in the frontend.
-         */
-        delete: operations["delete_retain_events__event_id__retain_delete"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/events/{event_id}/plus": {
         parameters: {
             query?: never;
@@ -3482,7 +3450,7 @@ export interface paths {
         put?: never;
         /**
          * Submit Recording Snapshot To Plus
-         * @description **Access:** Authenticated user with access to the referenced camera.
+         * @description **Access:** Admin role required.
          */
         post: operations["submit_recording_snapshot_to_plus__camera_name__plus__frame_time__post"];
         delete?: never;
@@ -5926,8 +5894,6 @@ export interface components {
             has_clip: boolean;
             /** Has Snapshot */
             has_snapshot: boolean;
-            /** Retain Indefinitely */
-            retain_indefinitely: boolean;
             /** Plus Id */
             plus_id: string | null;
             /** Model Hash */
@@ -6621,12 +6587,12 @@ export interface components {
             connected: boolean;
             /**
              * Bytes Received
-             * @description Bytes received across all producers
+             * @description Bytes received across all producers (admin only)
              */
-            bytes_received: number;
+            bytes_received?: number | null;
             /**
              * Bytes Per Second
-             * @description Receive rate since the previous sample, null when there is none
+             * @description Admin receive rate, null before the second sample
              */
             bytes_per_second?: number | null;
             /**
@@ -6636,9 +6602,9 @@ export interface components {
             producers: number;
             /**
              * Consumers
-             * @description Number of readers currently attached
+             * @description Number of readers currently attached (admin only)
              */
-            consumers: number;
+            consumers?: number | null;
             /**
              * Codecs
              * @description Codecs the connected producers offer
@@ -6646,7 +6612,7 @@ export interface components {
             codecs: string[];
             /**
              * Source
-             * @description Scheme and host of the source, never credentials, path or query
+             * @description Scheme and host of the source (admin only)
              */
             source?: string | null;
         };
@@ -11917,7 +11883,6 @@ export interface operations {
                 has_snapshot?: number | null;
                 in_progress?: number | null;
                 include_thumbnails?: number | null;
-                favorites?: number | null;
                 min_score?: number | null;
                 max_score?: number | null;
                 min_speed?: number | null;
@@ -12137,68 +12102,6 @@ export interface operations {
         };
     };
     delete_event_events__event_id__delete: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                event_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["GenericResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    set_retain_events__event_id__retain_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                event_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["GenericResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    delete_retain_events__event_id__retain_delete: {
         parameters: {
             query?: never;
             header?: never;
@@ -12903,7 +12806,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                camera_name: string | null;
+                camera_name: string;
                 frame_time: string;
             };
             cookie?: never;

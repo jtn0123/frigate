@@ -49,7 +49,6 @@ describe("spec field handles", () => {
       thumbnail: null,
       has_clip: true,
       has_snapshot: true,
-      retain_indefinitely: false,
       plus_id: null,
       model_hash: null,
       detector_type: null,

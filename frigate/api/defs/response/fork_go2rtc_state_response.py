@@ -9,17 +9,21 @@ class Go2rtcStreamState(BaseModel):
     connected: bool = Field(
         description="Whether any producer has tracks or has received bytes"
     )
-    bytes_received: int = Field(description="Bytes received across all producers")
+    bytes_received: int | None = Field(
+        default=None, description="Bytes received across all producers (admin only)"
+    )
     bytes_per_second: float | None = Field(
         default=None,
-        description="Receive rate since the previous sample, null when there is none",
+        description="Admin receive rate, null before the second sample",
     )
     producers: int = Field(description="Number of sources go2rtc lists")
-    consumers: int = Field(description="Number of readers currently attached")
+    consumers: int | None = Field(
+        default=None, description="Number of readers currently attached (admin only)"
+    )
     codecs: list[str] = Field(description="Codecs the connected producers offer")
     source: str | None = Field(
         default=None,
-        description="Scheme and host of the source, never credentials, path or query",
+        description="Scheme and host of the source (admin only)",
     )
 
 

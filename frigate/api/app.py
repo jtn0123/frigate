@@ -47,6 +47,7 @@ from frigate.api.defs.response.fork_app import (
 from frigate.api.defs.tags import Tags
 from frigate.api.fork_config_scope import visible_config_names
 from frigate.api.fork_metrics import fork_camera_metrics
+from frigate.api.plus_util import plus_rate_limited_response
 from frigate.config import FrigateConfig, GenAIConfig, GenAIProviderEnum
 from frigate.config.camera.updater import (
     CameraConfigUpdateEnum,
@@ -62,7 +63,7 @@ from frigate.jobs.media_sync import (
     start_media_sync_job,
 )
 from frigate.models import Event, Timeline
-from frigate.plus import load_plus_model_info
+from frigate.plus import PlusRateLimitError, load_plus_model_info
 from frigate.stats.model_prometheus import model_metrics
 from frigate.stats.prometheus import get_metrics, update_metrics
 from frigate.types import JobStatusTypesEnum
@@ -74,6 +75,7 @@ from frigate.util.builtin import (
     load_labels,
     process_config_query_string,
     render_yaml_updates,
+    scope_stats_for_non_admin,
     split_config_key_path,
 )
 from frigate.util.config import (
@@ -142,37 +144,12 @@ def stats(
 ):
     stats_data = request.app.stats_emitter.get_latest_stats()
 
-    # Admins see the full snapshot
     if request.headers.get("remote-role") == "admin":
         return JSONResponse(content=stats_data)
 
-    allowed_set = set(allowed_cameras)
-
-    # Shallow-copy so we don't mutate the cached stats history entry.
-    filtered = {**stats_data}
-
-    cameras = stats_data.get("cameras")
-    if cameras is not None:
-        filtered["cameras"] = {
-            name: data for name, data in cameras.items() if name in allowed_set
-        }
-
-    bandwidth = stats_data.get("bandwidth_usages")
-    if bandwidth is not None:
-        filtered["bandwidth_usages"] = {
-            name: data for name, data in bandwidth.items() if name in allowed_set
-        }
-
-    # cmdline can leak camera URLs/paths; strip but keep cpu/mem so
-    # client-side problem heuristics still work.
-    cpu_usages = stats_data.get("cpu_usages")
-    if cpu_usages is not None:
-        filtered["cpu_usages"] = {
-            pid: {k: v for k, v in usage.items() if k != "cmdline"}
-            for pid, usage in cpu_usages.items()
-        }
-
-    return JSONResponse(content=filtered)
+    return JSONResponse(
+        content=scope_stats_for_non_admin(stats_data, set(allowed_cameras))
+    )
 
 
 @router.get("/stats/history", dependencies=[Depends(require_role(["admin"]))])
@@ -332,10 +309,12 @@ def config(request: Request):
 
     is_admin = request.headers.get("remote-role") == "admin"
 
-    # hide environment_vars and the notification email from non-admin users
+    # hide environment_vars, the notification email and ffmpeg args (which
+    # can carry auth headers) from non-admin users
     if not is_admin:
         config.pop("environment_vars", None)
         redact_credential(config["notifications"], "email")
+        _drop_ffmpeg_args(config.get("ffmpeg", {}))
 
     # redact mqtt credentials
     redact_credential(config["mqtt"], "password")
@@ -343,10 +322,14 @@ def config(request: Request):
     # redact proxy secret
     redact_credential(config["proxy"], "auth_secret")
 
-    # redact genai api keys
+    # redact genai api keys; base_url and provider_options can carry proxy auth
     for _genai_name, genai_cfg in config.get("genai", {}).items():
         if isinstance(genai_cfg, dict):
             redact_credential(genai_cfg, "api_key")
+
+            if not is_admin:
+                genai_cfg.pop("base_url", None)
+                genai_cfg.pop("provider_options", None)
 
     allowed_cameras, allowed_streams = visible_config_names(
         request, config["go2rtc"].get("streams") or {}
@@ -373,6 +356,19 @@ def config(request: Request):
 
         camera_dict["detect_resolution_source"] = camera.detect_resolution_source
 
+        # masking misses vendor-specific credentials in paths and args, and the
+        # non-admin UI never reads them
+        if not is_admin:
+            ffmpeg = camera_dict.get("ffmpeg", {})
+            _drop_ffmpeg_args(ffmpeg)
+
+            for input in ffmpeg.get("inputs", []):
+                input["path"] = ""
+                _drop_ffmpeg_args(input)
+
+            camera_dict["ffmpeg_cmds"] = []
+            camera_dict.pop("webui_url", None)
+
         # ensure that zones are relative
         for zone_name, zone in config_obj.cameras[camera_name].zones.items():
             camera_dict["zones"][zone_name]["color"] = zone.color
@@ -383,11 +379,13 @@ def config(request: Request):
         # over the camera's actual base values (e.g. threshold=20).
         if camera.profiles:
             for profile_name, profile_config in camera.profiles.items():
-                camera_dict.setdefault("profiles", {})[profile_name] = (
-                    profile_config.model_dump(
-                        mode="json", warnings="none", exclude_unset=True
-                    )
+                profile_dict = profile_config.model_dump(
+                    mode="json", warnings="none", exclude_unset=True
                 )
+                camera_dict.setdefault("profiles", {})[profile_name] = profile_dict
+
+                if not is_admin:
+                    redact_credential(profile_dict.get("notifications") or {}, "email")
 
         # When a profile is active, the top-level camera sections contain
         # profile-merged (effective) values.  Include the original base
@@ -432,6 +430,15 @@ def config(request: Request):
 
     _redact_go2rtc_credentials(config["go2rtc"])
 
+    if not is_admin:
+        # go2rtc allows arbitrary extra keys, so non-admins get only what the
+        # UI reads: stream names, and webrtc, whose ice_servers credentials
+        # the browser needs
+        config["go2rtc"] = {
+            "streams": {name: [] for name in config["go2rtc"].get("streams", {})},
+            "webrtc": config["go2rtc"].get("webrtc", {}),
+        }
+
     config["plus"] = {"enabled": request.app.frigate_config.plus_api.is_active()}
 
     for index, model in enumerate(config_obj.models):
@@ -456,6 +463,11 @@ def config(request: Request):
             model_dict["plus"] = load_plus_model_info(os.path.basename(model.path))
 
     return JSONResponse(content=config)
+
+
+def _drop_ffmpeg_args(ffmpeg: dict[str, Any]) -> None:
+    for key in ("global_args", "input_args", "output_args"):
+        ffmpeg.pop(key, None)
 
 
 def _redact_go2rtc_credentials(go2rtc: dict[str, Any]) -> None:
@@ -1679,7 +1691,10 @@ def plusModels(request: Request, filterByCurrentModelDetector: bool = False):
             status_code=400,
         )
 
-    models: dict[Any, Any] = request.app.frigate_config.plus_api.get_models()
+    try:
+        models: dict[Any, Any] = request.app.frigate_config.plus_api.get_models()
+    except PlusRateLimitError as err:
+        return plus_rate_limited_response(err)
 
     if not models["list"]:
         return JSONResponse(
