@@ -67,7 +67,7 @@ class SnapshotsTest {
     @Test
     fun aPictureThatStopsComingIsMarkedOfflineAfterTwoIntervals() = runTest {
         val down = AtomicBoolean(false)
-        val snapshots = Snapshots(clock = { now }, decode = { picture })
+        val snapshots = Snapshots(clock = { now }, decode = { _, _ -> picture })
         val following = launch {
             snapshots.follow("yard", intervalMs = 5_000) {
                 if (down.get()) throw IOException("down") else PreviewFrame(byteArrayOf(1), offline = false)
@@ -97,7 +97,7 @@ class SnapshotsTest {
 
     @Test
     fun repeatedFailuresBackOffAndSuccessAndForegroundResetTheDelay() = runTest {
-        val snapshots = Snapshots(decode = { picture })
+        val snapshots = Snapshots(decode = { _, _ -> picture })
         val attempts = mutableListOf<Long>()
         var down = true
         fun follow() = backgroundScope.launch {
@@ -135,7 +135,7 @@ class SnapshotsTest {
         server.enqueue(MockResponse.Builder().addHeader("X-Frigate-Placeholder", "true").body(Buffer().write(png)).build())
         val live = requireNotNull(api.cameraPreview("yard", 180))
         val placeholder = api.cameraPreview("yard", 180)
-        val snapshots = Snapshots(clock = { testScheduler.currentTime }, decode = { picture })
+        val snapshots = Snapshots(clock = { testScheduler.currentTime }, decode = { _, _ -> picture })
         val attempts = mutableListOf<Long>()
         var reply = placeholder
         snapshots.refresh("yard", 1_000) { live }
@@ -160,7 +160,7 @@ class SnapshotsTest {
 
     @Test
     fun offlineRepliesNeverAdvanceTheLiveReceiptAndIdenticalOnlinePicturesRecover() = runTest {
-        val snapshots = Snapshots(clock = { now }, decode = { picture })
+        val snapshots = Snapshots(clock = { now }, decode = { _, _ -> picture })
         val bytes = byteArrayOf(1)
         snapshots.refresh("yard", 5_000) { PreviewFrame(bytes, offline = false) }
         val lastLive = now
@@ -181,7 +181,7 @@ class SnapshotsTest {
 
     @Test
     fun anEarlierOnlineRequestCannotOverwriteANewerOfflinePreview() = runTest {
-        val snapshots = Snapshots(clock = { now }, decode = { picture })
+        val snapshots = Snapshots(clock = { now }, decode = { _, _ -> picture })
         val late = kotlinx.coroutines.CompletableDeferred<PreviewFrame>()
         val first = launch { snapshots.refresh("yard", 5_000) { late.await() } }
         runCurrent()
@@ -194,7 +194,7 @@ class SnapshotsTest {
 
     @Test
     fun aWarmReturnLabelsTheOldImageWhileTheNewRequestIsPending() = runTest {
-        val snapshots = Snapshots(clock = { now }, decode = { picture })
+        val snapshots = Snapshots(clock = { now }, decode = { _, _ -> picture })
         snapshots.refresh("yard", 5_000) { PreviewFrame(byteArrayOf(1), offline = false) }
         now += 60_000
         val following = launch { snapshots.follow("yard", 5_000) { kotlinx.coroutines.awaitCancellation() } }
@@ -206,7 +206,7 @@ class SnapshotsTest {
 
     @Test
     fun withoutAPictureAFailureIsNotOfflineButUnavailable() = runTest {
-        val snapshots = Snapshots(clock = { now }, decode = { picture })
+        val snapshots = Snapshots(clock = { now }, decode = { _, _ -> picture })
         snapshots.refresh("yard", 1_000) { throw IOException("down") }
         now += 60_000
         snapshots.refresh("yard", 1_000) { throw IOException("down") }
@@ -217,7 +217,7 @@ class SnapshotsTest {
 
     @Test
     fun forbiddenRemovesAPreviouslyAllowedPicture() = runTest {
-        val snapshots = Snapshots(clock = { now }, decode = { picture })
+        val snapshots = Snapshots(clock = { now }, decode = { _, _ -> picture })
         snapshots.refresh("yard", 5_000) { PreviewFrame(byteArrayOf(1), false) }
         snapshots.refresh("yard", 5_000) { throw HttpException(403, "denied") }
         assertNull(snapshots["yard"].frame)
@@ -226,7 +226,7 @@ class SnapshotsTest {
 
     @Test
     fun anExpiredLoginIsReportedRatherThanCountedAsAMissedPicture() = runTest {
-        val snapshots = Snapshots(clock = { now }, decode = { picture })
+        val snapshots = Snapshots(clock = { now }, decode = { _, _ -> picture })
         var lost = 0
         snapshots.refresh("yard", 1_000, onSessionLost = { lost++ }) { throw IOException("down") }
         assertEquals("Not for a network failure", 0, lost)
@@ -270,7 +270,7 @@ class SnapshotsTest {
 
     @Test
     fun resetForgetsThePictures() = runTest {
-        val snapshots = Snapshots(clock = { now }, decode = { picture })
+        val snapshots = Snapshots(clock = { now }, decode = { _, _ -> picture })
         snapshots.refresh("yard", 1_000) { PreviewFrame(byteArrayOf(1), offline = false) }
         snapshots.reset()
         assertNull(snapshots["yard"].frame)

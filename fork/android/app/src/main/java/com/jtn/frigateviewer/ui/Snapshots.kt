@@ -74,10 +74,8 @@ data class Snapshot(
  */
 class Snapshots(
     private val clock: () -> Long = System::currentTimeMillis,
-    private val decode: (suspend (ByteArray) -> ImageBitmap?)? = null,
+    private val decode: suspend (bytes: ByteArray, maxHeight: Int) -> ImageBitmap? = { bytes, maxHeight -> decodeFrame(bytes, maxHeight) },
 ) {
-    private suspend fun decodePicture(bytes: ByteArray, maxHeight: Int = MAX_SNAPSHOT_HEIGHT): ImageBitmap? =
-        decode?.invoke(bytes) ?: decodeFrame(bytes, maxHeight = maxHeight)
     private var pictures: SessionPictures? = null
     private var writes: PreviewWrites? = null
 
@@ -113,7 +111,7 @@ class Snapshots(
     private suspend fun restore(camera: String, intervalMs: Long) {
         val disk = pictures ?: return
         val saved = disk.read(camera) ?: return
-        val frame = decodePicture(saved.jpeg) ?: return
+        val frame = decode(saved.jpeg, MAX_SNAPSHOT_HEIGHT) ?: return
         if (pictures === disk && states[camera] == null) {
             states[camera] = Snapshot(frame, saved.takenAt, clock(), cached = true, offlinePreview = saved.offline, intervalMs = intervalMs)
         }
@@ -152,7 +150,7 @@ class Snapshots(
             }
             null
         }
-        val bitmap = reply?.let { decodePicture(it.bytes, it.maxHeight) }
+        val bitmap = reply?.let { decode(it.bytes, it.maxHeight) }
         if (requests[camera] !== request) return
         requests.remove(camera)
         val now = clock()

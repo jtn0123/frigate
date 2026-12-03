@@ -45,7 +45,7 @@ class CameraTilePollingTest {
 
     @Volatile private var now = 1_000L
     private val picture = ImageBitmap(1, 1)
-    private val snapshots = Snapshots(clock = { now }, decode = { picture })
+    private val snapshots = Snapshots(clock = { now }, decode = { _, _ -> picture })
 
     @After
     fun tearDown() = scope.cancel()
