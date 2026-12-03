@@ -2,6 +2,7 @@ package com.jtn.frigateviewer.ui
 
 import android.graphics.Bitmap
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
@@ -11,6 +12,7 @@ import com.jtn.frigateviewer.data.AuthException
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.HttpException
 import com.jtn.frigateviewer.data.buildHttpClient
+import com.jtn.frigateviewer.data.decodeBoundedBitmap
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -339,5 +341,31 @@ class SnapshotsTest {
         // The tile's own description replaces its children's, so the tag on the picture is said this way.
         compose.awaitMain { vm.snapshots["driveway"].staleMs != null && "offline" in description() }
         assertTrue(description(), description().startsWith("Driveway, picture offline, 1m"))
+    }
+
+    @Test
+    fun oversizedSnapshotsAreSubsampledAndBoundedToTheTileSize() = runTest {
+        val oversized = ByteArrayOutputStream().also { out ->
+            val raw = Bitmap.createBitmap(4_000, 3_000, Bitmap.Config.RGB_565)
+            try {
+                raw.compress(Bitmap.CompressFormat.JPEG, 60, out)
+            } finally {
+                raw.recycle()
+            }
+        }.toByteArray()
+
+        val snapshots = Snapshots(clock = { now })
+        snapshots.refresh("yard", 5_000) { PreviewFrame(oversized, offline = false, maxHeight = 360) }
+
+        val frame = requireNotNull(snapshots["yard"].frame)
+        assertEquals(480, frame.width)
+        assertEquals(360, frame.height)
+        assertEquals(Bitmap.Config.RGB_565, frame.asAndroidBitmap().config)
+
+        assertNull(decodeFrame(byteArrayOf(1, 2, 3), maxHeight = 360))
+        assertNull(decodeBoundedBitmap(png, maxWidth = 960, maxHeight = 360, requireJpeg = true))
+        val nonJpeg = requireNotNull(decodeBoundedBitmap(png, maxWidth = 960, maxHeight = 360, requireJpeg = false))
+        assertEquals(4, nonJpeg.width)
+        assertEquals(4, nonJpeg.height)
     }
 }
