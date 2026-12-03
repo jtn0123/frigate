@@ -331,6 +331,17 @@ def get_exports(
     cameras: str | None = Query(default="all"),
     start_date: float | None = None,
     end_date: float | None = None,
+    limit: int | None = Query(
+        default=None, ge=1, description="Return at most this many, newest first."
+    ),
+    before: float | None = Query(
+        default=None, description="Only exports dated before this time."
+    ),
+    before_id: str | None = Query(
+        default=None,
+        description="With before, also exports dated exactly then whose ID sorts "
+        "below this one: pass the last row's date and ID to read the next page.",
+    ),
 ):
     query = Export.select().where(Export.camera << allowed_cameras)
 
@@ -353,7 +364,18 @@ def get_exports(
     if end_date is not None:
         query = query.where(Export.date <= end_date)
 
-    exports = query.order_by(Export.date.desc()).dicts().iterator()
+    if before is not None:
+        older = Export.date < before
+        if before_id is not None:
+            older |= (Export.date == before) & (Export.id < before_id)
+        query = query.where(older)
+
+    # Pages need a total order so tied dates are neither skipped nor repeated;
+    # the unpaged list keeps the order it always had.
+    order = [Export.date.desc()]
+    if limit is not None or before is not None:
+        order.append(Export.id.desc())
+    exports = query.order_by(*order).limit(limit).dicts().iterator()
     return JSONResponse(content=list(exports))
 
 

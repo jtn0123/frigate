@@ -73,7 +73,8 @@ def review(
 
     With neither bound, the window covers the last 24 hours. A missing
     `before` defaults to now. With `before` alone, the lower bound is 0.
-    An explicit `after`, including 0, is honored.
+    An explicit `after`, including 0, is honored. An explicit `limit` must be
+    between 0 and 8000, inclusive.
     """
     if isinstance(current_user, JSONResponse):
         return current_user

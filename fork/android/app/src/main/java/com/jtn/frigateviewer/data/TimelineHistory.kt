@@ -23,9 +23,10 @@ internal suspend fun FrigateApi.recordedDays(camera: String, zone: ZoneId): List
     }
 }
 
-/** All event marks overlapping a camera's selected day, oldest first for jumping between them. */
+/** Event marks for a camera's selected day, oldest first for jumping between them. */
 internal suspend fun FrigateApi.timelineEvents(camera: String, from: Long, end: Long): List<ReviewItem> {
     val address = url("api/review").newBuilder().addQueryParameter("cameras", camera)
-        .addQueryParameter("after", from.toString()).addQueryParameter("before", end.toString()).build()
+        .addQueryParameter("after", from.toString()).addQueryParameter("before", end.toString())
+        .addQueryParameter("limit", FrigateApi.REVIEW_LIMIT.toString()).build()
     return getBody(address) { json.decodeFromString<List<ReviewItem>>(it).sortedBy { row -> row.startTime } }
 }

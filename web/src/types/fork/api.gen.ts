@@ -1314,7 +1314,8 @@ export interface paths {
          *
          *     With neither bound, the window covers the last 24 hours. A missing
          *     `before` defaults to now. With `before` alone, the lower bound is 0.
-         *     An explicit `after`, including 0, is honored.
+         *     An explicit `after`, including 0, is honored. An explicit `limit` must be
+         *     between 0 and 8000, inclusive.
          */
         get: operations["review_review_get"];
         put?: never;
@@ -11115,6 +11116,12 @@ export interface operations {
                 cameras?: string | null;
                 start_date?: number | null;
                 end_date?: number | null;
+                /** @description Return at most this many, newest first. */
+                limit?: number | null;
+                /** @description Only exports dated before this time. */
+                before?: number | null;
+                /** @description With before, also exports dated exactly then whose ID sorts below this one: pass the last row's date and ID to read the next page. */
+                before_id?: string | null;
             };
             header?: never;
             path?: never;

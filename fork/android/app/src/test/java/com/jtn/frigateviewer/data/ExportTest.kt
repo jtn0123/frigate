@@ -3,6 +3,7 @@ package com.jtn.frigateviewer.data
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.Dispatcher
@@ -19,6 +20,7 @@ import org.junit.Test
  * server has one, and the export itself is read once at the end. Runs on
  * virtual time, so the 2 second polls take no real time.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class ExportTest {
     @get:Rule val serverRule = MockWebServerRule()
 
@@ -30,20 +32,14 @@ class ExportTest {
 
     private fun asked(path: String) = asked[path]?.get() ?: 0
 
-    /**
-     * Serves `/api/jobs/export/front_1` from [job] given its poll's number,
-     * `/api/exports/front_1` from [export], and the whole `/api/exports`
-     * list from [list] given its read's number.
-     */
-    private fun api(job: (Int) -> MockResponse, export: () -> MockResponse = { notFound }, list: (Int) -> String = { "[]" }): FrigateApi {
+    private fun api(job: (Int) -> MockResponse, export: (Int) -> MockResponse = { notFound }): FrigateApi {
         serverRule.server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.url.encodedPath
                 val count = asked.getOrPut(path) { AtomicInteger() }.incrementAndGet()
                 return when (path) {
                     "/api/jobs/export/front_1" -> job(count)
-                    "/api/exports/front_1" -> export()
-                    "/api/exports" -> MockResponse.Builder().body(list(count)).build()
+                    "/api/exports/front_1" -> export(count)
                     else -> notFound
                 }
             }
@@ -58,8 +54,8 @@ class ExportTest {
 
     private val notFound = MockResponse.Builder().code(404).body("""{"success": false, "message": "Job not found"}""").build()
 
-    private suspend fun TestScope.await(api: FrigateApi, timeoutMs: Long = EXPORT_TIMEOUT_MS) =
-        api.awaitExport("front_1", timeoutMs = timeoutMs, clock = { testScheduler.currentTime })
+    private suspend fun TestScope.await(api: FrigateApi, timeoutMs: Long = EXPORT_TIMEOUT_MS, resuming: Boolean = false) =
+        api.awaitExport("front_1", timeoutMs = timeoutMs, clock = { testScheduler.currentTime }, resuming = resuming)
 
     private suspend fun TestScope.failure(api: FrigateApi, timeoutMs: Long = EXPORT_TIMEOUT_MS) =
         runCatching { await(api, timeoutMs) }.exceptionOrNull()
@@ -104,10 +100,20 @@ class ExportTest {
     }
 
     @Test
-    fun aServerWithoutJobStatusIsWaitedOnAsBefore() = runTest {
-        val api = api(job = { notFound }, list = { if (it < 3) "[$running]" else "[$done]" })
+    fun aServerWithoutJobStatusIsPolledByExportId() = runTest {
+        val api = api(job = { notFound }, export = { if (it == 1) notFound else body(if (it == 2) running else done) })
         assertEquals("front_1", await(api).id)
-        assertEquals(3, asked("/api/exports"))
+        assertEquals(3, asked("/api/exports/front_1"))
+        assertEquals(0, asked("/api/exports"))
+    }
+
+    @Test
+    fun resumingAnExportTheServerNoLongerHasEndsAtOnce() = runTest {
+        val api = api(job = { notFound })
+        assertTrue(runCatching { await(api, resuming = true) }.exceptionOrNull() is ExportExpired)
+        assertEquals("no second poll", 1, asked("/api/jobs/export/front_1"))
+        assertEquals(1, asked("/api/exports/front_1"))
+        assertEquals(0, asked("/api/exports"))
     }
 
     @Test

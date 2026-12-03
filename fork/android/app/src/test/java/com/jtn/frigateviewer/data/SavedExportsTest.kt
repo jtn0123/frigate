@@ -50,7 +50,7 @@ class SavedExportsTest {
         assertEquals(listOf(ExportStatus.READY, ExportStatus.FAILED, ExportStatus.PREPARING), rows.map { it.status })
         assertEquals("Door_Clip.mp4", rows.first().fileName)
         assertEquals("/nvr/exports/Door%20Clip.mp4", api.exportUrl(rows.first()).encodedPath)
-        assertEquals("/nvr/api/exports", server.server.takeRequest().url.encodedPath)
+        assertEquals("/nvr/api/exports?limit=100", server.server.takeRequest().target)
         assertEquals("/nvr/api/jobs/export/expired", server.server.takeRequest().url.encodedPath)
     }
 }

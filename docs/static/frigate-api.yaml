@@ -2087,7 +2087,8 @@ paths:
 
         With neither bound, the window covers the last 24 hours. A missing
         `before` defaults to now. With `before` alone, the lower bound is 0.
-        An explicit `after`, including 0, is honored.
+        An explicit `after`, including 0, is honored. An explicit `limit` must be
+        between 0 and 8000, inclusive.
       operationId: review_review_get
       parameters:
         - name: cameras
@@ -2122,6 +2123,8 @@ paths:
           required: false
           schema:
             type: integer
+            maximum: 8000
+            minimum: 0
             title: Limit
         - name: severity
           in: query
@@ -3704,6 +3707,39 @@ paths:
               - type: number
               - type: 'null'
             title: End Date
+        - name: limit
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: integer
+                minimum: 1
+              - type: 'null'
+            description: Return at most this many, newest first.
+            title: Limit
+          description: Return at most this many, newest first.
+        - name: before
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: number
+              - type: 'null'
+            description: Only exports dated before this time.
+            title: Before
+          description: Only exports dated before this time.
+        - name: before_id
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: 'null'
+            description: "With before, also exports dated exactly then whose ID sorts
+              below this one: pass the last row's date and ID to read the next page."
+            title: Before Id
+          description: "With before, also exports dated exactly then whose ID sorts
+            below this one: pass the last row's date and ID to read the next page."
       responses:
         '200':
           description: Successful Response
