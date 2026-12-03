@@ -12,6 +12,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.jtn.frigateviewer.waitOnMain
 import kotlinx.coroutines.CoroutineScope
@@ -102,27 +103,54 @@ class VodPlaybackTest {
 
     @Test
     fun aRecordingPausesInTheBackgroundAndPlaysOnWhenTheAppReturns() {
+        playlist = { MockResponse.Builder().onResponseStart(SocketEffect.Stall).build() }
         openRecording()
         val player = compose.runOnIdle { players.single() }
-        assertTrue(compose.runOnIdle { player.playWhenReady })
+        compose.runOnIdle { player.seekTo(4_000L) }
+        assertTrue(compose.runOnIdle { player.playWhenReady && player.playbackState != Player.STATE_IDLE })
 
         compose.runOnIdle { owner.registry.currentState = Lifecycle.State.CREATED }
         assertFalse(compose.runOnIdle { player.playWhenReady })
+        assertEquals(Player.STATE_IDLE, compose.runOnIdle { player.playbackState })
 
         compose.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
         assertTrue(compose.runOnIdle { player.playWhenReady })
+        assertTrue(compose.runOnIdle { player.playbackState != Player.STATE_IDLE })
+        assertEquals(4_000L, compose.runOnIdle { player.currentPosition })
     }
 
     @Test
     fun aRecordingPausedBeforeLeavingStaysPausedOnReturn() {
+        playlist = { MockResponse.Builder().onResponseStart(SocketEffect.Stall).build() }
         openRecording()
         val player = compose.runOnIdle { players.single() }
-        compose.runOnIdle { player.pause() }
+        compose.runOnIdle {
+            player.pause()
+            player.seekTo(7_000L)
+        }
+        assertTrue(compose.runOnIdle { player.playbackState != Player.STATE_IDLE })
 
         compose.runOnIdle { owner.registry.currentState = Lifecycle.State.CREATED }
-        compose.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
+        assertEquals(Player.STATE_IDLE, compose.runOnIdle { player.playbackState })
 
+        compose.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
         assertFalse(compose.runOnIdle { player.playWhenReady })
+        assertTrue(compose.runOnIdle { player.playbackState != Player.STATE_IDLE })
+        assertEquals(7_000L, compose.runOnIdle { player.currentPosition })
+    }
+
+    @Test
+    fun aRecordingOpenedWhileBackgroundedWaitsForStartToPrepare() {
+        playlist = { MockResponse.Builder().onResponseStart(SocketEffect.Stall).build() }
+        owner.registry.currentState = Lifecycle.State.CREATED
+        openRecording()
+        val player = compose.runOnIdle { players.single() }
+        assertFalse(compose.runOnIdle { player.playWhenReady })
+        assertEquals(Player.STATE_IDLE, compose.runOnIdle { player.playbackState })
+
+        compose.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
+        assertTrue(compose.runOnIdle { player.playWhenReady })
+        assertTrue(compose.runOnIdle { player.playbackState != Player.STATE_IDLE })
     }
 
     @Test
