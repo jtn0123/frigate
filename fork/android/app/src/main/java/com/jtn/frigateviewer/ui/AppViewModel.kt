@@ -2,7 +2,6 @@ package com.jtn.frigateviewer.ui
 
 import android.os.Looper
 import android.os.SystemClock
-import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -10,7 +9,6 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.jtn.frigateviewer.BuildConfig
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.AuthResource
 import com.jtn.frigateviewer.data.Camera
@@ -119,6 +117,8 @@ class AppViewModel(
     private val trustedRoute: (Session, String) -> Boolean = Session::trustedRoute,
     elapsed: () -> Long = SystemClock::elapsedRealtime,
     isMainThread: () -> Boolean = ::isAndroidMainThread,
+    /** Sign-in checks for Settings; the app's own also goes to logcat in debug builds. */
+    val authHistory: TunnelLog = TunnelLog(capacity = AUTH_HISTORY_ENTRIES),
 ) : ViewModel() {
 
     /** False until settings load, so the login screen does not flash on start. */
@@ -244,7 +244,6 @@ class AppViewModel(
 
     private var foreground = false
     private var wasForeground = false
-    val authHistory = authHistoryLog()
 
     private fun authEvent(code: String) = authHistory.add(code)
 
@@ -838,9 +837,7 @@ enum class AuthState {
     val allowsViewer: Boolean get() = this == READY || this == CHECKING
 }
 
-private fun authHistoryLog() = TunnelLog(capacity = 40, echo = { entry ->
-    if (BuildConfig.DEBUG && android.os.Build.VERSION.SDK_INT > 0) Log.i("FrigateAuth", entry)
-})
+internal const val AUTH_HISTORY_ENTRIES = 40
 
 private class LoginConfig(private val config: ServerConfig, private val route: RouteDecision) {
     fun onRoute(current: RouteDecision) = config.takeIf { current == route && current.status is TunnelStatus.ServerRoute }

@@ -54,6 +54,7 @@ class MainActivity : ComponentActivity() {
                     media = container.mediaFiles,
                     remoteAccess = remoteAccess,
                     clipJobs = WorkClipJobs(applicationContext),
+                    authHistory = FrigateApp.authHistory(),
                 )
             }
         }

@@ -74,4 +74,13 @@ class AppContainerTest {
         FrigateApp.tunnelLog(debug = true).add("Direct check: answered over Wi-Fi")
         assertEquals(Log.INFO, ShadowLog.getLogsForTag("FrigateTunnel").single().type)
     }
+
+    @Test
+    fun onlyDebugBuildsEchoTheSignInHistoryToLogcat() {
+        FrigateApp.authHistory(debug = false).add("API ROUTE direct")
+        assertTrue(ShadowLog.getLogsForTag("FrigateAuth").isEmpty())
+
+        FrigateApp.authHistory(debug = true).add("API ROUTE direct")
+        assertEquals(Log.INFO, ShadowLog.getLogsForTag("FrigateAuth").single().type)
+    }
 }

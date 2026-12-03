@@ -11,6 +11,7 @@ import com.jtn.frigateviewer.tunnel.AndroidDirectRoute
 import com.jtn.frigateviewer.tunnel.RemoteAccess
 import com.jtn.frigateviewer.tunnel.TunnelLog
 import com.jtn.frigateviewer.tunnel.WireGuardBackend
+import com.jtn.frigateviewer.ui.AUTH_HISTORY_ENTRIES
 import com.jtn.frigateviewer.widget.WidgetUpdates
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +55,7 @@ class FrigateApp : Application() {
 
     companion object {
         private const val LOG_TAG = "FrigateTunnel"
+        private const val AUTH_LOG_TAG = "FrigateAuth"
 
         /**
          * The tunnel's log. Debug builds also send it to the system log, so
@@ -62,6 +64,13 @@ class FrigateApp : Application() {
          */
         internal fun tunnelLog(debug: Boolean = BuildConfig.DEBUG): TunnelLog =
             if (debug) TunnelLog(echo = { Log.i(LOG_TAG, it) }) else TunnelLog()
+
+        /** The sign-in check history Settings shows, which debug builds also send to `adb logcat -s FrigateAuth`. */
+        internal fun authHistory(debug: Boolean = BuildConfig.DEBUG): TunnelLog = if (debug) {
+            TunnelLog(capacity = AUTH_HISTORY_ENTRIES, echo = { Log.i(AUTH_LOG_TAG, it) })
+        } else {
+            TunnelLog(capacity = AUTH_HISTORY_ENTRIES)
+        }
     }
 }
 
