@@ -179,7 +179,17 @@ class TestDenyResponseForGo2rtcStream(unittest.TestCase):
             )
         )
 
-    # --- privileged roles bypass the check ---
+    def test_only_admin_can_publish_to_a_stream(self):
+        for path in ("/live/webrtc/api/ws", "/api/go2rtc/webrtc"):
+            for query in ("dst=front_door", "src=front_door&dst=front_door", "dst="):
+                for role in ("viewer", "limited_user", "admin"):
+                    with self.subTest(path=path, query=query, role=role):
+                        self.assertEqual(
+                            self._deny(f"{path}?{query}", role),
+                            None if role == "admin" else 403,
+                        )
+
+    # --- privileged roles bypass the camera check ---
 
     def test_admin_bypasses(self):
         self.assertIsNone(

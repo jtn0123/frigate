@@ -153,6 +153,24 @@ class TestAuthInternalPort(BaseTestHttp):
         resp = self._internal_auth("/ws", x_original_upgrade="websocket")
         self.assertEqual(resp.status_code, 202)
 
+    def test_internal_port_allows_go2rtc_destination(self):
+        resp = self._internal_auth("/api/go2rtc/webrtc?dst=front_door")
+        self.assertEqual(resp.status_code, 202)
+        self.assertEqual(resp.headers["remote-role"], "admin")
+
+    def test_disabled_login_uses_proxy_role_for_go2rtc_destination(self):
+        self.minimal_config["auth"]["enabled"] = False
+        self.minimal_config["proxy"] = {"header_map": {"role": "x-role"}}
+        with AuthTestClient(self._create_app()) as client:
+            headers = {
+                "x-server-port": "8971",
+                "x-original-url": "/api/go2rtc/webrtc?dst=front_door",
+            }
+            self.assertEqual(client.get("/auth", headers=headers).status_code, 403)
+            resp = client.get("/auth", headers={**headers, "x-role": "admin"})
+            self.assertEqual(resp.status_code, 202)
+            self.assertEqual(resp.headers["remote-role"], "admin")
+
     def test_forwarded_host_origin_allowed(self):
         # Home Assistant integration proxy: Host is Frigate, Origin is HA
         resp = self._internal_auth(
