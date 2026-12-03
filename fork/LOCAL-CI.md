@@ -181,6 +181,17 @@ from this Mac (`fork/scripts/release_local.py`):
    notes and the pushed manifest digest. A rebuild refreshes the digest in
    the existing release. The notes end with the build marker the app's update check reads.
 
+Run `make promote` and `make release-local` from a checkout whose
+`fork/scripts` matches the commit being published: `origin/next` for a
+promote, `origin/main` for a release. Both fetch that commit but run the
+checkout's own scripts, so an older checkout would skip newer checks and
+leave sections out of the notes; they refuse it and list the files that
+differ. Right after a promote, one checkout detached at `origin/next`
+(`git switch --detach origin/next`) serves for both. The release worktree
+defaults to `frigate-wt/release` beside the main clone; set
+`FORK_RELEASE_WORKTREE` to put it elsewhere, such as on a faster drive, and
+`FORK_RELEASE_HOME` to move the builder state and build logs.
+
 Versions are `<upstream base>-<date>.local<n>`, so they never collide with the
 workflow's `<date>.<run number>`. A commit that already has a release keeps
 its version and gets no second one. There is no ROCm image: the server does
