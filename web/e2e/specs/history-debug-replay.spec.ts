@@ -9,10 +9,12 @@
 import { test, expect, type FrigateApp } from "../fixtures/frigate-test";
 
 // the selection is seeded around the playback position, so land near the
-// live edge
-const playbackTime = Math.floor(Date.now() / 1000) - 300;
+// live edge; pin local noon so the day's timeline has hours before midnight
+const fixedNow = new Date(2026, 5, 15, 12, 0, 0);
+const playbackTime = Math.floor(fixedNow.getTime() / 1000) - 300;
 
 async function openRecordingView(frigateApp: FrigateApp) {
+  await frigateApp.page.clock.setFixedTime(fixedNow);
   // The recording view pulls these while the timeline renders; the preview
   // server 500s on them, which the error collector would flag.
   await frigateApp.page.route("**/api/*/recordings**", (route) =>
