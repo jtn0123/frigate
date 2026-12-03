@@ -3,7 +3,9 @@ package com.jtn.frigateviewer.data
 import com.jtn.frigateviewer.ui.offsetRange
 import com.jtn.frigateviewer.ui.validationError
 import kotlinx.coroutines.test.runTest
+import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
+import mockwebserver3.RecordedRequest
 import mockwebserver3.junit4.MockWebServerRule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -106,5 +108,46 @@ class SavedExportsTest {
             ),
             List(5) { server.server.takeRequest().url.encodedPath },
         )
+    }
+
+    @Test
+    fun readingTheNewestPageAgainDropsRowsDeletedElsewhereAndAShortOneIsTheWholeList() {
+        val rows = (7 downTo 1).associate { "e$it" to ExportInfo("e$it", date = it.toDouble()) }
+        val pages = ExportPages().plus(listOf(rows.getValue("e6"), rows.getValue("e5")), limit = 2)
+            .plus(listOf(rows.getValue("e4"), rows.getValue("e3")), limit = 2)
+
+        // e7 is new, and e6 was deleted elsewhere: it is newer than the page's last row, so it should be there.
+        val again = pages.newest(listOf(rows.getValue("e7"), rows.getValue("e5")), limit = 2)
+        assertEquals(listOf("e7", "e5", "e4", "e3"), again.rows.map { it.id })
+        assertEquals("The older pages' cursor stays", "e3", again.cursor?.id)
+        assertTrue(again.more)
+
+        val whole = pages.newest(listOf(rows.getValue("e5")), limit = 2)
+        assertEquals(listOf("e5"), whole.rows.map { it.id })
+        assertFalse(whole.more)
+        assertEquals("An empty page empties the list", emptyList<String>(), pages.newest(emptyList(), limit = 2).rows.map { it.id })
+        val everything = pages.newest(listOf(rows.getValue("e6"), rows.getValue("e4"), rows.getValue("e3")), limit = 2)
+        assertEquals("A server that sends more than asked for sends them all", listOf("e6", "e4", "e3"), everything.rows.map { it.id })
+    }
+
+    @Test
+    fun startedExportsAreListedWhenTheServerHasThemAndQueuedWhileTheirJobWaits() = runTest {
+        val api = FrigateApi(buildHttpClient(null, null), server.server.url("/nvr/").toString())
+        server.server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
+                "/nvr/api/exports/listed" -> MockResponse.Builder().body("""{"id":"listed","date":5,"in_progress":true}""").build()
+                "/nvr/api/jobs/export/queued" -> MockResponse.Builder().body("""{"status":"queued"}""").build()
+                "/nvr/api/jobs/export/running" -> MockResponse.Builder().body("""{"status":"running"}""").build()
+                "/nvr/api/jobs/export/failed" -> MockResponse.Builder().body("""{"status":"failed"}""").build()
+                "/nvr/api/jobs/export/succeeded" -> MockResponse.Builder().body("""{"status":"success"}""").build()
+                else -> MockResponse.Builder().code(404).body("{}").build()
+            }
+        }
+
+        val started = api.startedExports(listOf("listed", "queued", "running", "failed", "succeeded", "unknown"))
+
+        assertEquals(setOf("listed"), started.listed.keys)
+        assertEquals(ExportStatus.PREPARING, started.listed.getValue("listed").status)
+        assertEquals(setOf("queued", "running"), started.queued)
     }
 }

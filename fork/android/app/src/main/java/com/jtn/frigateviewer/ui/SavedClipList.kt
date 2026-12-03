@@ -8,8 +8,8 @@ import com.jtn.frigateviewer.data.ExportPages
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.exportPage
-import com.jtn.frigateviewer.data.exportsById
 import com.jtn.frigateviewer.data.exportsNow
+import com.jtn.frigateviewer.data.startedExports
 
 /**
  * Saved Clips' list, a page at a time, kept by the view model so a clip opened
@@ -30,11 +30,17 @@ internal class SavedClipList(private val onSessionLost: (UiText?) -> Unit) {
 
     val rows: List<ExportInfo> get() = ready?.rows.orEmpty()
 
+    /** Exports this app started that the server has queued but does not list yet; they are read again until it does. */
+    private var queued by mutableStateOf<Set<String>>(emptySet())
+
+    /** Clips deleted here, kept out of any read that began before the delete. */
+    private val deleted = HashSet<String>()
+
     /** There may be an older page, and nothing stops reading it. */
     val wantsOlder: Boolean get() = ready?.more == true && older == null
 
-    /** Some clip is still being made, so the screen follows it. */
-    val pending: Boolean get() = rows.any { it.inProgress }
+    /** Some clip is still being made, or still to begin, so the screen follows it. */
+    val pending: Boolean get() = queued.isNotEmpty() || rows.any { it.inProgress }
 
     private val ready get() = (pages as? Remote.Ready)?.value
 
@@ -49,7 +55,7 @@ internal class SavedClipList(private val onSessionLost: (UiText?) -> Unit) {
         if (api !== source) return
         val current = ready
         if (result is Remote.Ready) {
-            pages = Remote.Ready(if (replace || current == null) ExportPages().plus(result.value) else current.newest(result.value))
+            show(if (replace || current == null) ExportPages().plus(result.value) else current.newest(result.value))
             if (replace && older is Remote.Failed) older = null
         } else if (replace || current == null) {
             (result as? Remote.Failed)?.let { pages = it }
@@ -65,8 +71,9 @@ internal class SavedClipList(private val onSessionLost: (UiText?) -> Unit) {
         try {
             val result = loadRemote(onSessionLost) { api.exportPage(from.cursor) }
             val current = ready?.takeIf { api === source && it.cursor == from.cursor }
-            if (result is Remote.Ready && current != null) pages = Remote.Ready(current.plus(result.value))
-            outcome = result as? Remote.Failed
+            if (result is Remote.Ready && current != null) show(current.plus(result.value))
+            // A page read for a list since replaced says nothing about the list shown now.
+            outcome = (result as? Remote.Failed)?.takeIf { current != null }
         } finally {
             // Left unfinished (the screen closed), the page is read again when it is next wanted.
             if (api === source) older = outcome
@@ -78,26 +85,38 @@ internal class SavedClipList(private val onSessionLost: (UiText?) -> Unit) {
         if (older is Remote.Failed) older = null
     }
 
-    /** Adds those of [ids], exports this app started, that the pages read so far do not have. */
+    /**
+     * Adds those of [ids], exports this app started, that the pages read so far
+     * do not have, and follows those the server has queued until it lists them.
+     */
     suspend fun addStarted(api: FrigateApi, ids: Set<String>) {
         if (api !== source || ready == null) return
-        val missing = ids - rows.mapTo(HashSet()) { it.id }
-        if (missing.isEmpty()) return
-        val found = loadRemote(onSessionLost) { api.exportsById(missing) }
-        if (found is Remote.Ready && api === source) ready?.let { pages = Remote.Ready(it.merged(found.value)) }
+        val missing = ids - rows.mapTo(HashSet()) { it.id } - deleted
+        if (missing.isEmpty()) {
+            queued = emptySet()
+            return
+        }
+        val found = loadRemote(onSessionLost) { api.startedExports(missing) }
+        if (found !is Remote.Ready || api !== source) return
+        ready?.let { show(it.merged(found.value.listed)) }
+        queued = found.value.queued
     }
 
-    /** Reads the clips still being made again, and only those. */
+    /** Reads the clips still being made again, and only those, and asks again for the ones still to begin. */
     suspend fun poll(api: FrigateApi) {
+        if (api !== source) return
         val making = rows.filter { it.inProgress }
-        if (api !== source || making.isEmpty()) return
-        val read = loadRemote(onSessionLost) { api.exportsNow(making) }
-        if (read is Remote.Ready && api === source) ready?.let { pages = Remote.Ready(it.merged(read.value)) }
+        if (making.isNotEmpty()) {
+            val read = loadRemote(onSessionLost) { api.exportsNow(making) }
+            if (read is Remote.Ready && api === source) ready?.let { show(it.merged(read.value)) }
+        }
+        if (queued.isNotEmpty()) addStarted(api, queued)
     }
 
-    /** Drops [id], a clip deleted from the server. */
+    /** Drops [id], a clip deleted from the server, now and from any read still on its way. */
     fun removed(id: String) {
-        ready?.let { pages = Remote.Ready(it.merged(mapOf(id to null))) }
+        deleted += id
+        ready?.let { show(it) }
     }
 
     /** Forgets the list, for a new session. */
@@ -105,6 +124,12 @@ internal class SavedClipList(private val onSessionLost: (UiText?) -> Unit) {
         source = null
         pages = Remote.Loading
         older = null
+        queued = emptySet()
+        deleted.clear()
+    }
+
+    private fun show(next: ExportPages) {
+        pages = Remote.Ready(next.copy(rows = next.rows.filter { it.id !in deleted }))
     }
 
     private fun use(api: FrigateApi) {

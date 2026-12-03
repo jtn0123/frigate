@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.ui
 
+import com.jtn.frigateviewer.WAIT_MS
 import com.jtn.frigateviewer.data.ExportStatus
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Remote
@@ -7,7 +8,11 @@ import com.jtn.frigateviewer.data.SAVED_CLIP_PAGE
 import com.jtn.frigateviewer.data.buildHttpClient
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.RecordedRequest
@@ -38,6 +43,10 @@ class SavedClipListTest {
     @Volatile private var ignoresLimit = false
 
     @Volatile private var pageFails = false
+
+    /** Holds an older page's reply until counted down; [olderAsked] says one arrived. */
+    @Volatile private var holdOlder: CountDownLatch? = null
+    private val olderAsked = CountDownLatch(1)
 
     /** Each export read by ID, by its ID; one not here is not on the server. */
     private val single = ConcurrentHashMap<String, String>()
@@ -70,6 +79,10 @@ class SavedClipListTest {
 
     private fun page(request: RecordedRequest): MockResponse {
         val before = request.url.queryParameter("before")?.toDouble()
+        if (before != null) {
+            olderAsked.countDown()
+            holdOlder?.await(WAIT_MS, TimeUnit.MILLISECONDS)
+        }
         if (before != null && pageFails) return json("{}", 500)
         val beforeId = request.url.queryParameter("before_id")
         val rows = exports.filter { exported ->
@@ -204,11 +217,97 @@ class SavedClipListTest {
         assertEquals(131, ids.size)
         assertEquals(idOf(-2), ids.first())
 
+        exports = exports.drop(1)
         list.removed(idOf(-2))
         assertEquals(130, ids.size)
 
         list.load(api, replace = true)
         assertEquals("A refresh starts again from the newest page", SAVED_CLIP_PAGE, ids.size)
+    }
+
+    @Test
+    fun returningDropsClipsDeletedElsewhere() = runTest {
+        list.load(api, replace = true)
+        list.loadOlder(api)
+        // Deleted in Frigate's own Exports page while the list was open.
+        exports = exports.filterIndexed { index, _ -> index != 5 }
+
+        list.load(api, replace = false)
+        assertFalse(idOf(5) in ids)
+        assertEquals("The newest page again, and the rows older than it", 129, ids.size)
+
+        exports = exports.take(3)
+        list.load(api, replace = false)
+        assertEquals("A page that is not full is the whole list", listOf(idOf(0), idOf(1), idOf(2)), ids)
+        assertFalse(list.wantsOlder)
+    }
+
+    @Test
+    fun aClipDeletedHereStaysOutOfReadsThatBeganBeforeTheDelete() = runTest {
+        list.load(api, replace = true)
+        // The server still lists it, as it did for a read sent just before the delete.
+        list.removed(idOf(0))
+        assertFalse(idOf(0) in ids)
+
+        list.load(api, replace = false)
+        list.load(api, replace = true)
+        asked.clear()
+        list.addStarted(api, setOf(idOf(0)))
+        assertFalse(idOf(0) in ids)
+        assertTrue("Not asked for by ID either", asked.isEmpty())
+    }
+
+    @Test
+    fun aPageReadForAListSinceReplacedOffersNoRetry() = runTest {
+        list.load(api, replace = true)
+        pageFails = true
+        val hold = CountDownLatch(1).also { holdOlder = it }
+        val older = launch { list.loadOlder(api) }
+        // Lets the read start and wait on the server.
+        yield()
+        assertTrue("The older page was asked for", olderAsked.await(WAIT_MS, TimeUnit.MILLISECONDS))
+        // A new clip moves the newest page's last row, so the list read now ends elsewhere.
+        exports = listOf(row(-2, date = START + 60)) + exports
+        list.load(api, replace = true)
+        hold.countDown()
+        older.join()
+
+        assertEquals("Its failure belongs to the list it was read for", null, list.older)
+        assertTrue(list.wantsOlder)
+    }
+
+    @Test
+    fun aStartedClipTheServerHasOnlyQueuedIsAskedForUntilItIsListed() = runTest {
+        list.load(api, replace = true)
+        val queued = "queued_footage"
+        jobs[queued] = """{"status": "queued"}"""
+        asked.clear()
+
+        list.addStarted(api, setOf(queued))
+        assertEquals(listOf("/api/exports/$queued", "/api/jobs/export/$queued"), asked)
+        assertFalse("Not listed before the server has it", queued in ids)
+        assertTrue("Followed while queued", list.pending)
+
+        jobs[queued] = """{"status": "running"}"""
+        list.poll(api)
+        assertTrue("Still followed while its job runs", list.pending)
+
+        single[queued] = """{"id": "$queued", "name": "Queued", "camera": "porch", "date": ${START - 86_400}.0, "in_progress": true}"""
+        list.poll(api)
+        assertEquals("Listed once the server has it", queued, ids.last())
+        assertTrue("Its row is followed now", list.pending)
+        asked.clear()
+        list.poll(api)
+        assertEquals("Read as a row, no longer as a queued start", listOf("/api/exports/$queued"), asked)
+    }
+
+    @Test
+    fun aStartedClipWithNoExportAndNoLiveJobIsNotFollowed() = runTest {
+        list.load(api, replace = true)
+        jobs["ended"] = """{"status": "failed"}"""
+        list.addStarted(api, setOf("ended", "unknown"))
+        assertFalse(list.pending)
+        assertEquals(SAVED_CLIP_PAGE, ids.size)
     }
 
     @Test

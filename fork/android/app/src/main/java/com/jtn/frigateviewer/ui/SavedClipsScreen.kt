@@ -88,10 +88,12 @@ internal fun SavedClipsScreen(vm: AppViewModel, session: Session, playingId: Str
             list.load(api, replace)
             replace = false
             opened = true
-            // A clip of older footage than the pages reach is listed once its export is known; those in progress are followed.
-            snapshotFlow { vm.clips.startedExports }.collectLatest { started ->
-                list.addStarted(api, started)
-                while (list.pending) {
+            // A clip of older footage than the pages reach is listed once its export is known.
+            launch { snapshotFlow { vm.clips.startedExports }.collect { list.addStarted(api, it) } }
+            // Clips still being made are followed, whichever page or start brought them in;
+            // collectLatest ends the loop once none is.
+            snapshotFlow { list.pending }.collectLatest { pending ->
+                while (pending) {
                     delay(EXPORT_POLL_MS)
                     list.poll(api)
                 }

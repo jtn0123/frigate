@@ -302,7 +302,7 @@ The wire payloads exercised by the app are pinned as golden fixtures in `app/src
 | `POST` | `/api/export/<camera>/start/<s>/end/<e>` | Start a clip export (`{"source":"recordings","name":"..."}`) and return `export_id` | upstream |
 | `GET` | `/api/exports` | Saved Clips list, a page at a time (`G30`): `?limit=100` for the newest, then `?limit=100&before=<date>&before_id=<id>` with the last row's date and ID as the list nears its end, until a page comes back short or adds no new export (a server without the cursor ignores it and sends every export). Also interrupted-export recovery (`?cameras=<c>&start_date=<s>&end_date=<s>`) | upstream (`limit`/`before`/`before_id`: fork-only `G25`) |
 | `GET` | `/api/exports/<id>` | Poll or confirm one export's completion and `video_path`; in Saved Clips, follow the rows still in progress and add exports the app started that the pages read do not have | upstream |
-| `GET` | `/api/jobs/export/<id>` | Poll export job status, error message, and requested range; falls back to `/api/exports/<id>` on 404 | upstream |
+| `GET` | `/api/jobs/export/<id>` | Poll export job status, error message, and requested range; falls back to `/api/exports/<id>` on 404. In Saved Clips, tell an export the app started whose job is still queued or running, which the server does not list yet, from one that ended | upstream |
 | `POST` | `/api/exports/delete` | Delete a saved clip (`{"ids":["<id>"]}`) | upstream |
 | `GET` | `/exports/<file>` | Play or download a finished export MP4 (built from `video_path` with `/media/frigate/` stripped) | upstream |
 | `WS` | `/ws` | Live event feed and camera command channel (`{"topic","payload"}` JSON frames) | upstream (close code `4401`: fork-only `E27`) |

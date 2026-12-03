@@ -5,6 +5,7 @@ import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasScrollToKeyAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -59,6 +60,9 @@ class SavedClipsScreenTest {
     /** Holds the second page's reply until counted down. */
     @Volatile private var holdOlder: CountDownLatch? = null
 
+    /** Whether [MAKING_OLDER], on the second page, is still being made. */
+    @Volatile private var olderMaking = false
+
     /** Whether the clip this app starts is still being made. */
     @Volatile private var startedMaking = true
     private val pages = CopyOnWriteArrayList<String>()
@@ -101,7 +105,7 @@ class SavedClipsScreenTest {
                     json("{}", code = deleteCode)
                 }
                 "/exports/door.mp4" -> MockResponse.Builder().body("MP4").build()
-                else -> startedClip(path)
+                else -> olderClip(path) ?: startedClip(path)
             }
         }
         compose.onNodeWithText("Settings").performClick()
@@ -111,7 +115,11 @@ class SavedClipsScreenTest {
     }
 
     private fun older(index: Int) = """{"id":"old$index","name":"Older $index","camera":"porch","date":${10 - index},""" +
-        """"video_path":"/media/frigate/exports/o$index.mp4"}"""
+        if (index == MAKING_OLDER && olderMaking) """"in_progress":true}""" else """"video_path":"/media/frigate/exports/o$index.mp4"}"""
+
+    /** An older clip read by its ID, as the player and the poll read it. */
+    private fun olderClip(path: String): MockResponse? =
+        Regex("/api/exports/old([0-9]+)").matchEntire(path)?.let { json(older(it.groupValues[1].toInt())) }
 
     private fun exportsPage(before: String?): MockResponse {
         if (before == null) return json((listOf(info) + (1 until SAVED_CLIP_PAGE).map(::older)).joinToString(prefix = "[", postfix = "]"))
@@ -213,6 +221,46 @@ class SavedClipsScreenTest {
     }
 
     @Test
+    fun aClipInProgressOnAnOlderPageIsFollowedUntilReady() {
+        paged = true
+        olderMaking = true
+        open()
+        val list = compose.onNode(hasScrollToKeyAction())
+        list.performScrollToKey("old99")
+        compose.awaitMain { pages.size == 2 }
+        list.performScrollToKey("old$MAKING_OLDER")
+        compose.awaitText("Older $MAKING_OLDER")
+        compose.onNodeWithContentDescription("Play, Older $MAKING_OLDER").assertDoesNotExist()
+
+        olderMaking = false
+        compose.mainClock.advanceTimeBy(EXPORT_POLL_MS)
+        compose.awaitMain { "/api/exports/old$MAKING_OLDER" in calls }
+        compose.awaitMain { compose.onAllNodesWithContentDescription("Play, Older $MAKING_OLDER").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals("Followed by its ID, not by reading the pages again", 2, pages.size)
+    }
+
+    @Test
+    fun olderPagesAndTheScrollPositionStayWhileAClipIsOpenedAndClosed() {
+        paged = true
+        val vm = open()
+        val list = compose.onNode(hasScrollToKeyAction())
+        list.performScrollToKey("old99")
+        compose.awaitMain { pages.size == 2 }
+        list.performScrollToKey("old104")
+        compose.awaitText("Older 104")
+        compose.onNodeWithContentDescription("Play, Older 104").performClick()
+        compose.awaitMain { vm.nav.overlays.last() == Overlay.SavedClips("old104") && "/api/exports/old104" in calls }
+        compose.runOnIdle { vm.nav.back() }
+        compose.awaitMain { pages.size == 3 }
+        compose.awaitText("Older 104")
+        assertEquals(
+            "Back from the clip, the newest page is read into the list, not in place of it",
+            listOf("/api/exports?limit=100", "/api/exports?limit=100&before=-89.0&before_id=old99", "/api/exports?limit=100"),
+            pages,
+        )
+    }
+
+    @Test
     fun aClipStartedHereOfOlderFootageIsListedAndFollowedUntilReady() {
         val vm = open()
         compose.runOnIdle {
@@ -278,3 +326,6 @@ class SavedClipsScreenTest {
         assertEquals(1, deletes.size)
     }
 }
+
+/** The clip on the second page that is still being made while [SavedClipsScreenTest.olderMaking]. */
+private const val MAKING_OLDER = 102

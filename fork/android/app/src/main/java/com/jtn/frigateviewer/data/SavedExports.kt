@@ -44,8 +44,18 @@ internal data class ExportPages(val rows: List<ExportInfo> = emptyList(), val cu
     fun merged(read: Map<String, ExportInfo?>): ExportPages =
         copy(rows = ordered(rows.filter { it.id !in read } + read.values.filterNotNull()))
 
-    /** With the newest [page] read again: its rows updated or added, and the older pages kept. */
-    fun newest(page: List<ExportInfo>): ExportPages = merged(page.associateBy { it.id })
+    /**
+     * With the newest [page] read again: its rows updated or added, and the
+     * older pages kept. A row as new as the page's last that the page does not
+     * have was deleted elsewhere and is dropped. A page that is not full, or is
+     * fuller than asked for, is the whole list, so it takes the list's place.
+     */
+    fun newest(page: List<ExportInfo>, limit: Int = SAVED_CLIP_PAGE): ExportPages {
+        val last = page.lastOrNull()
+        if (page.size != limit || last == null) return ExportPages().plus(page, limit)
+        val read = page.mapTo(HashSet()) { it.id }
+        return copy(rows = ordered(page + rows.filter { it.id !in read && order.compare(it, last) > 0 }))
+    }
 
     private companion object {
         /** The server's order: recording date, newest first, then ID; an export with no date last. */
@@ -65,9 +75,28 @@ internal suspend fun FrigateApi.exportsNow(rows: List<ExportInfo>): Map<String, 
     row.id to (exportInfo(row.id) ?: failed.takeIf { exportJob(row.id)?.failed == true })
 }
 
-/** Exports [ids], read by ID; one the server does not have is left out. */
-internal suspend fun FrigateApi.exportsById(ids: Collection<String>): Map<String, ExportInfo> =
-    ids.mapNotNull { id -> exportInfo(id)?.let { id to it } }.toMap()
+/** Exports this app started: [listed], those the server has, and [queued], those it has yet to begin. */
+internal data class StartedExports(val listed: Map<String, ExportInfo> = emptyMap(), val queued: Set<String> = emptySet())
+
+/**
+ * Exports [ids], ones this app started, read by ID. The server lists an export
+ * only once its job begins, so one it does not have yet while its job is
+ * queued or running is [StartedExports.queued], to read again. One with
+ * neither, or whose job has ended, is left out.
+ */
+internal suspend fun FrigateApi.startedExports(ids: Collection<String>): StartedExports {
+    val listed = HashMap<String, ExportInfo>()
+    val queued = HashSet<String>()
+    for (id in ids) {
+        val info = exportInfo(id)
+        if (info != null) {
+            listed[id] = info
+        } else if (exportJob(id)?.waiting == true) {
+            queued += id
+        }
+    }
+    return StartedExports(listed, queued)
+}
 
 internal suspend fun FrigateApi.deleteExport(id: String) {
     val body = buildJsonObject { put("ids", JsonArray(listOf(JsonPrimitive(id)))) }.toString().toRequestBody(FrigateApi.JSON)
