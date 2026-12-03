@@ -43,7 +43,11 @@ def write_config_file(path: str, content: str, *, migrating: bool = False) -> No
                     previous.st_uid,
                     previous.st_gid,
                 ):
-                    os.fchown(temporary.fileno(), previous.st_uid, previous.st_gid)
+                    try:
+                        os.fchown(temporary.fileno(), previous.st_uid, previous.st_gid)
+                    except PermissionError:
+                        # The replacement keeps the runtime user's ownership.
+                        logger.debug("Could not copy config file ownership")
                 os.fchmod(temporary.fileno(), stat.S_IMODE(previous.st_mode))
             os.fsync(temporary.fileno())
         try:
