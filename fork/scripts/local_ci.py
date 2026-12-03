@@ -38,8 +38,10 @@ import shutil
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
+from xml.parsers import expat
 
 from ci_lock import release, take
 
@@ -131,6 +133,87 @@ def parse_areas(output: str) -> dict[str, bool]:
 def touches_android(files: list[str]) -> bool:
     """Whether the change needs the Android job (fork-android.yml's paths)."""
     return any(ANDROID_RE.match(name) for name in files)
+
+
+def read_junit(report: Path) -> ET.Element:
+    """Parse Gradle's plain XML with the CI bootstrap interpreter's stdlib."""
+
+    def reject_doctype(
+        name: str, system_id: str | None, public_id: str | None, internal: int
+    ) -> None:
+        raise ValueError("JUnit reports cannot declare a DOCTYPE")
+
+    tree = ET.TreeBuilder()
+    parser = expat.ParserCreate()
+    parser.StartDoctypeDeclHandler = reject_doctype
+    parser.StartElementHandler = tree.start
+    parser.EndElementHandler = tree.end
+    parser.CharacterDataHandler = tree.data
+    with report.open("rb") as handle:
+        parser.ParseFile(handle)
+    return tree.close()
+
+
+def junit_error(root: ET.Element) -> str | None:
+    """Describe a failing or empty connected Android test report."""
+    if root.tag not in ("testsuite", "testsuites"):
+        return f"invalid JUnit root {root.tag}"
+    cases = list(root.iter("testcase"))
+    for case in cases:
+        name = case.get("name", "(unnamed)")
+        for issue in case:
+            if issue.tag in ("failure", "error"):
+                detail = (
+                    f"{issue.get('message', '')} {(issue.text or '').strip()}".strip()
+                )
+                return f"{name} {issue.tag}: {detail}"
+        if name == "testRunFailed":
+            return name
+    for suite in root.iter():
+        if suite.tag not in ("testsuite", "testsuites"):
+            continue
+        for key in ("errors", "failures"):
+            if int(suite.get(key, "0")):
+                return f"{suite.get(key)} {key}"
+    tests = int(root.get("tests", str(len(cases))))
+    if tests <= int(root.get("skipped", "0")) or not any(
+        case.find("skipped") is None for case in cases
+    ):
+        return "zero tests ran"
+    return None
+
+
+def file_clock_ns(directory: Path) -> int:
+    """Return the current time as this directory's file system records it.
+
+    Linux stamps files from a coarse kernel clock that can trail time.time_ns()
+    by a few milliseconds, so a report written right after a start time read
+    from the system clock could look older than the run. A marker written in
+    the same directory gives a start time from the same clock as the reports.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    marker = directory / ".started"
+    marker.touch()
+    stamp = marker.stat().st_mtime_ns
+    marker.unlink()
+    return stamp
+
+
+def device_result_error(directory: Path, started_ns: int) -> str | None:
+    """Return the first problem in this variant's connected JUnit reports."""
+    reports = sorted(directory.rglob("*.xml"))
+    if not reports:
+        return "missing JUnit XML"
+    for report in reports:
+        if report.stat().st_mtime_ns < started_ns:
+            return f"{report.name}: stale JUnit XML"
+        try:
+            reason = junit_error(read_junit(report))
+        except (expat.ExpatError, ValueError) as err:
+            reason = f"invalid JUnit XML: {err}"
+        if reason:
+            return f"{report.name}: {reason}"
+    return None
 
 
 def description(
@@ -569,14 +652,26 @@ class Runner:
                 return None
             env["ANDROID_SERIAL"] = serial
             app = self.worktree / "fork/android"
-            for args in (
-                [":app:connectedDebugAndroidTest"],
-                [
-                    "-Pfrigate.testBuildType=minified",
-                    ":app:connectedMinifiedAndroidTest",
-                ],
-            ):
-                if self.logged(["./gradlew", *args], log, cwd=app, env=env):
+            for variant in ("debug", "minified"):
+                reports = (
+                    app / "app/build/outputs/androidTest-results/connected" / variant
+                )
+                for old in reports.rglob("*.xml"):
+                    old.unlink()
+                cmd = ["./gradlew"]
+                if variant == "minified":
+                    cmd.append("-Pfrigate.testBuildType=minified")
+                cmd.append(f":app:connected{variant.capitalize()}AndroidTest")
+                started_ns = file_clock_ns(reports)
+                code = self.logged(cmd, log, cwd=app, env=env)
+                error = device_result_error(reports, started_ns)
+                if code or error:
+                    message = (
+                        f"{variant} device tests: {error or f'Gradle exited {code}'}"
+                    )
+                    print(message, flush=True)
+                    with log.open("a") as handle:
+                        print(message, file=handle)
                     return False
             return True
         finally:

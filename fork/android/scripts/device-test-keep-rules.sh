@@ -80,5 +80,13 @@ while read -r source; do args+=(--source "$source"); done < <(comm -13 <(sort "$
     echo "# and their test libraries call in the app and the libraries it ships, kept"
     echo "# under its own name. Everything else is shrunk as for release."
     cat "$work/traced.pro"
+    # Kotlin multifile facades extend a chain of package-private parts. A
+    # traced part keeps its package and visibility. Keep surviving siblings
+    # in that package too, even when R8 merges away an intermediate class.
+    echo "# Keep surviving parts of each traced Kotlin facade in the same package."
+    awk '$1 == "-keep" && $2 == "class" && $3 ~ /__[^$]*Kt$/ {
+        sub(/__.*/, "__*Kt", $3)
+        print "-keep,allowshrinking,allowoptimization class " $3
+    }' "$work/traced.pro" | LC_ALL=C sort -u
 } >app/proguard-device-tests.pro
 echo "Wrote app/proguard-device-tests.pro ($(grep -c '^-keep' app/proguard-device-tests.pro) rules)"

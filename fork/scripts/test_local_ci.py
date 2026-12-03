@@ -20,6 +20,8 @@ local_ci = importlib.util.module_from_spec(spec)
 sys.modules["local_ci"] = local_ci
 spec.loader.exec_module(local_ci)
 
+DEVICE_FIXTURES = SCRIPTS / "fixtures/android-device"
+
 NOW = 1_800_000_000.0  # 2027-01-15T08:00:00Z
 
 
@@ -152,21 +154,108 @@ class TestDevice(unittest.TestCase):
         )
         self.assertTrue(local_ci.touches_android(["docs/static/frigate-api.yaml"]))
 
-    def attempt(self, listing, explicit=False, results=(0, 0)):
+    def attempt(
+        self, listing, explicit=False, results=(0, 0), reports=("pass", "pass")
+    ):
         runner = object.__new__(local_ci.Runner)
-        runner.worktree = Path("/repo")
         runner.device = explicit
-        runner.logged = MagicMock(side_effect=results)
         with tempfile.TemporaryDirectory() as temp:
+            runner.worktree = Path(temp)
             lock = Path(temp) / "lock"
+            log = Path(temp) / "log"
+            outputs = (
+                runner.worktree
+                / "fork/android/app/build/outputs/androidTest-results/connected"
+            )
+            calls = iter(zip(("debug", "minified"), results, reports))
+
+            def gradle(*args, **kwargs):
+                variant, code, report = next(calls)
+                if report:
+                    folder = outputs / variant
+                    folder.mkdir(parents=True, exist_ok=True)
+                    (folder / "TEST-device.xml").write_bytes(
+                        (DEVICE_FIXTURES / f"{report}.xml").read_bytes()
+                    )
+                return code
+
+            for variant in ("debug", "minified"):
+                folder = outputs / variant
+                folder.mkdir(parents=True)
+                (folder / "TEST-old.xml").write_bytes(
+                    (DEVICE_FIXTURES / "pass.xml").read_bytes()
+                )
+            runner.logged = MagicMock(side_effect=gradle)
             with (
                 patch.object(local_ci, "ANDROID_LOCK", lock),
                 patch.object(local_ci, "run", return_value=listing) as run,
             ):
-                result = runner.device_tests(Path("log"))
+                result = runner.device_tests(log)
+            self.log = log.read_text() if log.exists() else ""
             self.assertFalse(lock.exists())
             self.assertEqual(run.call_args.args[0][-1], "devices")
         return result, runner.logged
+
+    def test_reports_reject_false_success_for_either_variant(self):
+        for reports, reason in (
+            ((None, "pass"), "missing"),
+            (("pass", "crash"), "Process crashed"),
+            (("failure", "pass"), "Expected the camera list"),
+            (("pass", "empty"), "zero tests"),
+        ):
+            with self.subTest(reports=reports):
+                ok, _ = self.attempt("emulator-2 device", reports=reports)
+                self.assertFalse(ok)
+                self.assertIn(reason, self.log)
+
+    def test_start_time_comes_from_the_report_folder_clock(self):
+        # Linux stamps files from a coarse clock that can trail time.time_ns(),
+        # so a system clock ahead of the file stamps must not make fresh
+        # reports look stale.
+        with patch.object(local_ci.time, "time_ns", return_value=2**62):
+            ok, _ = self.attempt("emulator-2 device")
+        self.assertTrue(ok)
+
+    def test_file_clock_leaves_no_marker_and_precedes_new_reports(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / "reports"
+            stamp = local_ci.file_clock_ns(folder)
+            report = folder / "TEST-a.xml"
+            report.write_text("<testsuite/>")
+            self.assertGreaterEqual(report.stat().st_mtime_ns, stamp)
+            self.assertEqual([p.name for p in folder.iterdir()], ["TEST-a.xml"])
+
+    def test_reports_reject_stale_or_invalid_xml_among_fresh_results(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp)
+            started = 2_000_000_000  # Between the stale and fresh file timestamps.
+            passed = (DEVICE_FIXTURES / "pass.xml").read_bytes()
+            (folder / "TEST-a.xml").write_bytes(passed)
+            other = folder / "TEST-b.xml"
+            other.write_bytes(passed)
+            os.utime(other, (1, 1))
+            self.assertIn("stale", local_ci.device_result_error(folder, started))
+            for xml, reason in (
+                ("<testsuites", "invalid"),
+                ("<!DOCTYPE testsuite><testsuite/>", "DOCTYPE"),
+                ('<testsuite tests="0"><testcase/></testsuite>', "zero tests"),
+                (
+                    '<testsuite tests="1"><testcase><skipped/></testcase></testsuite>',
+                    "zero tests",
+                ),
+                ('<testsuite errors="1"><testcase/></testsuite>', "errors"),
+                (
+                    '<testsuite><testcase><error message="bad setup"/></testcase></testsuite>',
+                    "bad setup",
+                ),
+                (
+                    '<testsuite><testcase name="testRunFailed"/></testsuite>',
+                    "testRunFailed",
+                ),
+            ):
+                with self.subTest(xml=xml):
+                    other.write_text(xml)
+                    self.assertIn(reason, local_ci.device_result_error(folder, started))
 
     def test_automatic_runs_debug_then_minified_on_same_emulator(self):
         ok, logged = self.attempt("phone device\nemulator-1 offline\nemulator-2 device")

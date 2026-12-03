@@ -1,0 +1,34 @@
+<?xml version='1.0' encoding='UTF-8' ?>
+<testsuites tests="6" failures="0" errors="0" skipped="0" time="0.000" timestamp="2026-12-03T04:58:36" hostname="localhost">
+  <testsuite name="com.jtn.frigateviewer.LaunchDeviceTest" tests="1" failures="0" errors="0" skipped="0" time="0.365" timestamp="2026-12-03T04:58:36" hostname="localhost">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="aFreshInstallOpensToSignIn" classname="com.jtn.frigateviewer.LaunchDeviceTest" time="0.365" />
+  </testsuite>
+  <testsuite name="com.jtn.frigateviewer.SettingsStoreDeviceTest" tests="1" failures="0" errors="0" skipped="0" time="0.049" timestamp="2026-12-03T04:58:36" hostname="localhost">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="aTokenIsSavedEncryptedAndReadBack" classname="com.jtn.frigateviewer.SettingsStoreDeviceTest" time="0.049" />
+  </testsuite>
+  <testsuite name="com.jtn.frigateviewer.SignInDeviceTest" tests="1" failures="0" errors="0" skipped="0" time="1.732" timestamp="2026-12-03T04:58:36" hostname="localhost">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="signingInShowsTheCameraFromTheAuthenticatedConfig" classname="com.jtn.frigateviewer.SignInDeviceTest" time="1.732" />
+  </testsuite>
+  <testsuite name="com.jtn.frigateviewer.TokenCipherDeviceTest" tests="2" failures="0" errors="0" skipped="0" time="0.013" timestamp="2026-12-03T04:58:36" hostname="localhost">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="aTokenEncryptedWithTheKeystoreKeyDecryptsBack" classname="com.jtn.frigateviewer.TokenCipherDeviceTest" time="0.003" />
+    <testcase name="theKeyStaysInTheKeystoreAndATamperedTokenIsRejected" classname="com.jtn.frigateviewer.TokenCipherDeviceTest" time="0.010" />
+  </testsuite>
+  <testsuite name="com.jtn.frigateviewer.VpnPermissionDeviceTest" tests="1" failures="0" errors="0" skipped="0" time="0.000" timestamp="2026-12-03T04:58:36" hostname="localhost">
+    <properties>
+      <property name="device" value="emulator-5554" />
+    </properties>
+    <testcase name="askingForTheVpnPermissionDoesNotCrashAndAgreesWithAndroid" classname="com.jtn.frigateviewer.VpnPermissionDeviceTest" time="0.000" />
+  </testsuite>
+</testsuites>
