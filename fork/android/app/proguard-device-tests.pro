@@ -1723,3 +1723,18 @@
 }
 -keep @interface org.jetbrains.annotations.Nullable {
 }
+# Keep surviving parts of each traced Kotlin facade in the same package.
+-keep,allowshrinking,allowoptimization class kotlin.ExceptionsKt__*Kt
+-keep,allowshrinking,allowoptimization class kotlin.LazyKt__*Kt
+-keep,allowshrinking,allowoptimization class kotlin.collections.ArraysKt__*Kt
+-keep,allowshrinking,allowoptimization class kotlin.collections.CollectionsKt__*Kt
+-keep,allowshrinking,allowoptimization class kotlin.collections.MapsKt__*Kt
+-keep,allowshrinking,allowoptimization class kotlin.collections.SetsKt__*Kt
+-keep,allowshrinking,allowoptimization class kotlin.comparisons.ComparisonsKt__*Kt
+-keep,allowshrinking,allowoptimization class kotlin.coroutines.intrinsics.IntrinsicsKt__*Kt
+-keep,allowshrinking,allowoptimization class kotlin.io.FilesKt__*Kt
+-keep,allowshrinking,allowoptimization class kotlin.math.MathKt__*Kt
+-keep,allowshrinking,allowoptimization class kotlin.ranges.RangesKt__*Kt
+-keep,allowshrinking,allowoptimization class kotlin.sequences.SequencesKt__*Kt
+-keep,allowshrinking,allowoptimization class kotlin.text.CharsKt__*Kt
+-keep,allowshrinking,allowoptimization class kotlin.text.StringsKt__*Kt
