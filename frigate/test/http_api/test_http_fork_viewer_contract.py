@@ -5,8 +5,10 @@ The Android gate selection also triggers on docs/static/frigate-api.yaml.
 """
 
 import asyncio
+import datetime
 import json
 import os
+from copy import deepcopy
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -198,6 +200,93 @@ class TestViewerContract(BaseTestHttp):
             stats_reply["cpu_usages"]["frigate.full_system"],
             {"cpu": "12.3", "mem": "4.5"},
         )
+
+    def test_review_request_windows(self):
+        now = START + 3600
+        cutoff = now - 86400
+        for name, start, end, severity in (
+            ("future", now, now + 20, SeverityEnum.alert),
+            ("new-detection", START + 10, START + 20, SeverityEnum.detection),
+            ("overlap", cutoff - 10, cutoff + 5, SeverityEnum.detection),
+            ("expired", cutoff - 20, cutoff, SeverityEnum.detection),
+            ("yesterday", START - 86400, START - 86380, SeverityEnum.alert),
+            (
+                "last-week",
+                START - 7 * 86400,
+                START - 7 * 86400 + 20,
+                SeverityEnum.alert,
+            ),
+        ):
+            self.insert_mock_review_segment(name, start, end, severity)
+
+        expected = {
+            "rolling": ["review-id", "new-detection", "detection-id"],
+            "cursor": ["detection-id", "overlap"],
+            "after": [
+                "review-id",
+                "yesterday",
+                "last-week",
+                "new-detection",
+                "detection-id",
+                "overlap",
+                "expired",
+            ],
+            "calendar": ["yesterday", "overlap", "expired"],
+        }
+        paths = json.loads((GOLDENS / "requests.json").read_text())["reviews"]
+        self.assertEqual(paths.keys(), expected.keys())
+        with (
+            AuthTestClient(self.create_app()) as client,
+            patch("frigate.api.review.datetime", wraps=datetime) as clock,
+        ):
+            clock.datetime.now.return_value = datetime.datetime.fromtimestamp(
+                now, datetime.UTC
+            )
+            for name, ids in expected.items():
+                with self.subTest(name=name):
+                    # nginx strips the public /api prefix before FastAPI.
+                    reply = client.get(paths[name].removeprefix("/api"))
+                    self.assertEqual(reply.status_code, 200)
+                    self.assertEqual([row["id"] for row in reply.json()], ids)
+                    self._golden("reviews_" + name, reply)
+
+    def test_live_stream_auth_requests(self):
+        cameras = self.minimal_config["cameras"]
+        cameras["garage"] = deepcopy(cameras[CAMERA])
+        cameras["garage"]["live"]["streams"] = {"Main": "garage_main"}
+        self.minimal_config["go2rtc"]["streams"]["garage_main"] = (
+            "rtsp://example.test/garage"
+        )
+        for camera in cameras.values():
+            camera["live"]["transcode"] = {"enabled": True}
+        self.minimal_config["auth"].update(enabled=False, roles={"limited": [CAMERA]})
+        self.minimal_config["proxy"] = {"header_map": {"role": "x-viewer-role"}}
+
+        front = {CAMERA, "entrance", "front_door_transcode_480p"}
+        garage = {"garage", "garage_main", "garage_transcode_480p"}
+        paths = json.loads((GOLDENS / "requests.json").read_text())["streams"]
+        self.assertEqual(paths.keys(), front | garage | {"unknown"})
+        listing = Mock(ok=True)
+        listing.json.return_value = {
+            "front_door_transcode_480p": {},
+            "garage_transcode_480p": {},
+        }
+        with (
+            AuthTestClient(self.create_app()) as client,
+            patch("frigate.api.auth.requests.get", return_value=listing),
+        ):
+            for role, admitted in (("viewer", front | garage), ("limited", front)):
+                for stream, path in paths.items():
+                    with self.subTest(role=role, stream=stream):
+                        reply = client.get(
+                            "/auth",
+                            headers={"x-original-url": path, "x-viewer-role": role},
+                        )
+                        self.assertEqual(
+                            reply.status_code, 202 if stream in admitted else 403
+                        )
+                        if stream in admitted:
+                            self.assertEqual(reply.headers["remote-role"], role)
 
     def test_viewer_replies(self):
         stats = Mock()

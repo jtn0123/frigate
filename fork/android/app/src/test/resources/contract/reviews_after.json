@@ -1,0 +1,91 @@
+[
+  {
+    "camera": "front_door",
+    "data": {
+      "audio": [
+        "speech"
+      ],
+      "detections": [
+        "event-id"
+      ],
+      "metadata": {
+        "shortSummary": "Arrival"
+      },
+      "objects": [
+        "person"
+      ],
+      "sub_labels": [
+        "guest"
+      ],
+      "zones": [
+        "porch"
+      ]
+    },
+    "end_time": 1700000020.0,
+    "has_been_reviewed": true,
+    "id": "review-id",
+    "severity": "alert",
+    "start_time": 1700000000.0,
+    "thumb_path": "/media/frigate/clips/review/view.webp"
+  },
+  {
+    "camera": "front_door",
+    "data": {},
+    "end_time": 1699913620.0,
+    "has_been_reviewed": false,
+    "id": "yesterday",
+    "severity": "alert",
+    "start_time": 1699913600.0,
+    "thumb_path": "False"
+  },
+  {
+    "camera": "front_door",
+    "data": {},
+    "end_time": 1699395220.0,
+    "has_been_reviewed": false,
+    "id": "last-week",
+    "severity": "alert",
+    "start_time": 1699395200.0,
+    "thumb_path": "False"
+  },
+  {
+    "camera": "front_door",
+    "data": {},
+    "end_time": 1700000020.0,
+    "has_been_reviewed": false,
+    "id": "new-detection",
+    "severity": "detection",
+    "start_time": 1700000010.0,
+    "thumb_path": "False"
+  },
+  {
+    "camera": "front_door",
+    "data": {},
+    "end_time": 1700000005.0,
+    "has_been_reviewed": false,
+    "id": "detection-id",
+    "severity": "detection",
+    "start_time": 1700000002.0,
+    "thumb_path": "False"
+  },
+  {
+    "camera": "front_door",
+    "data": {},
+    "end_time": 1699917205.0,
+    "has_been_reviewed": false,
+    "id": "overlap",
+    "severity": "detection",
+    "start_time": 1699917190.0,
+    "thumb_path": "False"
+  },
+  {
+    "camera": "front_door",
+    "data": {},
+    "end_time": 1699917200.0,
+    "has_been_reviewed": false,
+    "id": "expired",
+    "severity": "detection",
+    "start_time": 1699917180.0,
+    "thumb_path": "False"
+  }
+]

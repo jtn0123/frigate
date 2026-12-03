@@ -1,0 +1,17 @@
+{
+  "reviews": {
+    "rolling": "/api/review?limit=3",
+    "cursor": "/api/review?after=1699917200&severity=detection&before=1.7000000020000002E9&limit=4",
+    "after": "/api/review?after=0&limit=12",
+    "calendar": "/api/review?after=1699833600&before=1699920000&limit=12"
+  },
+  "streams": {
+    "front_door": "/live/mse/api/ws?src=front_door",
+    "entrance": "/live/mse/api/ws?src=entrance",
+    "front_door_transcode_480p": "/live/mse/api/ws?src=front_door_transcode_480p",
+    "garage": "/live/mse/api/ws?src=garage",
+    "garage_main": "/live/mse/api/ws?src=garage_main",
+    "garage_transcode_480p": "/live/mse/api/ws?src=garage_transcode_480p",
+    "unknown": "/live/mse/api/ws?src=unknown"
+  }
+}

@@ -2080,6 +2080,14 @@ paths:
       tags:
         - Review
       summary: Review
+      description: |-
+        **Access:** Any authenticated user.
+
+        List reviews overlapping the requested time window.
+
+        With neither bound, the window covers the last 24 hours. A missing
+        `before` defaults to now. With `before` alone, the lower bound is 0.
+        An explicit `after`, including 0, is honored.
       operationId: review_review_get
       parameters:
         - name: cameras
@@ -2151,7 +2159,6 @@ paths:
       security:
         - frigateUserAuth: []
       x-required-role: any
-      description: '**Access:** Any authenticated user.'
   /review_ids:
     get:
       tags:
