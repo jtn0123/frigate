@@ -21,7 +21,8 @@ Tooling that exists only in this fork. Nothing here is shipped in the image.
   its amd64 image, then publishes the GitHub Release with those notes
   (`make release-local`). See [publishing a release](LOCAL-CI.md#publishing-a-release).
 - `scripts/promote.sh` moves `main` to `next` (`make promote`) once
-  "Checks passed" is green on `next`, after previewing the release notes.
+  "Checks passed" is green on `next` and matches a full run recorded here
+  (`local_ci.py verify --full`), after previewing the release notes.
 - `scripts/py-checks.sh` runs mypy, the API spec check and unittest in the test
   image at the same time (`make check-py`, CI "Python - mypy, API spec, unittest").
   unittest includes the `audio_trial` and `monitoring` suites, as in CI.

@@ -11,6 +11,7 @@ from any source).
     fork/scripts/local_ci.py ref next        # a branch head, every job
     fork/scripts/local_ci.py watch           # every open pull request, then poll
     fork/scripts/local_ci.py pr 252 --no-post   # run without reporting
+    fork/scripts/local_ci.py verify --full <sha>   # match a status to its run
 
 A pull request is tested as CI tests it: its head merged into its base, in a
 worktree of its own (frigate-wt/ci), with the jobs fork/scripts/ci-changes.sh
@@ -19,6 +20,11 @@ this checkout, so the gate list is always the current one. ci-changes.sh's
 android area selects the Android gate, and its android_device area the
 instrumented tests on an emulator; --device asks for those for any change and
 also permits a phone. A push (ref) runs every job.
+
+Each run writes a record beside its log (D89): the commits tested, every
+gate's result, the device tests and the log's SHA-256. The status names the
+record's digest, and verify matches a "Checks passed" status to a record on
+this machine, so a status posted by hand cannot clear make promote.
 
 Not run here: the Sonar quality gate, which needs the owner's SONAR_TOKEN.
 The status description says so.
@@ -34,12 +40,14 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from xml.parsers import expat
 
@@ -73,6 +81,10 @@ DOCKER_GATES = {"python", "runtime", "audio"}
 # Pending statuses older than this are from a run that died.
 STALE_PENDING_S = 4 * 3600
 DESCRIPTION_MAX = 140
+# Hex digits of a run record's SHA-256 that its status names.
+DIGEST_LEN = 12
+# Device test outcomes a passing run can have.
+DEVICE_OK = ("passed", "not_selected", "no_device")
 
 
 @dataclass(frozen=True)
@@ -83,6 +95,61 @@ class Target:
     sha: str  # the commit the status is posted to
     base: str | None  # merged in before testing (a pull request's base)
     everything: bool  # run every job, as CI does for a push
+
+
+def utc_now() -> str:
+    """The current time in UTC, to the second."""
+    return datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")
+
+
+def file_sha256(path: Path) -> str:
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def record_digest(payload: bytes) -> str:
+    """The short digest a status names for a run record's bytes."""
+    return hashlib.sha256(payload).hexdigest()[:DIGEST_LEN]
+
+
+@dataclass
+class RunRecord:
+    """What one run tested and how it ended, saved as JSON beside its log (D89).
+
+    The record lives only on this machine: the log holds local paths, so
+    neither is uploaded. The status names the record's digest instead.
+    """
+
+    sha: str  # the commit the status is posted to
+    target: str  # "#252", or the branch a ref run tested
+    started: str = field(default_factory=utc_now)
+    ended: str | None = None
+    base_sha: str | None = None  # the pull request's base, merged in
+    merge_base: str | None = None  # of the head and that base
+    tested_sha: str | None = None  # what the gates ran on (the merge, for a PR)
+    gates: dict[str, str] = field(default_factory=dict)  # passed/failed/not_run
+    # Full logs of failed gates, relative to the run log's directory.
+    failed_gate_logs: dict[str, str] = field(default_factory=dict)
+    device_tests: str = "not_selected"  # or passed, failed, no_device
+    state: str = "error"  # success or failure once the run finishes
+    log_sha256: str = ""
+
+    def save(self, log: Path) -> str:
+        """Writes the record beside its finished log; returns its digest."""
+        self.ended = utc_now()
+        self.log_sha256 = file_sha256(log)
+        data = {
+            **asdict(self),
+            "android_ran": self.gates.get("android", "not_run") != "not_run",
+        }
+        payload = (json.dumps(data, indent=2, sort_keys=True) + "\n").encode()
+        log.with_suffix(".json").write_bytes(payload)
+        return record_digest(payload)
+
+
+def ci_home() -> Path:
+    """The runner's venv, logs and run records."""
+    return Path(os.environ.get("FORK_CI_HOME", Path.home() / ".cache" / "frigate-ci"))
 
 
 class Refused(Exception):
@@ -124,6 +191,27 @@ def parse_areas(output: str) -> dict[str, bool]:
         if sep:
             areas[key.strip()] = value.strip() == "true"
     return areas
+
+
+def read_gate_report(report: Path, record: RunRecord) -> None:
+    """Records check.sh's exit code for each gate and lists failed gates' logs.
+
+    check.sh writes `<gate>=<exit code>` lines to `results` and copies each
+    failed gate's full log beside it (FORK_GATE_REPORT). A gate with no line
+    stays not_run, which fails the run. The directory is kept only when it
+    holds a log.
+    """
+    results = report / "results"
+    lines = results.read_text().splitlines() if results.exists() else []
+    for line in lines:
+        name, _, code = line.partition("=")
+        if name in record.gates:
+            record.gates[name] = "passed" if code == "0" else "failed"
+    results.unlink(missing_ok=True)
+    for path in sorted(report.glob("*.log")):
+        record.failed_gate_logs[path.stem] = f"{report.name}/{path.name}"
+    if not record.failed_gate_logs:
+        report.rmdir()
 
 
 def read_junit(report: Path) -> ET.Element:
@@ -191,21 +279,114 @@ def device_result_error(directory: Path, started_ns: int) -> str | None:
     return None
 
 
-def description(state: str, gates: list[str], device_skipped: bool = False) -> str:
+def description(
+    state: str, gates: list[str], device_skipped: bool = False, record: str = ""
+) -> str:
     """The status line GitHub shows next to "Checks passed".
 
-    It names no machine: the status is public, and host names carry user names.
+    It names no machine and no path: the status is public, and host names and
+    home directories carry user names. `record` is the run record's digest.
     """
-    jobs = len(gates)
+    count = len(gates)
     words = {
-        "pending": f"Local CI: running {jobs} jobs",
-        "success": f"Local CI: {jobs} jobs passed (Sonar not run)",
-        "failure": f"Local CI: failed ({jobs} jobs run)",
+        "pending": f"Local CI: running {count} gates",
+        "success": f"Local CI: {count} gates passed (Sonar not run)",
+        "failure": f"Local CI: failed ({count} gates run)",
     }
     status = words.get(state, f"Local CI: {state}")
+    if record:
+        status += f", record {record}"
     if device_skipped:
         status += ", device tests not run"
     return status[:DESCRIPTION_MAX]
+
+
+def find_record(logs: Path, sha: str, digest: str) -> Path | None:
+    """The run record for this commit whose bytes have this digest."""
+    for path in sorted(logs.glob(f"*-{sha[:9]}.json")):
+        if record_digest(path.read_bytes()) == digest:
+            return path
+    return None
+
+
+def record_problem(
+    record: dict[str, object], sha: str, status: str, digest: str, full: bool
+) -> str | None:
+    """Why a run record does not back a success status, or None if it does."""
+    gates = record.get("gates")
+    device = record.get("device_tests")
+    if record.get("sha") != sha:
+        return f"it is for commit {record.get('sha')}"
+    if record.get("state") != "success":
+        return f"the run ended in {record.get('state')}"
+    if not isinstance(gates, dict) or not gates:
+        return "it lists no gates"
+    failed = sorted(name for name, result in gates.items() if result != "passed")
+    if failed:
+        return "these gates did not pass: " + ", ".join(failed)
+    if device not in DEVICE_OK:
+        return f"the device tests {device}"
+    expected = description("success", list(gates), device == "no_device", digest)
+    if status != expected:
+        return f"the status says {status!r}, the record gives {expected!r}"
+    if full:
+        if record.get("base_sha") is not None or record.get("tested_sha") != sha:
+            return "it tested a merge; promotion needs a ref run of the commit"
+        missing = [gate for gate in ALL_GATES if gate not in gates]
+        if missing:
+            return "promotion needs every gate, and these did not run: " + ", ".join(
+                missing
+            )
+    return None
+
+
+def verify(repo: str, sha: str, full: bool, logs: Path) -> str:
+    """Matches a commit's "Checks passed" status to a run recorded here (D89).
+
+    Anything holding the owner's token can post a success status, and the
+    rulesets accept it from any source. A status local CI posted names the
+    digest of a run record on this machine; that record must be this commit's,
+    every gate in it must have passed, and its log must still hash to what the
+    record says. `full` also requires a ref run with every gate. Returns a
+    summary line; raises Refused with the first problem.
+    """
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise Refused(f"{sha!r} is not a full commit SHA")
+    query = f'[.statuses[] | select(.context == "{CONTEXT}")][0] // {{}}'
+    status = json.loads(
+        run(["gh", "api", f"repos/{repo}/commits/{sha}/status", "--jq", query]) or "{}"
+    )
+    state = status.get("state") or "missing"
+    if state != "success":
+        raise Refused(f"{CONTEXT} on {sha[:9]} is {state}, not success")
+    text = str(status.get("description") or "")
+    named = re.search(rf"\brecord ([0-9a-f]{{{DIGEST_LEN}}})\b", text)
+    if not named:
+        raise Refused(
+            f"{CONTEXT} on {sha[:9]} names no run record ({text!r}), "
+            "so local CI did not post it"
+        )
+    digest = named[1]
+    path = find_record(logs, sha, digest)
+    if path is None:
+        raise Refused(f"no run record {digest} for {sha[:9]} in {logs}")
+    record = json.loads(path.read_bytes())
+    if not isinstance(record, dict):
+        raise Refused(f"run record {digest} is not a JSON object")
+    problem = record_problem(record, sha, text, digest, full)
+    log = path.with_suffix(".log")
+    if problem is None and not log.is_file():
+        problem = f"its log {log.name} is missing"
+    if problem is None and file_sha256(log) != record.get("log_sha256"):
+        problem = f"its log {log.name} changed after the run"
+    if problem:
+        raise Refused(f"run record {digest} does not back the status: {problem}")
+    gates = record.get("gates")
+    count = len(gates) if isinstance(gates, dict) else 0
+    return (
+        f"{CONTEXT} on {sha[:9]} matches run record {digest}: "
+        f"{count} gates passed ({path})"
+    )
 
 
 def check_trusted(pr: dict[str, object], owner: str) -> None:
@@ -254,9 +435,7 @@ class Runner:
         self.worktree = Path(
             os.environ.get("FORK_CI_WORKTREE", main.parent / "frigate-wt" / "ci")
         )
-        self.home = Path(
-            os.environ.get("FORK_CI_HOME", Path.home() / ".cache" / "frigate-ci")
-        )
+        self.home = ci_home()
         self.repo = run(
             ["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"],
             cwd=self.repo_root,
@@ -341,7 +520,7 @@ class Runner:
     def fetch(self) -> None:
         run(["git", "fetch", "-q", "origin"], cwd=self.repo_root)
 
-    def prepare(self, target: Target) -> bool:
+    def prepare(self, target: Target, record: RunRecord) -> bool:
         """Checks the target out in the CI worktree; False if it cannot merge."""
         self.fetch()
         run(
@@ -387,6 +566,18 @@ class Runner:
         )
         if target.base is None:
             return True
+        record.base_sha = run(
+            ["git", "rev-parse", f"origin/{target.base}"], cwd=self.worktree
+        )
+        # Unrelated histories have none; the merge below then fails.
+        record.merge_base = (
+            run(
+                ["git", "merge-base", target.sha, record.base_sha],
+                cwd=self.worktree,
+                check=False,
+            )
+            or None
+        )
         merged = subprocess.run(
             git
             + [
@@ -398,7 +589,7 @@ class Runner:
                 "-q",
                 "--no-ff",
                 "--no-edit",
-                f"origin/{target.base}",
+                record.base_sha,
             ],
             cwd=self.worktree,
             capture_output=True,
@@ -503,9 +694,8 @@ class Runner:
         finally:
             release(lock)
 
-    def changes(self, target: Target) -> dict[str, bool]:
+    def changes(self, base: str) -> dict[str, bool]:
         """ci-changes.sh's areas, against the base."""
-        base = f"origin/{target.base}" if target.base else "HEAD^"
         out = subprocess.run(
             [str(SCRIPTS / "ci-changes.sh"), base],
             cwd=self.worktree,
@@ -537,52 +727,77 @@ class Runner:
     def test_locked(self, target: Target) -> bool:
         logs = self.home / "logs"
         logs.mkdir(parents=True, exist_ok=True)
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        log = logs / f"{stamp}-{target.sha[:9]}.log"
+        # A unique name: the run record beside it must never be overwritten.
+        with tempfile.NamedTemporaryFile(
+            dir=logs,
+            prefix=time.strftime("%Y%m%d-%H%M%S-"),
+            suffix=f"-{target.sha[:9]}.log",
+            delete=False,
+        ) as handle:
+            log = Path(handle.name)
         print(f"== {target.label} {target.sha[:9]}  log: {log}", flush=True)
-        if not self.prepare(target):
-            self.post(
-                target.sha,
-                "failure",
-                f"Local CI: conflicts with {target.base}; merge it into the branch",
-            )
-            return False
-        areas = self.changes(target)
+        record = RunRecord(target.sha, target.label)
+        conflict = f"Local CI: conflicts with {target.base}; merge it into the branch"
+        try:
+            merged = self.prepare(target, record)
+            if merged:
+                self.run_gates(target, record, log)
+            else:
+                record.state = "failure"
+                with log.open("a") as out:
+                    print(conflict, file=out)
+        finally:
+            # Also after a runner error, so every log has its record.
+            digest = record.save(log)
+        text = conflict
+        if merged:
+            no_device = record.device_tests == "no_device"
+            text = description(record.state, list(record.gates), no_device, digest)
+        self.post(target.sha, record.state, text)
+        print(f"   {record.state}: {log}", flush=True)
+        return record.state == "success"
+
+    def run_gates(self, target: Target, record: RunRecord, log: Path) -> None:
+        """Runs the gates and device tests the change needs, into the record."""
+        record.tested_sha = run(["git", "rev-parse", "HEAD"], cwd=self.worktree)
+        areas = self.changes(record.base_sha or "HEAD^")
         if self.device:
             areas["android_device"] = True
         gates = gates_for(areas, target.everything)
-        device_wanted = areas.get("android_device", False)
+        record.gates = dict.fromkeys(gates, "not_run")
         self.post(target.sha, "pending", description("pending", gates))
-        ok = self.run_jobs(gates, log)
-        device_result = self.device_tests(log) if device_wanted else True
-        ok = ok and device_result is not False
-        state = "success" if ok else "failure"
-        self.post(target.sha, state, description(state, gates, device_result is None))
-        print(f"   {state}: {log}", flush=True)
-        return ok
+        ok = self.run_jobs(record, log)
+        if areas.get("android_device"):
+            result = self.device_tests(log)
+            outcomes = {None: "no_device", True: "passed", False: "failed"}
+            record.device_tests = outcomes[result]
+            ok = ok and result is not False
+        record.state = "success" if ok else "failure"
 
-    def run_jobs(self, gates: list[str], log: Path) -> bool:
-        ok = True
-        if gates:
-            env = self.python_env(log)
-            web = {"lint", "typecheck", "ratchet", "i18n", "build", "e2e", "vitest"}
-            if env is None or (web & set(gates) and self.install_web(log) != 0):
-                return False
-            env["FORK_DOCKER_LOCK"] = DOCKER_LOCK
-            check = str(SCRIPTS / "check.sh")
-            ok = (
-                self.logged(["bash", check, "--gates", ",".join(gates)], log, env=env)
-                == 0
+    def run_jobs(self, record: RunRecord, log: Path) -> bool:
+        """Runs the record's gates through check.sh and records each result."""
+        gates = record.gates
+        env = self.python_env(log)
+        web = {"lint", "typecheck", "ratchet", "i18n", "build", "e2e", "vitest"}
+        if env is None or (web & gates.keys() and self.install_web(log) != 0):
+            return False
+        env["FORK_DOCKER_LOCK"] = DOCKER_LOCK
+        if record.base_sha:
+            # Changed lines are measured against the base that was merged,
+            # which a fetch in another worktree cannot move mid-run.
+            env["FORK_BASE"] = record.base_sha
+        report = log.with_suffix(".gates")
+        report.mkdir()
+        env["FORK_GATE_REPORT"] = str(report)
+        check = str(SCRIPTS / "check.sh")
+        code = self.logged(["bash", check, "--gates", ",".join(gates)], log, env=env)
+        read_gate_report(report, record)
+        if DOCKER_GATES & gates.keys():
+            # Rebuilt tags leave their old images untagged; drop only those.
+            self.locked(
+                DOCKER_LOCK, ["docker", "image", "prune", "-f"], log, cwd=self.worktree
             )
-            if DOCKER_GATES & set(gates):
-                # Rebuilt tags leave their old images untagged; drop only those.
-                self.locked(
-                    DOCKER_LOCK,
-                    ["docker", "image", "prune", "-f"],
-                    log,
-                    cwd=self.worktree,
-                )
-        return ok
+        return code == 0 and all(result == "passed" for result in gates.values())
 
     def device_tests(self, log: Path) -> bool | None:
         """Run both variants on one eligible device, or return None if absent."""
@@ -683,7 +898,34 @@ def main(argv: list[str] | None = None) -> int:
             action="store_true",
             help="also run the Android instrumented tests on a connected device",
         )
+    verifier = sub.add_parser(
+        "verify", help="match a commit's status to a run recorded here (read only)"
+    )
+    verifier.add_argument("sha", help="the full commit SHA")
+    verifier.add_argument(
+        "--full", action="store_true", help="require a ref run with every gate"
+    )
+    verifier.add_argument("--repo", help="owner/name (default: this clone's)")
     args = parser.parse_args(argv)
+
+    if args.command == "verify":
+        try:
+            repo = args.repo or run(
+                [
+                    "gh",
+                    "repo",
+                    "view",
+                    "--json",
+                    "nameWithOwner",
+                    "-q",
+                    ".nameWithOwner",
+                ]
+            )
+            print(verify(repo, args.sha, args.full, ci_home() / "logs"))
+        except (Refused, OSError, ValueError, subprocess.CalledProcessError) as err:
+            print(f"not verified: {err}", file=sys.stderr)
+            return 1
+        return 0
 
     runner = Runner(post=not args.no_post, device=args.device)
     try:

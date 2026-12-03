@@ -40,6 +40,11 @@
 set -uo pipefail
 
 cd "$(git rev-parse --show-toplevel)" || exit 1
+# Local CI names a directory here (D89): each gate's exit code goes to its
+# results file and each failed gate's full log beside it, as this run's own
+# logs are deleted. Unset, so checks this one runs cannot write there.
+gate_report="${FORK_GATE_REPORT:-}"
+unset FORK_GATE_REPORT
 mode=full
 host_gates=" lint typecheck ratchet vitest i18n ruff mypy_fork gitleaks scripts locks android build "
 docker_gates=" python runtime audio "
@@ -413,6 +418,10 @@ while ((${#reported[@]} < ${#names[@]})); do
     [[ " ${reported[*]-} " == *" $name "* ]] && continue
     reported+=("$name")
     rc="$(cat "$logs/$name.rc")"
+    if [[ -n "$gate_report" ]]; then
+      echo "$name=$rc" >>"$gate_report/results"
+      if [[ "$rc" != 0 ]]; then cp "$logs/$name.log" "$gate_report/$name.log"; fi
+    fi
     secs="$(cat "$logs/$name.time")"
     if [[ "$rc" == 0 ]]; then
       if [[ "$name" == coverage ]]; then cat "$logs/coverage.log"; fi
@@ -429,7 +438,7 @@ for note in "${notes[@]+"${notes[@]}"}"; do echo "$note"; done
 if ((${#failed[@]})); then
   for name in "${failed[@]}"; do
     echo
-    echo "== $name (last 40 lines of $logs/$name.log)"
+    echo "== $name (last 40 lines of ${gate_report:-$logs}/$name.log)"
     tail -40 "$logs/$name.log"
   done
   exit 1

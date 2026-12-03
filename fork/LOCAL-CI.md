@@ -11,6 +11,7 @@ make ci-watch                          # every open pull request and next, polle
 python3 fork/scripts/local_ci.py ref next          # a branch head, every job
 python3 fork/scripts/local_ci.py pr 252 --no-post  # run without reporting
 python3 fork/scripts/local_ci.py pr 252 --device   # also the instrumented Android tests
+python3 fork/scripts/local_ci.py verify --full <sha>  # match a status to its run (read only)
 ```
 
 ## What a run does
@@ -39,8 +40,10 @@ python3 fork/scripts/local_ci.py pr 252 --device   # also the instrumented Andro
    with nothing to rebuild, 7 s in a new worktree, where Gradle's build cache
    supplied the tasks, and 3.5 minutes with every task rerun and no cache.
    Waits for the Android lock come on top.
-3. Posts "Checks passed" as pending, then success or failure. The full log is
-   in `~/.cache/frigate-ci/logs/`.
+3. Posts "Checks passed" as pending, then success or failure, and writes the
+   run's record (see [run records](#run-records-and-verification)). The full
+   log is in `~/.cache/frigate-ci/logs/`, and each failed gate's own full log
+   is kept beside it.
 
 The Docker gates and script tests that inspect Bake graphs hold `/tmp/frigate-docker.lock` and the Android gate holds
 `/tmp/frigate-android.lock`, so a run waits for other work using them instead
@@ -69,8 +72,57 @@ Run `fork/scripts/check.sh --gates coverage` to measure the web unit suite and
 the backend suite in Docker. Local CI selects it for web and Python code.
 It checks the Python and unit-only web floors in `fork/coverage-floor.json`
 and requires at least 80% of changed executable lines in each report to be
-covered, measured against the merge base with `origin/next`. The report lists
+covered, measured against the merge base with `origin/next` (in local CI, with
+the base commit it merged). The report lists
 uncovered lines by file. With no diff, only the floors apply.
+
+## Run records and verification
+
+The rulesets accept "Checks passed" from any source, and the runner posts it
+with the owner's `gh` credentials, so anything holding that token could post a
+success without running a gate (D89). Each run therefore leaves evidence on
+this Mac, and promotion checks it. None of it is uploaded, because the logs
+hold local paths.
+
+Beside each run's log, `~/.cache/frigate-ci/logs/<run>.log`, the runner writes:
+
+- `<run>.json`, the run record. It holds the commit the status goes to, the
+  target (`#252` or the branch), the commit the gates ran on (the merge, for
+  a pull request), the base commit merged in and the merge base, each gate's
+  result (`passed`, `failed` or `not_run`), whether the Android gate ran, the
+  device tests (`passed`, `failed`, `no_device` or `not_selected`), the start
+  and end times in UTC, the run's state and the SHA-256 of the full log. A
+  runner error still writes one, with the state `error`.
+- `<run>.gates/<gate>.log`, the full log of each gate that failed, listed in
+  the record's `failed_gate_logs`. `check.sh` deletes its own gate logs, and
+  the run log keeps only their last 40 lines.
+
+Each gate's result comes from `check.sh` itself (`FORK_GATE_REPORT`), so a gate
+that never reported counts as not run and fails the run. The success and
+failure statuses name the record by the first 12 hex digits of its file's
+SHA-256, with the gate count, and never the machine or a path:
+
+```
+Local CI: 17 gates passed (Sonar not run), record 3f9a1c0b7e42, device tests not run
+```
+
+`python3 fork/scripts/local_ci.py verify [--full] <sha>` reads the commit's
+"Checks passed" status from GitHub, read only, and passes only when:
+
+- the status is success and names a record;
+- this Mac has a record for that commit whose file has that digest;
+- every gate in the record passed, its device tests passed or did not run,
+  and the status gives the same gate count;
+- the run's log still has the recorded SHA-256.
+
+`--full` also requires a `ref` run: the commit itself, with no merge, and
+every gate. `make promote` runs `verify --full` on `next`'s tip, so a status
+posted by hand, or by a run on another machine, does not promote. When GitHub
+Actions runs, a passing "Checks passed" check run from the Actions app is
+accepted instead, since only that app can create one.
+
+Agents never post the "Checks passed" status, or any commit status, by hand.
+Only `local_ci.py` posts it, after a run.
 
 ## Not covered
 
@@ -153,5 +205,6 @@ from another repository's fork is refused.
 The `next` and `main` rulesets require the "Checks passed" status from any
 source, so a status posted by this runner satisfies them, and so does the
 GitHub Actions job of the same name when Actions runs. `make promote` checks
-the same status on `next`'s tip, so `python3 fork/scripts/local_ci.py ref next`
-is what clears it for a promotion.
+the same status on `next`'s tip and verifies it against this Mac's run record
+(above), so `python3 fork/scripts/local_ci.py ref next` is what clears it for a
+promotion.

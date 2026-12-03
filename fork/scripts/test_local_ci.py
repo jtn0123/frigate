@@ -1,8 +1,10 @@
 """The local CI runner picks CI's jobs, trusts only this repository and reports once."""
 
+import hashlib
 import importlib.util
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -247,14 +249,16 @@ class TestDevice(unittest.TestCase):
             runner = object.__new__(local_ci.Runner)
             runner.home = Path(directory)
             runner.device = False
+            runner.worktree = Path(directory)
             runner.prepare = MagicMock(return_value=True)
             runner.changes = MagicMock(return_value={"android_device": True})
             runner.run_jobs = MagicMock(return_value=True)
             runner.device_tests = MagicMock(return_value=None)
             runner.post = MagicMock()
-            self.assertTrue(
-                runner.test_locked(local_ci.Target("pr", "abc", "next", False))
-            )
+            with patch.object(local_ci, "run", return_value="abc"):
+                self.assertTrue(
+                    runner.test_locked(local_ci.Target("pr", "abc", "next", False))
+                )
             self.assertIn("device tests not run", runner.post.call_args.args[2])
             self.assertEqual(runner.post.call_args.args[1], "success")
 
@@ -316,10 +320,325 @@ class TestNeedsRun(unittest.TestCase):
 
 
 class TestDescription(unittest.TestCase):
-    def test_counts_the_android_job_and_names_no_machine(self):
-        text = local_ci.description("success", ["gitleaks", "scripts", "android"])
-        self.assertEqual(text, "Local CI: 3 jobs passed (Sonar not run)")
-        self.assertLessEqual(len(text), local_ci.DESCRIPTION_MAX)
+    def test_success_names_the_gate_count_and_the_record(self):
+        text = local_ci.description(
+            "success", ["gitleaks", "scripts", "android"], record="3f9a1c0b7e42"
+        )
+        self.assertEqual(
+            text, "Local CI: 3 gates passed (Sonar not run), record 3f9a1c0b7e42"
+        )
+
+    def test_the_longest_status_fits_and_names_no_machine_or_path(self):
+        record = "f" * local_ci.DIGEST_LEN
+        for state in ("pending", "success", "failure"):
+            text = local_ci.description(
+                state,
+                list(local_ci.ALL_GATES),
+                True,
+                "" if state == "pending" else record,
+            )
+            with self.subTest(state=state):
+                self.assertLessEqual(len(text), local_ci.DESCRIPTION_MAX)
+                self.assertTrue(text.endswith("device tests not run"), text)
+                # A container's home can be "/", which has no name.
+                private = ("/", socket.gethostname(), Path.home().name)
+                for name in filter(None, private):
+                    self.assertNotIn(name, text)
+        self.assertIn(f"record {record}", text)
+
+
+SHA = "a" * 40
+
+
+class RecordCase(unittest.TestCase):
+    """A finished ref run's log and record, and gh returning its status."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.logs = Path(temp.name) / "logs"
+        self.logs.mkdir()
+        self.log = self.logs / f"20270115-080000-x1-{SHA[:9]}.log"
+        self.log.write_bytes(b"$ bash check.sh --gates gitleaks\n\xff\n")
+        self.record = local_ci.RunRecord(
+            SHA, "next", tested_sha=SHA, state="success", device_tests="no_device"
+        )
+        self.record.gates = dict.fromkeys(local_ci.ALL_GATES, "passed")
+        self.gh = self.enterContext(patch.object(local_ci, "run"))
+
+    def publish(self, **status):
+        """Saves the record and has gh report the status local CI posts for it."""
+        digest = self.record.save(self.log)
+        no_device = self.record.device_tests == "no_device"
+        self.status = local_ci.description(
+            "success", list(self.record.gates), no_device, digest
+        )
+        self.gh.return_value = json.dumps(
+            {"state": "success", "description": self.status, **status}
+        )
+        return digest
+
+    def verify(self, full=False):
+        return local_ci.verify("owner/repo", SHA, full, self.logs)
+
+    def refused(self, reason, full=False):
+        with self.assertRaisesRegex(local_ci.Refused, reason):
+            self.verify(full)
+
+
+class TestRunRecord(RecordCase):
+    def test_the_record_holds_the_run_beside_its_log(self):
+        digest = self.publish()
+        payload = self.log.with_suffix(".json").read_bytes()
+        record = json.loads(payload)
+        self.assertEqual(hashlib.sha256(payload).hexdigest()[:12], digest)
+        self.assertEqual(
+            record["log_sha256"], hashlib.sha256(self.log.read_bytes()).hexdigest()
+        )
+        self.assertEqual(
+            (record["sha"], record["tested_sha"], record["base_sha"]), (SHA, SHA, None)
+        )
+        self.assertEqual(record["gates"], dict.fromkeys(local_ci.ALL_GATES, "passed"))
+        self.assertTrue(record["android_ran"])
+        self.assertEqual(record["device_tests"], "no_device")
+        self.assertLessEqual(record["started"], record["ended"])
+        self.assertNotIn(str(self.logs), payload.decode())
+
+    def test_verify_accepts_a_status_its_record_backs(self):
+        digest = self.publish()
+        summary = self.verify(full=True)
+        self.assertIn(f"matches run record {digest}", summary)
+        self.assertIn(f"{len(local_ci.ALL_GATES)} gates passed", summary)
+        # Read only: one GET of the combined status, never a POST.
+        cmd = self.gh.call_args.args[0]
+        self.assertEqual(
+            cmd[:3], ["gh", "api", f"repos/owner/repo/commits/{SHA}/status"]
+        )
+        self.assertNotIn("POST", cmd)
+
+    def test_a_status_that_is_not_green_or_names_no_record_is_refused(self):
+        self.publish(state="pending")
+        self.refused("is pending, not success")
+        self.gh.return_value = "{}"
+        self.refused("is missing, not success")
+        self.publish(description="Local CI: 17 gates passed (Sonar not run)")
+        self.refused("names no run record")
+
+    def test_a_missing_or_edited_record_is_refused(self):
+        digest = self.publish()
+        record = self.log.with_suffix(".json")
+        record.write_bytes(record.read_bytes().replace(b'"failed"', b'"passed"') + b" ")
+        self.refused(f"no run record {digest}")
+        record.unlink()
+        self.refused(f"no run record {digest}")
+
+    def test_a_changed_or_missing_log_is_refused(self):
+        self.publish()
+        with self.log.open("ab") as log:
+            log.write(b"one more line\n")
+        self.refused("changed after the run")
+        self.log.unlink()
+        self.refused("is missing")
+
+    def test_a_record_for_another_commit_is_refused(self):
+        self.record.sha = "b" * 40
+        self.publish()
+        self.refused("it is for commit bbbb")
+
+    def test_a_failed_gate_or_device_test_is_refused(self):
+        for change, reason in (
+            ({"gates": {"gitleaks": "passed", "android": "failed"}}, "pass: android"),
+            ({"gates": {"gitleaks": "not_run"}}, "pass: gitleaks"),
+            ({"gates": {}}, "lists no gates"),
+            ({"device_tests": "failed"}, "device tests failed"),
+            ({"state": "failure"}, "ended in failure"),
+            ({"state": "error"}, "ended in error"),
+        ):
+            with self.subTest(change=change):
+                for name, value in change.items():
+                    setattr(self.record, name, value)
+                self.publish()
+                self.refused(reason)
+                self.setUp()
+
+    def test_a_hand_edited_gate_count_is_refused(self):
+        self.publish()
+        forged = self.status.replace(f"{len(local_ci.ALL_GATES)} gates", "99 gates")
+        self.gh.return_value = json.dumps({"state": "success", "description": forged})
+        self.refused("the status says")
+
+    def test_promotion_needs_a_ref_run_of_every_gate(self):
+        for change, reason in (
+            ({"base_sha": "c" * 40}, "tested a merge"),
+            ({"tested_sha": "d" * 40}, "tested a merge"),
+            (
+                {"gates": {"gitleaks": "passed", "android": "passed"}},
+                "did not run: lint",
+            ),
+        ):
+            with self.subTest(change=change):
+                for name, value in change.items():
+                    setattr(self.record, name, value)
+                self.publish()
+                self.verify(full=False)
+                self.refused(reason, full=True)
+                self.setUp()
+
+    def test_the_command_reports_without_raising(self):
+        self.publish()
+        with (
+            patch.dict(os.environ, {"FORK_CI_HOME": str(self.logs.parent)}),
+            patch("sys.stdout") as out,
+        ):
+            self.assertEqual(
+                local_ci.main(["verify", "--full", "--repo", "owner/repo", SHA]), 0
+            )
+        self.assertIn("matches run record", str(out.write.call_args_list))
+        self.log.unlink()
+        with (
+            patch.dict(os.environ, {"FORK_CI_HOME": str(self.logs.parent)}),
+            patch("sys.stderr") as err,
+        ):
+            self.assertEqual(local_ci.main(["verify", "--repo", "owner/repo", SHA]), 1)
+        self.assertIn("not verified", str(err.write.call_args_list))
+        with patch("sys.stderr"):
+            self.assertEqual(local_ci.main(["verify", "--repo", "o/r", "abc123"]), 1)
+
+
+class TestRunExecution(unittest.TestCase):
+    """test_locked with the worktree, check.sh and GitHub replaced."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name)
+        runner = object.__new__(local_ci.Runner)
+        runner.home = runner.worktree = runner.repo_root = self.home
+        runner.device = False
+        runner.fetch = MagicMock()
+        runner.post = MagicMock()
+        runner.python_env = MagicMock(return_value={})
+        runner.install_web = MagicMock(return_value=0)
+        runner.changes = MagicMock(return_value={})
+        runner.device_tests = MagicMock(return_value=True)
+        runner.locked = MagicMock(return_value=0)
+        self.runner = runner
+        self.checks = []
+
+    def check_sh(self, results, failed_logs=()):
+        """Stands in for check.sh: writes the gate report it is pointed at."""
+
+        def logged(cmd, log, env):
+            self.checks.append((cmd, env))
+            report = Path(env["FORK_GATE_REPORT"])
+            (report / "results").write_text(
+                "".join(f"{gate}={rc}\n" for gate, rc in results.items())
+            )
+            for gate in failed_logs:
+                (report / f"{gate}.log").write_text(f"full {gate} output\n")
+            with log.open("a") as out:
+                out.write("gate summary\n")
+            return 1 if failed_logs else 0
+
+        self.runner.logged = logged
+
+    def run_target(self, target, git=lambda cmd, **kwargs: "c" * 40):
+        merge = subprocess.CompletedProcess([], 0)
+        with (
+            patch.object(local_ci, "run", side_effect=git),
+            patch.object(subprocess, "run", return_value=merge) as merged,
+        ):
+            ok = self.runner.test_locked(target)
+        self.merged = merged
+        records = list((self.home / "logs").glob("*.json"))
+        self.assertEqual(len(records), 1)
+        self.payload = records[0].read_bytes()
+        self.log = records[0].with_suffix(".log")
+        return ok, json.loads(self.payload)
+
+    def test_a_failed_pull_request_keeps_its_gate_logs_and_records_the_merge(self):
+        self.runner.changes.return_value = {"android_device": True}
+        self.check_sh({"gitleaks": "0", "android": "1"}, failed_logs=["android"])
+        target = local_ci.Target("#7", "a" * 40, "next", False)
+
+        def git(cmd, **kwargs):
+            if "merge-base" in cmd:
+                return "b" * 40
+            return "c" * 40 if cmd[-1] == "HEAD" else "d" * 40
+
+        ok, record = self.run_target(target, git)
+        self.assertFalse(ok)
+        # The merge, the change areas and check.sh all use the pinned base.
+        self.assertEqual(self.merged.call_args.args[0][-1], "d" * 40)
+        self.runner.changes.assert_called_once_with("d" * 40)
+        cmd, env = self.checks[0]
+        self.assertEqual(cmd[-1], "gitleaks,android")
+        self.assertEqual(env["FORK_BASE"], "d" * 40)
+        self.assertEqual(record["sha"], "a" * 40)
+        self.assertEqual(record["target"], "#7")
+        self.assertEqual(
+            (record["tested_sha"], record["base_sha"], record["merge_base"]),
+            ("c" * 40, "d" * 40, "b" * 40),
+        )
+        self.assertEqual(record["gates"], {"gitleaks": "passed", "android": "failed"})
+        self.assertEqual(record["device_tests"], "passed")
+        self.assertEqual(record["state"], "failure")
+        kept = record["failed_gate_logs"]["android"]
+        self.assertEqual(kept, f"{self.log.stem}.gates/android.log")
+        self.assertEqual((self.log.parent / kept).read_text(), "full android output\n")
+        self.assertFalse((self.log.parent / kept).with_name("results").exists())
+        posted = self.runner.post.call_args.args
+        digest = hashlib.sha256(self.payload).hexdigest()[:12]
+        self.assertEqual(posted[1], "failure")
+        self.assertEqual(posted[2], f"Local CI: failed (2 gates run), record {digest}")
+
+    def test_a_passing_run_posts_a_status_that_verifies(self):
+        self.check_sh(dict.fromkeys(local_ci.ALL_GATES, "0"))
+        target = local_ci.Target("next", "a" * 40, None, everything=True)
+        ok, record = self.run_target(target, lambda cmd, **kwargs: "a" * 40)
+        self.assertTrue(ok)
+        self.assertNotIn("FORK_BASE", self.checks[0][1])
+        self.assertEqual(record["failed_gate_logs"], {})
+        self.assertEqual(record["device_tests"], "not_selected")
+        self.assertFalse(self.log.with_suffix(".gates").exists())
+        states = [call.args[1] for call in self.runner.post.call_args_list]
+        self.assertEqual(states, ["pending", "success"])
+        status = self.runner.post.call_args.args[2]
+        self.assertNotIn("/", status)
+        reply = json.dumps({"state": "success", "description": status})
+        with patch.object(local_ci, "run", return_value=reply):
+            local_ci.verify("o/r", "a" * 40, True, self.home / "logs")
+
+    def test_a_gate_check_sh_never_reported_fails_the_run(self):
+        self.check_sh({"gitleaks": "0"})
+        self.runner.changes.return_value = {"python": True}
+        ok, record = self.run_target(local_ci.Target("#8", "a" * 40, "next", False))
+        self.assertFalse(ok)
+        self.assertEqual(record["gates"]["gitleaks"], "passed")
+        self.assertEqual(record["gates"]["ruff"], "not_run")
+        self.assertEqual(self.runner.post.call_args.args[1], "failure")
+
+    def test_a_merge_conflict_records_a_failure(self):
+        self.runner.prepare = MagicMock(return_value=False)
+        ok, record = self.run_target(local_ci.Target("#9", "a" * 40, "next", False))
+        self.assertFalse(ok)
+        self.assertEqual((record["state"], record["gates"]), ("failure", {}))
+        self.assertIn("conflicts with next", self.log.read_text())
+        self.assertEqual(
+            self.runner.post.call_args.args[1:],
+            ("failure", "Local CI: conflicts with next; merge it into the branch"),
+        )
+
+    def test_a_runner_error_still_records_the_run(self):
+        self.runner.prepare = MagicMock(return_value=True)
+        self.runner.run_gates = MagicMock(
+            side_effect=subprocess.CalledProcessError(1, ["git"])
+        )
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.runner.test_locked(local_ci.Target("#10", "a" * 40, "next", False))
+        (record,) = (self.home / "logs").glob("*.json")
+        self.assertEqual(json.loads(record.read_bytes())["state"], "error")
+        self.runner.post.assert_not_called()
 
 
 class TestCheckGates(unittest.TestCase):
@@ -370,7 +689,8 @@ class TestCheckGates(unittest.TestCase):
             fixture(
                 "fork/scripts/py-checks.sh",
                 """#!/bin/sh
-echo python >> python-runs
+echo "python ${FORK_GATE_REPORT:-unset}" >> python-runs
+echo "py-checks exits ${TEST_PY_RC:-0}"
 mkdir -p coverage-py web/coverage
 echo '<coverage><class filename="a.py"/></coverage>' > "$COVERAGE_XML"
 echo 'SF:web/b.ts' > web/coverage/lcov.info
@@ -382,6 +702,8 @@ exit "${TEST_PY_RC:-0}"
                 "import os\nassert os.environ['BROWSER_COVERAGE'] == 'false'",
             )
             for gates, rc in [("coverage", "0"), ("python,coverage,vitest", "1")]:
+                report = root / f"report-{rc}"
+                report.mkdir()
                 result = subprocess.run(
                     ["bash", str(SCRIPTS / "check.sh"), "--gates", gates],
                     cwd=root,
@@ -391,6 +713,7 @@ exit "${TEST_PY_RC:-0}"
                         "FORK_BASE": "HEAD",
                         "FORK_DOCKER_LOCK": str(root / "lock"),
                         "TEST_PY_RC": rc,
+                        "FORK_GATE_REPORT": str(report),
                     },
                     capture_output=True,
                     text=True,
@@ -398,13 +721,31 @@ exit "${TEST_PY_RC:-0}"
                 self.assertEqual(
                     result.returncode, int(rc), result.stdout + result.stderr
                 )
+                # D89: every gate's exit code, and the full log of each one
+                # that failed, kept after check.sh deletes its own.
+                self.assertCountEqual(
+                    (report / "results").read_text().splitlines(),
+                    ["vitest=0", f"python={rc}", f"coverage={rc}"],
+                )
+                kept = sorted(path.name for path in report.glob("*.log"))
+                self.assertEqual(
+                    kept, [] if rc == "0" else ["coverage.log", "python.log"]
+                )
+                if rc == "1":
+                    self.assertIn(
+                        "py-checks exits 1", (report / "python.log").read_text()
+                    )
+                    self.assertIn(
+                        f"last 40 lines of {report}/python.log", result.stdout
+                    )
                 self.assertGreater(json.loads((root / "holder").read_text())["pid"], 0)
                 self.assertFalse((root / "lock").exists())
             self.assertEqual(
                 (root / "web-runs").read_text().splitlines(), ["run --coverage"] * 2
             )
+            # The gates' own commands never see the report directory.
             self.assertEqual(
-                (root / "python-runs").read_text().splitlines(), ["python"] * 2
+                (root / "python-runs").read_text().splitlines(), ["python unset"] * 2
             )
 
     def android_check(self, root: Path, *args: str, change: str = "") -> str:
