@@ -102,12 +102,12 @@ class TestConfigScope(BaseTestHttp):
                 (
                     "viewer",
                     self.streams | {"front_door_transcode_480p", "back_transcode_480p"},
-                    self.streams | {"front_door_transcode_480p", "back_transcode_480p"},
+                    self.streams,
                 ),
                 (
                     "limited",
                     {"front_door", "side", "front_door_transcode_480p"},
-                    {"front_door", "side", "front_door_transcode_480p"},
+                    {"front_door", "side"},
                 ),
                 ("removed", set(), set()),
             ):

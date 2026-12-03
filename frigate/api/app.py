@@ -332,9 +332,7 @@ def config(request: Request):
                 genai_cfg.pop("provider_options", None)
 
     allowed_cameras, allowed_streams = visible_config_names(
-        request,
-        set(config["go2rtc"].get("streams") or {})
-        | set(generated_transcode_streams(config_obj)),
+        request, config["go2rtc"].get("streams") or {}
     )
     for camera_name, camera in config_obj.cameras.items():
         if camera_name not in allowed_cameras:
@@ -434,15 +432,10 @@ def config(request: Request):
 
     if not is_admin:
         # go2rtc allows arbitrary extra keys, so non-admins get only what the
-        # UI reads: stream names (including generated transcode streams), and
-        # webrtc, whose ice_servers credentials the browser needs. Admin keeps
-        # YAML-only go2rtc.streams so the settings editor can tell generated
-        # transcode entries apart from user-defined streams.
-        non_admin_streams = {name: [] for name in config["go2rtc"].get("streams", {})}
-        for name in sorted(allowed_streams - non_admin_streams.keys()):
-            non_admin_streams[name] = []
+        # UI reads: stream names, and webrtc, whose ice_servers credentials
+        # the browser needs
         config["go2rtc"] = {
-            "streams": non_admin_streams,
+            "streams": {name: [] for name in config["go2rtc"].get("streams", {})},
             "webrtc": config["go2rtc"].get("webrtc", {}),
         }
 

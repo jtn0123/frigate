@@ -277,7 +277,7 @@ The wire payloads exercised by the app are pinned as golden fixtures in `app/src
 | `GET` | `/api/logout` | Sign out without following redirects; revokes the session immediately on this fork's server | upstream (revocation: fork-only `E26`) |
 | `GET` | `/api/profile` | Current username, role (admin check for camera controls), `allowed_cameras` (alert polling), session verification after auth errors, and server `Date` header for clock-skew offset | upstream |
 | `GET` | `/api/fork/app/config` | Primary camera list, presentation fields, go2rtc `stream_names` (including generated transcode streams), object attributes, `refresh_time`, and `semantic_search_enabled`; falls back to `/api/config` on 404 | fork-only (`G21`, `B67`) |
-| `GET` | `/api/config` | Fallback config on 404 from `/api/fork/app/config`; reads cameras, masked go2rtc stream names, attributes, `refresh_time`, and `semantic_search.enabled` | upstream (non-admin transcode stream names: fork-only `B67`) |
+| `GET` | `/api/config` | Fallback config on 404 from `/api/fork/app/config`; reads cameras, masked go2rtc stream names, attributes, `refresh_time`, and `semantic_search.enabled` | upstream |
 | `GET` | `/api/stats` | Server, detector, CPU/GPU, and per-camera health statistics | upstream |
 | `GET` | `/api/<camera>/latest.jpg?height=<h>&cache=<ms>` | Camera tiles, live-video fallback, and home-screen widgets; inspects `X-Frigate-Offline` and `X-Frigate-Placeholder` headers | upstream (`X-Frigate-Placeholder`: fork-only `AN26`; headers in OpenAPI: `B54`) |
 | `GET` | `/api/<camera>/ptz/info` | Camera ONVIF PTZ capabilities (`pt`, `zoom`) and saved presets | upstream |
