@@ -428,3 +428,30 @@ switching from the debug key to the release key needs one uninstall of the app,
 which signs you out and drops its settings and tunnel file. After that, every
 release build signed with the release key installs over it. Back up the keystore
 and its password: losing them means another uninstall.
+
+## Releasing
+
+Cut a new Android release from a clean checkout once the changes for it are ready:
+
+1. **Bump the version** in `app/build.gradle.kts` (`defaultConfig`). Increment
+   `versionCode` by 1 on every release (Android requires a strictly increasing integer
+   to install updates over an earlier build) and update `versionName` (patch bump for
+   fixes or server-contract updates, minor bump for new user-facing features). Commit
+   the bump with its ledger row under `fork/ledger/<ID>.md` and open a PR targeting
+   `next`.
+2. **Run local CI with device tests** before merging, with an emulator (or phone)
+   attached: `python3 fork/scripts/local_ci.py pr <n> --device` (see
+   [local CI](../LOCAL-CI.md)). This runs `scripts/check.sh` plus the debug and
+   R8-minified instrumented tests in `app/src/androidTest`.
+3. **Build, sign, and keep the release artifacts** from a clean checkout of the
+   merged commit. Make sure the four `FRIGATE_RELEASE_*` signing values are set (see
+   [Release signing](#release-signing)), then run `scripts/release.sh` from
+   `fork/android` (or `scripts/install.sh <host:port>` to build and install over
+   wireless debugging in one step). As described in [Release signing](#release-signing),
+   `scripts/release.sh` runs signed `:app:assembleRelease` and saves
+   `app-release.apk`, R8's `mapping.txt`, and `metadata.properties` outside the
+   repository under `~/.cache/frigate-android/releases/<versionCode>-<commit>/` (or
+   `$FRIGATE_ANDROID_RELEASE_DIR`).
+4. **Tag the release (owner only)**: after the PR merges to `next`, the owner creates
+   and pushes the tag `android-v<versionName>` on that commit (for example
+   `android-v0.5.1`). Only the owner creates or pushes tags.
