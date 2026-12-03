@@ -108,13 +108,32 @@ internal class VodResume(var positionMs: Long = 0, var playOnResume: Boolean = t
     /** The player while it is open, read at the moment the position is saved. */
     var player: Player? = null
 
-    var pausedForBackground = false
+    var stoppedForBackground = false
 
     fun rememberIntent() {
+        if (stoppedForBackground) return
         player?.let {
             positionMs = it.currentPosition
-            playOnResume = pausedForBackground || it.playWhenReady
+            playOnResume = it.playWhenReady
         }
+    }
+
+    fun stopForBackground(target: Player) {
+        if (stoppedForBackground) return
+        if (target.currentMediaItem != null) positionMs = target.currentPosition
+        playOnResume = target.playWhenReady
+        stoppedForBackground = true
+        target.playWhenReady = false
+        if (target.playerError == null) target.stop()
+    }
+
+    fun resumeFromBackground(target: Player) {
+        if (!stoppedForBackground) return
+        stoppedForBackground = false
+        if (target.playerError != null) return
+        target.seekTo(positionMs)
+        target.prepare()
+        if (playOnResume) target.play()
     }
 
     companion object {
@@ -162,7 +181,11 @@ internal fun rememberVodPlayback(
         val offset = if (player.currentMediaItem == null) resume.positionMs else 0L
         playback.error = null
         player.setMediaSource(source, offset)
-        player.prepare()
+        if (resume.stoppedForBackground) {
+            resume.positionMs = offset
+        } else {
+            player.prepare()
+        }
     }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
@@ -181,7 +204,7 @@ internal fun rememberVodPlayback(
             player.release()
         }
     }
-    PauseWhileStopped(player, resume)
+    StopWhileBackgrounded(player, resume)
     if (onPosition != null) {
         // Milliseconds into the playlist, for a timeline to follow while it plays.
         LaunchedEffect(player, url) {
@@ -307,27 +330,21 @@ internal fun VodError(error: UiText, onRetry: () -> Unit, modifier: Modifier = M
 }
 
 /**
- * Pauses [player] while the app is in the background or the screen is off, so a
- * recording's sound does not carry on unseen, and plays on when the app returns
+ * Stops [player] while the app is in the background or the screen is off, so
+ * the recording's buffers and hardware decoder are released and its sound does
+ * not carry on unseen, then prepares and seeks back on return, playing on only
  * if it was playing when it left.
  */
 @Composable
-private fun PauseWhileStopped(player: Player, intent: VodResume) {
+private fun StopWhileBackgrounded(player: Player, intent: VodResume) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle, player) {
         // Opened while already in the background, it waits for the app to return.
-        intent.pausedForBackground = !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && player.playWhenReady
-        if (intent.pausedForBackground) player.pause()
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) intent.stopForBackground(player)
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_STOP -> {
-                    intent.pausedForBackground = intent.pausedForBackground || player.playWhenReady
-                    player.pause()
-                }
-                Lifecycle.Event.ON_START -> if (intent.pausedForBackground) {
-                    intent.pausedForBackground = false
-                    player.play()
-                }
+                Lifecycle.Event.ON_STOP -> intent.stopForBackground(player)
+                Lifecycle.Event.ON_START -> intent.resumeFromBackground(player)
                 else -> Unit
             }
         }

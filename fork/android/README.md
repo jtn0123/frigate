@@ -335,8 +335,8 @@ Messages are JSON objects with `topic` and `payload` fields (`data/EventFeed.kt`
 - `tunnel/`: the app-only WireGuard tunnel (`RemoteAccess` decides when it is up,
   `DirectRoute` tries the server around it, `TunnelBackend` wraps WireGuard's library).
 - `ui/`: Compose screens, `AppViewModel` for session and navigation, and `ReviewStore`
-  for the review list. `ReviewStore` and the `data/` classes have no Android
-  dependencies and are tested on the JVM against MockWebServer. Compose components
+  for the review list. `data/` has no Compose dependencies, and `ReviewStore` and the
+  core `data/` classes are tested on the JVM against MockWebServer. Compose components
   such as the certificate prompt and review rows are tested on the JVM too, under
   Robolectric.
 - `res/values/strings*.xml`: every user-facing text, with `<plurals>` for counts.

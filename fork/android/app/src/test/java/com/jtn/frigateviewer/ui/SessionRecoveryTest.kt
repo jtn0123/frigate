@@ -36,7 +36,13 @@ class SessionRecoveryTest : ViewerSessionFixture() {
     fun untrustedHttpRefusalOffersAnotherSignInOrRetry() {
         runBlocking { store.save(ServerSettings(baseUrl = url(), username = "admin", token = "valid")) }
         failing["/api/profile"] = 401
-        val vm = AppViewModel(SavedStateHandle(), store, trustedRoute = { _, _ -> false }, elapsed = elapsed).also { viewModels += it }
+        val vm = AppViewModel(
+            SavedStateHandle(),
+            store,
+            trustedRoute = { _, _ -> false },
+            elapsed = elapsed,
+            isMainThread = { false },
+        ).also { viewModels += it }
         await("ask before clearing") { vm.authState == AuthState.REFUSED }
         assertEquals("valid", runBlocking { store.settings.first().token })
         failing.remove("/api/profile")
@@ -245,7 +251,7 @@ class SessionRecoveryTest : ViewerSessionFixture() {
         val replacement = TokenCipher(deleteKey = { resets.incrementAndGet() }) { aes.generateKey() }
         val wrongKey = aes.generateKey()
         val broken = SettingsStore(db, TokenCipher { wrongKey }, marker, recoveryCipher = replacement).also { it.routes = testRoutes }
-        val vm = AppViewModel(SavedStateHandle(), broken, elapsed = elapsed).also { viewModels += it }
+        val vm = AppViewModel(SavedStateHandle(), broken, elapsed = elapsed, isMainThread = { false }).also { viewModels += it }
         await("first failure") { vm.authState == AuthState.STORAGE_RETRY }
         repeat(2) {
             runOnMain { vm.retryAuth() }
@@ -278,7 +284,7 @@ class SessionRecoveryTest : ViewerSessionFixture() {
         val cipher = TokenCipher { if (locked.get()) throw ProviderException("locked") else key }
         val replacement = TokenCipher { aes.generateKey() }
         val store = SettingsStore(db, cipher, marker, recoveryCipher = replacement).also { it.routes = testRoutes }
-        val vm = AppViewModel(SavedStateHandle(), store, elapsed = elapsed).also { viewModels += it }
+        val vm = AppViewModel(SavedStateHandle(), store, elapsed = elapsed, isMainThread = { false }).also { viewModels += it }
         await("first failure") { vm.authState == AuthState.STORAGE_RETRY }
         repeat(2) {
             runOnMain { vm.retryAuth() }
@@ -401,6 +407,40 @@ class SessionRecoveryTest : ViewerSessionFixture() {
             await("history without blocking the viewer") { vm.authHistory.entries.any { "KEEP_ALIVE_$result" in it.text } }
             assertEquals(AuthState.READY, runOnMain { vm.authState })
             assertEquals("jwt1", runBlocking { store.settings.first().token })
+        }
+    }
+
+    @Test
+    fun transportResultRefusesToBlockOnTheMainThreadAndWaitsOffIt() {
+        assertFalse(CompletableDeferred<Boolean>().transportResult(cancelled = { false }, isMainThread = { true }))
+        assertFalse(CompletableDeferred(true).transportResult(cancelled = { false }, isMainThread = { true }))
+        assertTrue(CompletableDeferred(true).transportResult(cancelled = { false }, isMainThread = { false }))
+        assertFalse(CompletableDeferred(false).transportResult(cancelled = { false }, isMainThread = { false }))
+    }
+
+    @Test
+    fun aRefusedRequestDoesNotWaitOrRetryWhenCalledOnTheMainThread() {
+        bodies["/api/profile"] = """{"username":"admin","role":"admin"}"""
+        val vm = viewModel(isMainThread = { true })
+        signIn(vm)
+        await("startup reads") { vm.cameras is com.jtn.frigateviewer.data.Remote.Ready }
+        val api = runOnMain { vm.session!!.api }
+        val attempts = AtomicInteger()
+        val release = CountDownLatch(1)
+        hooks["/api/version"] = {
+            if (attempts.incrementAndGet() == 1) MockResponse.Builder().code(401).build() else null
+        }
+        hooks["/api/profile"] = {
+            release.await(10, TimeUnit.SECONDS)
+            null
+        }
+        try {
+            val error = runBlocking { withTimeout(5_000) { runCatching { api.version() }.exceptionOrNull() } }
+            assertTrue(error is com.jtn.frigateviewer.data.SessionReconnecting)
+            assertEquals(1, attempts.get())
+            assertEquals(1L, release.count)
+        } finally {
+            release.countDown()
         }
     }
 }

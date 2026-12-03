@@ -1,28 +1,28 @@
 package com.jtn.frigateviewer.data
 
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 
 /** A connected server: its settings and the client built from them. */
 class Session private constructor(
-    settings: ServerSettings,
+    private val settingsState: MutableStateFlow<ServerSettings>,
     private val auth: AuthToken,
     val client: OkHttpClient,
     internal val cleartext: CleartextAccess?,
-    val api: FrigateApi = FrigateApi(client, settings.baseUrl),
+    val api: FrigateApi = FrigateApi(client, settingsState.value.baseUrl),
 ) {
-    var settings by mutableStateOf(settings)
-        private set
+    val settingsFlow: StateFlow<ServerSettings> = settingsState.asStateFlow()
+    val settings: ServerSettings get() = settingsState.value
 
     private constructor(settings: ServerSettings, auth: AuthToken, access: CleartextAccess?) : this(
-        settings,
+        MutableStateFlow(settings),
         auth,
         // With no saved pin a self-signed server is not trusted; signing in again shows its certificate.
         buildSessionClient(auth, if (settings.selfSignedCert) CertificatePin(settings.certificatePin) else null, access),
@@ -45,7 +45,7 @@ class Session private constructor(
     internal fun isolated(token: String = this.token) = Session(settings.copy(token = token), access = cleartext)
 
     fun withInterceptor(interceptor: Interceptor) =
-        Session(settings, auth, client.newBuilder().addInterceptor(interceptor).build(), cleartext)
+        Session(settingsState, auth, client.newBuilder().addInterceptor(interceptor).build(), cleartext)
 
     fun acceptRenewal(original: String, replacement: String) = auth.renewIfCurrent(original, replacement)
 
@@ -57,7 +57,7 @@ class Session private constructor(
     internal fun applySettings(next: ServerSettings) {
         require(settings.sameSession(next))
         cleartext?.trusted = next.trustedNetworks
-        settings = next
+        settingsState.value = next
     }
 
     /** The token currently sent, which renewals replace. */

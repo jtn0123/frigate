@@ -2,18 +2,17 @@ package com.jtn.frigateviewer.widget
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.util.AtomicFile
 import androidx.core.graphics.scale
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.StorageState
+import com.jtn.frigateviewer.data.decodeBoundedBitmap
 import com.jtn.frigateviewer.data.isIncompleteJpeg
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
-import kotlin.math.min
 import kotlin.math.sqrt
 
 internal const val MAX_FRAME_WIDTH = 960
@@ -26,22 +25,8 @@ private const val MAX_PICTURES = 32
 internal data class WidgetPicture(val bitmap: Bitmap, val fetchedAt: Long, val offline: Boolean)
 
 /** Inspect the header before allocating pixels, including for servers that ignore height. */
-internal fun decodeFrame(bytes: ByteArray): Bitmap? {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    if (bounds.outMimeType != "image/jpeg" || bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-    val ratio = min(1.0, min(MAX_FRAME_WIDTH.toDouble() / bounds.outWidth, FRAME_HEIGHT.toDouble() / bounds.outHeight))
-    val width = (bounds.outWidth * ratio).toInt().coerceAtLeast(1)
-    val height = (bounds.outHeight * ratio).toInt().coerceAtLeast(1)
-    val options = BitmapFactory.Options().apply {
-        inPreferredConfig = Bitmap.Config.RGB_565
-        inSampleSize = Integer.highestOneBit((1 / ratio).toInt())
-    }
-    val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
-    val scaled = if (decoded.width == width && decoded.height == height) decoded else decoded.scale(width, height)
-    if (scaled !== decoded) decoded.recycle()
-    return fitBitmapBudget(scaled)
-}
+internal fun decodeFrame(bytes: ByteArray): Bitmap? =
+    decodeBoundedBitmap(bytes, MAX_FRAME_WIDTH, FRAME_HEIGHT, requireJpeg = true)?.let(::fitBitmapBudget)
 
 /** Some decoders allocate four bytes per pixel even when RGB_565 was requested. */
 internal fun fitBitmapBudget(bitmap: Bitmap): Bitmap {

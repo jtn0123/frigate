@@ -81,9 +81,13 @@ class RouteReplayTest {
                 store.tunnelPreferences.setExternalVpn(true)
                 remote.foreground()
                 remote.check().join()
-                AppViewModel(SavedStateHandle(), store, remoteAccess = remote, elapsed = {
-                    TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
-                })
+                AppViewModel(
+                    SavedStateHandle(),
+                    store,
+                    remoteAccess = remote,
+                    elapsed = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) },
+                    isMainThread = { false },
+                )
             }
             model = vm
             assertTrue(pending.await(5, TimeUnit.SECONDS))

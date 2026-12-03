@@ -1,7 +1,5 @@
 package com.jtn.frigateviewer.ui
 
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -12,6 +10,7 @@ import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.AuthException
 import com.jtn.frigateviewer.data.HttpException
 import com.jtn.frigateviewer.data.SessionPictures
+import com.jtn.frigateviewer.data.decodeBoundedBitmap
 import java.io.IOException
 import java.net.HttpURLConnection.HTTP_FORBIDDEN
 import kotlinx.coroutines.CoroutineScope
@@ -23,7 +22,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 
 /** JPEG data with the server's explicit last-available-preview flag. */
-class PreviewFrame(val bytes: ByteArray, val offline: Boolean)
+class PreviewFrame(val bytes: ByteArray, val offline: Boolean, val maxHeight: Int = MAX_SNAPSHOT_HEIGHT)
 
 /** A camera's latest picture, and how old it is. */
 @Immutable
@@ -75,7 +74,7 @@ data class Snapshot(
  */
 class Snapshots(
     private val clock: () -> Long = System::currentTimeMillis,
-    private val decode: suspend (ByteArray) -> ImageBitmap? = ::decodeFrame,
+    private val decode: suspend (bytes: ByteArray, maxHeight: Int) -> ImageBitmap? = { bytes, maxHeight -> decodeFrame(bytes, maxHeight) },
 ) {
     private var pictures: SessionPictures? = null
     private var writes: PreviewWrites? = null
@@ -112,7 +111,7 @@ class Snapshots(
     private suspend fun restore(camera: String, intervalMs: Long) {
         val disk = pictures ?: return
         val saved = disk.read(camera) ?: return
-        val frame = decode(saved.jpeg) ?: return
+        val frame = decode(saved.jpeg, MAX_SNAPSHOT_HEIGHT) ?: return
         if (pictures === disk && states[camera] == null) {
             states[camera] = Snapshot(frame, saved.takenAt, clock(), cached = true, offlinePreview = saved.offline, intervalMs = intervalMs)
         }
@@ -151,7 +150,7 @@ class Snapshots(
             }
             null
         }
-        val bitmap = reply?.let { decode(it.bytes) }
+        val bitmap = reply?.let { decode(it.bytes, it.maxHeight) }
         if (requests[camera] !== request) return
         requests.remove(camera)
         val now = clock()
@@ -181,10 +180,21 @@ class Snapshots(
     }
 }
 
-/** A camera's JPEG has no transparency, so each pixel takes two bytes rather than four. */
-internal suspend fun decodeFrame(bytes: ByteArray): ImageBitmap? = withContext(Dispatchers.Default) {
-    val options = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
+internal const val MAX_SNAPSHOT_HEIGHT = 720
+
+/** Wide enough for dual-lens and panoramic cameras at [maxHeight], matching the widget's 8:3 cap. */
+internal fun maxSnapshotWidth(maxHeight: Int): Int = (maxHeight * 8L / 3L).toInt().coerceAtLeast(1)
+
+/**
+ * Inspect the header before allocating pixels, and decode RGB_565 (two bytes
+ * per pixel) bounded to the requested tile size.
+ */
+internal suspend fun decodeFrame(
+    bytes: ByteArray,
+    maxHeight: Int = MAX_SNAPSHOT_HEIGHT,
+    maxWidth: Int = maxSnapshotWidth(maxHeight),
+): ImageBitmap? = withContext(Dispatchers.Default) {
+    decodeBoundedBitmap(bytes, maxWidth, maxHeight)?.asImageBitmap()
 }
 
 /** The signed-in session's [Snapshots]; null outside it, where each picture keeps its own. */

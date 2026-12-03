@@ -33,6 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,7 +59,7 @@ import java.util.Date
 
 @Composable
 fun SettingsScreen(vm: AppViewModel, session: Session) {
-    val settings = session.settings
+    val settings by session.settingsFlow.collectAsState()
     var showCertificate by rememberSaveable { mutableStateOf(false) }
     var confirmSignOut by rememberSaveable { mutableStateOf(false) }
     val changesServer = settings.username.isEmpty()
