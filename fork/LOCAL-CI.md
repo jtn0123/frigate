@@ -75,6 +75,12 @@ uncovered lines by file. With no diff, only the floors apply.
 
 ## Publishing a release
 
+Monthly, hold the shared Docker lock and run
+`DOCKER_CONTEXT=colima docker buildx imagetools inspect <tag>` for
+`debian:12`, `debian:12-slim` and the tagged Go builder in `docker/main/Dockerfile`.
+Check that each index lists linux/amd64 and linux/arm64, update each use of the
+tag with its top-level digest, then run the runtime gate.
+
 `make release-local` does what "Fork - Build image" does for a `main` push,
 from this Mac (`fork/scripts/release_local.py`):
 
