@@ -44,6 +44,15 @@ Python gates run in a Python 3.11 venv built from the fork's hash-pinned dev,
 Sonar and audit locks (`~/.cache/frigate-ci/venv`, rebuilt when a lock
 changes), and web gates use the worktree's own `npm ci` install.
 
+The `locks` gate audits the Python locks with pip-audit and runs
+`npm audit --package-lock-only` on the web and root lockfiles. It includes dev
+dependencies and needs registry access and npm, even in a checkout without
+`node_modules`. The docs lock is excluded while the Postman dependency chain
+still uses the affected Faker version (F24). Each exception in
+`fork/audit-exceptions.json` needs a package (use `npm:<package>` for npm),
+an advisory ID, a reason and a review date. Unreviewed advisories and
+exceptions that no audited lock reports fail the gate.
+
 Gates run in three lanes: host, Docker and e2e. vitest runs first, and the
 Docker lane waits for it, because image builds share the disk with it and can
 push its tests past their 5 s timeout. e2e runs last, alone.
@@ -72,6 +81,14 @@ uncovered lines by file. With no diff, only the floors apply.
   Actions workflow) is what builds and pushes `ghcr.io/jtn0123/frigate:main`
   and the GitHub Release. Without Actions, `make promote` moves `main` but no
   image or release follows; `make release-local` publishes them (below).
+
+## Refreshing base image digests
+
+`docker/main/Dockerfile` pins `debian:12`, `debian:12-slim` and the tagged Go
+builder by digest (F30). Monthly, hold the shared Docker lock and run
+`DOCKER_CONTEXT=colima docker buildx imagetools inspect <tag>` for each.
+Check that each index lists linux/amd64 and linux/arm64, update each use of the
+tag with its top-level digest, then run the runtime gate.
 
 ## Publishing a release
 

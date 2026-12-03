@@ -131,6 +131,17 @@ class TestCiChanges(unittest.TestCase):
             outputs(web=False, python=False, backend=False, coverage=False),
         )
 
+    def test_an_npm_lock_runs_the_lock_audit(self):
+        # F29: the locks gate in the light Python job audits these locks.
+        self.assertEqual(
+            jobs_for("package-lock.json"),
+            outputs(web=False, python=True, backend=False, coverage=True),
+        )
+        self.assertEqual(
+            jobs_for("web/package-lock.json"),
+            outputs(web=True, python=True, backend=False, coverage=True),
+        )
+
     def test_a_ledger_row_runs_only_the_light_python_job(self):
         # I69: test_ledger.py runs in Python - Lint with the whole checkout;
         # the backend image adds nothing a row can break.

@@ -267,7 +267,10 @@ gate_audio() { docker_gate audio_in_docker; }
 # The lock checks from CI's "Python - Lint" job: the audio companion's lock
 # matches its requirements, and the fork's locks have no unreviewed advisories
 # (needs pip-audit, from fork/requirements-audit.txt).
-gate_locks() { python3 fork/scripts/audio-lock-check.py && python3 fork/scripts/lock-audit.py; }
+gate_locks() {
+  command -v npm >/dev/null || { echo "The locks gate requires npm to audit package-lock.json" >&2; return 1; }
+  python3 fork/scripts/audio-lock-check.py && python3 fork/scripts/lock-audit.py
+}
 
 # ---- lanes ----
 

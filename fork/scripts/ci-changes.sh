@@ -57,7 +57,8 @@ web_re="${shared}|^web/|^docs/static/frigate-api\.yaml$|^fork/(type-ratchet|bund
 backend_re="${shared}|^fork/(audio_trial|monitoring|benchmarks)/|^(frigate|migrations|docker|testing-scripts)/|^[^/]+\.py$|^(pyproject\.toml|Makefile|\.dockerignore)$|^fork/(Dockerfile\.(test|rootless-test)|runtime-base\.env|requirements-dev\.lock|requirements-runtime-[a-z0-9]+\.lock)$|^fork/scripts/[^/]+\.py$|^docs/static/frigate-api\.yaml$|^\.github/workflows/fork-(build|concurrency)-benchmark\.yml$"
 # The light job also checks the ledger: test_ledger.py validates the row files
 # against FORK.md's table, so a row or a FORK.md edit needs it, and only it (I69).
-py_re="${backend_re}|^fork/ledger/|^FORK\.md$|^fork/mypy\.ini$"
+# Its locks gate audits the web and root npm locks, so a lock change needs it (F29).
+py_re="${backend_re}|^fork/ledger/|^FORK\.md$|^fork/mypy\.ini$|^(web/)?package-lock\.json$"
 # Sonar reads every file except its exclusions (fork/android/**, images) and
 # has no Markdown analyzer, so a change made only of those gives the scan, and
 # the coverage it needs, nothing to judge (I69).
