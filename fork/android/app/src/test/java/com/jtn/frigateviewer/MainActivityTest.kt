@@ -300,6 +300,8 @@ class MainActivityTest {
             awaitText("Connect")
             compose.onNodeWithText("Search").assertDoesNotExist()
             compose.onNodeWithText("Connect").performScrollTo().performClick()
+            awaitText("Connect anyway")
+            compose.onNodeWithText("Connect anyway").performClick()
             awaitText("Search")
             compose.onNodeWithContentDescription("Back").assertExists()
         }

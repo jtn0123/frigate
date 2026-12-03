@@ -207,7 +207,10 @@ class PlaybackTest {
             SavePausedFrame(api, view.videoSurfaceView as? TextureView, player, AndroidMediaFiles(context))
         }
         compose.onNodeWithText("Save this frame").performClick()
-        compose.awaitMain { ShadowToast.getTextOfLatestToast() == "Frame saved to Pictures/Frigate" }
+        compose.awaitMain {
+            ShadowToast.getTextOfLatestToast() ==
+                "Frame saved to Pictures/Frigate in your gallery, where other apps with media access can see it."
+        }
         org.junit.Assert.assertArrayEquals(frame, store.file.readBytes())
         assertTrue(serverRule.server.takeRequest().url.encodedPath.endsWith("/coverage"))
         assertEquals("/api/porch/recordings/101.25/snapshot.jpg", serverRule.server.takeRequest().url.encodedPath)
@@ -244,7 +247,10 @@ class PlaybackTest {
         compose.onNodeWithText("Save this frame").performClick()
         compose.onNodeWithText("Saving frame…").assertIsNotEnabled()
         release.complete(Unit)
-        compose.awaitMain { ShadowToast.getTextOfLatestToast() == "Frame saved to Pictures/Frigate" }
+        compose.awaitMain {
+            ShadowToast.getTextOfLatestToast() ==
+                "Frame saved to Pictures/Frigate in your gallery, where other apps with media access can see it."
+        }
         val jpeg = bytes.toByteArray()
         val saved = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
         assertEquals(320 to 180, saved.width to saved.height)

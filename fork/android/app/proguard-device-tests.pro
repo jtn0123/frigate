@@ -787,7 +787,7 @@
 -keep interface com.jtn.frigateviewer.data.MediaFiles {
 }
 -keep class com.jtn.frigateviewer.data.ServerSettings {
-  public <init>(java.lang.String, java.lang.String, java.lang.String, java.lang.String, boolean, java.lang.String, int, boolean, boolean, java.lang.String, boolean, boolean, long, com.jtn.frigateviewer.data.SignOutReason, com.jtn.frigateviewer.data.StorageState, long, boolean, boolean, java.util.Set, java.util.Map, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public <init>(java.lang.String, java.lang.String, java.lang.String, java.lang.String, boolean, java.lang.String, int, boolean, boolean, java.lang.String, boolean, boolean, long, com.jtn.frigateviewer.data.SignOutReason, com.jtn.frigateviewer.data.StorageState, long, boolean, boolean, java.util.Set, java.util.Set, java.util.Map, int, kotlin.jvm.internal.DefaultConstructorMarker);
   public java.lang.String getBaseUrl();
   public java.lang.String getToken();
 }

@@ -67,6 +67,8 @@ data class ServerSettings(
     val alertExpiryNotified: Boolean = false,
     val alertLoginRequired: Boolean = false,
     val trustedNetworks: Set<String> = emptySet(),
+    /** Servers the user confirmed connecting to without a login. */
+    val noLoginConfirmed: Set<String> = emptySet(),
     val cameraAlerts: Map<String, AlertCursor> = emptyMap(),
 ) {
     val isConfigured: Boolean get() = baseUrl.isNotBlank()
@@ -153,6 +155,7 @@ class SettingsStore(
         val alertExpiryNotified = booleanPreferencesKey("alert_expiry_notified")
         val alertLoginRequired = booleanPreferencesKey("alert_login_required")
         val trustedNetworks = stringSetPreferencesKey("trusted_http_networks")
+        val noLoginConfirmed = stringSetPreferencesKey("no_login_confirmed")
         val signedOut = booleanPreferencesKey("signed_out")
 
         fun metadata(p: Preferences) = ServerSettings(
@@ -174,6 +177,7 @@ class SettingsStore(
             alertExpiryNotified = p[alertExpiryNotified] ?: false,
             alertLoginRequired = p[alertLoginRequired] ?: false,
             trustedNetworks = p[trustedNetworks].orEmpty(),
+            noLoginConfirmed = p[noLoginConfirmed].orEmpty(),
         )
 
         fun removeTunnel(p: MutablePreferences) {
@@ -328,6 +332,7 @@ class SettingsStore(
         p[Keys.alertLoginRequired] = !token && settings.alertLoginRequired
         p.writeAlerts(settings.cameraAlerts)
         p[Keys.trustedNetworks] = settings.trustedNetworks
+        p[Keys.noLoginConfirmed] = settings.noLoginConfirmed
         p[Keys.appLock] = settings.appLock
         p[Keys.signedOut] = settings.signedOut
     }

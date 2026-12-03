@@ -230,5 +230,17 @@ class SignInTest {
         val settings = (result as SignInResult.SignedIn).settings
         assertFalse(settings.signedOut)
         assertTrue(settings.canResume)
+        assertTrue(base() in settings.noLoginConfirmed)
+    }
+
+    @Test
+    fun signingInWithAUsernameDoesNotMarkServerAsNoLoginConfirmed() = runTest {
+        useTls()
+        enqueueLoginAndConfig()
+
+        val result = signIn.signIn(ServerSettings(), url(), "admin", "secret", selfSignedCert = true, trustedFingerprint = fingerprint)
+
+        val settings = (result as SignInResult.SignedIn).settings
+        assertFalse(base() in settings.noLoginConfirmed)
     }
 }
