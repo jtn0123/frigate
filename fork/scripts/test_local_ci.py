@@ -208,6 +208,23 @@ class TestDevice(unittest.TestCase):
                 self.assertFalse(ok)
                 self.assertIn(reason, self.log)
 
+    def test_start_time_comes_from_the_report_folder_clock(self):
+        # Linux stamps files from a coarse clock that can trail time.time_ns(),
+        # so a system clock ahead of the file stamps must not make fresh
+        # reports look stale.
+        with patch.object(local_ci.time, "time_ns", return_value=2**62):
+            ok, _ = self.attempt("emulator-2 device")
+        self.assertTrue(ok)
+
+    def test_file_clock_leaves_no_marker_and_precedes_new_reports(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp) / "reports"
+            stamp = local_ci.file_clock_ns(folder)
+            report = folder / "TEST-a.xml"
+            report.write_text("<testsuite/>")
+            self.assertGreaterEqual(report.stat().st_mtime_ns, stamp)
+            self.assertEqual([p.name for p in folder.iterdir()], ["TEST-a.xml"])
+
     def test_reports_reject_stale_or_invalid_xml_among_fresh_results(self):
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)
