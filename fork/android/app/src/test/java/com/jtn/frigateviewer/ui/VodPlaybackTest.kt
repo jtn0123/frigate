@@ -4,6 +4,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -14,17 +15,23 @@ import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import com.jtn.frigateviewer.data.ServerSettings
+import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.waitOnMain
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
+import mockwebserver3.RecordedRequest
 import mockwebserver3.SocketEffect
 import mockwebserver3.junit4.MockWebServerRule
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -151,6 +158,123 @@ class VodPlaybackTest {
         compose.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
         assertTrue(compose.runOnIdle { player.playWhenReady })
         assertTrue(compose.runOnIdle { player.playbackState != Player.STATE_IDLE })
+    }
+
+    /** Which recording the timeline plays; another one is a new playlist for the same camera's player. */
+    private var recording by mutableStateOf("first")
+
+    /** The timeline's playback, made again after a restore. */
+    private var timeline: VodPlayback? = null
+    private val restoration = StateRestorationTester(compose)
+
+    /**
+     * Shows a camera timeline's player on its own, as the Timeline screen does,
+     * with a server that has no "first" recording and never finishes sending any other.
+     */
+    private fun showTimeline() {
+        serverRule.server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = if (request.url.encodedPath.startsWith("/vod/first/")) {
+                MockResponse.Builder().code(404).build()
+            } else {
+                MockResponse.Builder().onResponseStart(SocketEffect.Stall).build()
+            }
+        }
+        val session = Session(ServerSettings(baseUrl = serverRule.server.url("/").toString()), onTokenRenewed = {})
+        restoration.setContent {
+            CompositionLocalProvider(
+                LocalLifecycleOwner provides owner,
+                LocalPlayerFactory provides { builder -> builder.build().also(players::add) },
+            ) {
+                val url = serverRule.server.url("/vod/$recording/index.m3u8").toString()
+                timeline = rememberVodPlayback(session, url, timelineCamera = "driveway")
+            }
+        }
+        compose.waitForIdle()
+    }
+
+    private fun background() = compose.runOnIdle { owner.registry.currentState = Lifecycle.State.CREATED }
+
+    private fun foreground() = compose.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
+
+    @Test
+    fun aFailedRecordingStaysFailedOnReturnButOneChosenInTheBackgroundPlays() {
+        showTimeline()
+        waitOnMain("the missing playlist", stepMs = 250) { players.single().playerError != null }
+        compose.waitForIdle()
+        val player = players.single()
+        val message = compose.runOnIdle { timeline!!.error }
+        assertTrue(message != null)
+
+        // Leaving and coming back keeps the failure and its message, for Retry.
+        background()
+        foreground()
+        compose.runOnIdle {
+            assertEquals(message, timeline!!.error)
+            assertEquals(Player.STATE_IDLE, player.playbackState)
+            assertTrue("Still meant to play, as it was when the app left", player.playWhenReady)
+        }
+
+        // Another recording chosen meanwhile is played on return, not left blank with no message.
+        background()
+        compose.runOnIdle { recording = "second" }
+        compose.waitForIdle()
+        compose.runOnIdle {
+            assertNull(timeline!!.error)
+            assertEquals("Not while in the background", Player.STATE_IDLE, player.playbackState)
+        }
+        foreground()
+        compose.runOnIdle {
+            assertSame(player, players.single())
+            assertNull(player.playerError)
+            assertTrue(player.playbackState != Player.STATE_IDLE)
+            assertTrue(player.playWhenReady)
+            assertTrue(player.currentMediaItem!!.localConfiguration!!.uri.toString().endsWith("/vod/second/index.m3u8"))
+        }
+    }
+
+    @Test
+    fun aRecordingChosenInTheBackgroundStartsFromItsBeginningOnReturn() {
+        recording = "second"
+        showTimeline()
+        val player = compose.runOnIdle { players.single().also { it.seekTo(4_000L) } }
+        background()
+        compose.runOnIdle { recording = "third" }
+        compose.waitForIdle()
+        assertEquals(Player.STATE_IDLE, compose.runOnIdle { player.playbackState })
+
+        foreground()
+        compose.runOnIdle {
+            assertSame(player, players.single())
+            assertTrue(player.playbackState != Player.STATE_IDLE)
+            assertTrue(player.playWhenReady)
+            assertEquals(0L, player.currentPosition)
+            assertTrue(player.currentMediaItem!!.localConfiguration!!.uri.toString().endsWith("/vod/third/index.m3u8"))
+        }
+    }
+
+    @Test
+    fun aRecordingStoppedInTheBackgroundIsRestoredThereAndPlaysOnFromItsPlaceOnReturn() {
+        recording = "second"
+        showTimeline()
+        compose.runOnIdle { players.single().seekTo(4_000L) }
+        background()
+        assertEquals(Player.STATE_IDLE, compose.runOnIdle { players.single().playbackState })
+
+        // The activity is made again while the app is away, as after a dark mode change.
+        restoration.emulateSavedInstanceStateRestore()
+        val again = compose.runOnIdle { players.last() }
+        compose.runOnIdle {
+            assertEquals("A new player", 2, players.size)
+            assertEquals("It waits for the app to return", Player.STATE_IDLE, again.playbackState)
+            assertFalse(again.playWhenReady)
+        }
+
+        foreground()
+        compose.runOnIdle {
+            assertTrue(again.playbackState != Player.STATE_IDLE)
+            assertTrue("It was playing when the app left", again.playWhenReady)
+            assertEquals(4_000L, again.currentPosition)
+        }
     }
 
     @Test
