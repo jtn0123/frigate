@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
+import androidx.annotation.StringRes
 import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -31,7 +32,7 @@ internal class ClipNotifications(private val context: Context) {
 
     /** The ongoing notification of [request] being prepared or [downloading], as a data sync foreground service's. */
     fun progress(request: ClipRequest, downloading: Boolean): ForegroundInfo {
-        val notification = builder(request)
+        val notification = builder(request, R.string.clip_public_saving)
             .setContentText(context.getString(if (downloading) R.string.clip_saving else R.string.clip_preparing))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -52,7 +53,13 @@ internal class ClipNotifications(private val context: Context) {
             play,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        post(request, builder(request).setContentText(context.getString(R.string.clip_saved)).setContentIntent(tap).build())
+        post(
+            request,
+            builder(request, R.string.clip_public_saved)
+                .setContentText(context.getString(R.string.clip_saved))
+                .setContentIntent(tap)
+                .build(),
+        )
     }
 
     /** Says why [request]'s clip could not be saved; tapping it opens the app. */
@@ -60,7 +67,7 @@ internal class ClipNotifications(private val context: Context) {
         val reason = context.getString(R.string.clip_save_failed, failure.clipMessage.resolve(context.resources))
         post(
             request,
-            builder(request)
+            builder(request, R.string.clip_public_failed)
                 .setContentText(reason)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(reason))
                 .setContentIntent(openApp())
@@ -68,17 +75,24 @@ internal class ClipNotifications(private val context: Context) {
         )
     }
 
-    private fun builder(request: ClipRequest): NotificationCompat.Builder {
+    private fun builder(request: ClipRequest, @StringRes publicTitle: Int): NotificationCompat.Builder {
         manager.createNotificationChannel(
             NotificationChannelCompat.Builder(CHANNEL, NotificationManagerCompat.IMPORTANCE_LOW)
                 .setName(context.getString(R.string.clip_channel_name))
                 .setDescription(context.getString(R.string.clip_channel_description))
                 .build(),
         )
+        val publicVersion = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_notification_clip)
+            .setContentTitle(context.getString(publicTitle))
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .build()
         return NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification_clip)
             .setContentTitle(request.name)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicVersion)
             .setAutoCancel(true)
     }
 

@@ -3,4 +3,8 @@
     <!-- Saving a clip in the background (work/ClipNotifications.kt); the notifications' text is the clip_* strings. -->
     <string name="clip_channel_name">Saving clips</string>
     <string name="clip_channel_description">A clip being saved while the app is away, and whether it was saved</string>
+    <!-- Generic lock-screen titles shown instead of the clip name (work/ClipNotifications.kt). -->
+    <string name="clip_public_saving">Saving clip</string>
+    <string name="clip_public_saved">Clip saved</string>
+    <string name="clip_public_failed">Clip failed</string>
 </resources>
