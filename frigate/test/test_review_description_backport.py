@@ -2,6 +2,7 @@
 
 import copy
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,8 +28,7 @@ class TestReviewDescriptionBackport(unittest.TestCase):
             review=SimpleNamespace(genai=self.genai),
             detect=SimpleNamespace(width=1920, height=1080),
         )
-        self.processor = object.__new__(module.ReviewDescriptionProcessor)
-        self.processor.config = SimpleNamespace(
+        config = SimpleNamespace(
             cameras={"front": self.camera},
             model_for_camera=lambda camera: SimpleNamespace(
                 merged_labelmap={0: "person", 1: "car"}, all_attributes=["face"]
@@ -39,11 +39,12 @@ class TestReviewDescriptionBackport(unittest.TestCase):
         self.client = MagicMock()
         self.client.get_context_size.return_value = 32000
         self.client.estimate_image_tokens.return_value = 100
-        self.processor.genai_manager = SimpleNamespace(description_client=self.client)
-        self.processor.metrics = MagicMock()
-        self.processor.requestor = MagicMock()
-        self.processor.review_desc_dps = MagicMock()
-        self.processor.review_desc_speed = MagicMock()
+        self.processor = module.ReviewDescriptionProcessor(
+            config,
+            MagicMock(),
+            MagicMock(),
+            SimpleNamespace(description_client=self.client),
+        )
         self.data = {
             "id": "review1",
             "camera": "front",
@@ -118,6 +119,7 @@ class TestReviewDescriptionBackport(unittest.TestCase):
                     self.processor, "get_recording_frames", return_value=[]
                 ) as frames,
                 patch.object(self.processor, "start_analysis") as start,
+                patch.object(module, "get_named_objects") as named,
                 self.assertLogs(module.logger, level="ERROR"),
             ):
                 self.processor.genai_manager.description_client = (
@@ -133,6 +135,7 @@ class TestReviewDescriptionBackport(unittest.TestCase):
                     convert.return_value["end_time"] = None
                 self.processor.regenerate_description("review1")
                 start.assert_not_called()
+                named.assert_not_called()
                 if condition != "frames":
                     frames.assert_not_called()
 
@@ -192,15 +195,28 @@ class TestReviewDescriptionBackport(unittest.TestCase):
                 patch.object(self.processor, "save_debug_recording_frames") as debug,
                 patch.object(self.processor, "start_analysis") as start,
             ):
+                analyzed = threading.Event()
+                start.side_effect = lambda *args: analyzed.set()
                 self.genai.image_source = source
                 self.genai.debug_save_thumbnails = True
                 self.processor.process_data(
                     {"type": "end", "after": copy.deepcopy(self.data)},
                     PostProcessDataEnum.review,
                 )
+                self.assertTrue(analyzed.wait(5))
                 start.assert_called_once()
                 self.assertEqual(start.call_args.args[2], self.frames)
                 self.assertEqual(previews.call_count, int(not frames))
+                if not frames:
+                    previews.assert_called_once_with(
+                        "front",
+                        100.0,
+                        104.0,
+                        "fallback.jpg",
+                        "review1",
+                        True,
+                        self.genai.frame_mode,
+                    )
                 self.assertEqual(debug.call_count, int(bool(frames)))
                 self.assertEqual(
                     recordings.call_count, int(source == ImageSourceEnum.recordings)

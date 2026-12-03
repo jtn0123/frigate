@@ -8,6 +8,7 @@ from playhouse.sqlite_ext import SqliteExtDatabase
 
 from frigate.api.media import _vod_response
 from frigate.const import MAX_SEGMENT_DURATION
+from frigate.jobs.debug_replay import RecordingDebugReplaySource
 from frigate.models import Recordings
 from frigate.util.recording_coverage import (
     _rows_query,
@@ -80,6 +81,14 @@ class TestRecordingCoverage(CoverageDbTestCase):
         assert intervals[0].sub is None
         assert intervals[1].main is not None
         assert intervals[1].sub is not None
+
+    def test_replay_uses_sub_when_main_only_touches_range(self):
+        self._insert("main-before", 990, 1000, "main", video_codec="hevc")
+        self._insert("sub", 1000, 1010, "sub", video_codec="h264")
+        self._insert("main-after", 1010, 1020, "main", video_codec="hevc")
+        source = RecordingDebugReplaySource("front_door", 1000, 1010, 5000)
+        source.validate()
+        self.assertIn("/vod/front_door/sub/", source.ffmpeg_input_args("/tmp")[-1])
 
     def test_sub_only_when_main_expired(self):
         self._insert("s1", 1000.0, 1010.0, "sub")

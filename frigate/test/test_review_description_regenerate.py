@@ -3,6 +3,7 @@
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -57,15 +58,14 @@ class TestRegenerateReviewDescription(unittest.TestCase):
     def _make_processor(
         self, genai_enabled: bool = True, client: object | None = "client"
     ) -> ReviewDescriptionProcessor:
-        # Bypass the heavy __init__; only the attributes used here are needed
-        processor = ReviewDescriptionProcessor.__new__(ReviewDescriptionProcessor)
+        processor = ReviewDescriptionProcessor(
+            MagicMock(), MagicMock(), MagicMock(), MagicMock()
+        )
         camera = MagicMock()
         camera.review.genai.enabled = genai_enabled
         camera.review.genai.debug_save_thumbnails = False
         camera.review.genai.frame_mode = ReviewFrameModeEnum.frames
-        processor.config = MagicMock()
         processor.config.cameras = {"front": camera}
-        processor.genai_manager = MagicMock()
         processor.genai_manager.description_client = (
             MagicMock() if client == "client" else client
         )
@@ -90,7 +90,11 @@ class TestRegenerateReviewDescription(unittest.TestCase):
 
         with (
             patch.object(review_descriptions.ReviewSegment, "get", return_value=review),
-            patch.object(review_descriptions, "model_to_dict", return_value=data),
+            patch.object(
+                review_descriptions,
+                "model_to_dict",
+                return_value={**data, "camera": review.camera},
+            ),
             patch.object(
                 review_descriptions,
                 "get_named_objects",
@@ -215,7 +219,9 @@ class TestReviewDescriptionProcessData(unittest.TestCase):
     """The end-of-review path shares its helpers with on demand runs."""
 
     def _make_processor(self, image_source=ImageSourceEnum.recordings):
-        processor = ReviewDescriptionProcessor.__new__(ReviewDescriptionProcessor)
+        processor = ReviewDescriptionProcessor(
+            MagicMock(), MagicMock(), MagicMock(), MagicMock()
+        )
         camera = MagicMock()
         camera.review.genai.enabled = True
         camera.review.genai.alerts = True
@@ -223,11 +229,7 @@ class TestReviewDescriptionProcessData(unittest.TestCase):
         camera.review.genai.image_source = image_source
         camera.review.genai.debug_save_thumbnails = False
         camera.review.genai.frame_mode = ReviewFrameModeEnum.frames
-        processor.config = MagicMock()
         processor.config.cameras = {"front": camera}
-        processor.metrics = MagicMock()
-        processor.review_desc_dps = MagicMock()
-        processor.genai_manager = MagicMock()
         processor.get_recording_frames = MagicMock(return_value=[(b"a", 100.0)])
         processor.get_preview_frames_as_bytes = MagicMock(return_value=[b"p"])
         processor.start_analysis = MagicMock()
@@ -247,11 +249,17 @@ class TestReviewDescriptionProcessData(unittest.TestCase):
             },
         }
 
+    def _process_end(self, processor):
+        analyzed = threading.Event()
+        processor.start_analysis.side_effect = lambda *args: analyzed.set()
+        processor.process_data(self._end(), PostProcessDataEnum.review)
+        self.assertTrue(analyzed.wait(5))
+
     def test_recordings_are_padded_before_analysis(self):
         processor = self._make_processor()
         processor.config.cameras["front"].review.genai.debug_save_thumbnails = True
 
-        processor.process_data(self._end(), PostProcessDataEnum.review)
+        self._process_end(processor)
 
         processor.get_recording_frames.assert_called_once_with(
             "front", 97.0, 133.0, height=480, frame_mode=ReviewFrameModeEnum.frames
@@ -259,15 +267,18 @@ class TestReviewDescriptionProcessData(unittest.TestCase):
         processor.save_debug_recording_frames.assert_called_once_with(
             "r1", [(b"a", 100.0)]
         )
-        camera_config, final_data, thumbs = processor.start_analysis.call_args.args
+        camera_config, final_data, thumbs, named = (
+            processor.start_analysis.call_args.args
+        )
+        self.assertIsNone(named)
         self.assertIs(camera_config, processor.config.cameras["front"])
-        self.assertEqual((final_data["start_time"], final_data["end_time"]), (97, 133))
+        self.assertEqual((final_data["start_time"], final_data["end_time"]), (100, 130))
         self.assertEqual(thumbs, [(b"a", 100.0)])
 
     def test_recording_frames_are_not_saved_without_debug(self):
         processor = self._make_processor()
 
-        processor.process_data(self._end(), PostProcessDataEnum.review)
+        self._process_end(processor)
 
         processor.save_debug_recording_frames.assert_not_called()
         processor.get_preview_frames_as_bytes.assert_not_called()
@@ -276,7 +287,7 @@ class TestReviewDescriptionProcessData(unittest.TestCase):
     def test_preview_frames_are_used_for_the_preview_source(self):
         processor = self._make_processor(image_source=ImageSourceEnum.preview)
 
-        processor.process_data(self._end(), PostProcessDataEnum.review)
+        self._process_end(processor)
 
         processor.get_recording_frames.assert_not_called()
         processor.start_analysis.assert_called_once()
