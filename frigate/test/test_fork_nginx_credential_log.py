@@ -22,7 +22,16 @@ CONF_DIR = (
 )
 SHARE_ID = "abcDEF_1234567890-token"
 # made-up camera passwords; none may reach the access log
-PASSWORDS = ("Wiz4rd-onvif", "Wiz4rd-probe", "Wiz4rd-snap", "Wiz4rd-src", "Wiz4rd-flv")
+PASSWORDS = (
+    "Wiz4rd-onvif",
+    "Wiz4rd-probe",
+    "Wiz4rd-snap",
+    "Wiz4rd-src",
+    "Wiz4rd-flv",
+    "Wiz4rd-hash",
+    "Wiz4rd-path",
+    "Wiz4rd-nest",
+)
 
 
 class _UnixConnection(http.client.HTTPConnection):
@@ -51,6 +60,8 @@ class TestNginxCredentialLog(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.tmp = Path(tempfile.mkdtemp(prefix="nginx-e53-"))
+        # cleanups also run when setUpClass fails, unlike tearDownClass
+        cls.addClassCleanup(shutil.rmtree, cls.tmp, True)
         cls.socket_path = str(cls.tmp / "nginx.sock")
         cls.access_log = cls.tmp / "access.log"
         conf = (CONF_DIR / "nginx.conf").read_text()
@@ -85,6 +96,7 @@ http {{
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         )
+        cls.addClassCleanup(cls._stop_nginx)
         cls._wait_for_socket()
         cls.sent = [cls._send(method, uri) for method, uri in cls._requests()]
         # a graceful stop finishes every request, so every log line is written
@@ -93,16 +105,26 @@ http {{
         cls.lines = cls.access_log.read_text().splitlines()
 
     @classmethod
-    def tearDownClass(cls) -> None:
+    def _stop_nginx(cls) -> None:
         if cls.nginx.poll() is None:
             cls.nginx.kill()
             cls.nginx.communicate()
-        shutil.rmtree(cls.tmp, ignore_errors=True)
 
     @classmethod
     def _wait_for_socket(cls) -> None:
+        # the socket file appears at bind(), before listen(), so wait until a
+        # connection is accepted rather than until the file exists
         deadline = time.monotonic() + 10
-        while not Path(cls.socket_path).exists():
+        while True:
+            probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                probe.connect(cls.socket_path)
+            except (FileNotFoundError, ConnectionRefusedError):
+                pass
+            else:
+                return
+            finally:
+                probe.close()
             if cls.nginx.poll() is not None:
                 _, stderr = cls.nginx.communicate()
                 raise AssertionError(f"nginx did not start: {stderr.decode()}")
@@ -121,7 +143,7 @@ http {{
 
     @staticmethod
     def _requests() -> list[tuple[str, str]]:
-        onvif, probe, snap, src, flv = PASSWORDS
+        onvif, probe, snap, src, flv, hashed, path, nest = PASSWORDS
         return [
             (
                 "GET",
@@ -162,6 +184,21 @@ http {{
             ),
             ("GET", "/live/mse/api/ws?src=front_door"),
             ("GET", f"/api/fork/share/{SHARE_ID}/clip.mp4"),
+            (
+                "GET",
+                "/api/ffprobe?paths=http:%2F%2F192.168.1.10%2Fflv%3Fport%3D1935"
+                f"%26user%3Dadmin%26password%3D%23{hashed}%26x&detailed=true",
+            ),
+            (
+                "GET",
+                "/api/ffprobe?paths=rtsp:%2F%2F192.168.1.10:554%2Fuser%3Dadmin"
+                f"_password%3D{path}_channel%3D1_stream%3D0.sdp&detailed=true",
+            ),
+            (
+                "PUT",
+                "/api/go2rtc/streams/garden?src=nest:%3Fclient_id%3Dabc"
+                f"%26client_secret%3D{nest}%26refresh_token%3D{nest}2",
+            ),
         ]
 
     def request_lines(self) -> list[str]:
@@ -175,7 +212,7 @@ http {{
         log = self.access_log.read_text()
         for password in PASSWORDS:
             self.assertNotIn(password, log)
-        self.assertEqual(log.count("<redacted>"), 10)
+        self.assertEqual(log.count("<redacted>"), 13)
 
     def test_camera_wizard_requests_are_masked(self) -> None:
         self.assertEqual(
@@ -193,9 +230,22 @@ http {{
                 "<redacted>%40192.168.1.10:554%2Fstream1 HTTP/1.1",
                 "PUT /api/go2rtc/streams/wizard_2?src=ffmpeg:http:%2F%2F192.168.1.10"
                 "%2Fflv%3Fport%3D1935%26user%3Dadmin%26password%3D<redacted>"
-                "%23video%3Dcopy HTTP/1.1",
+                " HTTP/1.1",
                 "GET /api/ffprobe?paths=rtsp:%2F%2F<redacted>%40h0%2Fs,"
                 "rtsp:%2F%2F<redacted>%40h1%2Fs,rtsp:%2F%2F<redacted> HTTP/1.1",
+            ],
+        )
+
+    def test_other_logins_are_masked(self) -> None:
+        self.assertEqual(
+            self.request_lines()[9:],
+            [
+                "GET /api/ffprobe?paths=http:%2F%2F192.168.1.10%2Fflv%3Fport%3D1935"
+                "%26user%3Dadmin%26password%3D<redacted>&detailed=true HTTP/1.1",
+                "GET /api/ffprobe?paths=rtsp:%2F%2F192.168.1.10:554%2Fuser%3Dadmin"
+                "_password%3D<redacted>&detailed=true HTTP/1.1",
+                "PUT /api/go2rtc/streams/garden?src=nest:%3Fclient_id%3Dabc"
+                "%26client_secret%3D<redacted> HTTP/1.1",
             ],
         )
 

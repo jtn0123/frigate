@@ -252,17 +252,86 @@ class TestNginxCredentialLogConf(unittest.TestCase):
             "http:%2F%2F192.168.1.10:80%2Fflv%3Fport%3D1935%26app%3Dbcs"
             "%26stream%3Dchannel0_main.bcs%26user%3Dadmin%26password%3D"
         )
+        # a nested value runs to the end of the outer parameter
         self.assert_masked(
             "PUT",
             f"/api/go2rtc/streams/wizard_1?src=ffmpeg:{flv}{LEAK_MARKER}%40x"
             "%23video%3Dcopy",
-            f"/api/go2rtc/streams/wizard_1?src=ffmpeg:{flv}<redacted>%23video%3Dcopy",
+            f"/api/go2rtc/streams/wizard_1?src=ffmpeg:{flv}<redacted>",
         )
         self.assert_masked(
             "GET",
             f"/api/ffprobe?paths={flv}{LEAK_MARKER}%2526x&detailed=true",
             f"/api/ffprobe?paths={flv}<redacted>&detailed=true",
         )
+
+    def test_nested_password_with_a_raw_hash_or_ampersand(self):
+        # cameraWizard.ts puts the raw password into the Reolink URL and axios
+        # then encodes "#" as %23 and "&" as %26; neither may end the mask
+        flv = "http:%2F%2F192.168.1.10%2Fflv%3Fport%3D1935%26user%3Dadmin%26password%3D"
+        for password in (
+            f"{LEAK_MARKER}%23Qz7rest",
+            f"{LEAK_MARKER}%26Qz7rest",
+            f"%23{LEAK_MARKER}",
+            f"%26{LEAK_MARKER}",
+        ):
+            for method, uri in (
+                ("GET", f"/api/ffprobe?paths={flv}{password}&detailed=true"),
+                ("GET", f"/api/ffprobe/snapshot?url={flv}{password}"),
+                ("PUT", f"/api/go2rtc/streams/wizard_1?src=ffmpeg:{flv}{password}"),
+            ):
+                with self.subTest(password=password, uri=uri):
+                    line = self.chain.request_line(method, uri)
+                    self.assertIn("password%3D<redacted>", line)
+                    self.assertNotIn(LEAK_MARKER, line)
+                    self.assertNotIn("Qz7rest", line)
+
+    def test_login_written_into_a_camera_path(self):
+        # XiongMai-style cameras take the login as path segments
+        path = (
+            "rtsp:%2F%2F192.168.1.10:554%2Fuser%3Dadmin_password%3D"
+            f"{LEAK_MARKER}_channel%3D1_stream%3D0.sdp%3Freal_stream"
+        )
+        self.assert_masked(
+            "GET",
+            f"/api/ffprobe?paths={path}&detailed=true",
+            "/api/ffprobe?paths=rtsp:%2F%2F192.168.1.10:554%2Fuser%3Dadmin"
+            "_password%3D<redacted>&detailed=true",
+        )
+        self.assert_masked(
+            "GET",
+            "/api/ffprobe?paths=rtsp://192.168.1.10:554/user=admin_password="
+            f"{LEAK_MARKER}_channel=1&detailed=true",
+            "/api/ffprobe?paths=rtsp://192.168.1.10:554/user=admin_password="
+            "<redacted>&detailed=true",
+        )
+
+    def test_secret_and_token_parameters(self):
+        # go2rtc sources saved from settings: Nest's OAuth values and RTSP
+        # tokens carry no password but are just as secret
+        nest = (
+            "nest:%3Fclient_id%3Dabc%26client_secret%3D"
+            f"{LEAK_MARKER}1%26refresh_token%3D{LEAK_MARKER}2%26project_id%3Dp"
+        )
+        line = self.chain.request_line("PUT", f"/api/go2rtc/streams/garden?src={nest}")
+        self.assertEqual(
+            line,
+            "PUT /api/go2rtc/streams/garden?src=nest:%3Fclient_id%3Dabc"
+            "%26client_secret%3D<redacted> HTTP/1.1",
+        )
+        for name in ("token", "secret", "access_token"):
+            self.assert_masked(
+                "PUT",
+                f"/api/go2rtc/streams/cam?src=rtsp:%2F%2Fhost%2Flive%3F{name}%3D"
+                f"{LEAK_MARKER}",
+                f"/api/go2rtc/streams/cam?src=rtsp:%2F%2Fhost%2Flive%3F{name}%3D"
+                "<redacted>",
+            )
+            self.assert_masked(
+                "GET",
+                f"/api/x?{name}={LEAK_MARKER}&a=1",
+                f"/api/x?{name}=<redacted>&a=1",
+            )
 
     def test_several_logins_in_one_request(self):
         paths = ",".join(
@@ -302,6 +371,9 @@ class TestNginxCredentialLogConf(unittest.TestCase):
             "/api/ffprobe?paths=camera:front_door",
             "/api/x?password=",
             "/api/x?username=admin&passport=1",
+            "/api/x?tokens=3&secretary=1",
+            "/vod/front_door/start/1764800000/end/1764803600/index.m3u8",
+            "/clips/front_door-1764800000.123456-abc123.jpg",
             "/api/events?limit=10&before=1764800000",
             "/api/review?cameras=front_door,back_yard",
         ):
