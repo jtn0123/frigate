@@ -29,8 +29,9 @@ The app reopens on the same screen after Android stops it in the background.
 
 1. Choose Wi-Fi or USB. For Wi-Fi, turn on **Wireless debugging** and pair the phone with adb if needed.
    From `fork/android`, run `scripts/install.sh <host:port>` with the connection
-   address on the phone. It builds and installs the release APK for the main user.
-   Add `--debug` for a debug build.
+   address on the phone. It builds and installs the release APK for the main user,
+   and keeps a copy with its R8 mapping (see Release signing). Add `--debug` for a
+   debug build.
 2. For USB instead, turn on USB debugging, connect the phone, and run
    `./gradlew :app:assembleDebug` followed by
    `adb install --user 0 -r app/build/outputs/apk/debug/app-debug.apk`.
@@ -176,10 +177,11 @@ scripts/check.sh --quick            # only detekt and the unit tests, while work
 ```
 
 Local CI runs `scripts/check.sh` for Android changes. It checks formatting, detekt,
-unit tests, lint, and the debug and minified release builds. Kover enforces the
-90% unit test line coverage floor in `app/build.gradle.kts`. The release APK and
-R8 mapping stay under `app/build/outputs/`. Save the matching
-`mapping/release/mapping.txt` with an APK to read its minified stack traces.
+unit tests, lint, and the debug and minified release builds, and runs the tests of
+the scripts in `scripts/`. Kover enforces the 90% unit test line coverage floor in
+`app/build.gradle.kts`. Its release build stays in `app/build/outputs/` only until
+the next build; `scripts/release.sh` keeps a copy with its R8 mapping (see Release
+signing).
 
 The tests in `app/src/androidTest` exercise the Android Keystore, encrypted settings,
 VPN permissions, and the sign-in screen. The sign-in test enters credentials, accepts
@@ -307,6 +309,33 @@ When it cannot start, the camera falls back to refreshing snapshots.
 - The tunnel log goes to the system log (`adb logcat`) only in debug builds.
 
 ### Release signing
+
+From `fork/android`, `scripts/release.sh` builds the release APK, signed as described
+below, and keeps a copy outside the repository, so a stack trace from that build can
+still be decoded after the next build replaces `app/build`. `scripts/install.sh`
+builds releases through it, so every release it installs is kept. With `--no-build`
+it installs the last build from `app/build` as it is and keeps nothing new, since
+that build may not match the current commit.
+
+Each build goes to `~/.cache/frigate-android/releases/<versionCode>-<commit>/`, with
+the first 12 characters of the commit; set `FRIGATE_ANDROID_RELEASE_DIR` to keep them
+elsewhere, outside the repository. The script prints the directory. It holds
+`app-release.apk`, R8's `mapping.txt`, and `metadata.properties` with the
+versionName, versionCode, full commit, whether the tree had uncommitted changes, and
+the UTC build time. Building the same commit again replaces its copy.
+
+A build with uncommitted changes is kept too, after a warning, since that is what
+gets installed while trying a change. No commit holds its source, so it goes to its
+own `<versionCode>-<commit>-dirty-<UTC time>/` with `dirty=true` and is never
+replaced.
+
+To decode a minified stack trace, save it to a file and give `retrace` (from the
+Android SDK command-line tools) the mapping kept with the APK that was installed:
+
+```bash
+"$ANDROID_HOME/cmdline-tools/latest/bin/retrace" \
+  ~/.cache/frigate-android/releases/<versionCode>-<commit>/mapping.txt crash.txt
+```
 
 A dedicated release key, kept with a backup, lets any machine you copy it to build
 updates. Create it once (keytool comes with the JDK); it asks for a password, which
