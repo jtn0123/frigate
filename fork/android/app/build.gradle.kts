@@ -115,6 +115,7 @@ android {
 // JDK 21 compiles Kotlin and Java alike, and sets their bytecode level.
 kotlin {
     jvmToolchain(21)
+    compilerOptions { allWarningsAsErrors.set(true) }
 }
 
 dependencies {

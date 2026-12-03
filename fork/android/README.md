@@ -178,7 +178,8 @@ scripts/check.sh --quick            # only detekt and the unit tests, while work
 
 Local CI runs `scripts/check.sh` for Android changes. It checks formatting, detekt,
 unit tests, lint, and the debug and minified release builds. Kover enforces the
-90% unit test line coverage floor in `app/build.gradle.kts`. The release APK and
+90% unit test line coverage floor in `app/build.gradle.kts`, and any Kotlin compiler
+warning in the app, its unit tests or its device tests fails the build. The release APK and
 R8 mapping stay under `app/build/outputs/`. Save the matching
 `mapping/release/mapping.txt` with an APK to read its minified stack traces.
 

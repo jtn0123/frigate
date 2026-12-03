@@ -309,7 +309,7 @@ class ClipsTest {
 
     /** Background jobs advanced by the test. */
     private class FakeJobs : ClipJobs {
-        val states = MutableSharedFlow<ClipState?>(replay = 8)
+        var states = MutableSharedFlow<ClipState?>(replay = 8)
         val requests = CopyOnWriteArrayList<ClipRequest>()
         var cancelled = 0
 
@@ -373,7 +373,7 @@ class ClipsTest {
         awaitState(clips) { it is ClipState.Failed }
         assertEquals(listOf<UiText?>(null), lost)
 
-        jobs.states.resetReplayCache()
+        jobs.states = MutableSharedFlow(replay = 8)
         clips.save(api, item, "Driveway")
         runBlocking { jobs.states.emit(null) }
         awaitState(clips) { it == null }
