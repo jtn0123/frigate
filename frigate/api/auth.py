@@ -1497,8 +1497,9 @@ def deny_response_for_go2rtc_stream(
 ) -> int | None:
     """Block go2rtc live-stream requests the current role may not make.
 
-    Returns 403 when any `src` named in `original_url` is not an existing go2rtc
-    stream (for every role), or when it resolves to a camera outside a
+    Only admins may publish to a stream with `dst`. Returns 403 for other
+    roles with any `dst`, when any `src` is not an existing go2rtc stream
+    (for every role), or when it resolves to a camera outside a
     restricted role's allow-list (or no `src` is provided for such a role),
     otherwise None. Mirrors the resolution logic in
     `require_go2rtc_stream_access` so substream names map to their owning
@@ -1512,7 +1513,11 @@ def deny_response_for_go2rtc_stream(
         return None
 
     frigate_config = request.app.frigate_config
-    sources = parse_qs(query, keep_blank_values=True).get("src", [])
+    params = parse_qs(query, keep_blank_values=True)
+    # Only the trusted internal port passes None. Proxy auth supplies its resolved role.
+    if "dst" in params and role not in (None, "admin"):
+        return 403
+    sources = params.get("src", [])
 
     # an unknown src would make go2rtc create an ad hoc stream from it, which
     # bypasses the restricted-source checks on PUT /go2rtc/streams

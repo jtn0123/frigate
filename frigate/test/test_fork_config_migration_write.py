@@ -7,12 +7,13 @@ import stat
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from ruamel.yaml import YAML
 
 import frigate.util.config as config_util
-from frigate.fork.config_persistence import write_migrated_config
+from frigate.fork.config_persistence import write_config_file, write_migrated_config
 from frigate.util.config import migrate_frigate_config
 
 
@@ -29,6 +30,38 @@ class TestWriteMigratedConfig(unittest.TestCase):
         self.path = Path(directory.name) / "config.yml"
         self.path.write_text("version: 0.13\n")
         os.chmod(self.path, 0o640)
+
+    def _fail_owner_copy(self, error: OSError) -> None:
+        previous = self.path.stat()
+        temporary_owner = SimpleNamespace(
+            st_uid=previous.st_uid + 1, st_gid=previous.st_gid
+        )
+        self.enterContext(patch.object(os, "fstat", return_value=temporary_owner))
+        chown = self.enterContext(patch.object(os, "fchown", side_effect=error))
+        self.addCleanup(chown.assert_called_once)
+
+    def test_migration_can_replace_config_owned_by_another_user(self) -> None:
+        self._fail_owner_copy(PermissionError())
+        original_inode = self.path.stat().st_ino
+        write_migrated_config(str(self.path), migration_yaml(), {"version": "0.14"})
+        self.assertEqual(self.path.read_text(), "version: '0.14'\n")
+        self.assertNotEqual(self.path.stat().st_ino, original_inode)
+
+    def test_save_preserves_mode_when_owner_cannot_be_copied(self) -> None:
+        self._fail_owner_copy(PermissionError())
+        write_config_file(str(self.path), "cameras: {}\n")
+        self.assertEqual(self.path.read_text(), "cameras: {}\n")
+        self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o640)
+
+    def test_other_owner_copy_errors_preserve_original_config(self) -> None:
+        error = OSError(errno.EIO, "Input/output error")
+        self._fail_owner_copy(error)
+        original = self.path.read_bytes()
+        with self.assertRaises(OSError) as raised:
+            write_migrated_config(str(self.path), migration_yaml(), {"version": "0.14"})
+        self.assertIs(raised.exception, error)
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
     def test_the_file_is_replaced_in_one_step(self) -> None:
         before = self.path.stat()
