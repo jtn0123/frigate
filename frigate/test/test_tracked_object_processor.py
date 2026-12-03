@@ -210,6 +210,35 @@ class TestTrackedObjectProcessor(unittest.TestCase):
             len([event for event in self.events if event[1] == EventStateEnum.end]), 1
         )
 
+    def test_model_refresh_ends_old_events_and_accepts_late_ack(self):
+        original = self.processor.camera_states["front"].model
+        replacement = original.model_copy(update={"scene": "thermal"})
+
+        def change_model():
+            self.config._camera_models["front"] = replacement
+            self.processor.event_end_subscriber.check_for_update.side_effect = [
+                ("100-person", "front", None),
+                None,
+            ]
+            return {"refresh": ["front"]}
+
+        self.run_frames(
+            [
+                self.frame(100, self.detection(100)),
+                self.frame(101, self.detection(101)),
+                self.frame(102),
+            ],
+            {2: lambda: {"refresh": ["front", "missing"]}, 3: change_model},
+        )
+        state = self.processor.camera_states["front"]
+        self.assertIs(state.model, replacement)
+        self.assertEqual(state.tracked_objects, {})
+        self.frames.close_camera.assert_called_once_with("front")
+        self.assertEqual(
+            [event[1] for event in self.events],
+            [EventStateEnum.start, EventStateEnum.update, EventStateEnum.end],
+        )
+
     def test_false_positive_never_becomes_public_or_retained(self):
         self.run_frames(
             [

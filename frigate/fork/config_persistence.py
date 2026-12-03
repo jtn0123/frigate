@@ -1,5 +1,6 @@
 """Locked, durable replacement of the persisted configuration."""
 
+import errno
 import logging
 import os
 import stat
@@ -19,12 +20,12 @@ def config_file_lock(path: str) -> FileLock:
     return FileLock(f"{Path(path).resolve()}.lock", timeout=5)
 
 
-def write_config_file(path: str, content: str) -> None:
+def write_config_file(path: str, content: str, *, migrating: bool = False) -> None:
     """Atomically save validated YAML while the caller holds its file lock.
 
     The configuration directory must be writable and mounted as a directory.
     Single-file bind mounts cannot support atomic replacement, so a rejected
-    replacement leaves the previous configuration intact.
+    replacement leaves the previous configuration intact except during migration.
     """
     destination = Path(path).resolve()
     previous = destination.stat() if destination.exists() else None
@@ -45,7 +46,14 @@ def write_config_file(path: str, content: str) -> None:
                     os.fchown(temporary.fileno(), previous.st_uid, previous.st_gid)
                 os.fchmod(temporary.fileno(), stat.S_IMODE(previous.st_mode))
             os.fsync(temporary.fileno())
-        os.replace(temporary_path, destination)
+        try:
+            os.replace(temporary_path, destination)
+        except OSError as error:
+            if not migrating or error.errno != errno.EBUSY:
+                raise
+            logger.debug("Writing migrated config in place on a file bind mount")
+            destination.write_text(content, encoding="utf-8")
+            return
         descriptor = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(descriptor)
@@ -66,10 +74,4 @@ def write_migrated_config(path: str, yaml: YAML, config: dict[str, Any]) -> None
     """
     output = StringIO()
     yaml.dump(config, output)
-    content = output.getvalue()
-    try:
-        write_config_file(path, content)
-    except OSError as error:
-        logger.debug("Migrated config written in place (%s)", error.strerror)
-        with open(path, "w") as f:
-            f.write(content)
+    write_config_file(path, output.getvalue(), migrating=True)
