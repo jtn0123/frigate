@@ -645,7 +645,7 @@ paths:
         - frigateAdminAuth: []
       x-required-role: admin
   /reolink/detect:
-    get:
+    post:
       tags:
         - Camera
       summary: Reolink Detect
@@ -656,29 +656,13 @@ paths:
 
         Queries the Reolink camera API to determine the camera's resolution
         and recommends either http-flv (for 5MP and below) or rtsp (for higher resolutions).
-      operationId: reolink_detect_reolink_detect_get
-      parameters:
-        - name: host
-          in: query
-          required: false
-          schema:
-            type: string
-            default: ''
-            title: Host
-        - name: username
-          in: query
-          required: false
-          schema:
-            type: string
-            default: ''
-            title: Username
-        - name: password
-          in: query
-          required: false
-          schema:
-            type: string
-            default: ''
-            title: Password
+      operationId: reolink_detect_reolink_detect_post
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReolinkDetectBody'
       responses:
         '200':
           description: Successful Response
@@ -11886,6 +11870,27 @@ components:
       required:
         - new_name
       title: RenameFaceBody
+    ReolinkDetectBody:
+      properties:
+        host:
+          type: string
+          title: Host
+        username:
+          type: string
+          title: Username
+        password:
+          type: string
+          format: password
+          title: Password
+          writeOnly: true
+      type: object
+      required:
+        - host
+        - username
+        - password
+      title: ReolinkDetectBody
+      description: Camera login, sent in the body so request lines and access 
+        logs omit it.
     ReviewActivityMotionResponse:
       properties:
         start_time:

@@ -432,6 +432,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        get?: never;
+        put?: never;
         /**
          * Reolink Detect
          * @description **Access:** Admin role required.
@@ -441,9 +443,7 @@ export interface paths {
          *     Queries the Reolink camera API to determine the camera's resolution
          *     and recommends either http-flv (for 5MP and below) or rtsp (for higher resolutions).
          */
-        get: operations["reolink_detect_reolink_detect_get"];
-        put?: never;
-        post?: never;
+        post: operations["reolink_detect_reolink_detect_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -7256,6 +7256,21 @@ export interface components {
              */
             new_name: string;
         };
+        /**
+         * ReolinkDetectBody
+         * @description Camera login, sent in the body so request lines and access logs omit it.
+         */
+        ReolinkDetectBody: {
+            /** Host */
+            host: string;
+            /** Username */
+            username: string;
+            /**
+             * Password
+             * Format: password
+             */
+            password: string;
+        };
         /** ReviewActivityMotionResponse */
         ReviewActivityMotionResponse: {
             /** Start Time */
@@ -8578,18 +8593,18 @@ export interface operations {
             };
         };
     };
-    reolink_detect_reolink_detect_get: {
+    reolink_detect_reolink_detect_post: {
         parameters: {
-            query?: {
-                host?: string;
-                username?: string;
-                password?: string;
-            };
+            query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReolinkDetectBody"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
