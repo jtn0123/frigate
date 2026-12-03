@@ -7,6 +7,7 @@ from frigate.api.auth import allow_any_authenticated
 from frigate.api.defs.tags import Tags
 from frigate.api.fork_config_scope import visible_config_names
 from frigate.config import FrigateConfig
+from frigate.util.live_streams import generated_transcode_streams
 
 router = APIRouter(tags=[Tags.app])
 
@@ -52,7 +53,10 @@ def viewer_config(request: Request) -> ViewerConfig:
     """Return camera presentation settings and server capabilities for the viewer."""
     config: FrigateConfig = request.app.frigate_config
     streams = getattr(config.go2rtc, "streams", None)
-    allowed, stream_names = visible_config_names(request, streams or {})
+    generated = generated_transcode_streams(config)
+    allowed, stream_names = visible_config_names(
+        request, set(streams or ()) | set(generated)
+    )
     return ViewerConfig(
         cameras={
             name: ViewerCamera(
@@ -68,7 +72,9 @@ def viewer_config(request: Request) -> ViewerConfig:
             for name, camera in config.cameras.items()
             if name in allowed
         },
-        stream_names=sorted(stream_names) if streams is not None else None,
+        stream_names=(
+            sorted(stream_names) if streams is not None or generated else None
+        ),
         models=[
             ViewerModelAttributes(
                 all_attributes=sorted(model.all_attributes),

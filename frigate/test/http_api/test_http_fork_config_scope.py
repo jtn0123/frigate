@@ -70,3 +70,73 @@ class TestConfigScope(BaseTestHttp):
                 set(payload["models"][0]), {"all_attributes", "attributes_map"}
             )
             self.assertNotIn("rtsp://", reply.text)
+
+    def test_generated_transcode_streams_are_scoped_by_role(self):
+        cameras = self.minimal_config["cameras"]
+        cameras["front_door"]["live"] = {
+            "streams": {
+                "480p": "front_door_transcode_480p",
+                "Alternative": "side",
+            },
+            "transcode": {
+                "enabled": True,
+                "qualities": [{"height": 480, "bitrate": 500}],
+            },
+        }
+        cameras["back"]["live"] = {
+            "streams": {"Main": "back"},
+            "transcode": {
+                "enabled": True,
+                "qualities": [{"height": 480, "bitrate": 500}],
+            },
+        }
+        app = self.create_app(enforce_default_admin=True)
+
+        with AuthTestClient(app) as client:
+            for role, expected_compact, expected_full in (
+                (
+                    "admin",
+                    self.streams | {"front_door_transcode_480p", "back_transcode_480p"},
+                    self.streams,
+                ),
+                (
+                    "viewer",
+                    self.streams | {"front_door_transcode_480p", "back_transcode_480p"},
+                    self.streams,
+                ),
+                (
+                    "limited",
+                    {"front_door", "side", "front_door_transcode_480p"},
+                    {"front_door", "side"},
+                ),
+                ("removed", set(), set()),
+            ):
+                with self.subTest(role=role):
+                    compact = client.get(
+                        "/fork/app/config", headers={"remote-role": role}
+                    )
+                    full = client.get("/config", headers={"remote-role": role})
+                    self.assertEqual(compact.status_code, 200)
+                    self.assertEqual(full.status_code, 200)
+                    self.assertEqual(
+                        set(compact.json()["stream_names"]), expected_compact
+                    )
+                    self.assertEqual(
+                        set(full.json()["go2rtc"]["streams"]), expected_full
+                    )
+                    if role == "limited":
+                        first_stream = next(
+                            iter(
+                                compact.json()["cameras"]["front_door"]["live"][
+                                    "streams"
+                                ].values()
+                            )
+                        )
+                        self.assertEqual(first_stream, "front_door_transcode_480p")
+                        self.assertIn(first_stream, compact.json()["stream_names"])
+                        self.assertNotIn(
+                            "back_transcode_480p", compact.json()["stream_names"]
+                        )
+                        self.assertNotIn(
+                            "back_transcode_480p", full.json()["go2rtc"]["streams"]
+                        )

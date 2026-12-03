@@ -256,20 +256,77 @@ skip. Repeat the commands above with
 
 ## How it talks to Frigate
 
-| Feature        | Endpoint |
-| -------------- | -------- |
-| Login          | `POST /api/login`. The JWT arrives in `Set-Cookie` and is sent back as that cookie, so Frigate renews it before it expires. |
-| Sign out       | `GET /api/logout`, so the token stops working on the server rather than when it expires |
-| Cameras        | `GET /api/config`, which also gives the go2rtc stream names (with credentials masked) |
-| Snapshots      | `GET /api/<camera>/latest.jpg?height=<height>` |
-| Review list    | `GET /api/review?after=&limit=` (filters apply on the phone) |
-| Mark reviewed, and Undo  | `POST /api/reviews/viewed` (`reviewed: false` to undo) |
-| Thumbnails     | `/clips/review/<file>` (from `thumb_path`) |
-| Recordings     | `/vod/<camera>/start/<s>/end/<e>/index.m3u8` (HLS) |
-| Live video     | `wss://<server>/live/mse/api/ws?src=<stream>`, go2rtc's MSE stream behind Frigate's auth, the same one the web UI uses |
+### Tested server range and fallbacks
 
-Live video is fragmented MP4 over the WebSocket, played by ExoPlayer (`MseDataSource`).
-When it cannot start, the camera falls back to refreshing snapshots.
+On each new session, the app reads `GET /api/version` and compares its `<major>.<minor>` series against `0.18` (`TESTED_SERVER_SERIES` in `ui/ServerVersionNotice.kt`, ledger `A9`; fork base `0.18.2`). Servers outside the `0.18.x` series show a dismissible warning banner rather than blocking access.
+
+Several endpoints have 404 fallbacks so the app still runs against an upstream or older 0.18 server without fork-only routes:
+
+- `GET /api/fork/app/config` falls back to `GET /api/config`.
+- `GET /api/<camera>/recordings/coverage?timelines=true` falls back to `GET /api/<camera>/recordings`.
+- `GET /api/jobs/export/<id>` falls back to `GET /api/exports/<id>`.
+
+The wire payloads exercised by the app are pinned as golden fixtures in `app/src/test/resources/contract/` and verified on both sides by `frigate/test/http_api/test_http_fork_viewer_contract.py` and `ServerContractTest.kt` (`D85`).
+
+### HTTP and WebSocket endpoints
+
+| Method | Path | Used for | Origin |
+| ------ | ---- | -------- | ------ |
+| `GET` | `/api/version` | Direct/tunnel route probes, TLS certificate check, Settings version, and `0.18` series compatibility notice (`A9`) | upstream |
+| `POST` | `/api/login` | Sign in with `{user, password}`; JWT arrives in `Set-Cookie` (`frigate_token` by default) and is sent back as a cookie so Frigate renews it | upstream |
+| `GET` | `/api/logout` | Sign out without following redirects; revokes the session immediately on this fork's server | upstream (revocation: fork-only `E26`) |
+| `GET` | `/api/profile` | Current username, role (admin check for camera controls), `allowed_cameras` (alert polling), session verification after auth errors, and server `Date` header for clock-skew offset | upstream |
+| `GET` | `/api/fork/app/config` | Primary camera list, presentation fields, go2rtc `stream_names` (including generated transcode streams), object attributes, `refresh_time`, and `semantic_search_enabled`; falls back to `/api/config` on 404 | fork-only (`G21`, `B67`) |
+| `GET` | `/api/config` | Fallback config on 404 from `/api/fork/app/config`; reads cameras, masked go2rtc stream names, attributes, `refresh_time`, and `semantic_search.enabled` | upstream |
+| `GET` | `/api/stats` | Server, detector, CPU/GPU, and per-camera health statistics | upstream |
+| `GET` | `/api/<camera>/latest.jpg?height=<h>&cache=<ms>` | Camera tiles, live-video fallback, and home-screen widgets; inspects `X-Frigate-Offline` and `X-Frigate-Placeholder` headers | upstream (`X-Frigate-Placeholder`: fork-only `AN26`; headers in OpenAPI: `B54`) |
+| `GET` | `/api/<camera>/ptz/info` | Camera ONVIF PTZ capabilities (`pt`, `zoom`) and saved presets | upstream |
+| `GET` | `/api/review` | Rolling 24 h review list, day pagination, search, timeline marks, and alert polling (`after`, `before`, `cameras`, `labels`, `severity`, `reviewed`, `limit`); reads `Date` header for server time offset. The default 24 h window applies only when both `after` and `before` are omitted, and explicit `limit` is capped at `0..8000` | upstream (bounds: `B62`; limit cap: fork-only `G25`) |
+| `GET` | `/api/review/<id>` | Load a single review item by ID (notifications and deep links) | upstream |
+| `GET` | `/api/review/event/<event_id>` | Open the review item containing a tracked object from search | upstream |
+| `GET` | `/api/review/summary?timezone=<tz>[&cameras=<c>]` | Per-day alert and detection counts for the Review calendar | upstream |
+| `GET` | `/api/review/activity/motion?cameras=<c>&after=<s>&before=<e>&scale=<n>` | Motion activity buckets drawn on the recording timeline | upstream |
+| `GET` | `/api/review/<id>/preview?format=mp4` | Time-compressed review preview clip (clipped to 10 s) | upstream |
+| `POST` | `/api/reviews/viewed` | Mark review IDs reviewed (`reviewed: true`) or undo (`reviewed: false`) | upstream |
+| `GET` | `/clips/review/<file>` | Review thumbnail image (built from `thumb_path` with `/media/frigate/` stripped) | upstream |
+| `GET` | `/api/events/search?after=<s>&before=<e>&query=<q>&search_type=thumbnail,description&limit=200[&cameras=...&labels=...]` | Semantic description and thumbnail search when `semantic_search_enabled` is true | upstream |
+| `GET` | `/api/events/<id>` | Tracked object details (description, sub-labels, attributes, license plates) | upstream |
+| `GET` | `/api/events/<id>/thumbnail.webp` | Tracked object thumbnail in search results | upstream |
+| `GET` | `/api/events/<id>/snapshot.jpg` | Tracked object snapshot for moments and sharing | upstream |
+| `GET` | `/api/labels` | Tracked object labels for Search and alert filter pickers | upstream |
+| `GET` | `/api/<camera>/recordings/coverage?after=<s>&before=<e>&timelines=true` | Realized VOD playlist spans (`timelines.auto`) so timeline wall time stays aligned across recording gaps and keyframe back-snaps; falls back to `/recordings` on 404 | fork-only (`B17`, `B54`) |
+| `GET` | `/api/<camera>/recordings?after=<s>&before=<e>` | Fallback recording segments when `recordings/coverage` returns 404 | upstream |
+| `GET` | `/api/<camera>/recordings/summary?timezone=<tz>` | Dates with retained recordings for the camera timeline picker | upstream |
+| `GET` | `/api/<camera>/recordings/<timestamp>/snapshot.jpg[?height=<h>]` | Recorded frame for timeline scrubbing, frame-window strips, and review snapshot fallback | upstream |
+| `GET` | `/vod/<camera>/start/<s>/end/<e>/index.m3u8` | HLS playback of camera recordings and review clips | upstream |
+| `POST` | `/api/export/<camera>/start/<s>/end/<e>` | Start a clip export (`{"source":"recordings","name":"..."}`) and return `export_id` | upstream |
+| `GET` | `/api/exports` | Saved Clips list (`?limit=100`, using optional `limit`/`before`/`before_id` pagination) and interrupted-export recovery (`?cameras=<c>&start_date=<s>&end_date=<s>`) | upstream (`limit`/`before`/`before_id`: fork-only `G25`) |
+| `GET` | `/api/exports/<id>` | Poll or confirm one export's completion and `video_path` | upstream |
+| `GET` | `/api/jobs/export/<id>` | Poll export job status, error message, and requested range; falls back to `/api/exports/<id>` on 404 | upstream |
+| `POST` | `/api/exports/delete` | Delete a saved clip (`{"ids":["<id>"]}`) | upstream |
+| `GET` | `/exports/<file>` | Play or download a finished export MP4 (built from `video_path` with `/media/frigate/` stripped) | upstream |
+| `WS` | `/ws` | Live event feed and camera command channel (`{"topic","payload"}` JSON frames) | upstream (close code `4401`: fork-only `E27`) |
+| `WS` | `/live/mse/api/ws?src=<stream>` | go2rtc fragmented-MP4 MSE live video behind Frigate auth, played by ExoPlayer (`MseDataSource`); falls back to snapshots if unavailable | upstream (close code `4401`: fork-only `E27`) |
+
+### WebSocket topics (`/ws`)
+
+Messages are JSON objects with `topic` and `payload` fields (`data/EventFeed.kt` and `ui/CameraControl.kt`):
+
+- **Read**:
+  - `reviews`: `new`, `update`, and `end` payloads carrying the updated `ReviewItem` under `after`.
+  - `camera_activity`: initial per-camera state snapshot (motion, non-stationary objects, and switch states; `record` is mapped to `recordings`).
+  - `<camera>/motion`: `ON` or `OFF` live motion state.
+  - `<camera>/<switch>/state`: `ON` or `OFF` for `detect`, `recordings`, `snapshots`, `audio`, `enabled`, and `motion`.
+- **Sent**:
+  - `onConnect` (empty payload): sent after connecting (and after any queued safety PTZ stops) to request the initial `camera_activity` snapshot.
+  - `<camera>/<switch>/set` (`ON` or `OFF`): toggle camera switches (admin accounts only).
+  - `<camera>/ptz` (`MOVE_UP`, `MOVE_DOWN`, `MOVE_LEFT`, `MOVE_RIGHT`, `ZOOM_IN`, `ZOOM_OUT`, `STOP`, or `preset_<name>`): ONVIF PTZ control (admin accounts only; replays `STOP` on reconnect if a stop did not reach the server).
+
+### Special response headers and close codes
+
+- `X-Frigate-Offline: true` on `GET /api/<camera>/latest.jpg` (upstream, declared in OpenAPI by `B54`): the camera is offline and the body is a cached preview frame. The app marks the camera offline and widgets keep their last live frame if one is cached.
+- `X-Frigate-Placeholder: true` on `GET /api/<camera>/latest.jpg` (fork-only `AN26`, declared in OpenAPI by `B54`): neither a live frame nor a preview frame is available and the body is Frigate's `camera-error.jpg` placeholder. Widgets can skip reading the placeholder body and keep their cached picture.
+- WebSocket close code `4401` (`session ended`, fork-only `E27`) on `/ws` (and handled on `/live/mse/api/ws`): the server revoked the session. The app checks `GET /api/profile` to confirm the session ended before signing out and clearing cached widget images.
 
 ## Code layout
 
@@ -371,3 +428,30 @@ switching from the debug key to the release key needs one uninstall of the app,
 which signs you out and drops its settings and tunnel file. After that, every
 release build signed with the release key installs over it. Back up the keystore
 and its password: losing them means another uninstall.
+
+## Releasing
+
+Cut a new Android release from a clean checkout once the changes for it are ready:
+
+1. **Bump the version** in `app/build.gradle.kts` (`defaultConfig`). Increment
+   `versionCode` by 1 on every release (Android requires a strictly increasing integer
+   to install updates over an earlier build) and update `versionName` (patch bump for
+   fixes or server-contract updates, minor bump for new user-facing features). Commit
+   the bump with its ledger row under `fork/ledger/<ID>.md` and open a PR targeting
+   `next`.
+2. **Run local CI with device tests** before merging, with an emulator (or phone)
+   attached: `python3 fork/scripts/local_ci.py pr <n> --device` (see
+   [local CI](../LOCAL-CI.md)). This runs `scripts/check.sh` plus the debug and
+   R8-minified instrumented tests in `app/src/androidTest`.
+3. **Build, sign, and keep the release artifacts** from a clean checkout of the
+   merged commit. Make sure the four `FRIGATE_RELEASE_*` signing values are set (see
+   [Release signing](#release-signing)), then run `scripts/release.sh` from
+   `fork/android` (or `scripts/install.sh <host:port>` to build and install over
+   wireless debugging in one step). As described in [Release signing](#release-signing),
+   `scripts/release.sh` runs signed `:app:assembleRelease` and saves
+   `app-release.apk`, R8's `mapping.txt`, and `metadata.properties` outside the
+   repository under `~/.cache/frigate-android/releases/<versionCode>-<commit>/` (or
+   `$FRIGATE_ANDROID_RELEASE_DIR`).
+4. **Tag the release (owner only)**: after the PR merges to `next`, the owner creates
+   and pushes the tag `android-v<versionName>` on that commit (for example
+   `android-v0.5.1`). Only the owner creates or pushes tags.
