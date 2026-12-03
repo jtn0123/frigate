@@ -243,15 +243,16 @@ export default function LiveCameraView({
     }
   }, [streamNameLoaded, liveStreams, pinnedStream, clearPinnedStream]);
 
-  const { data: cameraMetadata } = useSWR<LiveStreamMetadata>(
-    isRestreamed ? `go2rtc/streams/${streamName}` : null,
-    {
-      revalidateOnFocus: false,
-      revalidateOnReconnect: false,
-      revalidateIfStale: false,
-      dedupingInterval: 60000,
-    },
-  );
+  const { data: cameraMetadata, isLoading: streamMetadataLoading } =
+    useSWR<LiveStreamMetadata>(
+      isRestreamed ? `go2rtc/streams/${streamName}` : null,
+      {
+        revalidateOnFocus: false,
+        revalidateOnReconnect: false,
+        revalidateIfStale: false,
+        dedupingInterval: 60000,
+      },
+    );
 
   const webRTCAvailability = useWebRTCAvailableForStream(
     cameraMetadata,
@@ -865,6 +866,7 @@ export default function LiveCameraView({
               isWebRTCAvailable={isWebRTCAvailable}
               webRTCUnavailableReason={webRTCAvailability.reason}
               onResetStream={resetStream}
+              streamMetadataLoading={streamMetadataLoading}
               supportsAudioOutput={supportsAudioOutput}
               supports2WayTalk={supports2WayTalk}
               cameraEnabled={cameraEnabled}
@@ -893,9 +895,12 @@ export default function LiveCameraView({
                   growClassName,
                 )}
                 ref={clickOverlayRef}
-                style={{
-                  aspectRatio: constrainedAspectRatio,
-                }}
+                style={
+                  {
+                    aspectRatio: constrainedAspectRatio,
+                    "--camera-aspect": cameraAspectRatio,
+                  } as React.CSSProperties
+                }
               >
                 {clickOverlay && overlaySize.width > 0 && (
                   <div
@@ -935,7 +940,10 @@ export default function LiveCameraView({
                 <LivePlayer
                   key={camera.name}
                   // fork: fill the frame so the clipped error card has room
-                  className={cn("h-full", fullscreen && "rounded-none")}
+                  className={cn(
+                    "aspect-[var(--camera-aspect)] h-full",
+                    fullscreen && "rounded-none",
+                  )}
                   windowVisible
                   showStillWithoutActivity={false}
                   alwaysShowCameraName={false}
@@ -1026,6 +1034,7 @@ type FrigateCameraFeaturesProps = {
   isWebRTCAvailable: boolean;
   webRTCUnavailableReason?: WebRTCUnavailableReason;
   onResetStream: () => void;
+  streamMetadataLoading: boolean;
   supportsAudioOutput: boolean;
   supports2WayTalk: boolean;
   cameraEnabled: boolean;
@@ -1057,6 +1066,7 @@ function FrigateCameraFeatures({
   isWebRTCAvailable,
   webRTCUnavailableReason,
   onResetStream,
+  streamMetadataLoading,
   supportsAudioOutput,
   supports2WayTalk,
   cameraEnabled,
@@ -1473,7 +1483,15 @@ function FrigateCameraFeatures({
                         !debug &&
                         isRestreamed && (
                           <div className="flex flex-row items-center gap-1 text-sm text-muted-foreground">
-                            {supportsAudioOutput ? (
+                            {streamMetadataLoading ? (
+                              <>
+                                <ActivityIndicator
+                                  className="size-4"
+                                  size={14}
+                                />
+                                <div>{t("stream.metadata.loading")}</div>
+                              </>
+                            ) : supportsAudioOutput ? (
                               <>
                                 <LuCheck className="size-4 text-success" />
                                 <div>{t("stream.audio.available")}</div>
@@ -1865,7 +1883,12 @@ function FrigateCameraFeatures({
 
                 {preferredLiveMode != "jsmpeg" && !debug && isRestreamed && (
                   <div className="mt-1 flex flex-row items-center gap-1 text-sm text-muted-foreground">
-                    {supportsAudioOutput ? (
+                    {streamMetadataLoading ? (
+                      <>
+                        <ActivityIndicator className="size-4" size={14} />
+                        <div>{t("stream.metadata.loading")}</div>
+                      </>
+                    ) : supportsAudioOutput ? (
                       <>
                         <LuCheck className="size-4 text-success" />
                         <div>{t("stream.audio.available")}</div>

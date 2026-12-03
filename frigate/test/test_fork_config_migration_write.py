@@ -44,6 +44,30 @@ class TestWriteMigratedConfig(unittest.TestCase):
         self.assertEqual(self.path.read_text(), "version: '0.14'\ncameras: {}\n")
         self.assertEqual([p.name for p in self.path.parent.iterdir()], ["config.yml"])
 
+    def test_other_replace_errors_preserve_the_original(self) -> None:
+        original = self.path.read_bytes()
+        error = OSError(errno.EROFS, "Read-only file system")
+        with (
+            patch("frigate.fork.config_persistence.os.replace", side_effect=error),
+            self.assertRaises(OSError) as raised,
+        ):
+            write_migrated_config(str(self.path), migration_yaml(), {"version": "0.14"})
+        self.assertIs(raised.exception, error)
+        self.assertEqual(self.path.read_bytes(), original)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+
+    def test_busy_sync_does_not_trigger_in_place_write(self) -> None:
+        original = self.path.read_bytes()
+        with (
+            patch(
+                "frigate.fork.config_persistence.os.fsync",
+                side_effect=OSError(errno.EBUSY, "Device or resource busy"),
+            ),
+            self.assertRaises(OSError),
+        ):
+            write_migrated_config(str(self.path), migration_yaml(), {"version": "0.14"})
+        self.assertEqual(self.path.read_bytes(), original)
+
     def test_a_mount_that_cannot_be_replaced_is_written_in_place(self) -> None:
         before = self.path.stat()
         busy = OSError(errno.EBUSY, "Device or resource busy")
@@ -68,6 +92,29 @@ class TestMigrationWrites(unittest.TestCase):
             patcher = patch.object(config_util, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    def test_startup_reports_a_failed_migration(self) -> None:
+        from frigate import __main__ as entry
+
+        Path(self.config_file).write_text("mqtt: {}\ncameras: {}\n")
+        with (
+            patch.object(entry.mp, "get_context"),
+            patch.object(entry.signal, "signal"),
+            patch.object(entry, "setup_logging"),
+            patch.object(entry.threading, "current_thread"),
+            patch.object(entry.sys, "argv", ["frigate"]),
+            patch(
+                "frigate.config.config.find_config_file", return_value=self.config_file
+            ),
+            patch(
+                "frigate.fork.config_persistence.os.replace",
+                side_effect=OSError(errno.EROFS, "Read-only file system"),
+            ),
+            self.assertRaisesRegex(
+                SystemExit, "Frigate configuration.*Read-only file system"
+            ),
+        ):
+            entry.main()
 
     def test_no_step_truncates_the_config_in_place(self) -> None:
         with open(self.config_file, "w") as f:

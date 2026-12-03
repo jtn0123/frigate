@@ -1,3 +1,4 @@
+import { isMobile } from "react-device-detect";
 import { timelineKeyValue } from "@/utils/timelineKeys";
 import { useTranslation } from "react-i18next";
 import React, {
@@ -166,13 +167,17 @@ export function SummaryTimeline({
       setScrollPercent(
         maxScroll > 0 ? Math.round((scrolled / maxScroll) * 100) : 0,
       );
-      visibleSectionRef.current.style.top = `${
-        summaryTimelineVisibleHeight * (scrolled / reviewTimelineFullHeight)
-      }px`;
-      visibleSectionRef.current.style.height = `${
-        reviewTimelineVisibleHeight *
-        (reviewTimelineVisibleHeight / reviewTimelineFullHeight)
-      }px`;
+      const fraction =
+        reviewTimelineFullHeight > 0
+          ? reviewTimelineVisibleHeight / reviewTimelineFullHeight
+          : 1;
+      const height = Math.min(
+        summaryTimelineVisibleHeight,
+        Math.max(isMobile ? 20 : 12, summaryTimelineVisibleHeight * fraction),
+      );
+      const travel = summaryTimelineVisibleHeight - height;
+      visibleSectionRef.current.style.height = `${height}px`;
+      visibleSectionRef.current.style.top = `${maxScroll > 0 ? (travel * scrolled) / maxScroll : 0}px`;
     }
   }, [reviewTimelineRef, summaryTimelineRef, visibleSectionRef]);
 
@@ -242,14 +247,20 @@ export function SummaryTimeline({
         const { clientHeight: visibleSectionHeight } =
           visibleSectionRef.current;
 
-        const visibleSectionOffset = -(visibleSectionHeight / 2);
-
-        const clickPercentage =
-          (clientY - summaryTimelineTop + visibleSectionOffset) /
-          summaryTimelineVisibleHeight;
-
+        const travel = summaryTimelineVisibleHeight - visibleSectionHeight;
+        if (travel <= 0) return;
+        const fraction = Math.max(
+          0,
+          Math.min(
+            1,
+            (clientY - summaryTimelineTop - visibleSectionHeight / 2) / travel,
+          ),
+        );
         reviewTimelineRef.current.scrollTo({
-          top: Math.floor(reviewTimelineHeight * clickPercentage),
+          top: Math.round(
+            (reviewTimelineHeight - reviewTimelineRef.current.clientHeight) *
+              fraction,
+          ),
           behavior: "smooth",
         });
       }
@@ -275,7 +286,11 @@ export function SummaryTimeline({
       } else if (e.nativeEvent instanceof MouseEvent) {
         clientY = e.nativeEvent.clientY;
       }
-      if (clientY && summaryTimelineRef.current && reviewTimelineRef.current) {
+      if (
+        clientY !== undefined &&
+        summaryTimelineRef.current &&
+        reviewTimelineRef.current
+      ) {
         setScrollStartPosition(clientY);
         setInitialReviewTimelineScrollTop(reviewTimelineRef.current.scrollTop);
       }
@@ -313,7 +328,7 @@ export function SummaryTimeline({
         } else if (e instanceof MouseEvent) {
           clientY = e.clientY;
         }
-        if (isDragging && clientY) {
+        if (isDragging && clientY !== undefined) {
           const { clientHeight: summaryTimelineVisibleHeight } =
             summaryTimelineRef.current;
 
@@ -325,13 +340,13 @@ export function SummaryTimeline({
           const { clientHeight: visibleSectionHeight } =
             visibleSectionRef.current;
 
-          const deltaY =
-            (clientY - scrollStartPosition) *
-            (summaryTimelineVisibleHeight / visibleSectionHeight);
-
-          const newScrollTop = Math.min(
-            initialReviewTimelineScrollTop + deltaY,
-            reviewTimelineHeight - reviewTimelineVisibleHeight,
+          const travel = summaryTimelineVisibleHeight - visibleSectionHeight;
+          if (travel <= 0) return;
+          const maxScroll = reviewTimelineHeight - reviewTimelineVisibleHeight;
+          const deltaY = ((clientY - scrollStartPosition) * maxScroll) / travel;
+          const newScrollTop = Math.max(
+            0,
+            Math.min(initialReviewTimelineScrollTop + deltaY, maxScroll),
           );
 
           reviewTimelineRef.current.scrollTop = newScrollTop;

@@ -630,6 +630,30 @@ class TestNpuAndEmbeddedStats(unittest.TestCase):
                 {"gpu": "17.5%", "mem": "-%", "temp": 45.7},
             )
 
+    def test_rockchip_load_files_bound_for_non_root_user(self):
+        files = {
+            "/sys/kernel/debug/rknpu/load": PermissionError(),
+            "/rockchip/rknpu/load": "NPU load:  42%",
+            "/rockchip/rkrga/load": "load = 3%",
+        }
+        with patch("builtins.open", fake_open(files)):
+            self.assertEqual(services.get_rockchip_gpu_stats()["gpu"], "3.0%")
+            self.assertEqual(services.get_rockchip_npu_stats()["npu"], 42.0)
+
+    def test_rockchip_inaccessible_debugfs_warns_once_if_no_files_bound(self):
+        files = {"/sys/kernel/debug/rknpu/load": PermissionError()}
+        with (
+            patch("builtins.open", fake_open(files)),
+            patch.object(services, "_rockchip_load_warning_logged", False),
+            patch.object(services.os.path, "isdir", side_effect=[True, False]),
+            patch.object(services.logger, "warning") as warn,
+        ):
+            self.assertIsNone(services.get_rockchip_npu_stats())
+            warn.assert_not_called()
+            self.assertIsNone(services.get_rockchip_npu_stats())
+            self.assertIsNone(services.get_rockchip_npu_stats())
+            warn.assert_called_once()
+
     def test_rockchip_gpu_bad_temp(self):
         files = {
             "/sys/kernel/debug/rkrga/load": "load = 3%\n",

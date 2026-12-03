@@ -70,6 +70,11 @@ fork does not do it (see the recommendations below).
   node is already readable by everyone, as it often is inside a Proxmox LXC.
   `privileged: true` does not help here: it maps every device, but a non-root
   process is still checked against each node's owner and mode.
+- For Rockchip utilization stats when debugfs is inaccessible, bind each
+  available driver load file read-only, for example
+  `/sys/kernel/debug/rknpu/load:/rockchip/rknpu/load:ro` and
+  `/sys/kernel/debug/rkrga/load:/rockchip/rkrga/load:ro`. The runtime user
+  must have read access to the files on the host.
 - Intel per-process GPU stats read `/proc/<pid>/fdinfo`. Every process in the
   fork runs as the same uid, so the kernel's same-user rule allows this without
   `CAP_SYS_PTRACE`, including go2rtc's ffmpeg (which upstream loses once go2rtc
