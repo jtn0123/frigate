@@ -121,6 +121,10 @@ posted by hand, or by a run on another machine, does not promote. When GitHub
 Actions runs, a passing "Checks passed" check run from the Actions app is
 accepted instead, since only that app can create one.
 
+This proves a run left its evidence on this Mac. It does not stop something
+that can write to `~/.cache/frigate-ci` here, which could forge a record and a
+log to match a status it posted.
+
 Agents never post the "Checks passed" status, or any commit status, by hand.
 Only `local_ci.py` posts it, after a run.
 
