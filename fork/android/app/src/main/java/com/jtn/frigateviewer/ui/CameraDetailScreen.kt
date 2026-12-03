@@ -154,7 +154,12 @@ fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, image
                     )
                 } else {
                     // The picture is this camera's only view, so it stays quick, but only as large as it shows.
-                    FittedLiveFrame(session.api, camera.name, intervalMs = 1_000, modifier = Modifier.fillMaxSize())
+                    FittedLiveFrame(
+                        session.api,
+                        camera.name,
+                        intervalMs = LocalSnapshotIntervals.current.detail,
+                        modifier = Modifier.fillMaxSize(),
+                    )
                 }
             }
             // The floating window is too small for controls; it has its own.

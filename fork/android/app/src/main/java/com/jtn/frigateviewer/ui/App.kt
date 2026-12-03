@@ -209,6 +209,7 @@ private fun SignedIn(vm: AppViewModel, session: Session) {
         val sessionLost = remember(vm, session) { { vm.sessionRefused(session) } }
         CompositionLocalProvider(
             LocalSnapshots provides vm.snapshots,
+            LocalSnapshotIntervals provides rememberSnapshotIntervals(vm.remoteAccess?.status),
             LocalSessionLost provides sessionLost,
             LocalObjectAttributes provides vm.reviewStore.objectAttributes,
             LocalReviewPeek provides remember(session) { ReviewPeek() },

@@ -9,8 +9,9 @@ Tested server range: Frigate 0.18.x (fork base 0.18.2).
 - **Sign in** with Frigate's own login on port 8971, or with no login on port 5000.
   For Frigate's self-signed certificate, the app shows its SHA-256 fingerprint once
   for you to trust, then accepts only that certificate.
-- **Cameras**: every camera as a tile, refreshed from `latest.jpg` every 5 seconds,
-  with its unreviewed count and last activity. One or two columns.
+- **Cameras**: every camera as a tile, refreshed from `latest.jpg` every 5 seconds while
+  on screen (every 15 seconds on mobile data or away from home), with its unreviewed
+  count and last activity. One or two columns.
 - **Camera detail**: real-time live video from go2rtc, with HD/SD, mute and fullscreen;
   the last 15 minutes, hour or 6 hours of recordings; and the camera's activity for
   the last 24 hours. Live video stops while the app is in the background.
