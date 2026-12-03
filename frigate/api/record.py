@@ -331,7 +331,6 @@ def recordings_summary(camera_name: str, timezone: str = "utc"):
 @router.get(
     "/{camera_name}/recordings/coverage",
     response_model=RecordingCoverageResponse,
-    response_model_exclude_unset=True,
     dependencies=[Depends(require_camera_access)],
 )
 def recordings_coverage(
@@ -356,7 +355,7 @@ def recordings_coverage(
     if timelines:
         content["timelines"] = realized_timelines(intervals)
 
-    return content
+    return JSONResponse(content=content)
 
 
 @router.get("/{camera_name}/recordings", dependencies=[Depends(require_camera_access)])
