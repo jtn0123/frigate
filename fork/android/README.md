@@ -378,12 +378,17 @@ builds releases through it, so every release it installs is kept. With `--no-bui
 it installs the last build from `app/build` as it is and keeps nothing new, since
 that build may not match the current commit.
 
-Each build goes to `~/.cache/frigate-android/releases/<versionCode>-<commit>/`, with
-the first 12 characters of the commit; set `FRIGATE_ANDROID_RELEASE_DIR` to keep them
-elsewhere, outside the repository. The script prints the directory. It holds
-`app-release.apk`, R8's `mapping.txt`, and `metadata.properties` with the
-versionName, versionCode, full commit, whether the tree had uncommitted changes, and
-the UTC build time. Building the same commit again replaces its copy.
+Each build goes to
+`${XDG_DATA_HOME:-$HOME/.local/share}/frigate-android/releases/<versionCode>-<commit>/`,
+with the first 12 characters of the commit; set `FRIGATE_ANDROID_RELEASE_DIR` to
+keep them elsewhere, outside the repository. If older kept builds remain in
+`~/.cache/frigate-android/releases`, the script prints a one-line note naming
+both folders and leaves the older folder untouched. The script prints the
+directory. It holds `app-release.apk`, R8's `mapping.txt`, and
+`metadata.properties` with the versionName, versionCode, full commit, whether
+the tree had uncommitted changes, the UTC build time, `signing` (`release` or
+`debug`), and `signingCertSha256` (the SHA-256 digest of the APK's signing
+certificate from `apksigner`). Building the same commit again replaces its copy.
 
 A build with uncommitted changes is kept too, after a warning, since that is what
 gets installed while trying a change. No commit holds its source, so it goes to its
@@ -395,7 +400,7 @@ Android SDK command-line tools) the mapping kept with the APK that was installed
 
 ```bash
 "$ANDROID_HOME/cmdline-tools/latest/bin/retrace" \
-  ~/.cache/frigate-android/releases/<versionCode>-<commit>/mapping.txt crash.txt
+  ~/.local/share/frigate-android/releases/<versionCode>-<commit>/mapping.txt crash.txt
 ```
 
 A dedicated release key, kept with a backup, lets any machine you copy it to build
@@ -420,7 +425,11 @@ FRIGATE_RELEASE_KEY_PASSWORD=the same password
 
 Environment variables with the same names work too, as on CI. With none of the four
 set, `assembleRelease` signs with the debug key as before; with only some set, the
-build stops and names the missing ones. Check which key signed an APK with
+build stops and names the missing ones. Pass `--require-release-key` to
+`scripts/release.sh` to make Gradle stop before building unless all four are set
+(in either place) and to refuse to keep an APK signed with the debug key. The
+kept `signing` value comes from the APK's certificate: `debug` for Android's debug
+certificate (`CN=Android Debug`), otherwise `release`. Check which key signed an APK with
 `apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk`.
 
 Android only installs an update signed with the same key as the installed app, so
@@ -444,14 +453,17 @@ Cut a new Android release from a clean checkout once the changes for it are read
    [local CI](../LOCAL-CI.md)). This runs `scripts/check.sh` plus the debug and
    R8-minified instrumented tests in `app/src/androidTest`.
 3. **Build, sign, and keep the release artifacts** from a clean checkout of the
-   merged commit. Make sure the four `FRIGATE_RELEASE_*` signing values are set (see
-   [Release signing](#release-signing)), then run `scripts/release.sh` from
-   `fork/android` (or `scripts/install.sh <host:port>` to build and install over
-   wireless debugging in one step). As described in [Release signing](#release-signing),
-   `scripts/release.sh` runs signed `:app:assembleRelease` and saves
-   `app-release.apk`, R8's `mapping.txt`, and `metadata.properties` outside the
-   repository under `~/.cache/frigate-android/releases/<versionCode>-<commit>/` (or
-   `$FRIGATE_ANDROID_RELEASE_DIR`).
+   merged commit. With the release key set up (see
+   [Release signing](#release-signing)), run
+   `scripts/release.sh --require-release-key` from `fork/android` (or
+   `scripts/install.sh <host:port>` for a local install over wireless debugging,
+   which still works without a release key). As described in
+   [Release signing](#release-signing), `scripts/release.sh` runs signed
+   `:app:assembleRelease` and saves `app-release.apk`, R8's `mapping.txt`, and
+   `metadata.properties` (including `signing` and `signingCertSha256`) outside the
+   repository under
+   `${XDG_DATA_HOME:-$HOME/.local/share}/frigate-android/releases/<versionCode>-<commit>/`
+   (or `$FRIGATE_ANDROID_RELEASE_DIR`).
 4. **Tag the release (owner only)**: after the PR merges to `next`, the owner creates
    and pushes the tag `android-v<versionName>` on that commit (for example
    `android-v0.5.1`). Only the owner creates or pushes tags.

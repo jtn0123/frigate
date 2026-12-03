@@ -50,6 +50,8 @@ import com.jtn.frigateviewer.ui.RemoteContent
 import com.jtn.frigateviewer.ui.ScreenHeader
 import com.jtn.frigateviewer.ui.TabSheet
 import com.jtn.frigateviewer.ui.loadRemote
+import com.jtn.frigateviewer.ui.protectScreenCapture
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -65,6 +67,7 @@ class WidgetSetupActivity : ComponentActivity() {
     /** Null until the settings are read; true while the app lock waits to be unlocked. */
     private var locked by mutableStateOf<Boolean?>(null)
     private var lockReason by mutableStateOf<String?>(null)
+    private var settingsJob: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -105,11 +108,20 @@ class WidgetSetupActivity : ComponentActivity() {
 
     private fun readSettings() {
         locked = null
-        lifecycleScope.launch {
-            val settings = container.settingsStore.settings.first()
-            theme = AppTheme.byId(settings.theme)
-            locked = settings.appLock
-            if (!settings.appLock) load()
+        // Protected until the settings are read, so no frame is captured before the lock is known.
+        protectScreenCapture(true)
+        settingsJob?.cancel()
+        settingsJob = lifecycleScope.launch {
+            var initial = true
+            container.settingsStore.settings.collect { settings ->
+                theme = AppTheme.byId(settings.theme)
+                protectScreenCapture(settings.appLock)
+                if (initial) {
+                    initial = false
+                    locked = settings.appLock
+                    if (!settings.appLock) load()
+                }
+            }
         }
     }
 
