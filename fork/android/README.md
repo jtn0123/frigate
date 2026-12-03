@@ -292,6 +292,8 @@ When it cannot start, the camera falls back to refreshing snapshots.
   excluded from backups and device transfer.
 - The WireGuard file, private key included, is encrypted with the same Keystore key and
   is never logged or shown. Its tunnel is limited to this app whatever the file says.
+- With **Require unlock** on, the viewer is kept out of screenshots, screen recordings
+  and Recents, locked or not.
 - With **Self-signed certificate** on, only the certificate you trusted is accepted. If
   it changes, the app signs out and shows the new fingerprint at sign-in.
 - Plain HTTP (port 5000) is allowed because Frigate often runs that way on a LAN.
