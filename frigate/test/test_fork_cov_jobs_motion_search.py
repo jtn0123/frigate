@@ -3,6 +3,7 @@
 import logging
 import threading
 import unittest
+from collections.abc import Generator
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -45,6 +46,10 @@ def _black() -> np.ndarray:
 
 def _white() -> np.ndarray:
     return np.full((VOD_H, VOD_W), 255, dtype=np.uint8)
+
+
+def _frames(*frames: np.ndarray) -> Generator[np.ndarray, None, None]:
+    yield from frames
 
 
 def _config(
@@ -232,7 +237,7 @@ class TestRunnerEndToEnd(RunnerTestCase):
         # Other camera and sub stream rows must be ignored by the query.
         self._insert("other", 1000.0, 1010.0, camera="back")
         self._insert("sub", 1000.0, 1010.0, stream_type="sub")
-        self.iter_frames.return_value = iter([_black(), _white(), _black()])
+        self.iter_frames.return_value = _frames(_black(), _white(), _black())
 
         runner = self._runner()
         runner.run()
@@ -275,8 +280,8 @@ class TestRunnerEndToEnd(RunnerTestCase):
         # First decode (keyframes) yields 2 frames for 3 probed PTS, so the run
         # is re-decoded at the fixed cadence.
         self.iter_frames.side_effect = [
-            iter([_black(), _white()]),
-            iter([_black(), _white(), _black(), _black()]),
+            _frames(_black(), _white()),
+            _frames(_black(), _white(), _black(), _black()),
         ]
 
         runner = self._runner()
@@ -296,7 +301,7 @@ class TestRunnerEndToEnd(RunnerTestCase):
     def test_sparse_keyframes_use_cadence_directly(self):
         self._insert("a", 1000.0, 1010.0)
         self.probe_pts.return_value = [0.0, 8.0]
-        self.iter_frames.return_value = iter([_black(), _black()])
+        self.iter_frames.return_value = _frames(_black(), _black())
 
         runner = self._runner()
         runner.run()
@@ -342,7 +347,7 @@ class TestRunnerEndToEnd(RunnerTestCase):
     def test_range_inside_one_segment_matches_it(self):
         # The job range sits strictly inside one long segment.
         self._insert("long", 1000.0, 1100.0)
-        self.iter_frames.return_value = iter([_black(), _black(), _black()])
+        self.iter_frames.return_value = _frames(_black(), _black(), _black())
         runner = self._runner(start=1020.0, end=1030.0)
         runner.run()
         self.assertEqual(runner.metrics.segments_scanned, 1)
@@ -355,7 +360,7 @@ class TestRunnerEndToEnd(RunnerTestCase):
         self._insert("hit", 1020.0, 1030.0, motion=3, motion_heatmap={"0": 9})
         # The 0.1 x 0.1 ROI of a 40x20 VOD crops to 4x2 frames.
         small = np.zeros((2, 4), dtype=np.uint8)
-        self.iter_frames.return_value = iter([small, small, small])
+        self.iter_frames.return_value = _frames(small, small, small)
         polygon = [[0.0, 0.0], [0.1, 0.0], [0.1, 0.1], [0.0, 0.1]]
 
         runner = self._runner(polygon=polygon)
@@ -373,7 +378,7 @@ class TestRunnerEndToEnd(RunnerTestCase):
     def test_all_filtered_falls_back_to_full_scan(self):
         self._insert("idle1", 1000.0, 1010.0, motion=0, objects=0, regions=0)
         self._insert("idle2", 1010.0, 1020.0, motion=0, objects=0, regions=0)
-        self.iter_frames.return_value = iter([_black(), _black(), _black()])
+        self.iter_frames.return_value = _frames(_black(), _black(), _black())
 
         runner = self._runner()
         runner.run()
@@ -413,7 +418,7 @@ class TestRunnerEndToEnd(RunnerTestCase):
     def test_decode_args_are_passed_to_decoder(self):
         self._insert("a", 1000.0, 1010.0)
         self.decode_args.return_value = ["-hwaccel", "vaapi"]
-        self.iter_frames.return_value = iter([_black(), _black(), _black()])
+        self.iter_frames.return_value = _frames(_black(), _black(), _black())
         runner = self._runner(config=_config(internal="0.0.0.0:5055"))
         runner.run()
         self.assertEqual(self.iter_frames.call_args.args[5], ["-hwaccel", "vaapi"])
@@ -555,9 +560,10 @@ class TestRunnerInternals(RunnerTestCase):
         runner = self._runner()
         runner.scaled_mask = np.full((VOD_H, VOD_W), 255, dtype=np.uint8)
         runner.internal_stop_event.set()
-        results = runner._detect_with_progress(
-            [(0, _black()), (1, _white())], lambda i: 500.0 + i
+        results, count = runner._detect_with_progress(
+            _frames(_black(), _white()), lambda i: 500.0 + i
         )
+        self.assertEqual(count, 2)
         self.assertEqual([r.timestamp for r in results], [501.0])
         self.requestor.send_data.assert_not_called()
 

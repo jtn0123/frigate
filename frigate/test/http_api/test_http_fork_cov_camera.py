@@ -92,7 +92,10 @@ class TestGo2rtcStreams(_CameraHttpTestCase):
                 "/go2rtc/streams",
                 headers={"remote-user": "viewer", "remote-role": "porch"},
             )
+            removed = client.get("/go2rtc/streams", headers={"remote-role": "removed"})
         assert list(response.json()) == ["front_door"]
+        assert removed.status_code == 200
+        assert removed.json() == {}
 
     def test_get_single_stream(self):
         stream = {"producers": [{"url": "rtsp://u:p@10.0.0.1/s"}]}

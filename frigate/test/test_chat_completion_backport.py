@@ -68,9 +68,11 @@ class TestChatCompletionBackport(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [e["type"] for e in events], ["messages", "approval_required", "done"]
         )
-        self.assertEqual(events[1]["tool_calls"], [CALL])
+        call_id = events[1]["tool_calls"][0]["id"]
+        self.assertNotEqual(call_id, CALL["id"])
+        self.assertEqual(events[1]["tool_calls"], [{**CALL, "id": call_id}])
         self.assertEqual(events[0]["messages"][0]["content"], "fixed system prompt")
-        self.assertEqual(events[0]["messages"][-1]["tool_calls"][0]["id"], "write1")
+        self.assertEqual(events[0]["messages"][-1]["tool_calls"][0]["id"], call_id)
         execute.assert_not_awaited()
 
     async def test_stream_resume_approval_executes_once_then_streams_provider_output(
@@ -141,7 +143,9 @@ class TestChatCompletionBackport(unittest.IsolatedAsyncioTestCase):
         ) as execute:
             events = await self.complete(stream=True)
         execute.assert_called_once_with(self.request, ["front"])
-        self.assertEqual(calls[1]["messages"][-1]["tool_call_id"], "read1")
+        call_id = calls[1]["messages"][-2]["tool_calls"][0]["id"]
+        self.assertNotEqual(call_id, read["id"])
+        self.assertEqual(calls[1]["messages"][-1]["tool_call_id"], call_id)
         self.assertEqual(events[-1]["type"], "done")
         self.assertNotIn("approval_required", [e["type"] for e in events])
 
@@ -190,7 +194,8 @@ class TestChatCompletionBackport(unittest.IsolatedAsyncioTestCase):
                 "finish_reason": "stop",
             }
             resumed = await self.complete(
-                messages=paused["messages"], tool_decisions={"write1": "reject"}
+                messages=paused["messages"],
+                tool_decisions={paused["message"]["tool_calls"][0]["id"]: "reject"},
             )
             execute.assert_not_awaited()
         self.assertEqual(resumed["message"]["content"], "Cancelled")
@@ -214,10 +219,29 @@ class TestChatCompletionBackport(unittest.IsolatedAsyncioTestCase):
             "_execute_set_camera_state",
             new_callable=AsyncMock,
             return_value={"success": True},
-        ):
-            result = await self.complete(
+        ) as execute:
+            paused = await self.complete(
                 max_tool_iterations=1, tool_decisions={"write1": "approve"}
             )
+            self.assertEqual(paused["finish_reason"], "approval_required")
+            execute.assert_not_awaited()
+            self.client.chat_with_tools.return_value = {
+                "tool_calls": [
+                    {"id": CALL["id"], "name": "get_export_cases", "arguments": {}}
+                ]
+            }
+            with patch.object(
+                chat, "_execute_get_export_cases", return_value={"cases": []}
+            ) as read:
+                result = await self.complete(
+                    messages=paused["messages"],
+                    max_tool_iterations=1,
+                    tool_decisions={
+                        paused["message"]["tool_calls"][0]["id"]: "approve"
+                    },
+                )
+            execute.assert_awaited_once()
+            read.assert_called_once_with(self.request, ["front"])
         self.assertEqual(result["finish_reason"], "length")
         self.assertEqual(result["tool_iterations"], 1)
 

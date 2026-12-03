@@ -72,7 +72,7 @@ class TestPublicAndStats(_AppHttpTestCase):
 
         body = response.json()
         assert list(body["cameras"]) == ["front_door"]
-        assert list(body["bandwidth_usages"]) == ["front_door"]
+        assert "bandwidth_usages" not in body
         assert body["cpu_usages"] == {"1": {"cpu": "2.0"}}
 
     def test_stats_history_splits_keys(self):

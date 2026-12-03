@@ -318,6 +318,10 @@
     "title": "404",
     "desc": "Page not found"
   },
+  "plusRateLimited": {
+    "retryIn": "Frigate+ is rate limiting requests. Try again in {{duration}}.",
+    "retryLater": "Frigate+ is rate limiting requests. Try again later."
+  },
   "selectItem": "Select {{item}}",
   "readTheDocumentation": "Read the documentation",
   "information": {

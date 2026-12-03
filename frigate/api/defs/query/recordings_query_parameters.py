@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, FiniteFloat
 from pydantic.json_schema import SkipJsonSchema
 
 
@@ -9,10 +9,9 @@ class MediaRecordingsSummaryQueryParams(BaseModel):
 
 class MediaRecordingsAvailabilityQueryParams(BaseModel):
     cameras: str = "all"
-    before: float | SkipJsonSchema[None] = None
-    after: float | SkipJsonSchema[None] = None
-    # seconds per checked segment; 0 or less never advances the scan
-    scale: int = Field(30, ge=1)
+    before: FiniteFloat | SkipJsonSchema[None] = None
+    after: FiniteFloat | SkipJsonSchema[None] = None
+    scale: int = Field(default=30, ge=1)
 
 
 class RecordingsDeleteQueryParams(BaseModel):

@@ -156,6 +156,49 @@ class TestViewerContract(BaseTestHttp):
                 hardware,
             )
 
+    def test_limited_android_session_keeps_config_and_stats_fields(self):
+        self.minimal_config["auth"]["roles"] = {"limited": [CAMERA]}
+        stats = Mock()
+        app = self.create_app(stats=stats)
+        snapshot = self._stats_snapshot(app.frigate_config)
+        stats.get_latest_stats.return_value = snapshot
+        headers = {"remote-role": "limited", "remote-user": "reader"}
+        with AuthTestClient(app) as client:
+            compact = client.get("/fork/app/config", headers=headers).json()
+            full = client.get("/config", headers=headers).json()
+            stats_reply = client.get("/stats", headers=headers).json()
+
+        self.assertEqual(set(full["cameras"]), {CAMERA})
+        self.assertEqual(set(compact["cameras"]), {CAMERA})
+        camera = full["cameras"][CAMERA]
+        small = compact["cameras"][CAMERA]
+        for field in ("friendly_name", "enabled"):
+            self.assertEqual(small[field], camera[field])
+        for section, fields in (
+            ("ui", ("order", "dashboard")),
+            ("detect", ("width", "height")),
+            ("live", ("streams",)),
+        ):
+            for field in fields:
+                self.assertEqual(small[section][field], camera[section][field])
+        self.assertEqual(small["onvif_configured"], bool(camera["onvif"]["host"]))
+        self.assertEqual(compact["refresh_time"], full["auth"]["refresh_time"])
+        self.assertEqual(
+            compact["semantic_search_enabled"], full["semantic_search"]["enabled"]
+        )
+        self.assertEqual(set(compact["stream_names"]), set(full["go2rtc"]["streams"]))
+        for small_model, model in zip(compact["models"], full["models"], strict=True):
+            self.assertEqual(
+                set(small_model["all_attributes"]), set(model["all_attributes"])
+            )
+            self.assertEqual(small_model["attributes_map"], model["attributes_map"])
+        for field in ("cameras", "detectors", "gpu_usages", "service"):
+            self.assertEqual(stats_reply[field], snapshot[field])
+        self.assertEqual(
+            stats_reply["cpu_usages"]["frigate.full_system"],
+            {"cpu": "12.3", "mem": "4.5"},
+        )
+
     def test_viewer_replies(self):
         stats = Mock()
         app = self.create_app(stats=stats)

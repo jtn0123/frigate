@@ -300,6 +300,21 @@ class TestReviewFrameCap(unittest.TestCase):
             frames = self.processor.get_cache_frames("front", 100, 122)
         self.assertEqual([timestamp for _, timestamp in frames], [100, 123])
 
+    def test_cached_previews_exclude_another_camera_with_the_same_prefix(self):
+        self.set_cap(6)
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(module, "CACHE_DIR", directory),
+        ):
+            previews = Path(directory) / "preview_frames"
+            previews.mkdir()
+            own = previews / "preview_front-100.webp"
+            own.touch()
+            (previews / "preview_front-door-101.webp").touch()
+            frames = self.processor.get_cache_frames("front", 100, 102)
+
+        self.assertEqual(frames, [(str(own), 100.0)])
+
     def test_twenty_three_available_previews_are_capped_in_both_modes(self):
         self.set_cap(6)
         with (

@@ -10,14 +10,14 @@ export type Go2rtcStreamState = {
   configured: boolean;
   /** True when a producer has tracks or has received bytes. */
   connected: boolean;
-  bytes_received: number;
+  bytes_received?: number;
   /** Null on the first sample and after the counter restarted. */
-  bytes_per_second: number | null;
+  bytes_per_second?: number | null;
   producers: number;
-  consumers: number;
+  consumers?: number;
   codecs: string[];
   /** Scheme and host only; the backend never sends the source URL. */
-  source: string | null;
+  source?: string | null;
 };
 
 /** Fork (I60): the last round of pings Frigate sent to the camera's host. */

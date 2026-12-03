@@ -45,7 +45,20 @@ class TestErrorTracebacks(unittest.TestCase):
         with (
             patch.object(camera_cleanup.os.path, "exists", return_value=True),
             patch.object(camera_cleanup.shutil, "rmtree", side_effect=OSError("busy")),
-            patch.object(camera_cleanup.glob, "glob", return_value=["/test/snapshot"]),
+            patch.object(camera_cleanup.glob, "iglob", return_value=[]),
+            patch.object(camera_cleanup.os.path, "isdir", return_value=True),
+            patch.object(
+                camera_cleanup.os,
+                "listdir",
+                side_effect=[
+                    [
+                        "front_door-1700000000.5-abc123.jpg",
+                        "front_door-1700000000.5-abc123-clean.webp",
+                        "front_door-1700000000.5-abc123-clean.png",
+                    ],
+                    ["thumb-front_door-1700000000.5-abc123.webp"],
+                ],
+            ),
             patch.object(
                 camera_cleanup.os, "remove", side_effect=OSError("busy")
             ) as remove,

@@ -3,9 +3,16 @@
 import glob
 import logging
 import os
+import re
 import shutil
 
-from frigate.const import CLIPS_DIR, RECORD_DIR, THUMB_DIR
+from frigate.const import (
+    CLIPS_DIR,
+    RECORD_DIR,
+    REGEX_CAMERA_NAME,
+    SUB_CACHE_TAG,
+    THUMB_DIR,
+)
 from frigate.models import (
     Event,
     Export,
@@ -18,8 +25,6 @@ from frigate.models import (
 )
 
 logger = logging.getLogger(__name__)
-
-SNAPSHOT_REMOVE_ERROR = "Failed to remove snapshot %s: %s"
 
 
 def cleanup_camera_db(
@@ -117,12 +122,26 @@ def cleanup_camera_files(
         camera_name: The camera name to clean up
         export_paths: Optional list of export file paths to remove
     """
+    if not re.fullmatch(REGEX_CAMERA_NAME, camera_name):
+        raise ValueError("Invalid camera name")
+
     dirs_to_clean = [
-        os.path.join(RECORD_DIR, camera_name),
-        os.path.join(CLIPS_DIR, camera_name),
         os.path.join(THUMB_DIR, camera_name),
         os.path.join(CLIPS_DIR, "previews", camera_name),
+        os.path.join(CLIPS_DIR, "lpr", camera_name),
+        os.path.join(CLIPS_DIR, "triggers", camera_name),
     ]
+
+    # recordings live at RECORD_DIR/<date>/<hour>/<camera>
+    date_pattern = "[0-9]" * 4 + "-" + "[0-9]" * 2 + "-" + "[0-9]" * 2
+    for day in glob.iglob(os.path.join(glob.escape(RECORD_DIR), date_pattern)):
+        if os.path.islink(day):
+            continue
+        for hour in glob.iglob(os.path.join(glob.escape(day), "[0-2][0-9]")):
+            if os.path.islink(hour) or os.path.basename(hour) > "23":
+                continue
+            for name in (camera_name, f"{camera_name}{SUB_CACHE_TAG}"):
+                dirs_to_clean.append(os.path.join(hour, name))
 
     for dir_path in dirs_to_clean:
         if os.path.exists(dir_path):
@@ -132,33 +151,39 @@ def cleanup_camera_files(
             except Exception as e:
                 logger.exception("Failed to remove %s: %s", dir_path, e)
 
-    # Remove event snapshot files
-    for snapshot in glob.glob(os.path.join(CLIPS_DIR, f"{camera_name}-*.jpg")):
-        try:
-            os.remove(snapshot)
-        except Exception as e:
-            logger.exception(SNAPSHOT_REMOVE_ERROR, snapshot, e)
+    # Match the whole file name so deleting "front" keeps the files of "front-door"
+    media_id = r"[\d.]+-[a-z0-9]{6}"
+    camera = re.escape(camera_name)
+    media_patterns = [
+        (
+            CLIPS_DIR,
+            re.compile(rf"{camera}-{media_id}(\.jpg|-clean\.webp|-clean\.png)"),
+        ),
+        (
+            os.path.join(CLIPS_DIR, "review"),
+            re.compile(rf"thumb-{camera}-{media_id}\.webp"),
+        ),
+    ]
 
-    for snapshot in glob.glob(os.path.join(CLIPS_DIR, f"{camera_name}-*-clean.webp")):
-        try:
-            os.remove(snapshot)
-        except Exception as e:
-            logger.exception(SNAPSHOT_REMOVE_ERROR, snapshot, e)
+    for directory, pattern in media_patterns:
+        if not os.path.isdir(directory):
+            continue
 
-    for snapshot in glob.glob(os.path.join(CLIPS_DIR, f"{camera_name}-*-clean.png")):
         try:
-            os.remove(snapshot)
-        except Exception as e:
-            logger.exception(SNAPSHOT_REMOVE_ERROR, snapshot, e)
+            files = os.listdir(directory)
+        except OSError as e:
+            logger.exception("Failed to list %s: %s", directory, e)
+            continue
 
-    # Remove review thumbnail files
-    for thumb in glob.glob(
-        os.path.join(CLIPS_DIR, "review", f"thumb-{camera_name}-*.webp")
-    ):
-        try:
-            os.remove(thumb)
-        except Exception as e:
-            logger.exception("Failed to remove review thumbnail %s: %s", thumb, e)
+        for file in files:
+            if not pattern.fullmatch(file):
+                continue
+
+            path = os.path.join(directory, file)
+            try:
+                os.remove(path)
+            except Exception as e:
+                logger.exception("Failed to remove media file %s: %s", path, e)
 
     # Remove export files if requested
     if export_paths:
