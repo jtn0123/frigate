@@ -606,8 +606,8 @@
     "off": "Off"
   },
   "plusKeyStatus": {
-    "connected": "Connected",
-    "notConnected": "Not connected",
+    "configured": "API key configured",
+    "notConfigured": "No usable API key configured",
     "howToConnect": "Set <code>PLUS_API_KEY</code> as an environment variable or Docker secret (Home Assistant app: the Frigate+ API key option), then restart Frigate.",
     "openSnapshots": "Open snapshot settings"
   },

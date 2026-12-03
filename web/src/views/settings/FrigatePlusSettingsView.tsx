@@ -72,7 +72,7 @@ export default function FrigatePlusSettingsView(
               }
               content={
                 // fork: a neutral status and how to connect (UI113)
-                <PlusKeyStatus connected={Boolean(config?.plus?.enabled)} />
+                <PlusKeyStatus configured={Boolean(config?.plus?.enabled)} />
               }
             />
           </SettingsGroupCard>
