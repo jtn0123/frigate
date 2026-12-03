@@ -139,7 +139,7 @@
     <string name="event_length">%1$s long</string>
     <string name="clip_preparing">Frigate is preparing the clip…</string>
     <string name="clip_saving">Saving the clip…</string>
-    <string name="clip_saved">Saved to Movies/Frigate</string>
+    <string name="clip_saved">Saved to Movies/Frigate in your gallery, where other apps with media access can see it.</string>
     <string name="clip_export_unconfirmed">Check Frigate’s Exports for this clip.</string>
     <string name="clip_save_failed">Could not save the clip (%1$s)</string>
 

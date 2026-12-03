@@ -53,10 +53,12 @@ internal class ClipNotifications(private val context: Context) {
             play,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val saved = context.getString(R.string.clip_saved)
         post(
             request,
             builder(request, R.string.clip_public_saved)
-                .setContentText(context.getString(R.string.clip_saved))
+                .setContentText(saved)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(saved))
                 .setContentIntent(tap)
                 .build(),
         )

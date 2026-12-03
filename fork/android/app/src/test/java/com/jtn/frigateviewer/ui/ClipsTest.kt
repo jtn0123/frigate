@@ -143,7 +143,7 @@ class ClipsTest {
         val (name, bytes) = media.saved.single()
         assertTrue("Named for the camera and time: $name", name.startsWith("Drive way 20") && name.endsWith(".mp4"))
         assertArrayEquals(clip, bytes)
-        compose.onNodeWithText("Saved to Movies/Frigate").assertExists()
+        compose.onNodeWithText("Saved to Movies/Frigate in your gallery, where other apps with media access can see it.").assertExists()
 
         compose.onNodeWithText("Share").performClick()
         compose.runOnIdle { assertEquals(null, vm.clips.share) }
@@ -236,7 +236,7 @@ class ClipsTest {
             compose.onNodeWithContentDescription("Save clip").performClick()
             compose.onNodeWithText("Save").performClick()
             compose.awaitMain(timeoutMs = 15_000) { media.saved.size == index + 1 && vm.clips.states["r1"] is ClipState.Saved }
-            compose.onNodeWithText("Saved to Movies/Frigate").assertExists()
+            compose.onNodeWithText("Saved to Movies/Frigate in your gallery, where other apps with media access can see it.").assertExists()
             assertEquals(1, prompts)
         }
     }

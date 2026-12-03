@@ -181,7 +181,7 @@ class ClipWorkerTest {
         assertEquals("${request.name}.mp4", saved.single().first)
         assertArrayEquals(clip, saved.single().second)
         assertTrue(asked.contains("POST /api/export/driveway/start/1699999995/end/1700000025"))
-        assertEquals(listOf("Saved to Movies/Frigate"), posted())
+        assertEquals(listOf("Saved to Movies/Frigate in your gallery, where other apps with media access can see it."), posted())
     }
 
     @Test
@@ -324,7 +324,7 @@ class ClipWorkerTest {
         assertEquals(1, asked.count { it.startsWith("POST ") })
         assertEquals(2, asked.count { it == "GET /api/jobs/export/driveway_abc" })
         assertEquals(1, saved.size)
-        assertEquals(listOf("Saved to Movies/Frigate"), posted())
+        assertEquals(listOf("Saved to Movies/Frigate in your gallery, where other apps with media access can see it."), posted())
     }
 
     @Test
@@ -423,7 +423,7 @@ class ClipWorkerTest {
 
         assertEquals(WorkInfo.State.SUCCEEDED, done?.state)
         assertEquals(1, saved.size)
-        assertEquals(listOf("Saved to Movies/Frigate"), posted())
+        assertEquals(listOf("Saved to Movies/Frigate in your gallery, where other apps with media access can see it."), posted())
     }
 
     @Test

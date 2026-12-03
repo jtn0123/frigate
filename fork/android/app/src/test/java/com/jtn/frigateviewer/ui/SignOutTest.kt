@@ -48,6 +48,9 @@ class SignOutTest {
 
         compose.onNodeWithText("Sign out").performScrollTo().performClick()
         compose.onNodeWithText("Sign out?").assertExists()
+        compose.onNodeWithText(
+            "Open screens close, and you sign in again to see your cameras. Saved clips and pictures stay in your gallery.",
+        ).assertExists()
         compose.onNodeWithText("Cancel").performClick()
 
         compose.onNodeWithText("Sign out?").assertDoesNotExist()

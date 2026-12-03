@@ -69,7 +69,8 @@ internal fun SavePausedFrame(api: FrigateApi, texture: TextureView?, player: Pla
                     sessionLost()
                 } else {
                     val success = publishFrame(media, (fetched as? Remote.Ready)?.value, local)
-                    Toast.makeText(context, if (success) R.string.frame_saved else R.string.frame_save_failed, Toast.LENGTH_SHORT).show()
+                    val duration = if (success) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+                    Toast.makeText(context, if (success) R.string.frame_saved else R.string.frame_save_failed, duration).show()
                 }
             } finally {
                 local?.recycle()

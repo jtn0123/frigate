@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="frame_save">Save this frame</string>
-    <string name="frame_saved">Frame saved to Pictures/Frigate</string>
+    <string name="frame_saved">Frame saved to Pictures/Frigate in your gallery, where other apps with media access can see it.</string>
     <string name="frame_save_failed">Could not save this frame</string>
     <string name="moment_time">%1$s · %2$s</string>
     <string name="moment_picture">Recorded picture</string>

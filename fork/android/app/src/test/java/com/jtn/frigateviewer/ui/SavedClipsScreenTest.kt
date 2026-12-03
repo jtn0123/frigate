@@ -95,7 +95,7 @@ class SavedClipsScreenTest {
         compose.runOnIdle { vm.nav.back() }
         compose.awaitText("Door opens")
         compose.onNodeWithContentDescription("Download to phone, Door opens").performClick()
-        compose.awaitText("Saved to Movies/Frigate")
+        compose.awaitText("Saved to Movies/Frigate in your gallery, where other apps with media access can see it.")
         assertEquals(listOf("Door opens.mp4: MP4"), saved)
         compose.onNodeWithContentDescription("Download to phone, Door opens").assertIsNotEnabled()
         compose.runOnIdle { vm.clips.download(vm.session!!.api, ExportInfo("clip1"), sharing = false) }
@@ -115,7 +115,7 @@ class SavedClipsScreenTest {
     fun sharingFromAnotherPhoneDownloadsTheExistingFileOnce() {
         val vm = open("viewer")
         compose.onNodeWithContentDescription("Save and share, Door opens").performClick()
-        compose.awaitText("Saved to Movies/Frigate")
+        compose.awaitText("Saved to Movies/Frigate in your gallery, where other apps with media access can see it.")
         compose.runOnIdle { assertEquals(null, vm.clips.share) }
         assertEquals(listOf("Door opens.mp4: MP4"), saved)
         assertTrue(calls.none { it.startsWith("/api/export/") })
