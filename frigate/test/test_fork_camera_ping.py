@@ -1,6 +1,7 @@
 """Tests for pinging cameras from Frigate and passing the result on (I60)."""
 
 import asyncio
+import os
 import socket
 import struct
 import unittest
@@ -29,6 +30,7 @@ from frigate.fork.camera_ping import (
     source_target,
     tcp_connect,
 )
+from frigate.util import env
 
 SOURCE = "rtsp://camuser:hunter2@10.0.0.1:554/Streaming/Channels/101?token=tok123"
 PUSH_URL = "http://kuma.lan:3001/api/push/s3crettoken"
@@ -460,12 +462,17 @@ class TestSampler(unittest.IsolatedAsyncioTestCase):
 
     async def test_reads_the_push_urls_and_warns_about_unknown_cameras(self):
         rounds = AsyncMock()
-        environ = {camera_ping.PUSH_ENV: f"front={PUSH_URL} attic={PUSH_URL}"}
+        values = {camera_ping.PUSH_ENV: f"front={PUSH_URL} attic={PUSH_URL}"}
         with (
-            patch.dict(camera_ping.os.environ, environ),
+            patch.dict(env.FRIGATE_ENV_VARS),
+            patch.dict(env._CONFIG_ENV_VARS),
+            patch.dict(os.environ),
             self.assertLogs(camera_ping.logger, "WARNING") as logs,
         ):
+            os.environ.pop(camera_ping.PUSH_ENV, None)
+            env.apply_config_env_vars(values)
             await self.run_rounds(self.app(), rounds)
+            self.assertNotIn(camera_ping.PUSH_ENV, os.environ)
 
         self.assertEqual(rounds.await_count, 2)
         self.assertEqual(
@@ -478,7 +485,7 @@ class TestSampler(unittest.IsolatedAsyncioTestCase):
     async def test_a_failed_round_does_not_stop_the_sampler(self):
         rounds = AsyncMock(side_effect=[RuntimeError("boom"), {}])
         with (
-            patch.dict(camera_ping.os.environ, {camera_ping.PUSH_ENV: ""}),
+            patch.dict(env.FRIGATE_ENV_VARS, {camera_ping.PUSH_ENV: ""}),
             self.assertLogs(camera_ping.logger, "ERROR"),
         ):
             await self.run_rounds(self.app(), rounds)

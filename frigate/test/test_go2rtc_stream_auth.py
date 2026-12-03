@@ -20,10 +20,16 @@ _CONFIG = {
     "auth": {
         "roles": {
             "limited_user": ["front_door"],
+            "all_named": ["front_door", "back_door", "garage"],
             "dual_user": ["front_door", "back_door"],
         }
     },
-    "go2rtc": {"streams": {"doorbell_audio": ["rtsp://10.0.0.4:554/audio"]}},
+    "go2rtc": {
+        "streams": {
+            "doorbell_audio": ["rtsp://10.0.0.4:554/audio"],
+            "front_door_sub": ["rtsp://10.0.0.1:554/sub"],
+        }
+    },
     "cameras": {
         "front_door": {
             "ffmpeg": {
@@ -253,6 +259,37 @@ class TestDenyResponseForGo2rtcStream(unittest.TestCase):
             self._deny("http://host/live/mse/api/ws?src=ffmpeg:wizard_test", "admin"),
             403,
         )
+
+    def test_birdseye_requires_access_to_every_camera_even_when_aliased(self):
+        self._go2rtc_streams("birdseye")
+        self.config.cameras["front_door"].live.streams["Overview"] = "birdseye"
+        url = "/live/mse/api/ws?src=birdseye"
+        for role in ("admin", "viewer", "all_named"):
+            with self.subTest(role=role):
+                self.assertIsNone(self._deny(url, role))
+        self.assertEqual(self._deny(url, "limited_user"), 403)
+
+    def test_runtime_alias_requires_registration_and_an_allowed_owner(self):
+        url = "/live/mse/api/ws?src=porch_low"
+        self.config.cameras["front_door"].live.streams["Low"] = "porch_low"
+        for role in ("admin", "limited_user"):
+            self.assertEqual(self._deny(url, role), 403)
+        self._go2rtc_streams("porch_low")
+        for role in ("admin", "limited_user"):
+            self.assertIsNone(self._deny(url, role))
+        self.config.cameras["front_door"].live.streams.pop("Low")
+        self.config.cameras["garage"].live.streams["Low"] = "porch_low"
+        self.assertEqual(self._deny(url, "limited_user"), 403)
+
+    def test_unregistered_transcode_name_is_denied(self):
+        name = "front_door_transcode_999p"
+        self.config.cameras["front_door"].live.streams["High"] = name
+        self.assertEqual(self._deny(f"/live/mse/api/ws?src={name}", "admin"), 403)
+
+    def test_malformed_stream_listing_fails_closed(self):
+        self.mock_get.side_effect = None
+        self.mock_get.return_value.json.return_value = "unknown"
+        self.assertEqual(self._deny("/live/mse/api/ws?src=unknown", "admin"), 403)
 
     def test_go2rtc_error_fails_closed(self):
         self.mock_get.side_effect = None

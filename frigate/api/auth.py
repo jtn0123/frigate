@@ -821,6 +821,11 @@ def auth(request: Request):
         int(request.headers.get("x-server-port", default=0))
         == request.app.auth_internal_port
     ):
+        # go2rtc runs the producer an unknown src describes for any caller
+        deny_status = deny_response_for_go2rtc_stream(original_url, None, request)
+        if deny_status is not None:
+            return Response("", status_code=deny_status)
+
         success_response.headers["remote-user"] = "anonymous"
         success_response.headers["remote-role"] = "admin"
         return success_response
@@ -1417,6 +1422,16 @@ GO2RTC_STREAM_PROXY_PATHS = frozenset(
 )
 
 
+def stream_visible_to_cameras(
+    request: Request, stream_name: str, allowed_cameras: set[str]
+) -> bool:
+    """Check access to an individual stream or the composite Birdseye view."""
+    if stream_name == "birdseye":
+        cameras = request.app.frigate_config.cameras
+        return bool(cameras) and cameras.keys() <= allowed_cameras
+    return bool(_get_stream_owner_cameras(request, stream_name) & allowed_cameras)
+
+
 def _is_existing_go2rtc_stream(request: Request, stream_name: str) -> bool:
     """Check that `stream_name` names a stream go2rtc already knows about.
 
@@ -1426,7 +1441,9 @@ def _is_existing_go2rtc_stream(request: Request, stream_name: str) -> bool:
     """
     frigate_config = request.app.frigate_config
 
-    if _get_stream_owner_cameras(request, stream_name):
+    # live.streams values are free-form config, so only names Frigate controls
+    # skip the lookup
+    if stream_name in frigate_config.cameras:
         return True
 
     config_streams = getattr(frigate_config.go2rtc, "streams", None) or {}
@@ -1444,7 +1461,8 @@ def _is_existing_go2rtc_stream(request: Request, stream_name: str) -> bool:
         return False
 
     try:
-        return stream_name in r.json()
+        streams = r.json()
+        return isinstance(streams, dict) and stream_name in streams
     except ValueError:
         return False
 
@@ -1521,7 +1539,7 @@ def deny_response_for_go2rtc_stream(
 
     # deny if any requested source resolves outside the allow-list
     for src in sources:
-        if not (_get_stream_owner_cameras(request, src) & allowed_cameras):
+        if not stream_visible_to_cameras(request, src, allowed_cameras):
             return 403
 
     return None
@@ -1557,9 +1575,7 @@ async def require_go2rtc_stream_access(
     if role_has_full_access(role, roles_dict):
         return
 
-    owner_cameras = _get_stream_owner_cameras(request, stream_name)
-
-    if owner_cameras & set(allowed_cameras):
+    if stream_visible_to_cameras(request, stream_name, set(allowed_cameras)):
         return
 
     raise HTTPException(

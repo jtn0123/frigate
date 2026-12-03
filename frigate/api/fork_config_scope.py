@@ -4,7 +4,7 @@ from collections.abc import Iterable
 
 from fastapi import Request
 
-from frigate.api.auth import _get_stream_owner_cameras
+from frigate.api.auth import stream_visible_to_cameras
 from frigate.api.media_auth import role_has_full_access
 from frigate.models import User
 
@@ -23,5 +23,5 @@ def visible_config_names(
     return allowed, {
         name
         for name in stream_names
-        if _get_stream_owner_cameras(request, name) & allowed
+        if stream_visible_to_cameras(request, name, allowed)
     }

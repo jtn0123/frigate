@@ -15,7 +15,6 @@ instead: a camera that accepts or refuses the connection is on the network.
 
 import asyncio
 import logging
-import os
 import re
 import secrets
 import socket
@@ -32,6 +31,7 @@ from frigate.fork.go2rtc_state import (
     configured_sources,
     safe_source,
 )
+from frigate.util.env import FRIGATE_ENV_VARS
 
 logger = logging.getLogger(__name__)
 
@@ -395,11 +395,10 @@ async def camera_ping_round(
 async def camera_ping_sampler(app: Any) -> None:
     """Ping the cameras every 30 seconds for as long as the app runs.
 
-    The push URLs are read here, not at import: the config's
-    `environment_vars` block reaches `os.environ` only once the config loads.
+    Read push URLs after config loading has resolved the substitution sources.
     """
     pinger = CameraPinger()
-    urls = push_urls(os.environ.get(PUSH_ENV, ""))
+    urls = push_urls(FRIGATE_ENV_VARS.get(PUSH_ENV, ""))
     unknown = sorted(set(urls) - set(app.frigate_config.cameras))
     if unknown:
         logger.warning("%s names unknown cameras: %s", PUSH_ENV, ", ".join(unknown))

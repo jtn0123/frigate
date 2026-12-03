@@ -144,6 +144,15 @@ class TestGo2rtcStreams(_CameraHttpTestCase):
         }
         assert put.call_args_list[1].kwargs["params"] == {"name": "porch"}
 
+    def test_add_stream_rejects_invalid_name_before_forwarding(self):
+        with (
+            patch.object(camera_api.requests, "put") as put,
+            AuthTestClient(self.app) as client,
+        ):
+            response = client.put("/go2rtc/streams/front%20porch")
+        assert response.status_code == 400
+        put.assert_not_called()
+
     def test_add_stream_rejects_restricted_sources(self):
         with (
             patch.object(camera_api.requests, "put") as put,

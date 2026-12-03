@@ -257,7 +257,8 @@ The query string Uptime Kuma shows after the URL (`?status=up&msg=OK&ping=`)
 may stay or go; Frigate sends its own. Each push carries `status` (`up` or
 `down`), a short `msg` and the round trip in `ping`. The camera's address,
 credentials and stream never leave Frigate, and the push URLs are never
-logged. The variable is read at startup, so a change needs a restart.
+logged. Frigate reads the URLs from its substitution sources at startup. Values
+from the config stay out of child processes. Restart after changing the URLs.
 
 The monitor turns red when the camera stops answering, and also when Frigate
 itself stops pushing, which is the right reading for "Frigate cannot see this

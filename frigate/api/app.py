@@ -674,12 +674,13 @@ def _restricted_go2rtc_response(
             Go2rtcStreamIssue.invalid_placeholder,
             "Invalid variable placeholder in go2rtc stream",
         ),
+        (Go2rtcStreamIssue.invalid_name, "Invalid go2rtc stream name"),
     ):
         names = [name for name, found in issues.items() if found == issue]
         if names:
             messages.append(f"{label}: {', '.join(names)}")
 
-    logger.warning("Rejected config change: %s", "; ".join(messages))
+    logger.warning("Rejected config change: %r", "; ".join(messages))
     return JSONResponse(
         content={"success": False, "message": "; ".join(messages)},
         status_code=400,

@@ -171,6 +171,27 @@ class TestConfigGo2rtcStreamRestrictions(BaseTestHttp):
         assert resp.status_code == 200, resp.text
         assert _EXISTING_SRC in self._read_config()
 
+    def test_set_rejects_stream_name_with_ffmpeg_params(self):
+        before = self._read_config()
+        resp = self._set_streams(
+            {"x#raw=-f#raw=mpegts#raw=/tmp/x": "rtsp://10.0.0.2:554/video"}
+        )
+        assert resp.status_code == 400
+        assert "Invalid go2rtc stream name" in resp.json()["message"]
+        assert self._read_config() == before
+
+    def test_rejected_name_cannot_create_config_log_lines(self):
+        with self.assertLogs("frigate.api.app", "WARNING") as logs:
+            resp = self._save_streams({"porch\r\nlow": ["rtsp://camera/low"]})
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("porch", logs.output[0])
+        self.assertNotIn("\r", logs.output[0])
+        self.assertNotIn("\n", logs.output[0])
+
+    def test_set_allows_plain_stream_names(self):
+        resp = self._set_streams({"back-yard.main_2": "rtsp://10.0.0.2:554/video"})
+        assert resp.status_code == 200, resp.text
+
     def test_set_allows_injected_source_when_override_set(self):
         with patch("frigate.util.services._GO2RTC_ARBITRARY_EXEC_ENV", "true"):
             resp = self._set_streams({"new_stream": [_INJECTED_SRC]})
@@ -346,6 +367,15 @@ class TestConfigGo2rtcStreamRestrictions(BaseTestHttp):
         resp = self._set_go2rtc({"ffmpeg": {"evil": "-y /config/x"}})
         assert resp.status_code == 400
         assert self._read_config() == before
+
+    def test_api_rejects_exec_and_echo_options(self):
+        for section in ("exec", "echo"):
+            for save in (self._save_go2rtc, self._set_go2rtc):
+                with self.subTest(section=section, save=save.__name__):
+                    resp = save({section: {"allow_paths": ["/opt/custom"]}})
+                    self.assertEqual(resp.status_code, 400)
+                    self.assertIn(f"{section}.allow_paths", resp.json()["message"])
+                    self.assertNotIn("allow_paths", self._read_config())
 
     def test_save_rejects_ngrok(self):
         before = self._read_config()
