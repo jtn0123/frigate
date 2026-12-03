@@ -147,10 +147,11 @@ Only `local_ci.py` posts it, after a run.
 - The Sonar quality gate: it needs the owner's `SONAR_TOKEN`. Every success
   description says "Sonar not run".
 - The signed Android release. CI builds and tests the R8-minified app but
-  never signs a release APK. The owner runs `fork/android/scripts/release.sh`,
-  which keeps each signed APK with its R8 mapping under
-  `~/.cache/frigate-android/releases/<versionCode>-<commit>/` (see the app's
-  README, "Releasing").
+  never signs a release APK. The owner runs
+  `fork/android/scripts/release.sh --require-release-key`, which keeps each
+  signed APK with its R8 mapping and signing metadata under
+  `${XDG_DATA_HOME:-$HOME/.local/share}/frigate-android/releases/<versionCode>-<commit>/`
+  (see the app's README, "Releasing").
 - The audio gate builds an amd64 image, which on Apple silicon needs Colima's
   amd64 binfmt registered (it is lost when Colima restarts). The gate checks
   first and prints the command that registers it.
