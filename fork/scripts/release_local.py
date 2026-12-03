@@ -18,8 +18,8 @@ repository, this does the same from the Mac:
 Versions are <upstream base>-<date>.local<n>, so they never collide with the
 workflow's <date>.<run number>. A commit that already has a release keeps its
 version and gets no second release, as in the workflow. The build and the
-notes run this checkout's scripts on main's sources, and the build holds the
-Docker lock.
+notes run this checkout's scripts on main's sources, so it refuses a checkout
+whose fork/scripts differs from main's. The build holds the Docker lock.
 Pushing needs a ghcr.io login; see fork/LOCAL-CI.md, "Publishing a release".
 """
 
@@ -169,6 +169,26 @@ def checks_passed(repo: str, sha: str) -> bool:
         print(f"  {sha[:9]} not verified: {error}", file=sys.stderr, flush=True)
         return False
     return True
+
+
+def require_current_scripts(root: Path, sha: str) -> None:
+    """Refuse a checkout whose fork/scripts differs from sha's (I176).
+
+    The plan, the build and the notes run this checkout's scripts on sha's
+    sources, so an older copy would skip newer checks or leave sections, such
+    as the compatibility notes, out of the release.
+    """
+    stale = run(
+        ["git", "diff", "--no-ext-diff", "--name-only", sha, "--", "fork/scripts"],
+        cwd=root,
+    )
+    if stale:
+        files = "\n".join(f"  {name}" for name in stale.splitlines())
+        raise ReleaseError(
+            f"fork/scripts in {root} differs from main {sha[:9]}:\n{files}\n"
+            "Publish from a checkout of origin/main, such as one made with "
+            "git switch --detach origin/main, and run it again"
+        )
 
 
 def require_checked_main(repo: str, root: Path, sha: str) -> None:
@@ -395,6 +415,7 @@ def main(argv: list[str] | None = None) -> int:
             cwd=repo_root,
         )
         sha = run(["git", "rev-parse", "origin/main"], cwd=repo_root)
+        require_current_scripts(repo_root, sha)
         release = plan(REPO, repo_root, sha)
         print(f"main {sha[:9]} as {release.version}", flush=True)
         for tag in release.tags:

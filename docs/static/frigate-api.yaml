@@ -11797,6 +11797,7 @@ components:
         duration:
           type: integer
           title: Duration
+      additionalProperties: false
       type: object
       required:
         - start_time
@@ -11910,9 +11911,8 @@ components:
           type: object
           title: Streams
         timelines:
-          anyOf:
-            - $ref: '#/components/schemas/RecordingCoverageTimelinesResponse'
-            - type: 'null'
+          $ref: '#/components/schemas/RecordingCoverageTimelinesResponse'
+      additionalProperties: false
       type: object
       required:
         - spans
@@ -11935,6 +11935,7 @@ components:
               - sub
           type: array
           title: Streams
+      additionalProperties: false
       type: object
       required:
         - start_time
@@ -11958,6 +11959,7 @@ components:
             $ref: '#/components/schemas/PlaybackTimelineSpanResponse'
           type: array
           title: Sub
+      additionalProperties: false
       type: object
       required:
         - auto
@@ -12499,6 +12501,7 @@ components:
             - type: integer
             - type: 'null'
           title: Bitrate
+      additionalProperties: false
       type: object
       required:
         - video_codec

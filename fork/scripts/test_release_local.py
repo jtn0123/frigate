@@ -211,6 +211,64 @@ class TestCheckedMain(unittest.TestCase):
                 self.assertIn("origin/next", git.call_args.args[0])
 
 
+class TestCurrentScripts(unittest.TestCase):
+    """The checkout's fork/scripts must be the published commit's (I176)."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        env = patch.dict(
+            os.environ,
+            {
+                "GIT_AUTHOR_NAME": "Test",
+                "GIT_AUTHOR_EMAIL": "test@example.com",
+                "GIT_COMMITTER_NAME": "Test",
+                "GIT_COMMITTER_EMAIL": "test@example.com",
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_CONFIG_NOSYSTEM": "1",
+            },
+        )
+        env.start()
+        self.addCleanup(env.stop)
+        self.git("init", "-q")
+        self.main = self.commit("fork/scripts/notes.py", "notes\n")
+
+    def git(self, *args: str) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=self.root, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    def commit(self, name: str, content: str) -> str:
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+        self.git("add", name)
+        self.git("commit", "-q", "-m", f"add {name}")
+        return self.git("rev-parse", "HEAD")
+
+    def test_a_checkout_at_main_may_publish(self):
+        release_local.require_current_scripts(self.root, self.main)
+
+    def test_other_files_may_differ(self):
+        self.commit("frigate/app.py", "newer app\n")
+        release_local.require_current_scripts(self.root, self.main)
+
+    def test_a_checkout_whose_scripts_differ_from_main_is_refused(self):
+        newer = self.commit("fork/scripts/notes.py", "newer notes\n")
+        for sha in (self.main, newer):
+            with self.subTest(main=sha):
+                if sha == newer:
+                    # The checkout is at main, with the script edited locally.
+                    (self.root / "fork/scripts/notes.py").write_text("edited\n")
+                with self.assertRaises(ReleaseError) as refused:
+                    release_local.require_current_scripts(self.root, sha)
+                message = str(refused.exception)
+                self.assertIn(f"differs from main {sha[:9]}", message)
+                self.assertIn("  fork/scripts/notes.py", message)
+                self.assertIn("git switch --detach origin/main", message)
+
+
 class TestPreflightAndBuilder(unittest.TestCase):
     def test_docker_must_be_running(self):
         with patch.object(
@@ -398,18 +456,20 @@ class TestMain(unittest.TestCase):
             patcher = patch.object(release_local, name, getattr(self.steps, name))
             patcher.start()
             self.addCleanup(patcher.stop)
+        self.stale_scripts = ""
         git = patch.object(release_local, "run", side_effect=self.git)
         git.start()
         self.addCleanup(git.stop)
 
-    @staticmethod
-    def git(command, cwd=None):
+    def git(self, command, cwd=None):
         if command[:2] == ["git", "rev-parse"]:
             return (
                 "/repo/.git"
                 if "--git-common-dir" in command
                 else (SHA if command[-1] == "origin/main" else "/repo")
             )
+        if command[:2] == ["git", "diff"]:
+            return self.stale_scripts
         return ""
 
     def main(self, plan: Plan, *argv: str) -> int:
@@ -451,6 +511,17 @@ class TestMain(unittest.TestCase):
         self.assertTrue(self.steps.publish.call_args.args[1].released)
         self.assertIn("build", self.called())
         self.assertIn("not publishing it again", self.output.getvalue())
+
+    def test_out_of_date_scripts_stop_before_the_plan(self):
+        self.stale_scripts = "fork/scripts/release_notes.py"
+        for argv in ([], ["--dry-run"]):
+            with self.subTest(argv=argv):
+                self.assertEqual(self.main(a_plan(), *argv), 1)
+                self.assertEqual(self.called(), [])
+                output = self.output.getvalue()
+                self.assertIn("  fork/scripts/release_notes.py", output)
+                # No plan is printed from the old scripts either.
+                self.assertNotIn(f"main {SHA[:9]} as", output)
 
     def test_unchecked_main_stops_before_docker(self):
         self.steps.require_checked_main.side_effect = ReleaseError("unchecked main")

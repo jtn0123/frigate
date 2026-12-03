@@ -17,6 +17,9 @@ SPEC = importlib.util.spec_from_file_location(
 PORT = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PORT)
 
+# Ports the TIME_WAIT test tries before it fails; see that test.
+REBIND_ATTEMPTS = 5
+
 
 class TestPreviewPort(unittest.TestCase):
     def setUp(self):
@@ -97,25 +100,44 @@ class TestPreviewPort(unittest.TestCase):
             record.write_text("4190\n")
             self.assertEqual(PORT.reserve(self.other, start=4190, end=4191), 4191)
 
+    def serve_one_connection(self, family: socket.AddressFamily, address: str) -> int:
+        """Listen on a free port, refuse to reserve it, serve one connection, close."""
+        with socket.socket(family, socket.SOCK_STREAM) as listener:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.bind((address, 0))
+            listener.listen()
+            port = listener.getsockname()[1]
+            with self.assertRaises(RuntimeError):
+                PORT.reserve(self.main, requested=port)
+            with socket.create_connection((address, port), timeout=3) as client:
+                connection, _ = listener.accept()
+                # An orderly server-side close leaves TCP TIME_WAIT behind.
+                connection.close()
+                self.assertEqual(client.recv(1), b"")
+        return port
+
     def test_sequential_previews_can_rebind_after_serving_connections(self):
         for family, address in (
             (socket.AF_INET, "127.0.0.1"),
             (socket.AF_INET6, "::1"),
         ):
             with self.subTest(address=address):
-                with socket.socket(family, socket.SOCK_STREAM) as listener:
-                    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                    listener.bind((address, 0))
-                    listener.listen()
-                    port = listener.getsockname()[1]
-                    with self.assertRaises(RuntimeError):
-                        PORT.reserve(self.main, requested=port)
-                    with socket.create_connection((address, port), timeout=3) as client:
-                        connection, _ = listener.accept()
-                        # An orderly server-side close leaves TCP TIME_WAIT behind.
-                        connection.close()
-                        self.assertEqual(client.recv(1), b"")
-                self.assertEqual(PORT.reserve(self.main, requested=port), port)
+                # The port is one the system lends out, free only on this
+                # address: the probe also checks the other family, and on a busy
+                # machine (local CI starts containers beside these tests) another
+                # process can hold the same number there or take it once it is
+                # freed. A fresh port is tried then; a probe that counts TIME_WAIT
+                # as taken fails every attempt.
+                for _ in range(REBIND_ATTEMPTS):
+                    port = self.serve_one_connection(family, address)
+                    try:
+                        reserved = PORT.reserve(self.main, requested=port)
+                    except RuntimeError:
+                        continue
+                    self.assertEqual(reserved, port)
+                    break
+                else:
+                    self.fail(f"No port on {address} could be reserved once closed")
 
     def test_invalid_records_and_explicit_ports_are_rejected(self):
         for value in ("", "0", "65536", "4190junk"):

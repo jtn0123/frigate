@@ -7262,7 +7262,7 @@ export interface components {
             streams: {
                 [key: string]: components["schemas"]["StreamMediaSummaryResponse"];
             };
-            timelines?: components["schemas"]["RecordingCoverageTimelinesResponse"] | null;
+            timelines?: components["schemas"]["RecordingCoverageTimelinesResponse"];
         };
         /** RecordingCoverageSpanResponse */
         RecordingCoverageSpanResponse: {

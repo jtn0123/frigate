@@ -184,6 +184,44 @@ class PromoteTest(unittest.TestCase):
         self.assertIn("matches run record", result.stdout)
         self.assertEqual(self.remote("main"), self.remote("next"))
 
+    def test_refuses_a_checkout_whose_scripts_are_behind_next(self) -> None:
+        self.commit("I9: check something new", "fork/scripts/check.py", "new\n")
+        self.git("push", "-q", "origin", "next")
+        main = self.remote("main")
+        # This checkout stays at the commit before, without the new script.
+        self.git("reset", "-q", "--hard", "HEAD~1")
+
+        result = self.promote("--yes")
+
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("differs from origin/next", result.stderr)
+        self.assertIn("  fork/scripts/check.py", result.stderr)
+        self.assertIn("git switch --detach origin/next", result.stderr)
+        self.assertEqual(self.remote("main"), main)
+        # It stops before asking GitHub anything.
+        self.assertFalse(Path(self.env["GH_LOG"]).exists())
+
+    def test_refuses_local_edits_to_the_scripts(self) -> None:
+        self.commit("I9: check something new", "fork/scripts/check.py", "new\n")
+        self.git("push", "-q", "origin", "next")
+        main = self.remote("main")
+        (self.repo / "fork" / "scripts" / "check.py").write_text("edited\n")
+
+        result = self.promote("--yes")
+
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("  fork/scripts/check.py", result.stderr)
+        self.assertEqual(self.remote("main"), main)
+
+    def test_a_checkout_at_next_with_scripts_promotes(self) -> None:
+        self.commit("I9: check something new", "fork/scripts/check.py", "new\n")
+        self.git("push", "-q", "origin", "next")
+
+        result = self.promote("--yes")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.remote("main"), self.remote("next"))
+
     def test_refuses_a_commit_pushed_to_main_only(self) -> None:
         main = self.push_main_only_commit()
 

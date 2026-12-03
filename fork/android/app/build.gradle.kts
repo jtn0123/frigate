@@ -48,6 +48,12 @@ android {
     check(missingSigning.isEmpty() || missingSigning.size == releaseSigning.size) {
         "Release signing needs all of ${releaseSigning.keys}; missing $missingSigning"
     }
+    // scripts/release.sh --require-release-key: stop before building rather
+    // than fall back to the debug key. Only the setting names are printed.
+    val requireReleaseKey = providers.gradleProperty("frigate.requireReleaseKey").map { it.toBoolean() }
+    check(!requireReleaseKey.getOrElse(false) || missingSigning.isEmpty()) {
+        "Release signing is required (--require-release-key) but none of $missingSigning is set"
+    }
     if (missingSigning.isEmpty()) {
         signingConfigs.create("release") {
             storeFile = file(releaseSigning.getValue("FRIGATE_RELEASE_KEYSTORE")!!)

@@ -6,26 +6,35 @@ import android.appwidget.AppWidgetProviderInfo
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.view.WindowManager
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import com.jtn.frigateviewer.AppContainer
+import com.jtn.frigateviewer.FrigateApp
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.installTestContainer
 import com.jtn.frigateviewer.ui.json
+import com.jtn.frigateviewer.ui.testSettingsStore
 import com.jtn.frigateviewer.waitOnMain
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.RecordedRequest
 import mockwebserver3.junit4.MockWebServerRule
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -121,6 +130,78 @@ class WidgetSetupTest {
             scenario.onActivity { requireNotNull(pendingUnlock)(true, null) }
             awaitText("Yard")
         }
+    }
+
+    @Test
+    fun screenCaptureIsBlockedWhileSettingsLoad() {
+        val io = StandardTestDispatcher()
+        val store = testSettingsStore(File(folder.root, "server.preferences_pb"), scope, io)
+        ApplicationProvider.getApplicationContext<FrigateApp>().container = AppContainer(store, null, { null }) {}
+        serverRule.server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
+                "/api/fork/app/config" -> json("""{"cameras": {"yard": {"friendly_name": "Yard"}}}""")
+                "/api/profile" -> json("""{"allowed_cameras":["yard"]}""")
+                else -> json("{}")
+            }
+        }
+        val save = scope.launch {
+            store.save(ServerSettings(baseUrl = serverRule.server.url("/").toString(), appLock = false))
+        }
+        waitOnMain("settings saved") {
+            io.scheduler.advanceUntilIdle()
+            save.isCompleted
+        }
+        place(9)
+
+        ActivityScenario.launch<WidgetSetupActivity>(intent(9)).use { scenario ->
+            assertTrue("Protected while settings load", scenario.secure())
+            assertEquals(0, serverRule.server.requestCount)
+
+            waitOnMain("Yard") {
+                io.scheduler.advanceUntilIdle()
+                compose.onAllNodes(hasText("Yard")).fetchSemanticsNodes().isNotEmpty()
+            }
+            assertFalse("Capture allowed once lock off is read", scenario.secure())
+        }
+    }
+
+    @Test
+    fun requireUnlockKeepsWidgetSetupOutOfScreenCaptureUntilItIsTurnedOff() {
+        val container = setUp { it.copy(appLock = true) }
+        place(10)
+
+        ActivityScenario.launch<WidgetSetupActivity>(intent(10)).use { scenario ->
+            awaitText("Frigate is locked")
+            assertTrue("Locked", scenario.secure())
+
+            scenario.onActivity { requireNotNull(pendingUnlock)(true, null) }
+            awaitText("Yard")
+            assertTrue("Unlocked, camera names stay protected", scenario.secure())
+
+            runBlocking { container.settingsStore.update { it.copy(appLock = false) } }
+            waitOnMain("capture allowed again") { !scenario.secure() }
+
+            runBlocking { container.settingsStore.update { it.copy(appLock = true) } }
+            waitOnMain("capture blocked again") { scenario.secure() }
+        }
+    }
+
+    @Test
+    fun withoutRequireUnlockWidgetSetupAllowsScreenCapture() {
+        setUp()
+        place(11)
+
+        ActivityScenario.launch<WidgetSetupActivity>(intent(11)).use { scenario ->
+            awaitText("Yard")
+            assertFalse(scenario.secure())
+        }
+    }
+
+    /** Whether screenshots, screen recording and Recents see only a blank window. */
+    private fun ActivityScenario<WidgetSetupActivity>.secure(): Boolean {
+        var flags = 0
+        onActivity { flags = it.window.attributes.flags }
+        return flags and WindowManager.LayoutParams.FLAG_SECURE != 0
     }
 
     /** Waits for [text], running the main looper, where the activity's work resumes after each request. */

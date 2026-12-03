@@ -147,10 +147,11 @@ Only `local_ci.py` posts it, after a run.
 - The Sonar quality gate: it needs the owner's `SONAR_TOKEN`. Every success
   description says "Sonar not run".
 - The signed Android release. CI builds and tests the R8-minified app but
-  never signs a release APK. The owner runs `fork/android/scripts/release.sh`,
-  which keeps each signed APK with its R8 mapping under
-  `~/.cache/frigate-android/releases/<versionCode>-<commit>/` (see the app's
-  README, "Releasing").
+  never signs a release APK. The owner runs
+  `fork/android/scripts/release.sh --require-release-key`, which keeps each
+  signed APK with its R8 mapping and signing metadata under
+  `${XDG_DATA_HOME:-$HOME/.local/share}/frigate-android/releases/<versionCode>-<commit>/`
+  (see the app's README, "Releasing").
 - The audio gate builds an amd64 image, which on Apple silicon needs Colima's
   amd64 binfmt registered (it is lost when Colima restarts). The gate checks
   first and prints the command that registers it.
@@ -180,6 +181,17 @@ from this Mac (`fork/scripts/release_local.py`):
 3. publishes the GitHub Release `fork/<version>` with `release_notes.py`'s
    notes and the pushed manifest digest. A rebuild refreshes the digest in
    the existing release. The notes end with the build marker the app's update check reads.
+
+Run `make promote` and `make release-local` from a checkout whose
+`fork/scripts` matches the commit being published: `origin/next` for a
+promote, `origin/main` for a release. Both fetch that commit but run the
+checkout's own scripts, so an older checkout would skip newer checks and
+leave sections out of the notes; they refuse it and list the files that
+differ. Right after a promote, one checkout detached at `origin/next`
+(`git switch --detach origin/next`) serves for both. The release worktree
+defaults to `frigate-wt/release` beside the main clone; set
+`FORK_RELEASE_WORKTREE` to put it elsewhere, such as on a faster drive, and
+`FORK_RELEASE_HOME` to move the builder state and build logs.
 
 Versions are `<upstream base>-<date>.local<n>`, so they never collide with the
 workflow's `<date>.<run number>`. A commit that already has a release keeps
