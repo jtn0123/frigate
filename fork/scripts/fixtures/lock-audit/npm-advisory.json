@@ -1,0 +1,162 @@
+{
+  "auditReportVersion": 2,
+  "vulnerabilities": {
+    "@faker-js/faker": {
+      "name": "@faker-js/faker",
+      "severity": "high",
+      "isDirect": false,
+      "via": [
+        {
+          "source": 1158500,
+          "name": "@faker-js/faker",
+          "dependency": "@faker-js/faker",
+          "title": "Faker: helpers.fake exploitable into arbritary code execution",
+          "url": "https://github.com/advisories/GHSA-qxc2-j82w-r537",
+          "severity": "high",
+          "cwe": [
+            "CWE-95"
+          ],
+          "cvss": {
+            "score": 7.8,
+            "vectorString": "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
+          },
+          "range": "<=10.4.0"
+        }
+      ],
+      "effects": [
+        "postman-collection"
+      ],
+      "range": "<=10.4.0",
+      "nodes": [
+        "node_modules/@faker-js/faker"
+      ],
+      "fixAvailable": {
+        "name": "docusaurus-theme-openapi-docs",
+        "version": "2.1.3",
+        "isSemVerMajor": true
+      }
+    },
+    "docusaurus-plugin-openapi-docs": {
+      "name": "docusaurus-plugin-openapi-docs",
+      "severity": "high",
+      "isDirect": true,
+      "via": [
+        "openapi-to-postmanv2",
+        "postman-collection"
+      ],
+      "effects": [
+        "docusaurus-theme-openapi-docs"
+      ],
+      "range": "<=0.0.0-beta.748 || >=2.2.0",
+      "nodes": [
+        "node_modules/docusaurus-plugin-openapi-docs"
+      ],
+      "fixAvailable": {
+        "name": "docusaurus-plugin-openapi-docs",
+        "version": "2.1.3",
+        "isSemVerMajor": true
+      }
+    },
+    "docusaurus-theme-openapi-docs": {
+      "name": "docusaurus-theme-openapi-docs",
+      "severity": "high",
+      "isDirect": true,
+      "via": [
+        "docusaurus-plugin-openapi-docs",
+        "postman-code-generators",
+        "postman-collection"
+      ],
+      "effects": [],
+      "range": "<=0.0.0-beta.748 || >=2.2.0",
+      "nodes": [
+        "node_modules/docusaurus-theme-openapi-docs"
+      ],
+      "fixAvailable": {
+        "name": "docusaurus-theme-openapi-docs",
+        "version": "2.1.3",
+        "isSemVerMajor": true
+      }
+    },
+    "openapi-to-postmanv2": {
+      "name": "openapi-to-postmanv2",
+      "severity": "high",
+      "isDirect": false,
+      "via": [
+        "postman-collection"
+      ],
+      "effects": [
+        "docusaurus-plugin-openapi-docs"
+      ],
+      "range": ">=4.1.0",
+      "nodes": [
+        "node_modules/openapi-to-postmanv2"
+      ],
+      "fixAvailable": {
+        "name": "docusaurus-plugin-openapi-docs",
+        "version": "2.1.3",
+        "isSemVerMajor": true
+      }
+    },
+    "postman-code-generators": {
+      "name": "postman-code-generators",
+      "severity": "high",
+      "isDirect": false,
+      "via": [
+        "postman-collection"
+      ],
+      "effects": [
+        "docusaurus-theme-openapi-docs"
+      ],
+      "range": "1.9.1-beta.0 || >=1.11.0-beta.0",
+      "nodes": [
+        "node_modules/postman-code-generators"
+      ],
+      "fixAvailable": {
+        "name": "docusaurus-theme-openapi-docs",
+        "version": "2.1.3",
+        "isSemVerMajor": true
+      }
+    },
+    "postman-collection": {
+      "name": "postman-collection",
+      "severity": "high",
+      "isDirect": false,
+      "via": [
+        "@faker-js/faker"
+      ],
+      "effects": [
+        "docusaurus-plugin-openapi-docs",
+        "docusaurus-theme-openapi-docs",
+        "openapi-to-postmanv2",
+        "postman-code-generators"
+      ],
+      "range": ">=4.1.2",
+      "nodes": [
+        "node_modules/postman-collection"
+      ],
+      "fixAvailable": {
+        "name": "docusaurus-theme-openapi-docs",
+        "version": "2.1.3",
+        "isSemVerMajor": true
+      }
+    }
+  },
+  "metadata": {
+    "vulnerabilities": {
+      "info": 0,
+      "low": 0,
+      "moderate": 0,
+      "high": 6,
+      "critical": 0,
+      "total": 6
+    },
+    "dependencies": {
+      "prod": 1536,
+      "dev": 0,
+      "optional": 19,
+      "peer": 4,
+      "peerOptional": 0,
+      "total": 1558
+    }
+  }
+}

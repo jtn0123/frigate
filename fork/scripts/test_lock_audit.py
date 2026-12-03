@@ -14,6 +14,7 @@ _SPEC = importlib.util.spec_from_file_location(
 )
 _MODULE = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(_MODULE)
+_FIXTURES = Path(__file__).with_name("fixtures") / "lock-audit"
 
 REPORT = {
     "dependencies": [
@@ -88,10 +89,11 @@ class LockAuditTests(unittest.TestCase):
         report = {
             "dependencies": [
                 {
-                    "name": "transformers",
+                    "name": entry["package"],
                     "version": "4.57.6",
-                    "vulns": [{"id": entry["id"]} for entry in payload["exceptions"]],
+                    "vulns": [{"id": entry["id"]}],
                 }
+                for entry in payload["exceptions"]
             ]
         }
         with tempfile.TemporaryDirectory() as directory:
@@ -125,10 +127,6 @@ class LockAuditTests(unittest.TestCase):
             self.assertTrue(entry["reviewed"] and entry["reason"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class AuditProcessTests(unittest.TestCase):
     """pip-audit's output is parsed, and its silence is an error, not an empty pass."""
 
@@ -159,6 +157,16 @@ class AuditProcessTests(unittest.TestCase):
         scanned = []
 
         def run(argv, **_kwargs):
+            if argv[0] == "npm":
+                scanned.append(
+                    Path(argv[argv.index("--prefix") + 1]) / "package-lock.json"
+                )
+                self.assertIn("--include=dev", argv)
+                self.assertIn("--include=prod", argv)
+                self.assertIn("--package-lock-only", argv)
+                return subprocess.CompletedProcess(
+                    argv, 0, stdout=(_FIXTURES / "npm-clean.json").read_text()
+                )
             scanned.append(argv[argv.index("-r") + 1])
             return subprocess.CompletedProcess(
                 args=argv, returncode=0, stdout=json.dumps({"dependencies": []})
@@ -172,4 +180,89 @@ class AuditProcessTests(unittest.TestCase):
                     unittest.mock.patch.object(_MODULE, "review", return_value=[]),
                 ):
                     self.assertEqual(_MODULE.main(), 0)
-        self.assertEqual(sorted(scanned), sorted(_MODULE.TARGETS))
+        self.assertCountEqual(
+            scanned,
+            [
+                *_MODULE.TARGETS,
+                Path("web/package-lock.json").resolve(),
+                Path("package-lock.json").resolve(),
+            ],
+        )
+
+
+class NpmAuditTests(unittest.TestCase):
+    def scan(self, report, rc):
+        with unittest.mock.patch.object(
+            _MODULE.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess([], rc, stdout=report, stderr=""),
+        ):
+            return _MODULE.npm_findings("web/package-lock.json")
+
+    def test_review_advisories_once_across_dependent_packages(self):
+        rows = self.scan((_FIXTURES / "npm-advisory.json").read_text(), 1)
+        self.assertEqual(
+            rows, [("npm:@faker-js/faker", "<=10.4.0", "GHSA-qxc2-j82w-r537")]
+        )
+        self.assertIn("no reviewed exception", _MODULE.review(rows, exceptions())[0])
+        allowed = exceptions("GHSA-qxc2-j82w-r537")
+        entry = allowed["exceptions"][0]
+        entry["package"] = "npm:@faker-js/faker"
+        self.assertEqual(_MODULE.review(rows, allowed), [])
+        clean = self.scan((_FIXTURES / "npm-clean.json").read_text(), 0)
+        self.assertIn("no longer reported", _MODULE.review(clean, allowed)[0])
+
+        for field, value in [("reason", " "), ("reviewed", "2026-14-01")]:
+            with self.subTest(field=field):
+                invalid = {"exceptions": [{**entry, field: value}]}
+                self.assertEqual(len(_MODULE.review(rows, invalid)), 1)
+
+    def test_error_responses_cannot_pass_as_clean(self):
+        clean = (_FIXTURES / "npm-clean.json").read_text()
+        for report in ["", '{"error":{"code":"ENOAUDIT"}}', clean]:
+            with (
+                self.subTest(report=report),
+                self.assertRaisesRegex(RuntimeError, "web/package-lock.json"),
+            ):
+                self.scan(report, 1)
+
+    def test_command_reviews_both_npm_locks_together(self):
+        clean = subprocess.CompletedProcess(
+            [], 0, (_FIXTURES / "npm-clean.json").read_text()
+        )
+        affected = subprocess.CompletedProcess(
+            [], 1, (_FIXTURES / "npm-advisory.json").read_text()
+        )
+        allowed = exceptions("GHSA-qxc2-j82w-r537")
+        allowed["exceptions"][0]["package"] = "npm:@faker-js/faker"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "exceptions.json"
+            with (
+                unittest.mock.patch.object(_MODULE, "EXCEPTIONS", path),
+                unittest.mock.patch.dict(_MODULE.TARGETS, {}, clear=True),
+                unittest.mock.patch.object(sys, "argv", ["lock-audit.py"]),
+            ):
+                for reports, policy, expected in [
+                    ([affected, clean], exceptions(), 1),
+                    ([affected, clean], allowed, 0),
+                    ([clean, clean], allowed, 1),
+                ]:
+                    path.write_text(json.dumps(policy))
+                    with (
+                        self.subTest(expected=expected, policy=policy),
+                        unittest.mock.patch.object(
+                            _MODULE.subprocess, "run", side_effect=reports
+                        ),
+                    ):
+                        self.assertEqual(_MODULE.main(), expected)
+
+    def test_missing_npm_fails_clearly(self):
+        with unittest.mock.patch.object(
+            _MODULE.subprocess, "run", side_effect=FileNotFoundError
+        ):
+            with self.assertRaisesRegex(RuntimeError, "npm is required"):
+                _MODULE.npm_findings("web/package-lock.json")
+
+
+if __name__ == "__main__":
+    unittest.main()
