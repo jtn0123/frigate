@@ -25,7 +25,6 @@ from frigate.util.config import (
     apply_section_update,
     convert_area_to_pixels,
     find_config_file,
-    frigate_service_is_granular_root,
     get_relative_coordinates,
     is_runtime_user_writable,
     migrate_014,
@@ -40,6 +39,7 @@ from frigate.util.config import (
     redact_credential,
     rename_hailo_detector,
     resolve_ffmpeg_path,
+    service_is_granular_root,
 )
 
 LOGGER_NAME = "frigate.util.config"
@@ -56,7 +56,7 @@ class TestFrigateServiceIsGranularRoot(unittest.TestCase):
             for key in ("FRIGATE_RUN_AS_ROOT", "FRIGATE_ROOT_SERVICES"):
                 if key not in env:
                     os.environ.pop(key, None)
-            return frigate_service_is_granular_root()
+            return service_is_granular_root("frigate")
 
     def test_non_root_is_never_granular_root(self) -> None:
         self.assertFalse(self._check(1000, {"FRIGATE_ROOT_SERVICES": "frigate"}))
