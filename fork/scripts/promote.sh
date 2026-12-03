@@ -5,10 +5,11 @@
 #
 #   fork/scripts/promote.sh [--yes] [--drop-main-commits]    # make promote
 #
-# Refuses when "Checks passed" is not green on next's tip (a local CI status
-# must also match a full run recorded here: local_ci.py verify), or when main has
-# commits next lacks (someone pushed main directly; merge them into next
-# first). A commit is on next when next has a patch-equivalent of it or a
+# Refuses when this checkout's fork/scripts differs from next's (it runs them,
+# so an old checkout would skip newer checks), when "Checks passed" is not
+# green on next's tip (a local CI status must also match a full run recorded
+# here: local_ci.py verify), or when main has commits next lacks (someone
+# pushed main directly; merge them into next first). A commit is on next when next has a patch-equivalent of it or a
 # rebased copy (same author, author date and subject): rebasing next onto
 # upstream with conflict edits changes the patch. --drop-main-commits lists
 # the commits still missing and promotes over them once you type "drop"
@@ -40,6 +41,18 @@ main="$(git rev-parse origin/main)"
 if [[ "$next" == "$main" ]]; then
   echo "main is already at next (${next:0:9}); nothing to promote"
   exit 0
+fi
+
+# This checkout's scripts verify next and write the release notes, so they
+# must be next's: an older copy would skip newer checks or leave sections,
+# such as the compatibility notes, out of the preview (I176).
+stale="$(git diff --no-ext-diff --name-only "$next" -- fork/scripts)"
+if [[ -n "$stale" ]]; then
+  echo "fork/scripts in $PWD differs from origin/next (${next:0:9}):" >&2
+  while read -r file; do echo "  $file" >&2; done <<<"$stale"
+  echo "Promote from a checkout of origin/next, such as one made with" >&2
+  echo "git switch --detach origin/next, and run it again." >&2
+  exit 1
 fi
 
 # Commits on main with no patch-equivalent on next would be lost by the move,
