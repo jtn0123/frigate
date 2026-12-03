@@ -2,7 +2,7 @@
 
 A native Android client for a [Frigate NVR](https://frigate.video) server, built with
 Kotlin and Jetpack Compose.
-Tested server range: Frigate 0.18.x (fork base 0.18.2).
+Tested server range: Frigate 0.18.x (fork base 0.18.3).
 
 ## Features
 
@@ -258,7 +258,7 @@ skip. Repeat the commands above with
 
 ### Tested server range and fallbacks
 
-On each new session, the app reads `GET /api/version` and compares its `<major>.<minor>` series against `0.18` (`TESTED_SERVER_SERIES` in `ui/ServerVersionNotice.kt`, ledger `A9`; fork base `0.18.2`). Servers outside the `0.18.x` series show a dismissible warning banner rather than blocking access.
+On each new session, the app reads `GET /api/version`, and Settings compares its `<major>.<minor>` series against `0.18` (`TESTED_SERVER_SERIES` in `ui/ServerVersionNotice.kt`, ledger `A9`; fork base `0.18.3`). For a server outside the `0.18.x` series, Settings shows a dismissible warning; no other screen warns, and access is never blocked.
 
 Several endpoints have 404 fallbacks so the app still runs against an upstream or older 0.18 server without fork-only routes:
 
@@ -300,13 +300,13 @@ The wire payloads exercised by the app are pinned as golden fixtures in `app/src
 | `GET` | `/api/<camera>/recordings/<timestamp>/snapshot.jpg[?height=<h>]` | Recorded frame for timeline scrubbing, frame-window strips, and review snapshot fallback | upstream |
 | `GET` | `/vod/<camera>/start/<s>/end/<e>/index.m3u8` | HLS playback of camera recordings and review clips | upstream |
 | `POST` | `/api/export/<camera>/start/<s>/end/<e>` | Start a clip export (`{"source":"recordings","name":"..."}`) and return `export_id` | upstream |
-| `GET` | `/api/exports` | Saved Clips list (`?limit=100`, using optional `limit`/`before`/`before_id` pagination) and interrupted-export recovery (`?cameras=<c>&start_date=<s>&end_date=<s>`) | upstream (`limit`/`before`/`before_id`: fork-only `G25`) |
-| `GET` | `/api/exports/<id>` | Poll or confirm one export's completion and `video_path` | upstream |
-| `GET` | `/api/jobs/export/<id>` | Poll export job status, error message, and requested range; falls back to `/api/exports/<id>` on 404 | upstream |
+| `GET` | `/api/exports` | Saved Clips list, a page at a time (`G30`): `?limit=100` for the newest, then `?limit=100&before=<date>&before_id=<id>` with the last row's date and ID as the list nears its end, until a page comes back short or adds no new export (a server without the cursor ignores it and sends every export). Also interrupted-export recovery (`?cameras=<c>&start_date=<s>&end_date=<s>`) | upstream (`limit`/`before`/`before_id`: fork-only `G25`) |
+| `GET` | `/api/exports/<id>` | Poll or confirm one export's completion and `video_path`; in Saved Clips, follow the rows still in progress and add exports the app started that the pages read do not have | upstream |
+| `GET` | `/api/jobs/export/<id>` | Poll export job status, error message, and requested range; falls back to `/api/exports/<id>` on 404. In Saved Clips, tell an export the app started whose job is still queued or running, which the server does not list yet, from one that ended | upstream |
 | `POST` | `/api/exports/delete` | Delete a saved clip (`{"ids":["<id>"]}`) | upstream |
 | `GET` | `/exports/<file>` | Play or download a finished export MP4 (built from `video_path` with `/media/frigate/` stripped) | upstream |
 | `WS` | `/ws` | Live event feed and camera command channel (`{"topic","payload"}` JSON frames) | upstream (close code `4401`: fork-only `E27`) |
-| `WS` | `/live/mse/api/ws?src=<stream>` | go2rtc fragmented-MP4 MSE live video behind Frigate auth, played by ExoPlayer (`MseDataSource`); falls back to snapshots if unavailable | upstream (close code `4401`: fork-only `E27`) |
+| `WS` | `/live/mse/api/ws?src=<stream>` | go2rtc fragmented-MP4 MSE live video behind Frigate auth, played by ExoPlayer (`MseDataSource`); falls back to snapshots if unavailable. A `4401` close is handled as a refused session, though the server sends that code only on `/ws` | upstream |
 
 ### WebSocket topics (`/ws`)
 
@@ -321,6 +321,11 @@ Messages are JSON objects with `topic` and `payload` fields (`data/EventFeed.kt`
   - `onConnect` (empty payload): sent after connecting (and after any queued safety PTZ stops) to request the initial `camera_activity` snapshot.
   - `<camera>/<switch>/set` (`ON` or `OFF`): toggle camera switches (admin accounts only).
   - `<camera>/ptz` (`MOVE_UP`, `MOVE_DOWN`, `MOVE_LEFT`, `MOVE_RIGHT`, `ZOOM_IN`, `ZOOM_OUT`, `STOP`, or `preset_<name>`): ONVIF PTZ control (admin accounts only; replays `STOP` on reconnect if a stop did not reach the server).
+
+### Request headers
+
+- Session cookie: once signed in, every request to the server, WebSocket upgrades included, carries the JWT in the cookie the login's `Set-Cookie` named (`auth.cookie_name` on the server, `frigate_token` by default). The app sends it to that server only, and takes a renewed token from a `Set-Cookie` on any reply from it. Without a login (port 5000) there is no cookie.
+- `X-CSRF-TOKEN: 1` on every request that is not a `GET` (`data/Http.kt`). Frigate refuses such a request when it has an `Origin` header but no `X-CSRF-TOKEN`, and checks only that the header is there (`check_csrf` in `frigate/api/fastapi_app.py`).
 
 ### Special response headers and close codes
 

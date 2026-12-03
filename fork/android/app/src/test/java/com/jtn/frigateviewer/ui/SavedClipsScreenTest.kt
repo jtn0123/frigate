@@ -1,15 +1,27 @@
 package com.jtn.frigateviewer.ui
 
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasAnySibling
+import androidx.compose.ui.test.hasScrollToKeyAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToKey
+import com.jtn.frigateviewer.WAIT_MS
+import com.jtn.frigateviewer.data.ClipRequest
+import com.jtn.frigateviewer.data.EXPORT_POLL_MS
 import com.jtn.frigateviewer.data.ExportInfo
 import com.jtn.frigateviewer.data.MediaFiles
+import com.jtn.frigateviewer.data.SAVED_CLIP_PAGE
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -36,7 +48,24 @@ class SavedClipsScreenTest {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val info = """{"id":"clip1","name":"Door opens","camera":"porch","date":10,"video_path":"/media/frigate/exports/door.mp4"}"""
 
+    private val making = info.dropLast(1) + ""","in_progress":true}"""
+
     @Volatile private var pending = false
+
+    /** Whether the server lists [info] and 104 older clips, a page at a time, and whether the second page fails. */
+    @Volatile private var paged = false
+
+    @Volatile private var olderFails = false
+
+    /** Holds the second page's reply until counted down. */
+    @Volatile private var holdOlder: CountDownLatch? = null
+
+    /** Whether [MAKING_OLDER], on the second page, is still being made. */
+    @Volatile private var olderMaking = false
+
+    /** Whether the clip this app starts is still being made. */
+    @Volatile private var startedMaking = true
+    private val pages = CopyOnWriteArrayList<String>()
     private val deletes = CopyOnWriteArrayList<String>()
     private val saved = CopyOnWriteArrayList<String>()
     private val calls = CopyOnWriteArrayList<String>()
@@ -62,20 +91,21 @@ class SavedClipsScreenTest {
             calls += path
             when (path) {
                 "/api/profile" -> if (role != null) json("""{"role":"$role"}""") else json("{}", code = 503)
-                "/api/exports" -> json(
-                    when {
-                        deletes.isNotEmpty() && deleteCode in setOf(200, 404) -> "[]"
-                        pending -> "[" + info.dropLast(1) + ""","in_progress":true}]"""
-                        else -> "[$info]"
-                    },
-                )
-                "/api/exports/clip1" -> json(info)
+                "/api/exports" -> {
+                    pages += request.target
+                    if (paged) {
+                        exportsPage(request.url.queryParameter("before"))
+                    } else {
+                        json(if (pending) "[$making]" else "[$info]")
+                    }
+                }
+                "/api/exports/clip1" -> json(if (pending) making else info)
                 "/api/exports/delete" -> {
                     deletes += "${request.method} ${request.body?.utf8()}"
                     json("{}", code = deleteCode)
                 }
                 "/exports/door.mp4" -> MockResponse.Builder().body("MP4").build()
-                else -> null
+                else -> olderClip(path) ?: startedClip(path)
             }
         }
         compose.onNodeWithText("Settings").performClick()
@@ -83,6 +113,31 @@ class SavedClipsScreenTest {
         compose.awaitText("Door opens")
         return vm
     }
+
+    private fun older(index: Int) = """{"id":"old$index","name":"Older $index","camera":"porch","date":${10 - index},""" +
+        if (index == MAKING_OLDER && olderMaking) """"in_progress":true}""" else """"video_path":"/media/frigate/exports/o$index.mp4"}"""
+
+    /** An older clip read by its ID, as the player and the poll read it. */
+    private fun olderClip(path: String): MockResponse? =
+        Regex("/api/exports/old([0-9]+)").matchEntire(path)?.let { json(older(it.groupValues[1].toInt())) }
+
+    private fun exportsPage(before: String?): MockResponse {
+        if (before == null) return json((listOf(info) + (1 until SAVED_CLIP_PAGE).map(::older)).joinToString(prefix = "[", postfix = "]"))
+        holdOlder?.await(WAIT_MS, TimeUnit.MILLISECONDS)
+        return if (olderFails) json("{}", code = 500) else json((100 until 105).map(::older).joinToString(prefix = "[", postfix = "]"))
+    }
+
+    /** The server's side of a clip this app starts, of older footage than the list has. */
+    private fun startedClip(path: String): MockResponse? = when (path) {
+        "/api/export/porch/start/100/end/120" -> json("""{"success":true,"export_id":"started1"}""")
+        "/api/jobs/export/started1" -> json("{}", code = 404)
+        "/api/exports/started1" -> json(started(startedMaking))
+        "/exports/started.mp4" -> MockResponse.Builder().body("OLD").build()
+        else -> null
+    }
+
+    private fun started(inProgress: Boolean) = """{"id":"started1","name":"Last week","camera":"porch","date":1,""" +
+        if (inProgress) """"in_progress":true}""" else """"in_progress":false,"video_path":"/media/frigate/exports/started.mp4"}"""
 
     @Test
     fun listPlaysAnExportDownloadsAndSharesItThenConfirmsDeletion() {
@@ -131,7 +186,96 @@ class SavedClipsScreenTest {
         compose.mainClock.advanceTimeBy(2_000)
         compose.awaitText("Ready")
         compose.onNodeWithContentDescription("Play, Door opens").assertExists()
-        assertTrue(calls.count { it == "/api/exports" } >= 2)
+        assertTrue("/api/exports/clip1" in calls)
+        assertEquals("Only the clip in progress is read again, not the list", listOf("/api/exports?limit=100"), pages)
+    }
+
+    @Test
+    fun scrollingToTheEndReadsOlderClipsAndOffersRetryWhenThatFails() {
+        paged = true
+        olderFails = true
+        holdOlder = CountDownLatch(1)
+        open()
+        val list = compose.onNode(hasScrollToKeyAction())
+        list.performScrollToKey("old99")
+        // The row after the last clip says the next page is on its way.
+        compose.awaitMain { pages.size == 2 }
+        list.performScrollToKey("older")
+        compose.awaitText("Loading older clips")
+        holdOlder?.countDown()
+        compose.awaitText("Couldn’t load older clips")
+        assertEquals("A failed page is not asked for again until Retry", 2, pages.size)
+
+        olderFails = false
+        compose.onNode(hasText("Retry") and hasAnySibling(hasText("Couldn’t load older clips"))).performClick()
+        compose.awaitMain { pages.size == 3 }
+        list.performScrollToKey("old104")
+        compose.awaitText("Older 104")
+        compose.onNodeWithText("Couldn’t load older clips").assertDoesNotExist()
+        compose.onNodeWithText("Loading older clips").assertDoesNotExist()
+        assertEquals(
+            "Each page starts after the last row read, and a short page is the last",
+            listOf("/api/exports?limit=100") + List(2) { "/api/exports?limit=100&before=-89.0&before_id=old99" },
+            pages,
+        )
+    }
+
+    @Test
+    fun aClipInProgressOnAnOlderPageIsFollowedUntilReady() {
+        paged = true
+        olderMaking = true
+        open()
+        val list = compose.onNode(hasScrollToKeyAction())
+        list.performScrollToKey("old99")
+        compose.awaitMain { pages.size == 2 }
+        list.performScrollToKey("old$MAKING_OLDER")
+        compose.awaitText("Older $MAKING_OLDER")
+        compose.onNodeWithContentDescription("Play, Older $MAKING_OLDER").assertDoesNotExist()
+
+        olderMaking = false
+        compose.mainClock.advanceTimeBy(EXPORT_POLL_MS)
+        compose.awaitMain { "/api/exports/old$MAKING_OLDER" in calls }
+        compose.awaitMain { compose.onAllNodesWithContentDescription("Play, Older $MAKING_OLDER").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals("Followed by its ID, not by reading the pages again", 2, pages.size)
+    }
+
+    @Test
+    fun olderPagesAndTheScrollPositionStayWhileAClipIsOpenedAndClosed() {
+        paged = true
+        val vm = open()
+        val list = compose.onNode(hasScrollToKeyAction())
+        list.performScrollToKey("old99")
+        compose.awaitMain { pages.size == 2 }
+        list.performScrollToKey("old104")
+        compose.awaitText("Older 104")
+        compose.onNodeWithContentDescription("Play, Older 104").performClick()
+        compose.awaitMain { vm.nav.overlays.last() == Overlay.SavedClips("old104") && "/api/exports/old104" in calls }
+        compose.runOnIdle { vm.nav.back() }
+        compose.awaitMain { pages.size == 3 }
+        compose.awaitText("Older 104")
+        assertEquals(
+            "Back from the clip, the newest page is read into the list, not in place of it",
+            listOf("/api/exports?limit=100", "/api/exports?limit=100&before=-89.0&before_id=old99", "/api/exports?limit=100"),
+            pages,
+        )
+    }
+
+    @Test
+    fun aClipStartedHereOfOlderFootageIsListedAndFollowedUntilReady() {
+        val vm = open()
+        compose.runOnIdle {
+            vm.clips.save(vm.session!!.api, "older", ClipRequest("older", "porch", 100, 120, "Last week"))
+        }
+        compose.awaitText("Last week")
+        compose.onNodeWithText("In progress").assertExists()
+        compose.onNodeWithContentDescription("Play, Last week").assertDoesNotExist()
+
+        startedMaking = false
+        compose.mainClock.advanceTimeBy(EXPORT_POLL_MS)
+        compose.awaitMain { compose.onAllNodesWithText("Ready").fetchSemanticsNodes().size == 2 }
+        compose.onNodeWithContentDescription("Play, Last week").assertExists()
+        compose.awaitMain { "Last week.mp4: OLD" in saved }
+        assertEquals("The list was read once; the started clip by its ID", listOf("/api/exports?limit=100"), pages)
     }
 
     private fun confirmDelete() {
@@ -149,7 +293,7 @@ class SavedClipsScreenTest {
     }
 
     @Test
-    fun deletingAMissingClipExplainsAndRefreshesTheList() {
+    fun deletingAMissingClipExplainsAndDropsItsRow() {
         open(deleteCode = 404)
         confirmDelete()
         compose.awaitText("This clip is no longer available.")
@@ -182,3 +326,6 @@ class SavedClipsScreenTest {
         assertEquals(1, deletes.size)
     }
 }
+
+/** The clip on the second page that is still being made while [SavedClipsScreenTest.olderMaking]. */
+private const val MAKING_OLDER = 102

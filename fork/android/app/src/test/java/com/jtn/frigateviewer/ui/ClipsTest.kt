@@ -140,6 +140,7 @@ class ClipsTest {
         compose.awaitMain(timeoutMs = 15_000) { vm.clips.states["r1"] is ClipState.Saved }
 
         assertTrue(requests.contains("POST /api/export/driveway/start/1699999995/end/1700000025"))
+        compose.runOnIdle { assertEquals("Listed in Saved Clips", setOf("driveway_abc"), vm.clips.startedExports) }
         val (name, bytes) = media.saved.single()
         assertTrue("Named for the camera and time: $name", name.startsWith("Drive way 20") && name.endsWith(".mp4"))
         assertArrayEquals(clip, bytes)
@@ -314,9 +315,13 @@ class ClipsTest {
         val requests = CopyOnWriteArrayList<ClipRequest>()
         var cancelled = 0
 
-        override fun save(api: FrigateApi, request: ClipRequest): Flow<ClipState?> {
+        /** The export each save reports once it starts, if any. */
+        var export: String? = null
+
+        override fun save(api: FrigateApi, request: ClipRequest, onExport: (String) -> Unit): Flow<ClipState?> {
             requests += request
             return states.transformWhile {
+                export?.let(onExport)
                 emit(it)
                 it == ClipState.Preparing || it == ClipState.Downloading
             }
@@ -383,6 +388,22 @@ class ClipsTest {
 
         clips.reset()
         assertEquals(1, jobs.cancelled)
+    }
+
+    @Test
+    fun theExportsClipsAreMadeFromAreKeptForSavedClipsUntilTheSessionEnds() = runTest {
+        val jobs = FakeJobs()
+        val clips = Clips(backgroundScope, onSessionLost = {}, media, jobs)
+        jobs.export = "driveway_older"
+
+        clips.save(api, item, "Driveway")
+        jobs.states.emit(ClipState.Preparing)
+        jobs.states.emit(ClipState.Downloading)
+        testScheduler.runCurrent()
+        assertEquals("Reported again, kept once", setOf("driveway_older"), clips.startedExports)
+
+        clips.reset()
+        assertTrue(clips.startedExports.isEmpty())
     }
 
     @Test

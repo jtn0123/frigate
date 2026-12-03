@@ -110,6 +110,12 @@ internal class VodResume(var positionMs: Long = 0, var playOnResume: Boolean = t
 
     var stoppedForBackground = false
 
+    /**
+     * A new recording was set while stopped for the background. It is prepared
+     * on return even if the last one failed, since that failure was not its own.
+     */
+    var sourceChanged = false
+
     fun rememberIntent() {
         if (stoppedForBackground) return
         player?.let {
@@ -130,7 +136,14 @@ internal class VodResume(var positionMs: Long = 0, var playOnResume: Boolean = t
     fun resumeFromBackground(target: Player) {
         if (!stoppedForBackground) return
         stoppedForBackground = false
-        if (target.playerError != null) return
+        val changed = sourceChanged
+        sourceChanged = false
+        if (target.playerError != null && !changed) {
+            // A failed recording keeps its error and its message until Retry. Only whether it
+            // was playing comes back, for a recording chosen on a later return.
+            target.playWhenReady = playOnResume
+            return
+        }
         target.seekTo(positionMs)
         target.prepare()
         if (playOnResume) target.play()
@@ -183,6 +196,7 @@ internal fun rememberVodPlayback(
         player.setMediaSource(source, offset)
         if (resume.stoppedForBackground) {
             resume.positionMs = offset
+            resume.sourceChanged = true
         } else {
             player.prepare()
         }

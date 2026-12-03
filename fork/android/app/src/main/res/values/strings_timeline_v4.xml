@@ -6,6 +6,7 @@
     <string name="timeline_empty_day">No recordings on this day</string>
     <string name="timeline_days_unavailable">Couldn’t load recorded days</string>
     <string name="timeline_events_unavailable">Couldn’t load events</string>
+    <string name="timeline_events_capped">This day has too many events to mark them all; some may be missing.</string>
     <string name="timeline_day_overview">Day overview</string>
     <string name="timeline_show_controls">Show timeline controls</string>
     <string name="timeline_hide_controls">Hide timeline controls</string>

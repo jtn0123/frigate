@@ -30,3 +30,6 @@ internal suspend fun FrigateApi.timelineEvents(camera: String, from: Long, end: 
         .addQueryParameter("limit", FrigateApi.REVIEW_LIMIT.toString()).build()
     return getBody(address) { json.decodeFromString<List<ReviewItem>>(it).sortedBy { row -> row.startTime } }
 }
+
+/** Whether [marks] filled the request's limit, so the day may have more events than are marked. */
+internal fun marksCut(marks: List<ReviewItem>) = marks.size >= FrigateApi.REVIEW_LIMIT

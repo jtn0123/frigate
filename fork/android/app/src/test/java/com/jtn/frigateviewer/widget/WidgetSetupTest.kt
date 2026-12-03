@@ -178,10 +178,10 @@ class WidgetSetupTest {
             awaitText("Yard")
             assertTrue("Unlocked, camera names stay protected", scenario.secure())
 
-            runBlocking { container.settingsStore.update { it.copy(appLock = false) } }
+            container.changeSettings { it.copy(appLock = false) }
             waitOnMain("capture allowed again") { !scenario.secure() }
 
-            runBlocking { container.settingsStore.update { it.copy(appLock = true) } }
+            container.changeSettings { it.copy(appLock = true) }
             waitOnMain("capture blocked again") { scenario.secure() }
         }
     }
@@ -195,6 +195,16 @@ class WidgetSetupTest {
             awaitText("Yard")
             assertFalse(scenario.secure())
         }
+    }
+
+    /**
+     * Changes the settings off the main thread while running its looper. A write the activity
+     * began, such as saving the session cookie the server just renewed, holds the same lock and
+     * finishes on the main thread, so blocking that thread here can wait forever.
+     */
+    private fun AppContainer.changeSettings(change: (ServerSettings) -> ServerSettings) {
+        val update = scope.launch { settingsStore.update(change) }
+        waitOnMain("settings changed") { update.isCompleted }
     }
 
     /** Whether screenshots, screen recording and Recents see only a blank window. */

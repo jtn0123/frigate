@@ -75,6 +75,7 @@ internal data class ExportJob(
     @SerialName("request_end_time") val end: Double? = null,
 ) {
     val failed: Boolean get() = status == "failed" || status == "cancelled"
+    val waiting: Boolean get() = status == "queued" || status == "running"
     val succeeded: Boolean get() = status == "success"
 }
 

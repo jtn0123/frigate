@@ -29,6 +29,7 @@ import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.core.app.ApplicationProvider
+import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.ReviewItem
 import java.time.LocalDate
 import java.time.ZoneId
@@ -87,6 +88,9 @@ class TimelineScreenTest {
     @Volatile private var daysReply = json("""[{"day":"$day"},{"day":"$olderDay"}]""")
 
     @Volatile private var eventStatus = 200
+
+    /** When set, the day's events reply has this many, as many as one request returns. */
+    @Volatile private var dayMarks: Int? = null
     private val eventReads = CopyOnWriteArrayList<HttpUrl>()
     private val summaries = CopyOnWriteArrayList<HttpUrl>()
 
@@ -152,7 +156,15 @@ class TimelineScreenTest {
         if (url.queryParameter("after") == olderDay.atStartOfDay(zone).toEpochSecond().toString()) {
             holdOlderReviews?.await(20, TimeUnit.SECONDS)
         }
-        return json(if (url.queryParameter("after") == dayStart.toString()) reviews else "[]", eventStatus)
+        val today = url.queryParameter("after") == dayStart.toString()
+        return json(if (today) dayMarks?.let(::manyMarks) ?: reviews else "[]", eventStatus)
+    }
+
+    /** [count] alerts, 30 seconds apart from early in the day. */
+    private fun manyMarks(count: Int) = (0 until count).joinToString(prefix = "[", postfix = "]") { index ->
+        val at = dayStart + 60 + index * 30L
+        """{"id": "mark$index", "camera": "driveway", "start_time": $at.0, "end_time": ${at + 10}.0, "severity": "alert",
+            "thumb_path": "/t.webp", "data": {"objects": ["person"], "zones": [], "audio": []}}"""
     }
 
     /** The time under the playhead, as the timeline tells a screen reader. */
@@ -349,6 +361,27 @@ class TimelineScreenTest {
             assertTrue(!player.playWhenReady)
         }
         assertEquals(day.plusDays(1).atStartOfDay(zone).toEpochSecond().toString(), eventReads.first().queryParameter("before"))
+    }
+
+    @Test
+    fun aDayWithAsManyEventsAsOneReadReturnsSaysSomeMayBeMissing() {
+        val notice = "This day has too many events to mark them all; some may be missing."
+        dayMarks = FrigateApi.REVIEW_LIMIT
+        show(now - 900)
+        compose.awaitText(notice)
+        compose.onNodeWithContentDescription("Previous recorded day").performClick()
+        val olderStart = olderDay.atStartOfDay(zone).toEpochSecond()
+        compose.awaitMain { eventReads.any { it.queryParameter("after") == olderStart.toString() } }
+        compose.awaitMain { compose.onAllNodes(hasText(notice)).fetchSemanticsNodes().isEmpty() }
+    }
+
+    @Test
+    fun aDayWithFewerEventsThanOneReadReturnsHasNoNotice() {
+        dayMarks = FrigateApi.REVIEW_LIMIT - 1
+        show(now - 900)
+        // Every mark is before the playhead, so the earlier one's button is on once they are read.
+        awaitEventButton("Earlier event")
+        compose.onNodeWithText("This day has too many events to mark them all; some may be missing.").assertDoesNotExist()
     }
 
     @Test
