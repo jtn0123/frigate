@@ -48,18 +48,11 @@ export async function detectReolinkCamera(
   password: string,
 ): Promise<"http-flv" | "rtsp" | null> {
   try {
-    const params = new URLSearchParams({
-      host,
-      username,
-      password,
+    const response = await fetch(`${baseUrl}api/reolink/detect`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-TOKEN": "1" },
+      body: JSON.stringify({ host, username, password }),
     });
-
-    const response = await fetch(
-      `${baseUrl}api/reolink/detect?${params.toString()}`,
-      {
-        method: "GET",
-      },
-    );
 
     if (!response.ok) {
       return null;

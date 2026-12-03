@@ -43,7 +43,7 @@ describe("processCameraName", () => {
 });
 
 describe("detectReolinkCamera", () => {
-  it("queries the backend with the credentials and returns its protocol", async () => {
+  it("posts credentials only in the JSON body and returns the protocol", async () => {
     const fetchMock = vi.fn(
       async (_url: string, _init?: RequestInit) =>
         new Response(JSON.stringify({ success: true, protocol: "http-flv" })),
@@ -54,12 +54,16 @@ describe("detectReolinkCamera", () => {
       "http-flv",
     );
     const [url, init] = fetchMock.mock.calls[0] ?? ["", undefined];
-    const params = new URL(url).searchParams;
-    expect(url).toContain("api/reolink/detect?");
-    expect(params.get("host")).toBe("10.0.0.5");
-    expect(params.get("username")).toBe("admin");
-    expect(params.get("password")).toBe("p&ss");
-    expect(init).toEqual({ method: "GET" });
+    expect(url).toMatch(/\/api\/reolink\/detect$/);
+    expect(init).toEqual({
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-TOKEN": "1" },
+      body: JSON.stringify({
+        host: "10.0.0.5",
+        username: "admin",
+        password: "p&ss",
+      }),
+    });
   });
 
   it.each([

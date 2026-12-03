@@ -25,6 +25,7 @@ from frigate.api.auth import (
 )
 from frigate.api.camera_config import remove_camera_from_config
 from frigate.api.defs.request.app_body import CameraSetBody
+from frigate.api.defs.request.reolink_body import ReolinkDetectBody
 from frigate.api.defs.tags import Tags
 from frigate.api.fork_config_scope import visible_config_names
 from frigate.api.stream_diagnostics import router as stream_diagnostics_router
@@ -503,16 +504,17 @@ def ffprobe_snapshot(request: Request, url: str = "", timeout: int = 10):
         )
 
 
-@router.get("/reolink/detect", dependencies=[Depends(require_role(["admin"]))])
-def reolink_detect(
-    request: Request, host: str = "", username: str = "", password: str = ""
-):
+@router.post("/reolink/detect", dependencies=[Depends(require_role(["admin"]))])
+def reolink_detect(request: Request, body: ReolinkDetectBody):
     """
     Detect Reolink camera capabilities and recommend optimal protocol.
 
     Queries the Reolink camera API to determine the camera's resolution
     and recommends either http-flv (for 5MP and below) or rtsp (for higher resolutions).
     """
+    host = body.host
+    username = body.username
+    password = body.password.get_secret_value()
     if not host:
         return JSONResponse(
             content={"success": False, "message": "Host parameter is required"},

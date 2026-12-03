@@ -314,9 +314,33 @@ class TestReolinkDetect(_CameraHttpTestCase):
         self.app = super().create_app()
 
     def _detect(self, client, **params):
-        query = {"host": self.reolink_target, "username": "admin", "password": "pw"}
-        query.update(params)
-        return client.get("/reolink/detect", params=query)
+        body = {"host": self.reolink_target, "username": "admin", "password": "pw"}
+        body.update(params)
+        return client.post(
+            "/reolink/detect",
+            json=body,
+            headers={"Origin": "https://viewer.test", "X-CSRF-TOKEN": "1"},
+        )
+
+    def test_discovery_requires_a_complete_post_body(self):
+        fields = {"host": self.reolink_target, "username": "admin", "password": "pw"}
+        with AuthTestClient(self.app) as client:
+            self.assertEqual(
+                client.get("/reolink/detect", params=fields).status_code, 405
+            )
+            self.assertEqual(
+                client.post("/reolink/detect", params=fields).status_code, 422
+            )
+            for missing in fields:
+                with self.subTest(missing=missing):
+                    body = {
+                        key: value for key, value in fields.items() if key != missing
+                    }
+                    reply = client.post("/reolink/detect", json=body)
+                    self.assertEqual(reply.status_code, 422)
+                    self.assertEqual(
+                        reply.json()["detail"][0]["loc"], ["body", missing]
+                    )
 
     def test_parameter_validation(self):
         with AuthTestClient(self.app) as client:
@@ -341,8 +365,17 @@ class TestReolinkDetect(_CameraHttpTestCase):
         ]
         with AuthTestClient(self.app) as client:
             for reply, protocol in cases:
-                with patch.object(camera_api, "query_reolink", return_value=reply):
+                with patch.object(
+                    camera_api, "query_reolink", return_value=reply
+                ) as query:
                     response = self._detect(client)
+                    query.assert_called_once_with(
+                        self.app.frigate_config.networking.reolink_targets[
+                            self.reolink_target
+                        ],
+                        "admin",
+                        "pw",
+                    )
                 assert response.json()["success"] is True
                 assert response.json()["protocol"] == protocol
 
@@ -359,12 +392,19 @@ class TestReolinkDetect(_CameraHttpTestCase):
             ({"side_effect": HTTPError()}, "Failed to connect to camera"),
             ({"side_effect": KeyError("Enc")}, "Unable to detect"),
         ]
-        with AuthTestClient(self.app) as client:
+        login = "hunter2-login"
+        with (
+            AuthTestClient(self.app) as client,
+            self.assertLogs("frigate.api.camera", level="DEBUG") as logs,
+        ):
             for kwargs, message in cases:
                 with patch.object(camera_api, "query_reolink", **kwargs):
-                    response = self._detect(client)
+                    response = self._detect(client, password=login)
                 assert response.json()["success"] is False
                 assert message in response.json()["message"]
+                assert login not in response.text
+        # the malformed reply is logged, without the login (E52)
+        self.assertNotIn(login, "\n".join(logs.output))
 
 
 def _ptz_service(*, capabilities=None, presets=None, nodes=None, options=None):

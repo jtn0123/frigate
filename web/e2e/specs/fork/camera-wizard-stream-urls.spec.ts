@@ -50,10 +50,17 @@ async function openStep2(
   { brand, protocol = null, probes = true, credentials = true }: Options,
 ) {
   const probed: string[] = [];
+  const detected: { method: string; url: string; body: unknown }[] = [];
 
-  await page.route("**/api/reolink/detect**", (route) =>
-    route.fulfill({ json: { success: protocol !== null, protocol } }),
-  );
+  await page.route("**/api/reolink/detect**", (route) => {
+    const request = route.request();
+    detected.push({
+      method: request.method(),
+      url: request.url(),
+      body: request.postDataJSON(),
+    });
+    return route.fulfill({ json: { success: protocol !== null, protocol } });
+  });
   await page.route("**/api/ffprobe**", (route) => {
     const paths = new URL(route.request().url()).searchParams.get("paths");
     probed.push(paths ?? "");
@@ -78,7 +85,7 @@ async function openStep2(
   await page.getByRole("option", { name: brand }).click();
   await dialog.getByRole("button", { name: /^Continue$/i }).click();
 
-  return { dialog, probed };
+  return { dialog, probed, detected };
 }
 
 test.describe("Camera wizard stream URLs (UI154) @medium @mobile", () => {
@@ -96,7 +103,7 @@ test.describe("Camera wizard stream URLs (UI154) @medium @mobile", () => {
   test("a camera detected as http-flv probes only the http-flv stream", async ({
     frigateApp,
   }) => {
-    const { dialog, probed } = await openStep2(frigateApp.page, {
+    const { dialog, probed, detected } = await openStep2(frigateApp.page, {
       brand: "Reolink",
       protocol: "http-flv",
     });
@@ -106,6 +113,14 @@ test.describe("Camera wizard stream URLs (UI154) @medium @mobile", () => {
     ).toBeEnabled({ timeout: 10_000 });
     await expect.poll(() => probed.length, { timeout: 10_000 }).toBe(1);
     expect(probed[0]).toContain(FLV_PATH);
+    // E52: the camera login travels in the body, never the logged request line
+    expect(detected).toEqual([
+      {
+        method: "POST",
+        url: expect.stringMatching(/\/api\/reolink\/detect$/),
+        body: { host: "192.168.1.100", username: "admin", password: "pw" },
+      },
+    ]);
   });
 
   test("a Reolink without credentials probes RTSP", async ({ frigateApp }) => {

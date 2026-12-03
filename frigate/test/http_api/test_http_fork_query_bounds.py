@@ -5,14 +5,24 @@ from unittest.mock import patch
 
 from fastapi.responses import JSONResponse
 
-from frigate.models import Event, Export, Previews, Recordings, ReviewSegment
+from frigate.api.defs.query.review_query_parameters import REVIEW_LIMIT_MAX
+from frigate.models import (
+    Event,
+    Export,
+    Previews,
+    Recordings,
+    ReviewSegment,
+    UserReviewStatus,
+)
 from frigate.test.http_api.base_http_test import AuthTestClient, BaseTestHttp
 from frigate.util.time import get_timezone
 
 
 class _BoundsTestCase(BaseTestHttp):
     def setUp(self):
-        super().setUp([Event, Export, Previews, Recordings, ReviewSegment])
+        super().setUp(
+            [Event, Export, Previews, Recordings, ReviewSegment, UserReviewStatus]
+        )
         self.app = super().create_app()
 
     def tearDown(self):
@@ -210,4 +220,81 @@ class TestMjpegFeedBounds(_BoundsTestCase):
             for params in ({"fps": 0}, {"fps": 31}, {"height": 0}, {"height": 15}):
                 with self.subTest(params=params):
                     response = client.get("/front_door", params=params)
+                    self.assertEqual(response.status_code, 422)
+
+
+class TestReviewLimitBounds(_BoundsTestCase):
+    def test_an_explicit_limit_is_bounded(self):
+        # SQLite reads a negative LIMIT as no limit at all (G25)
+        with AuthTestClient(self.app) as client:
+            for limit, status in (
+                (0, 200),
+                (REVIEW_LIMIT_MAX, 200),
+                (-1, 422),
+                (REVIEW_LIMIT_MAX + 1, 422),
+            ):
+                with self.subTest(limit=limit):
+                    response = client.get("/review", params={"limit": limit})
+                    self.assertEqual(response.status_code, status)
+
+
+class TestExportListPaging(_BoundsTestCase):
+    """G25: the app reads one page of exports instead of the whole archive."""
+
+    def setUp(self):
+        super().setUp()
+        for name, date in (
+            ("early", 10),
+            ("tied-a", 20),
+            ("tied-b", 20),
+            ("latest", 30),
+        ):
+            Export.create(
+                id=name,
+                name=name,
+                camera="front_door",
+                date=date,
+                in_progress=False,
+                video_path=f"/tmp/{name}.mp4",
+                thumb_path=f"/tmp/{name}.jpg",
+            )
+
+    def _ids(self, client, **params) -> list[str]:
+        response = client.get("/exports", params=params)
+        self.assertEqual(response.status_code, 200)
+        return [row["id"] for row in response.json()]
+
+    def test_pages_run_newest_first_through_tied_dates(self):
+        with AuthTestClient(self.app) as client:
+            self.assertEqual(self._ids(client, limit=2), ["latest", "tied-b"])
+            self.assertEqual(
+                self._ids(client, limit=2, before=20, before_id="tied-b"),
+                ["tied-a", "early"],
+            )
+            self.assertEqual(self._ids(client, before=20), ["early"])
+            self.assertEqual(self._ids(client, before=10), [])
+            self.assertEqual(
+                self._ids(client, start_date=20, end_date=20, limit=1), ["tied-b"]
+            )
+
+    def test_without_paging_the_list_is_unchanged(self):
+        # the web Exports page and Home Assistant read the whole list, from
+        # the same query as before paging existed
+        expected = list(
+            Export.select()
+            .where(Export.camera << ["front_door"])
+            .order_by(Export.date.desc())
+            .dicts()
+        )
+        with AuthTestClient(self.app) as client:
+            response = client.get("/exports")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), expected)
+
+    def test_a_limit_below_one_is_rejected(self):
+        with AuthTestClient(self.app) as client:
+            for limit in (0, -1):
+                with self.subTest(limit=limit):
+                    response = client.get("/exports", params={"limit": limit})
                     self.assertEqual(response.status_code, 422)

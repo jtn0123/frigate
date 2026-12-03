@@ -7,7 +7,11 @@ import kotlinx.serialization.json.put
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
-internal suspend fun FrigateApi.exports(): List<ExportInfo> = getJson<List<ExportInfo>>(url("api/exports"))
+private const val SAVED_CLIP_LIMIT = 100
+
+/** The newest exports, newest first; Frigate's Exports page lists them all. */
+internal suspend fun FrigateApi.exports(): List<ExportInfo> =
+    getJson(url("api/exports").newBuilder().addQueryParameter("limit", SAVED_CLIP_LIMIT.toString()).build())
 
 /** Failed jobs lose their database row. Check jobs that vanished while this screen was following them. */
 internal suspend fun FrigateApi.savedExports(previous: List<ExportInfo>): List<ExportInfo> {

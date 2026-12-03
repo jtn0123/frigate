@@ -3,7 +3,13 @@
     "rolling": "/api/review?limit=3",
     "cursor": "/api/review?after=1699917200&severity=detection&before=1.7000000020000002E9&limit=4",
     "after": "/api/review?after=0&limit=12",
-    "calendar": "/api/review?after=1699833600&before=1699920000&limit=12"
+    "calendar": "/api/review?after=1699833600&before=1699920000&limit=12",
+    "timeline": "/api/review?cameras=front_door&after=1699999990&before=1700000040&limit=1000",
+    "largest": "/api/review?after=0&limit=8000"
+  },
+  "exports": {
+    "saved": "/api/exports?limit=100",
+    "single": "/api/exports/export-id"
   },
   "streams": {
     "front_door": "/live/mse/api/ws?src=front_door",

@@ -66,16 +66,6 @@ suspend fun FrigateApi.startExport(camera: String, start: Long, end: Long, name:
 /** Export [id] as Frigate has it now, from `/api/exports/<id>`; null when there is none. */
 internal suspend fun FrigateApi.exportInfo(id: String): ExportInfo? = orNullIfNotFound { getJson<ExportInfo>(url("api/exports/$id")) }
 
-/**
- * Export [id] from the whole list, for a server without job status: the
- * only way such a server says how an export is going.
- */
-private suspend fun FrigateApi.listedExport(id: String, resuming: Boolean): ExportInfo? {
-    val listed = exports().firstOrNull { it.id == id }
-    if (resuming && listed == null) throw ExportExpired()
-    return listed
-}
-
 /** Where export job [id] is, from `/api/jobs/export/<id>`; only what the app reads. */
 @Serializable
 internal data class ExportJob(
@@ -101,14 +91,16 @@ private suspend fun <T> orNullIfNotFound(read: suspend () -> T): T? = try {
     null
 }
 
-private fun ExportInfo?.isDone() = this != null && !inProgress && videoPath.isNotEmpty()
+private fun ExportInfo.isDone() = !inProgress && videoPath.isNotEmpty()
+
+private suspend fun FrigateApi.requireExport(id: String): ExportInfo = exportInfo(id) ?: throw ExportExpired()
 
 /**
  * Waits for export [id] to finish, checking its job every [intervalMs], and
  * returns where to download it, read once the job is done. A job that fails,
  * or vanishes without leaving a finished export, ends the wait at once instead
  * of after [timeoutMs]. A server without job status is waited on through its
- * list of exports instead. [clock] tells the time; tests pass virtual time.
+ * single-export endpoint instead. [clock] tells the time; tests pass virtual time.
  */
 suspend fun FrigateApi.awaitExport(
     id: String,
@@ -123,8 +115,8 @@ suspend fun FrigateApi.awaitExport(
         val job = exportJob(id)
         when {
             job == null && !jobSeen -> {
-                val listed = listedExport(id, resuming)
-                if (listed != null && listed.isDone()) return listed
+                val info = if (resuming) requireExport(id) else exportInfo(id)
+                if (info != null && info.isDone()) return info
             }
             // A finished job is dropped a few seconds after it ends, so its export says how it went.
             job == null || job.succeeded -> return finishedExport(id)
@@ -137,10 +129,9 @@ suspend fun FrigateApi.awaitExport(
 }
 
 /** Export [id], read once its job has ended; one that is not there, or not finished, did not work. */
-private suspend fun FrigateApi.finishedExport(id: String): ExportInfo {
-    val info = exportInfo(id) ?: throw ExportExpired()
-    return info.takeIf { it.isDone() } ?: throw IOException(EXPORT_GONE)
-}
+private suspend fun FrigateApi.finishedExport(
+    id: String,
+): ExportInfo = requireExport(id).takeIf { it.isDone() } ?: throw IOException(EXPORT_GONE)
 
 internal class ExportExpired : IOException(EXPORT_GONE)
 

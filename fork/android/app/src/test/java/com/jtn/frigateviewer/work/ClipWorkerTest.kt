@@ -122,7 +122,7 @@ class ClipWorkerTest {
                         .onResponseStart(mockwebserver3.SocketEffect.ShutdownConnection).build()
                     path.startsWith("/api/export/") -> json("""{"export_id": "driveway_abc", "status": "queued"}""", code = startCode)
                     path == "/api/jobs/export/same_start" -> json(otherJob)
-                    path == "/api/jobs/export/$expiredId" -> json("{}", code = 404)
+                    path == "/api/jobs/export/$expiredId" || path == "/api/exports/$expiredId" -> json("{}", code = 404)
                     path == "/api/exports" -> json(exportsList)
                     path.startsWith("/api/exports/") && missingInfo -> json("{}", code = 404)
                     path.startsWith("/api/jobs/export/") -> json(job)

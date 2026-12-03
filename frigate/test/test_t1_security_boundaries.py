@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from frigate.api.camera import reolink_detect
+from frigate.api.defs.request.reolink_body import ReolinkDetectBody
 from frigate.config.camera_discovery import CameraDiscoveryTarget
 from frigate.detectors.detector_config import ModelConfig
 from frigate.ptz.autotrack import ptz_moving_at_frame_time
@@ -29,9 +30,13 @@ class TestCameraRedirects(unittest.TestCase):
             )
         )
 
+    def _detect(self, **fields: str):
+        body = {"host": "camera.local", "username": "user", "password": "password"}
+        return reolink_detect(self.request, ReolinkDetectBody(**(body | fields)))
+
     @patch("frigate.api.camera.query_reolink", return_value=(302, None))
     def test_redirect_is_not_followed_or_parsed(self, query):
-        response = reolink_detect(self.request, "camera.local", "user", "pass&word")
+        response = self._detect(password="pass&word")
         self.assertFalse(json.loads(response.body)["success"])
         query.assert_called_once_with(self.target, "user", "pass&word")
 
@@ -41,7 +46,7 @@ class TestCameraRedirects(unittest.TestCase):
             200,
             [{"value": {"Enc": {"mainStream": {"width": 1920, "height": 1080}}}}],
         )
-        response = reolink_detect(self.request, "camera.local", "user", "password")
+        response = self._detect()
         self.assertTrue(json.loads(response.body)["success"])
 
     @patch("frigate.api.camera.query_reolink")
@@ -50,7 +55,7 @@ class TestCameraRedirects(unittest.TestCase):
             200,
             {"Enc": {"mainStream": {"width": 3840, "height": 2160}}},
         )
-        response = reolink_detect(self.request, "camera.local", "user", "password")
+        response = self._detect()
         self.assertEqual(json.loads(response.body)["protocol"], "rtsp")
 
     @patch("frigate.api.camera.query_reolink")
@@ -58,9 +63,7 @@ class TestCameraRedirects(unittest.TestCase):
         for data in ([], {}, {"value": None}, {"Enc": [1]}, {"Enc": {"mainStream": 1}}):
             with self.subTest(data=data):
                 query.return_value = (200, data)
-                response = reolink_detect(
-                    self.request, "camera.local", "user", "secret"
-                )
+                response = self._detect(password="secret")
                 self.assertFalse(json.loads(response.body)["success"])
                 self.assertNotIn("secret", response.body.decode())
 
@@ -75,9 +78,7 @@ class TestCameraRedirects(unittest.TestCase):
         ):
             with self.subTest(error=type(error)):
                 query.side_effect = error
-                response = reolink_detect(
-                    self.request, "camera.local", "user", "secret"
-                )
+                response = self._detect(password="secret")
                 self.assertFalse(json.loads(response.body)["success"])
                 self.assertNotIn("secret", response.body.decode())
 
@@ -90,7 +91,7 @@ class TestCameraRedirects(unittest.TestCase):
             "camera.local:9000",
         ):
             with self.subTest(host=host):
-                response = reolink_detect(self.request, host, "user", "password")
+                response = self._detect(host=host)
                 self.assertEqual(response.status_code, 403)
         query.assert_not_called()
 
@@ -111,7 +112,7 @@ class TestCameraRedirects(unittest.TestCase):
             "camera:８０",
         ):
             with self.subTest(host=host):
-                response = reolink_detect(self.request, host, "user", "password")
+                response = self._detect(host=host)
                 self.assertEqual(response.status_code, 400)
         get.assert_not_called()
 
@@ -147,9 +148,9 @@ class TestCameraRedirects(unittest.TestCase):
         app.include_router(router)
         with TestClient(app) as client:
             for headers in ({}, {"remote-role": "viewer"}):
-                response = client.get(
+                response = client.post(
                     "/reolink/detect",
-                    params={
+                    json={
                         "host": "camera.local",
                         "username": "user",
                         "password": "password",
@@ -178,9 +179,9 @@ class TestCameraRedirects(unittest.TestCase):
         )
         app.include_router(router)
         with TestClient(app) as client:
-            response = client.get(
+            response = client.post(
                 "/reolink/detect",
-                params={
+                json={
                     "host": "127.0.0.1",
                     "username": "user",
                     "password": "password",

@@ -232,7 +232,10 @@ class TestViewerContract(BaseTestHttp):
                 "expired",
             ],
             "calendar": ["yesterday", "overlap", "expired"],
+            "timeline": ["review-id", "new-detection", "detection-id"],
         }
+        # The largest limit the day pager can ask for must stay within the cap.
+        expected["largest"] = expected["after"]
         paths = json.loads((GOLDENS / "requests.json").read_text())["reviews"]
         self.assertEqual(paths.keys(), expected.keys())
         with (
@@ -328,6 +331,7 @@ class TestViewerContract(BaseTestHttp):
                 }
             }
             app.onvif = onvif
+            exports = json.loads((GOLDENS / "requests.json").read_text())["exports"]
             for name, path in {
                 "reviews": f"/review?{WINDOW}&severity=alert",
                 "review": "/review/review-id",
@@ -336,8 +340,8 @@ class TestViewerContract(BaseTestHttp):
                 "motion": f"/review/activity/motion?{WINDOW}&scale=5",
                 "event": "/events/event-id",
                 "search": "/events/search?query=guest&search_type=thumbnail,description",
-                "exports": "/exports",
-                "export": "/exports/export-id",
+                "exports": exports["saved"].removeprefix("/api"),
+                "export": exports["single"].removeprefix("/api"),
                 "job": "/jobs/export/export-id",
                 "recordings": f"/{CAMERA}/recordings?{WINDOW}",
                 "coverage": f"/{CAMERA}/recordings/coverage?{WINDOW}&timelines=true",

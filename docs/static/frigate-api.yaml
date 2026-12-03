@@ -645,7 +645,7 @@ paths:
         - frigateAdminAuth: []
       x-required-role: admin
   /reolink/detect:
-    get:
+    post:
       tags:
         - Camera
       summary: Reolink Detect
@@ -656,29 +656,13 @@ paths:
 
         Queries the Reolink camera API to determine the camera's resolution
         and recommends either http-flv (for 5MP and below) or rtsp (for higher resolutions).
-      operationId: reolink_detect_reolink_detect_get
-      parameters:
-        - name: host
-          in: query
-          required: false
-          schema:
-            type: string
-            default: ''
-            title: Host
-        - name: username
-          in: query
-          required: false
-          schema:
-            type: string
-            default: ''
-            title: Username
-        - name: password
-          in: query
-          required: false
-          schema:
-            type: string
-            default: ''
-            title: Password
+      operationId: reolink_detect_reolink_detect_post
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReolinkDetectBody'
       responses:
         '200':
           description: Successful Response
@@ -2087,7 +2071,8 @@ paths:
 
         With neither bound, the window covers the last 24 hours. A missing
         `before` defaults to now. With `before` alone, the lower bound is 0.
-        An explicit `after`, including 0, is honored.
+        An explicit `after`, including 0, is honored. An explicit `limit` must be
+        between 0 and 8000, inclusive.
       operationId: review_review_get
       parameters:
         - name: cameras
@@ -2122,6 +2107,8 @@ paths:
           required: false
           schema:
             type: integer
+            maximum: 8000
+            minimum: 0
             title: Limit
         - name: severity
           in: query
@@ -3704,6 +3691,39 @@ paths:
               - type: number
               - type: 'null'
             title: End Date
+        - name: limit
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: integer
+                minimum: 1
+              - type: 'null'
+            description: Return at most this many, newest first.
+            title: Limit
+          description: Return at most this many, newest first.
+        - name: before
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: number
+              - type: 'null'
+            description: Only exports dated before this time.
+            title: Before
+          description: Only exports dated before this time.
+        - name: before_id
+          in: query
+          required: false
+          schema:
+            anyOf:
+              - type: string
+              - type: 'null'
+            description: "With before, also exports dated exactly then whose ID sorts
+              below this one: pass the last row's date and ID to read the next page."
+            title: Before Id
+          description: "With before, also exports dated exactly then whose ID sorts
+            below this one: pass the last row's date and ID to read the next page."
       responses:
         '200':
           description: Successful Response
@@ -11850,6 +11870,27 @@ components:
       required:
         - new_name
       title: RenameFaceBody
+    ReolinkDetectBody:
+      properties:
+        host:
+          type: string
+          title: Host
+        username:
+          type: string
+          title: Username
+        password:
+          type: string
+          format: password
+          title: Password
+          writeOnly: true
+      type: object
+      required:
+        - host
+        - username
+        - password
+      title: ReolinkDetectBody
+      description: Camera login, sent in the body so request lines and access 
+        logs omit it.
     ReviewActivityMotionResponse:
       properties:
         start_time:
