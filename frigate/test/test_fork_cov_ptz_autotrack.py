@@ -781,20 +781,24 @@ class TestPredictions(unittest.TestCase):
     def test_predict_movement_time(self) -> None:
         tracker = _tracker(weights=WEIGHTS)
 
-        # Upstream oddity: the stored intercept (a measured time) is multiplied
-        # by the regression intercept term instead of adding it as a constant
         self.assertAlmostEqual(
-            tracker._predict_movement_time(CAMERA, 0.25, -0.5), 0.5 * 0.5 + 0.75
+            tracker._predict_movement_time(CAMERA, 0.25, -0.5), 0.5 + 0.75
         )
 
-    def test_predict_area_after_time(self) -> None:
+    def test_predict_target_box_after_time(self) -> None:
         tracker = _tracker()
-        tracker.tracked_object_metrics[CAMERA]["area_coefficients"] = np.array([2.0])
-        tracker.tracked_object_history[CAMERA].append({"frame_time": 10.0})
-
-        self.assertAlmostEqual(
-            float(tracker._predict_area_after_time(CAMERA, 1.5)), 23.0
+        tracker.tracked_object_metrics[CAMERA].update(
+            {"target_box": 0.2, "velocity": np.array([-1, 0, 1, 0])}
         )
+        history = tracker.tracked_object_history[CAMERA]
+        history.append({"box": (10, 10, 110, 60)})
+        frames = 1.5 * tracker.config.cameras[CAMERA].detect.fps
+        self.assertAlmostEqual(
+            tracker._predict_target_box(CAMERA, 1.5),
+            0.2 * ((100 + 2 * frames) / 100) ** (2 * tracker.zoom_factor[CAMERA]),
+        )
+        history.append({"box": (10, 10, 10, 10)})
+        self.assertEqual(tracker._predict_target_box(CAMERA, 1.5), 0.2)
 
 
 class TestTrackedObjectMetrics(unittest.TestCase):
@@ -832,7 +836,7 @@ class TestTrackedObjectMetrics(unittest.TestCase):
         self.assertTrue(metrics["valid_velocity"])
         np.testing.assert_array_equal(metrics["velocity"], np.zeros(4))
         self.assertTrue(metrics["below_distance_threshold"])
-        self.assertEqual(metrics["area_coefficients"].shape, (1,))
+        self.assertAlmostEqual(tracker._predict_target_box(CAMERA, 1), expected_target)
 
     def test_falls_back_to_latest_entry_touching_edges(self) -> None:
         tracker = _tracker()
@@ -846,7 +850,8 @@ class TestTrackedObjectMetrics(unittest.TestCase):
         tracker._calculate_tracked_object_metrics(CAMERA, obj)
 
         metrics = tracker.tracked_object_metrics[CAMERA]
-        np.testing.assert_array_equal(metrics["area_coefficients"], np.array([0]))
+        expected_target = (200**2 / (WIDTH * HEIGHT)) ** tracker.zoom_factor[CAMERA]
+        self.assertAlmostEqual(tracker._predict_target_box(CAMERA, 1), expected_target)
         self.assertEqual(metrics["original_target_box"], 0.123)
         self.assertFalse(metrics["below_distance_threshold"])
 
@@ -984,7 +989,7 @@ class TestGeometry(unittest.TestCase):
             "zero": ([[0.2, 0.1], [0.1, 0.0]], True, np.zeros(4)),
             "steady": ([[10, 5], [10, 5]], True, np.array([10, 5, 10, 5])),
             "too fast": ([[300, 0], [300, 0]], False, np.zeros(4)),
-            "opposed": ([[5, 0], [0, 5]], False, np.zeros(4)),
+            "perpendicular": ([[5, 0], [0, 5]], True, np.array([5, 0, 0, 5])),
             "large delta": ([[60, 0], [20, 0]], False, np.zeros(4)),
         }
         for name, (velocity, valid, expected) in cases.items():
@@ -1056,11 +1061,10 @@ class TestShouldZoomIn(unittest.TestCase):
         self.assertIsNone(tracker._should_zoom_in(CAMERA, (500, 300, 1400, 800), 0))
 
     def test_predicted_area_and_weight_based_velocity_threshold(self) -> None:
-        tracker = self._tracker(
-            0.05, weights=WEIGHTS, area_coefficients=np.array([0.0])
-        )
-        tracker.tracked_object_history[CAMERA].append({"frame_time": 100.0})
-        self.assertTrue(tracker._should_zoom_in(CAMERA, (900, 480, 1020, 600), 1.0))
+        tracker = self._tracker(0.05, weights=WEIGHTS)
+        box = (900, 480, 1020, 600)
+        tracker.tracked_object_history[CAMERA].append({"box": box})
+        self.assertTrue(tracker._should_zoom_in(CAMERA, box, 1.0))
 
 
 class TestZoomAmount(unittest.TestCase):
@@ -1077,7 +1081,7 @@ class TestZoomAmount(unittest.TestCase):
             {
                 "target_box": target_box,
                 "original_target_box": target_box,
-                "area_coefficients": np.array([0.0]),
+                "velocity": np.zeros(4),
             }
         )
 
@@ -1130,8 +1134,8 @@ class TestZoomAmount(unittest.TestCase):
     def test_relative_zoom_in_and_out(self) -> None:
         tracker = self._tracker("relative", weights=WEIGHTS)
         max_box = tracker.tracked_object_metrics[CAMERA]["max_target_box"]
-        tracker.tracked_object_history[CAMERA].append({"frame_time": 100.0})
         box = _obj().obj_data["box"]
+        tracker.tracked_object_history[CAMERA].append({"box": box})
 
         # target smaller than the limit: ratio > 1 so zoom is positive
         self._metrics(tracker, max_box / 3)

@@ -159,6 +159,131 @@ test.describe("Export Page - Overview @high", () => {
 });
 
 test.describe("Export Page - Case Detail @high", () => {
+  test("download is disabled while a case export is still encoding", async ({
+    frigateApp,
+  }) => {
+    await frigateApp.page.route("**/api/export**", (route) =>
+      route.fulfill({
+        json: [
+          {
+            id: "export-done",
+            camera: "front_door",
+            name: "Finished",
+            date: 1775490731,
+            video_path: "/exports/export-done.mp4",
+            thumb_path: "/exports/export-done-thumb.jpg",
+            in_progress: false,
+            export_case_id: "case-001",
+          },
+          {
+            id: "export-encoding",
+            camera: "backyard",
+            name: "Still Encoding",
+            date: 1775490732,
+            video_path: "/exports/export-encoding.mp4",
+            thumb_path: "",
+            in_progress: true,
+            export_case_id: "case-001",
+          },
+        ],
+      }),
+    );
+
+    await frigateApp.goto("/export?caseId=case-001");
+    await expect(
+      frigateApp.page.getByRole("button", { name: "Download", exact: true }),
+    ).toBeDisabled();
+    await expect(
+      frigateApp.page.locator('a[href$="/cases/case-001/download"]'),
+    ).toHaveCount(0);
+  });
+
+  test("download is disabled while a case export job is queued", async ({
+    frigateApp,
+  }) => {
+    await frigateApp.page.route("**/api/jobs/export", (route) =>
+      route.fulfill({
+        json: [
+          {
+            id: "job-queued",
+            job_type: "export",
+            status: "queued",
+            camera: "front_door",
+            name: "Queued Sample",
+            export_case_id: "case-001",
+            request_start_time: 1775407931,
+            request_end_time: 1775408531,
+            start_time: null,
+            end_time: null,
+            error_message: null,
+            results: null,
+            current_step: null,
+            progress_percent: 0,
+          },
+        ],
+      }),
+    );
+
+    await frigateApp.goto("/export?caseId=case-001");
+    await expect(
+      frigateApp.page.getByRole("button", { name: "Download", exact: true }),
+    ).toBeDisabled();
+    await expect(
+      frigateApp.page.locator('a[href$="/cases/case-001/download"]'),
+    ).toHaveCount(0);
+  });
+
+  test("download stays disabled for a running job on a filtered-out camera", async ({
+    frigateApp,
+  }) => {
+    await frigateApp.page.route("**/api/export**", (route) =>
+      route.fulfill({
+        json: [
+          {
+            id: "export-front",
+            camera: "front_door",
+            name: "Front Finished",
+            date: 1775490731,
+            video_path: "/exports/export-front.mp4",
+            thumb_path: "",
+            in_progress: false,
+            export_case_id: "case-001",
+          },
+        ],
+      }),
+    );
+    await frigateApp.page.route("**/api/jobs/export", (route) =>
+      route.fulfill({
+        json: [
+          {
+            id: "job-backyard",
+            job_type: "export",
+            status: "running",
+            camera: "backyard",
+            name: "Backyard Running",
+            export_case_id: "case-001",
+            request_start_time: 1775407931,
+            request_end_time: 1775408531,
+            start_time: 1775407932,
+            end_time: null,
+            error_message: null,
+            results: null,
+            current_step: "encoding",
+            progress_percent: 10,
+          },
+        ],
+      }),
+    );
+
+    await frigateApp.goto("/export?cameras=front_door&caseId=case-001");
+    await expect(
+      frigateApp.page.getByRole("button", { name: "Download", exact: true }),
+    ).toBeDisabled();
+    await expect(
+      frigateApp.page.locator('a[href$="/cases/case-001/download"]'),
+    ).toHaveCount(0);
+  });
+
   test("opening a case shows its detail view and associated export", async ({
     frigateApp,
   }) => {

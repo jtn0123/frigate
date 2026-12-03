@@ -122,3 +122,45 @@ describe("timeline keyboard access", () => {
     expect(overview.getAttribute("aria-valuenow")).toBe("100");
   });
 });
+
+it("maps the minimum thumb's travel onto the whole zoomed timeline", () => {
+  const content = document.createElement("div");
+  Object.defineProperties(content, {
+    clientHeight: { value: 100 },
+    scrollHeight: { value: 8900 },
+  });
+  content.scrollTo = vi.fn();
+  render(
+    <SummaryTimeline
+      reviewTimelineRef={{ current: content }}
+      timelineStart={200}
+      timelineEnd={100}
+      segmentDuration={10}
+      events={[]}
+      severityType="alert"
+    />,
+  );
+  const overview = screen.getByRole("scrollbar");
+  const track = overview.children[0];
+  const thumb = overview.children[1] as HTMLElement;
+  Object.defineProperty(track, "clientHeight", { value: 100 });
+  Object.defineProperty(thumb, "clientHeight", {
+    get: () => parseFloat(thumb.style.height),
+  });
+  fireEvent.scroll(content);
+  expect(thumb.style.height).toBe("12px");
+  fireEvent.mouseDown(thumb, { clientY: 0 });
+  fireEvent.mouseMove(document, { clientY: 44 });
+  expect(content.scrollTop).toBe(4400);
+  fireEvent.scroll(content);
+  expect(thumb.style.top).toBe("44px");
+  expect(overview).toHaveAttribute("aria-valuenow", "50");
+  fireEvent.mouseMove(document, { clientY: 100 });
+  expect(content.scrollTop).toBe(8800);
+  fireEvent.mouseUp(document);
+  fireEvent.click(track, { clientY: 50 });
+  expect(content.scrollTo).toHaveBeenCalledWith({
+    top: 4400,
+    behavior: "smooth",
+  });
+});

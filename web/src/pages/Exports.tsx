@@ -1,3 +1,4 @@
+import CaseDownloadButton from "@/components/fork/CaseDownloadButton";
 import { useManagedRead } from "@/hooks/fork/use-managed-read";
 import { usePendingAction } from "@/hooks/fork/use-pending-action";
 import { baseUrl } from "@/api/baseUrl";
@@ -60,7 +61,6 @@ import { useTranslation } from "react-i18next";
 
 import { IoMdArrowRoundBack } from "react-icons/io";
 import {
-  LuDownload,
   LuFolderPlus,
   LuFolderX,
   LuPencil,
@@ -781,26 +781,12 @@ function Exports() {
                   onUpdateFilter={setExportFilter}
                 />
                 <div className="flex items-center gap-1 md:gap-2">
-                  {(exportsByCase[selectedCase.id]?.length ?? 0) > 0 && (
-                    <Button
-                      asChild
-                      className="flex items-center gap-2 p-2"
-                      size="sm"
-                      aria-label={t("button.download", { ns: "common" })}
-                    >
-                      <a
-                        download
-                        href={`${baseUrl}api/cases/${selectedCase.id}/download`}
-                      >
-                        <LuDownload className="text-secondary-foreground" />
-                        {!isMobile && (
-                          <div className="text-primary">
-                            {t("button.download", { ns: "common" })}
-                          </div>
-                        )}
-                      </a>
-                    </Button>
-                  )}
+                  <CaseDownloadButton
+                    caseId={selectedCase.id}
+                    exports={exportsByCase[selectedCase.id] ?? []}
+                    activeJobs={hasWsState ? wsExportJobs : pollExportJobs}
+                    isMobile={isMobile}
+                  />
                   {isAdmin && (
                     <>
                       <Button
