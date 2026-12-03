@@ -128,3 +128,16 @@ class TestHttpLatestFrame(BaseTestHttp):
 
         assert response.status_code == 500
         assert response.json()["message"] == "Unable to get valid frame"
+
+    def test_openapi_declares_offline_and_placeholder_headers(self):
+        op = self.app.openapi()["paths"]["/{camera_name}/latest.{extension}"]["get"]
+        headers = op["responses"]["200"]["headers"]
+        assert set(headers) >= {"X-Frigate-Offline", "X-Frigate-Placeholder"}
+        for name in ("X-Frigate-Offline", "X-Frigate-Placeholder"):
+            assert headers[name]["schema"] == {"type": "string", "enum": ["true"]}
+
+    def test_openapi_declares_recordings_coverage_response_model(self):
+        schema = self.app.openapi()["paths"]["/{camera_name}/recordings/coverage"][
+            "get"
+        ]["responses"]["200"]["content"]["application/json"]["schema"]
+        assert schema == {"$ref": "#/components/schemas/RecordingCoverageResponse"}

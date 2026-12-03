@@ -242,7 +242,28 @@ async def camera_ptz_info(request: Request, camera_name: str):
 @router.get(
     "/{camera_name}/latest.{extension}",
     dependencies=[Depends(require_camera_access)],
+    response_class=Response,
     description="Returns the latest frame from the specified camera in the requested format (jpg, png, webp). Falls back to preview frames if the camera is offline.",
+    responses={
+        200: {
+            "description": "Latest camera frame, cached preview frame, or placeholder error image.",
+            "content": {
+                "image/jpeg": {},
+                "image/png": {},
+                "image/webp": {},
+            },
+            "headers": {
+                "X-Frigate-Offline": {
+                    "description": "Set to 'true' when the camera is offline and the response body is a cached preview frame.",
+                    "schema": {"type": "string", "enum": ["true"]},
+                },
+                "X-Frigate-Placeholder": {
+                    "description": "Set to 'true' when neither a live frame nor a preview frame is available and the response body is the camera error placeholder image.",
+                    "schema": {"type": "string", "enum": ["true"]},
+                },
+            },
+        },
+    },
 )
 def latest_frame(
     request: Request,

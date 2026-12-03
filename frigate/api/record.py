@@ -25,6 +25,7 @@ from frigate.api.defs.query.recordings_query_parameters import (
     RecordingsDeleteQueryParams,
 )
 from frigate.api.defs.response.generic_response import GenericResponse
+from frigate.api.defs.response.record_response import RecordingCoverageResponse
 from frigate.api.defs.tags import Tags
 from frigate.const import (
     MAX_SEGMENT_DURATION,
@@ -329,6 +330,8 @@ def recordings_summary(camera_name: str, timezone: str = "utc"):
 
 @router.get(
     "/{camera_name}/recordings/coverage",
+    response_model=RecordingCoverageResponse,
+    response_model_exclude_unset=True,
     dependencies=[Depends(require_camera_access)],
 )
 def recordings_coverage(
@@ -353,7 +356,7 @@ def recordings_coverage(
     if timelines:
         content["timelines"] = realized_timelines(intervals)
 
-    return JSONResponse(content=content)
+    return content
 
 
 @router.get("/{camera_name}/recordings", dependencies=[Depends(require_camera_access)])

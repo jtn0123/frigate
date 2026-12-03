@@ -7172,6 +7172,15 @@ export interface components {
          * @enum {string}
          */
         PlaybackSourceEnum: "recordings" | "preview";
+        /** PlaybackTimelineSpanResponse */
+        PlaybackTimelineSpanResponse: {
+            /** Start Time */
+            start_time: number;
+            /** End Time */
+            end_time: number;
+            /** Duration */
+            duration: number;
+        };
         /**
          * PreviewModel
          * @description Model representing a single preview clip.
@@ -7242,6 +7251,36 @@ export interface components {
              * @description Number of quiet hours windows the camera uses
              */
             windows: number;
+        };
+        /** RecordingCoverageResponse */
+        RecordingCoverageResponse: {
+            /** Spans */
+            spans: components["schemas"]["RecordingCoverageSpanResponse"][];
+            /** Codecs Compatible */
+            codecs_compatible: boolean;
+            /** Streams */
+            streams: {
+                [key: string]: components["schemas"]["StreamMediaSummaryResponse"];
+            };
+            timelines?: components["schemas"]["RecordingCoverageTimelinesResponse"] | null;
+        };
+        /** RecordingCoverageSpanResponse */
+        RecordingCoverageSpanResponse: {
+            /** Start Time */
+            start_time: number;
+            /** End Time */
+            end_time: number;
+            /** Streams */
+            streams: ("main" | "sub")[];
+        };
+        /** RecordingCoverageTimelinesResponse */
+        RecordingCoverageTimelinesResponse: {
+            /** Auto */
+            auto: components["schemas"]["PlaybackTimelineSpanResponse"][];
+            /** Main */
+            main: components["schemas"]["PlaybackTimelineSpanResponse"][];
+            /** Sub */
+            sub: components["schemas"]["PlaybackTimelineSpanResponse"][];
         };
         /**
          * RegenerateDescriptionEnum
@@ -7631,6 +7670,19 @@ export interface components {
             decoder_errors?: number | null;
             /** Decoder Detail */
             decoder_detail?: string | null;
+        };
+        /** StreamMediaSummaryResponse */
+        StreamMediaSummaryResponse: {
+            /** Video Codec */
+            video_codec: string | null;
+            /** Audio Rate */
+            audio_rate: number | null;
+            /** Audio Codec */
+            audio_codec: string | null;
+            /** Has Audio */
+            has_audio: boolean | null;
+            /** Bitrate */
+            bitrate: number | null;
         };
         /** SubmitPlusBody */
         SubmitPlusBody: {
@@ -12774,13 +12826,19 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful Response */
+            /** @description Latest camera frame, cached preview frame, or placeholder error image. */
             200: {
                 headers: {
+                    /** @description Set to 'true' when the camera is offline and the response body is a cached preview frame. */
+                    "X-Frigate-Offline"?: "true";
+                    /** @description Set to 'true' when neither a live frame nor a preview frame is available and the response body is the camera error placeholder image. */
+                    "X-Frigate-Placeholder"?: "true";
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "image/jpeg": unknown;
+                    "image/png": unknown;
+                    "image/webp": unknown;
                 };
             };
             /** @description Validation Error */
@@ -13872,7 +13930,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["RecordingCoverageResponse"];
                 };
             };
             /** @description Validation Error */

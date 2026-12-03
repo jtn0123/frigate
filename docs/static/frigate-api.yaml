@@ -6129,10 +6129,28 @@ paths:
             title: Store
       responses:
         '200':
-          description: Successful Response
+          description: Latest camera frame, cached preview frame, or placeholder
+            error image.
           content:
-            application/json:
-              schema: {}
+            image/jpeg: {}
+            image/png: {}
+            image/webp: {}
+          headers:
+            X-Frigate-Offline:
+              description: Set to 'true' when the camera is offline and the 
+                response body is a cached preview frame.
+              schema:
+                type: string
+                enum:
+                  - 'true'
+            X-Frigate-Placeholder:
+              description: Set to 'true' when neither a live frame nor a preview
+                frame is available and the response body is the camera error 
+                placeholder image.
+              schema:
+                type: string
+                enum:
+                  - 'true'
         '422':
           description: Validation Error
           content:
@@ -7577,7 +7595,8 @@ paths:
           description: Successful Response
           content:
             application/json:
-              schema: {}
+              schema:
+                $ref: '#/components/schemas/RecordingCoverageResponse'
         '422':
           description: Validation Error
           content:
@@ -11767,6 +11786,23 @@ components:
         - recordings
         - preview
       title: PlaybackSourceEnum
+    PlaybackTimelineSpanResponse:
+      properties:
+        start_time:
+          type: number
+          title: Start Time
+        end_time:
+          type: number
+          title: End Time
+        duration:
+          type: integer
+          title: Duration
+      type: object
+      required:
+        - start_time
+        - end_time
+        - duration
+      title: PlaybackTimelineSpanResponse
     PreviewModel:
       properties:
         camera:
@@ -11854,6 +11890,80 @@ components:
         - windows
       title: QuietHoursCameraState
       description: Whether one camera's alert pushes are held back right now.
+    RecordingCoverageResponse:
+      properties:
+        spans:
+          items:
+            $ref: '#/components/schemas/RecordingCoverageSpanResponse'
+          type: array
+          title: Spans
+        codecs_compatible:
+          type: boolean
+          title: Codecs Compatible
+        streams:
+          additionalProperties:
+            $ref: '#/components/schemas/StreamMediaSummaryResponse'
+          propertyNames:
+            enum:
+              - main
+              - sub
+          type: object
+          title: Streams
+        timelines:
+          anyOf:
+            - $ref: '#/components/schemas/RecordingCoverageTimelinesResponse'
+            - type: 'null'
+      type: object
+      required:
+        - spans
+        - codecs_compatible
+        - streams
+      title: RecordingCoverageResponse
+    RecordingCoverageSpanResponse:
+      properties:
+        start_time:
+          type: number
+          title: Start Time
+        end_time:
+          type: number
+          title: End Time
+        streams:
+          items:
+            type: string
+            enum:
+              - main
+              - sub
+          type: array
+          title: Streams
+      type: object
+      required:
+        - start_time
+        - end_time
+        - streams
+      title: RecordingCoverageSpanResponse
+    RecordingCoverageTimelinesResponse:
+      properties:
+        auto:
+          items:
+            $ref: '#/components/schemas/PlaybackTimelineSpanResponse'
+          type: array
+          title: Auto
+        main:
+          items:
+            $ref: '#/components/schemas/PlaybackTimelineSpanResponse'
+          type: array
+          title: Main
+        sub:
+          items:
+            $ref: '#/components/schemas/PlaybackTimelineSpanResponse'
+          type: array
+          title: Sub
+      type: object
+      required:
+        - auto
+        - main
+        - sub
+      title: RecordingCoverageTimelinesResponse
     RegenerateDescriptionEnum:
       type: string
       enum:
@@ -12362,6 +12472,41 @@ components:
         - elapsed_ms
       title: StreamDiagnosticsResponse
       description: Available stream probe measurements.
+    StreamMediaSummaryResponse:
+      properties:
+        video_codec:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Video Codec
+        audio_rate:
+          anyOf:
+            - type: integer
+            - type: 'null'
+          title: Audio Rate
+        audio_codec:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Audio Codec
+        has_audio:
+          anyOf:
+            - type: boolean
+            - type: 'null'
+          title: Has Audio
+        bitrate:
+          anyOf:
+            - type: integer
+            - type: 'null'
+          title: Bitrate
+      type: object
+      required:
+        - video_codec
+        - audio_rate
+        - audio_codec
+        - has_audio
+        - bitrate
+      title: StreamMediaSummaryResponse
     SubmitPlusBody:
       properties:
         include_annotation:
