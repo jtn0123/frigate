@@ -28,6 +28,37 @@ class ServerContractTest {
         server.enqueue(MockResponse.Builder().body(body).build())
     }
 
+    private val requests by lazy {
+        val fixture = requireNotNull(javaClass.getResource("/contract/requests.json"))
+        frigateJson.decodeFromString<Map<String, Map<String, String>>>(fixture.readText())
+    }
+
+    @Test
+    fun reviewRequestsMatchTheServerWindows() = runTest {
+        val paths = requests.getValue("reviews")
+        reply("reviews_rolling")
+        reply("reviews_cursor")
+        reply("reviews_after")
+        reply("reviews_calendar")
+        server.enqueue(MockResponse.Builder().code(404).build())
+
+        api.reviewDay(limit = 3, window = null, rollingAfter = { start + 3600 - 86400 }) {}
+        api.reviewPage(limit = 12, after = 0)
+        val calendar = DayWindow.of(day.minusDays(1), ZoneOffset.UTC)
+        api.reviewDay(limit = 12, window = calendar, rollingAfter = { error("Expected calendar bounds") }) {}
+
+        val expected = listOf("rolling", "cursor", "after", "calendar").map(paths::getValue)
+        assertEquals(expected, List(server.requestCount) { server.takeRequest().target })
+    }
+
+    @Test
+    fun liveRequestsMatchTheStreamAdmissionContract() {
+        val origin = server.url("/").toString().replaceFirst("http", "ws").removeSuffix("/")
+        for ((stream, path) in requests.getValue("streams")) {
+            assertEquals(origin + path, api.liveUrl(stream))
+        }
+    }
+
     @Test
     fun reviewsAndSearch() = runTest {
         reply("reviews")
