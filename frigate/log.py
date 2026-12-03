@@ -96,6 +96,8 @@ def apply_log_levels(default: str, log_levels: dict[str, LogLevel]) -> None:
         "PIL": LogLevel.warning,
         "numba": LogLevel.warning,
         "google_genai.models": LogLevel.warning,
+        # its debug lines print request lines, Reolink passwords included (E53)
+        "urllib3": LogLevel.warning,
         **log_levels,
     }
 
