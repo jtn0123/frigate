@@ -735,6 +735,8 @@
   public static androidx.datastore.core.DataStore create$default(androidx.datastore.preferences.core.PreferenceDataStoreFactory, androidx.datastore.core.handlers.ReplaceFileCorruptionHandler, java.util.List, kotlinx.coroutines.CoroutineScope, kotlin.jvm.functions.Function0, int, java.lang.Object);
   androidx.datastore.preferences.core.PreferenceDataStoreFactory INSTANCE;
 }
+-keep class androidx.datastore.preferences.core.Preferences {
+}
 -keep enum androidx.lifecycle.Lifecycle$Event {
   androidx.lifecycle.Lifecycle$Event ON_RESUME;
 }
@@ -770,7 +772,19 @@
 }
 -keep class com.google.common.util.concurrent.SettableFuture {
 }
+-keep class com.jtn.frigateviewer.AppContainer {
+  public <init>(com.jtn.frigateviewer.data.SettingsStore, com.jtn.frigateviewer.data.MediaFiles, kotlin.jvm.functions.Function0, kotlin.jvm.functions.Function2, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public com.jtn.frigateviewer.data.SettingsStore getSettingsStore();
+}
+-keep class com.jtn.frigateviewer.FrigateApp {
+  public com.jtn.frigateviewer.AppContainer getContainer();
+  public void setContainer(com.jtn.frigateviewer.AppContainer);
+}
 -keep class com.jtn.frigateviewer.MainActivity {
+}
+-keep class com.jtn.frigateviewer.data.CleartextRoutes {
+}
+-keep interface com.jtn.frigateviewer.data.MediaFiles {
 }
 -keep class com.jtn.frigateviewer.data.ServerSettings {
   public <init>(java.lang.String, java.lang.String, java.lang.String, java.lang.String, boolean, java.lang.String, int, boolean, boolean, java.lang.String, boolean, boolean, long, com.jtn.frigateviewer.data.SignOutReason, com.jtn.frigateviewer.data.StorageState, long, boolean, boolean, java.util.Set, java.util.Map, int, kotlin.jvm.internal.DefaultConstructorMarker);
@@ -779,8 +793,10 @@
 }
 -keep class com.jtn.frigateviewer.data.SettingsStore {
   public <init>(androidx.datastore.core.DataStore, com.jtn.frigateviewer.data.TokenCipher, androidx.datastore.core.DataStore, kotlinx.coroutines.CoroutineDispatcher, com.jtn.frigateviewer.data.TokenCipher, com.jtn.frigateviewer.data.TokenCipher, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public com.jtn.frigateviewer.data.CleartextRoutes getRoutes$app();
   public kotlinx.coroutines.flow.Flow getSettings();
   public java.lang.Object save(com.jtn.frigateviewer.data.ServerSettings, kotlin.coroutines.Continuation);
+  public void setRoutes$app(com.jtn.frigateviewer.data.CleartextRoutes);
 }
 -keep enum com.jtn.frigateviewer.data.SignOutReason {
 }
@@ -795,6 +811,8 @@
   public boolean isEncrypted(java.lang.String);
   int $stable;
   com.jtn.frigateviewer.data.TokenCipher$Companion Companion;
+}
+-keep class com.jtn.frigateviewer.tunnel.RemoteAccess {
 }
 -keep class com.jtn.frigateviewer.tunnel.WireGuardBackend {
   public <init>(android.content.Context);
@@ -923,6 +941,7 @@
   public static java.util.List sortedWith(java.lang.Iterable, java.util.Comparator);
   public static java.util.List takeLast(java.util.List, int);
   public static java.util.List toList(java.lang.Iterable);
+  public static java.util.List toMutableList(java.util.Collection);
   public static java.util.Set toSet(java.lang.Iterable);
 }
 -keep class kotlin.collections.MapsKt {
@@ -1053,6 +1072,8 @@
 -keep @interface kotlin.jvm.JvmName {
   public java.lang.String name();
 }
+-keep @interface kotlin.jvm.JvmOverloads {
+}
 -keep @interface kotlin.jvm.JvmStatic {
 }
 -keep interface kotlin.jvm.functions.Function0 {
@@ -1158,6 +1179,11 @@
   public static java.util.List toList(kotlin.sequences.Sequence);
   public static kotlin.sequences.Sequence zipWithNext(kotlin.sequences.Sequence, kotlin.jvm.functions.Function2);
 }
+-keep class kotlin.text.CharsKt {
+}
+-keep class kotlin.text.CharsKt__CharJVMKt {
+  public static int checkRadix(int);
+}
 -keep class kotlin.text.Regex {
   public <init>(java.lang.String);
   public java.lang.String replace(java.lang.CharSequence, java.lang.String);
@@ -1167,10 +1193,13 @@
 -keep class kotlin.text.StringsKt__StringsJVMKt {
   public static java.lang.String decodeToString(byte[]);
   public static boolean equals(java.lang.String, java.lang.String, boolean);
+  public static boolean startsWith$default(java.lang.String, java.lang.String, boolean, int, java.lang.Object);
 }
 -keep class kotlin.text.StringsKt__StringsKt {
   public static boolean contains$default(java.lang.CharSequence, java.lang.CharSequence, boolean, int, java.lang.Object);
   public static boolean contains(java.lang.CharSequence, java.lang.CharSequence, boolean);
+  public static java.util.List split$default(java.lang.CharSequence, char[], boolean, int, int, java.lang.Object);
+  public static java.lang.CharSequence trim(java.lang.CharSequence);
 }
 -keep class kotlin.text.StringsKt___StringsKt {
   public static java.lang.String dropLast(java.lang.String, int);
@@ -1444,6 +1473,251 @@
 -keep class kotlinx.coroutines.selects.SelectImplementation {
   public <init>(kotlin.coroutines.CoroutineContext);
   public java.lang.Object doSelect(kotlin.coroutines.Continuation);
+}
+-keep class okhttp3.Handshake$Companion {
+  public okhttp3.Handshake get(javax.net.ssl.SSLSession);
+}
+-keep class okhttp3.Handshake {
+  okhttp3.Handshake$Companion Companion;
+}
+-keep class okhttp3.Headers$Builder {
+  public <init>();
+  public okhttp3.Headers$Builder add(java.lang.String);
+  public okhttp3.Headers$Builder add(java.lang.String, java.lang.String);
+  public okhttp3.Headers build();
+  public okhttp3.Headers$Builder removeAll(java.lang.String);
+}
+-keep class okhttp3.Headers$Companion {
+  public okhttp3.Headers of(java.lang.String[]);
+}
+-keep class okhttp3.Headers {
+  public java.lang.String get(java.lang.String);
+  public java.util.Iterator iterator();
+  public okhttp3.Headers$Builder newBuilder();
+  public int size();
+  okhttp3.Headers$Companion Companion;
+}
+-keep class okhttp3.HttpUrl$Builder {
+  public <init>();
+  public okhttp3.HttpUrl build();
+  public okhttp3.HttpUrl$Builder host(java.lang.String);
+  public okhttp3.HttpUrl$Builder port(int);
+  public okhttp3.HttpUrl$Builder scheme(java.lang.String);
+}
+-keep class okhttp3.HttpUrl$Companion {
+  public okhttp3.HttpUrl get(java.lang.String);
+  public okhttp3.HttpUrl parse(java.lang.String);
+}
+-keep class okhttp3.HttpUrl {
+  public java.lang.String encodedPath();
+  public java.lang.String host();
+  public okhttp3.HttpUrl resolve(java.lang.String);
+  public java.lang.String toString();
+  okhttp3.HttpUrl$Companion Companion;
+}
+-keep class okhttp3.Protocol$Companion {
+  public okhttp3.Protocol get(java.lang.String);
+}
+-keep enum okhttp3.Protocol {
+  okhttp3.Protocol$Companion Companion;
+  okhttp3.Protocol H2_PRIOR_KNOWLEDGE;
+  okhttp3.Protocol HTTP_1_1;
+  okhttp3.Protocol HTTP_2;
+}
+-keep class okhttp3.Request$Builder {
+  public <init>();
+  public okhttp3.Request build();
+  public okhttp3.Request$Builder headers(okhttp3.Headers);
+  public okhttp3.Request$Builder url(java.lang.String);
+}
+-keep class okhttp3.Request {
+}
+-keep class okhttp3.Response$Builder {
+  public <init>();
+  public okhttp3.Response build();
+  public okhttp3.Response$Builder code(int);
+  public okhttp3.Response$Builder headers(okhttp3.Headers);
+  public okhttp3.Response$Builder message(java.lang.String);
+  public okhttp3.Response$Builder protocol(okhttp3.Protocol);
+  public okhttp3.Response$Builder request(okhttp3.Request);
+}
+-keep class okhttp3.Response {
+}
+-keep class okhttp3.WebSocketListener {
+}
+-keep class okhttp3.internal.Internal {
+  public static okhttp3.Headers$Builder addHeaderLenient(okhttp3.Headers$Builder, java.lang.String);
+  public static okhttp3.Headers$Builder addHeaderLenient(okhttp3.Headers$Builder, java.lang.String, java.lang.String);
+}
+-keep class okhttp3.internal._UtilCommonKt {
+  public static void closeQuietly(java.io.Closeable);
+}
+-keep class okhttp3.internal._UtilJvmKt {
+  public static void closeQuietly(java.net.ServerSocket);
+  public static void closeQuietly(java.net.Socket);
+  public static java.util.List immutableListOf(java.lang.Object[]);
+  public static java.util.concurrent.ThreadFactory threadFactory(java.lang.String, boolean);
+  public static java.util.List toImmutableList(java.util.List);
+}
+-keep class okhttp3.internal.concurrent.TaskQueue {
+  public static void execute$default(okhttp3.internal.concurrent.TaskQueue, java.lang.String, long, boolean, kotlin.jvm.functions.Function0, int, java.lang.Object);
+  public java.util.concurrent.CountDownLatch idleLatch();
+}
+-keep interface okhttp3.internal.concurrent.TaskRunner$Backend {
+}
+-keep class okhttp3.internal.concurrent.TaskRunner$RealBackend {
+  public <init>(java.util.concurrent.ThreadFactory);
+  public void shutdown();
+}
+-keep class okhttp3.internal.concurrent.TaskRunner {
+  public <init>(okhttp3.internal.concurrent.TaskRunner$Backend, java.util.logging.Logger, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public java.util.List activeQueues();
+  public okhttp3.internal.concurrent.TaskQueue newQueue();
+}
+-keep interface okhttp3.internal.connection.BufferedSocket {
+  public void cancel();
+  public okio.BufferedSink getSink();
+  public okio.Sink getSink();
+  public okio.BufferedSource getSource();
+  public okio.Source getSource();
+}
+-keep class okhttp3.internal.http.HttpMethod {
+  public static boolean permitsRequestBody(java.lang.String);
+}
+-keep class okhttp3.internal.http2.ErrorCode$Companion {
+  public okhttp3.internal.http2.ErrorCode fromHttp2(int);
+}
+-keep enum okhttp3.internal.http2.ErrorCode {
+  public int getHttpCode();
+  okhttp3.internal.http2.ErrorCode$Companion Companion;
+  okhttp3.internal.http2.ErrorCode NO_ERROR;
+}
+-keep class okhttp3.internal.http2.Header {
+  public <init>(java.lang.String, java.lang.String);
+  public <init>(okio.ByteString, java.lang.String);
+  okio.ByteString RESPONSE_STATUS;
+  okio.ByteString TARGET_AUTHORITY;
+  okio.ByteString TARGET_METHOD;
+  okio.ByteString TARGET_PATH;
+}
+-keep class okhttp3.internal.http2.Http2Connection$Builder {
+  public <init>(boolean, okhttp3.internal.concurrent.TaskRunner);
+  public okhttp3.internal.http2.Http2Connection build();
+  public okhttp3.internal.http2.Http2Connection$Builder listener(okhttp3.internal.http2.Http2Connection$Listener);
+  public okhttp3.internal.http2.Http2Connection$Builder socket(okhttp3.internal.connection.BufferedSocket, java.lang.String);
+}
+-keep class okhttp3.internal.http2.Http2Connection$Listener {
+  public <init>();
+  public void onStream(okhttp3.internal.http2.Http2Stream);
+}
+-keep class okhttp3.internal.http2.Http2Connection {
+  public okhttp3.internal.http2.Http2Stream pushStream(int, java.util.List, boolean);
+  public void setSettings(okhttp3.internal.http2.Settings);
+  public void shutdown(okhttp3.internal.http2.ErrorCode);
+  public static void start$default(okhttp3.internal.http2.Http2Connection, boolean, int, java.lang.Object);
+}
+-keep class okhttp3.internal.http2.Http2Stream$FramingSink {
+}
+-keep class okhttp3.internal.http2.Http2Stream$FramingSource {
+}
+-keep class okhttp3.internal.http2.Http2Stream {
+  public void close(okhttp3.internal.http2.ErrorCode, java.io.IOException);
+  public void enqueueTrailers(okhttp3.Headers);
+  public okhttp3.internal.http2.Http2Connection getConnection();
+  public int getId();
+  public okhttp3.internal.http2.Http2Stream$FramingSink getSink();
+  public okhttp3.internal.http2.Http2Stream$FramingSource getSource();
+  public static okhttp3.Headers takeHeaders$default(okhttp3.internal.http2.Http2Stream, boolean, int, java.lang.Object);
+  public void writeHeaders(java.util.List, boolean, boolean);
+}
+-keep class okhttp3.internal.http2.Settings {
+  public <init>();
+  public void clear();
+  public void merge(okhttp3.internal.http2.Settings);
+}
+-keep class okhttp3.internal.platform.Platform$Companion {
+  public okhttp3.internal.platform.Platform get();
+}
+-keep class okhttp3.internal.platform.Platform {
+  public void afterHandshake(javax.net.ssl.SSLSocket);
+  public void configureTlsExtensions(javax.net.ssl.SSLSocket, java.lang.String, java.util.List, okio.ByteString);
+  public java.util.List getHandshakeServerNames(javax.net.ssl.SSLSocket);
+  public java.lang.String getSelectedProtocol(javax.net.ssl.SSLSocket);
+  public javax.net.ServerSocketFactory getServerSocketFactory();
+  okhttp3.internal.platform.Platform$Companion Companion;
+}
+-keep class okhttp3.internal.ws.RealWebSocket {
+  public <init>(okhttp3.internal.concurrent.TaskRunner, okhttp3.Request, okhttp3.WebSocketListener, java.util.Random, long, okhttp3.internal.ws.WebSocketExtensions, long, long);
+  public void initReaderAndWriter(java.lang.String, okhttp3.internal.connection.BufferedSocket, boolean);
+  public void loopReader(okhttp3.Response);
+}
+-keep class okhttp3.internal.ws.WebSocketExtensions$Companion {
+  public okhttp3.internal.ws.WebSocketExtensions parse(okhttp3.Headers);
+}
+-keep class okhttp3.internal.ws.WebSocketExtensions {
+  okhttp3.internal.ws.WebSocketExtensions$Companion Companion;
+}
+-keep class okhttp3.internal.ws.WebSocketProtocol {
+  public java.lang.String acceptHeader(java.lang.String);
+  okhttp3.internal.ws.WebSocketProtocol INSTANCE;
+}
+-keep class okio.Buffer {
+  public <init>();
+  public okio.Buffer clone();
+  public static okio.Buffer copyTo$default(okio.Buffer, okio.Buffer, long, int, java.lang.Object);
+  public boolean exhausted();
+  public long read(okio.Buffer, long);
+  public okio.ByteString readByteString();
+  public long size();
+  public void skip(long);
+  public void write(okio.Buffer, long);
+  public okio.Buffer writeHexadecimalUnsignedLong(long);
+  public okio.Buffer writeUtf8(java.lang.String);
+}
+-keep interface okio.BufferedSink {
+  public okio.BufferedSink emitCompleteSegments();
+  public void flush();
+  public okio.Buffer getBuffer();
+  public okio.BufferedSink write(okio.Source, long);
+  public long writeAll(okio.Source);
+  public okio.BufferedSink writeUtf8(java.lang.String);
+}
+-keep interface okio.BufferedSource {
+  public boolean exhausted();
+  public java.lang.String readUtf8LineStrict();
+}
+-keep class okio.ByteString {
+  public int size();
+  public java.lang.String utf8();
+}
+-keep class okio.ForwardingSink {
+  public <init>(okio.Sink);
+  public void close();
+}
+-keep class okio.ForwardingSource {
+  public <init>(okio.Source);
+  public void close();
+}
+-keep class okio.Okio {
+  public static okio.BufferedSink buffer(okio.Sink);
+  public static okio.BufferedSource buffer(okio.Source);
+  public static okio.Socket socket(java.net.Socket);
+}
+-keep interface okio.Sink {
+  public void close();
+  public void flush();
+  public okio.Timeout timeout();
+  public void write(okio.Buffer, long);
+}
+-keep interface okio.Socket {
+  public void cancel();
+  public okio.Sink getSink();
+  public okio.Source getSource();
+}
+-keep interface okio.Source {
+}
+-keep class okio.Timeout {
+  okio.Timeout NONE;
 }
 -keep @interface org.jetbrains.annotations.NotNull {
 }
