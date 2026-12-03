@@ -1,7 +1,6 @@
 package com.jtn.frigateviewer.ui
 
 import android.graphics.Bitmap
-import android.os.Looper
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
@@ -11,8 +10,9 @@ import androidx.compose.ui.unit.dp
 import androidx.media3.exoplayer.ExoPlayer
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.Session
+import com.jtn.frigateviewer.runMainLooper
+import com.jtn.frigateviewer.waitUntil
 import java.io.ByteArrayOutputStream
-import java.time.Duration
 import java.util.concurrent.ConcurrentLinkedQueue
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.Dispatcher
@@ -26,7 +26,6 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.GraphicsMode
 
 /** The picture under live video: only as tall as it shows, light to hold, and slower once the video gives up. */
@@ -97,13 +96,10 @@ class LiveSnapshotTest {
      * a tenth of a second at a time, where the reconnects and pictures wait, until [condition].
      */
     private fun awaitVideo(condition: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + TIMEOUT_MS
-        while (!compose.runOnIdle(condition)) {
-            check(System.currentTimeMillis() < deadline) { "Timed out" }
-            Thread.sleep(10)
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(STEP_MS))
+        waitUntil("live snapshot and playback state", TIMEOUT_MS, between = {
+            runMainLooper(STEP_MS)
             compose.mainClock.advanceTimeBy(STEP_MS)
-        }
+        }) { compose.runOnIdle(condition) }
     }
 
     private companion object {

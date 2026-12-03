@@ -8,14 +8,21 @@ import com.jtn.frigateviewer.data.thumbnailUrl
 import com.jtn.frigateviewer.ui.testRoutes
 import com.jtn.frigateviewer.ui.title
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.runBlocking
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeoutOrNull
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import mockwebserver3.SocketEffect
 import mockwebserver3.junit4.MockWebServerRule
+import okhttp3.Call
+import okhttp3.EventListener
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -76,15 +83,23 @@ class FrigateApiTest {
     }
 
     @Test
-    fun aTimeoutCancelsTheCallInsteadOfWaitingForTheServer() = runBlocking {
-        server.enqueue(MockResponse.Builder().headersDelay(10, TimeUnit.SECONDS).body("0.17.0").build())
-        val started = System.nanoTime()
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun aTimeoutCancelsTheCallInsteadOfWaitingForTheServer() = runTest {
+        // The server never answers, so only cancelling the call ends it before OkHttp's 30 s read timeout.
+        server.enqueue(MockResponse.Builder().onResponseStart(SocketEffect.Stall).build())
+        val cancelled = AtomicBoolean()
+        val client = buildHttpClient(null, pin = null, testRoutes).newBuilder().eventListener(
+            object : EventListener() {
+                override fun canceled(call: Call) = cancelled.set(true)
+            },
+        ).build()
+        val result = async { withTimeoutOrNull(300) { FrigateApi(client, server.url("/").toString()).version() } }
+        runCurrent()
+        assertNotNull("The request reached the server", server.takeRequest(5, TimeUnit.SECONDS))
 
-        val result = withTimeoutOrNull(300) { api().version() }
-
-        val ms = (System.nanoTime() - started) / 1_000_000
-        assertNull(result)
-        assertTrue("Gave up after $ms ms", ms < 3_000)
+        assertNull(result.await())
+        assertEquals(300L, currentTime)
+        assertTrue("The timeout cancelled the call", cancelled.get())
     }
 
     @Test

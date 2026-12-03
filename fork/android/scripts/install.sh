@@ -5,12 +5,14 @@
 #
 # <host:port> is the address under Settings > Developer options > Wireless
 # debugging on the phone; the port changes each time it is turned on. The
-# release build is installed unless --debug is given.
+# release build is installed unless --debug is given; scripts/release.sh
+# builds it and keeps a copy with its R8 mapping. --no-build installs the
+# last build from app/build as it is.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 if [[ $# -lt 1 || "$1" == -* ]]; then
-    sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
 fi
 target="$1"
@@ -30,9 +32,12 @@ if [[ -z "${JAVA_HOME:-}" && -x /usr/libexec/java_home ]]; then
     export JAVA_HOME
 fi
 
-if [[ $build == 1 ]]; then
-    task=":app:assemble$(tr '[:lower:]' '[:upper:]' <<< "${variant:0:1}")${variant:1}"
-    ./gradlew -q "$task"
+apk="app/build/outputs/apk/$variant/app-$variant.apk"
+if [[ $build == 1 && $variant == release ]]; then
+    apk="$(scripts/release.sh)/app-release.apk"
+    echo "Kept with its R8 mapping in ${apk%/*}"
+elif [[ $build == 1 ]]; then
+    ./gradlew -q :app:assembleDebug
 fi
 
 if ! adb connect "$target" | grep -q "connected to"; then
@@ -41,7 +46,6 @@ if ! adb connect "$target" | grep -q "connected to"; then
     exit 1
 fi
 
-apk="app/build/outputs/apk/$variant/app-$variant.apk"
 package="com.jtn.frigateviewer"
 [[ $variant == debug ]] && package="$package.debug"
 

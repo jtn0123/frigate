@@ -14,12 +14,12 @@ import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.exoplayer.ExoPlayer
 import com.jtn.frigateviewer.waitOnMain
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import mockwebserver3.MockResponse
+import mockwebserver3.SocketEffect
 import mockwebserver3.junit4.MockWebServerRule
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -164,7 +164,7 @@ class VodPlaybackTest {
     @Test
     fun turningThePhoneKeepsTheSamePlayer() {
         // Leave the player available to inspect. The default stub body is an invalid playlist.
-        playlist = { MockResponse.Builder().headersDelay(30, TimeUnit.SECONDS).build() }
+        playlist = { MockResponse.Builder().onResponseStart(SocketEffect.Stall).build() }
         openRecording()
         compose.onNodeWithContentDescription("Fullscreen").assertExists()
         compose.onNodeWithContentDescription("Zoom in").performClick()

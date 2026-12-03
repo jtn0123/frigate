@@ -1,6 +1,8 @@
 package com.jtn.frigateviewer.ui
 
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.lifecycle.SavedStateHandle
+import com.jtn.frigateviewer.awaitIo
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.TunnelSettings
@@ -11,17 +13,28 @@ import com.jtn.frigateviewer.tunnel.OriginAnswer
 import com.jtn.frigateviewer.tunnel.Probe
 import com.jtn.frigateviewer.tunnel.Reach
 import com.jtn.frigateviewer.tunnel.RemoteAccess
+import com.jtn.frigateviewer.tunnel.TunnelLog
 import com.jtn.frigateviewer.tunnel.TunnelStatus
 import com.jtn.frigateviewer.tunnel.tunnelFile
-import com.jtn.frigateviewer.waitUntil
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.setMain
 import mockwebserver3.MockResponse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -50,8 +63,8 @@ class CameraRouteTest : ViewerSessionFixture() {
         }
         try {
             runOnMain { vm.refreshCameras() }
-            assertTrue(retryReceived.await(5, TimeUnit.SECONDS))
-            assertTrue(runOnMain { vm.cameraStatus.refreshing && vm.cameras == Remote.Loading })
+            assertTrue("The retry asked the server again", retryReceived.await(5, TimeUnit.SECONDS))
+            assertTrue("The retry shows as loading", runOnMain { vm.cameraStatus.refreshing && vm.cameras == Remote.Loading })
         } finally {
             finish.countDown()
         }
@@ -174,29 +187,62 @@ class CameraRouteTest : ViewerSessionFixture() {
     }
 
     @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun authBackoffLeavesTheRunningTunnelUpAcrossThreeRetries() {
+        // The view model, the tunnel and their settings share one virtual clock, so
+        // the 1, 2 and 4 s backoffs and the tunnel's own retry take no real time.
+        // Only the requests to the fake server are real, and each wait is for one.
+        val testMain = StandardTestDispatcher()
+        val scheduler = testMain.scheduler
+        val timed = CoroutineScope(testMain + SupervisorJob())
+        val clock = { scheduler.currentTime }
+        val settings = testSettingsStore(File(temp.newFolder(), "server.preferences_pb"), timed, testMain)
         val backend = FakeBackend().apply { answers = false }
         val route = FakeRoute(Reach.DIRECT).apply { packet = { OriginAnswer.UNREACHED } }
-        val remote = tunnel(backend, route, handshakeMs = 10)
-        await("home route") { remote.routeDecision.value.routeReady }
-        val vm = viewModel(remoteAccess = remote)
-        await("initial cameras") { vm.cameras is Remote.Ready }
-        hooks["/api/fork/app/config"] = { MockResponse.Builder().code(401).build() }
-        hooks["/api/profile"] = { MockResponse.Builder().code(503).build() }
-        runOnMain {
+        Dispatchers.setMain(testMain)
+        try {
+            val saved = timed.launch {
+                settings.save(ServerSettings(baseUrl = url(), username = "admin", token = "saved"))
+                settings.saveTunnel(TunnelSettings(tunnelFile(), "test", true))
+            }
+            scheduler.awaitIo("saved settings") { saved.isCompleted }
+            val log = TunnelLog(clock = clock)
+            val remote = RemoteAccess(timed, settings, backend, route, "test", handshakeMs = 10, log = log, clock = clock)
+            remote.foreground()
+            scheduler.awaitIo("home route") { remote.routeDecision.value.routeReady }
+            val vm = AppViewModel(SavedStateHandle(), settings, remoteAccess = remote, elapsed = clock)
+            viewModels += vm
+            scheduler.awaitIo("initial cameras") { vm.cameras is Remote.Ready }
+            hooks["/api/fork/app/config"] = { MockResponse.Builder().code(401).build() }
+            hooks["/api/profile"] = { MockResponse.Builder().code(503).build() }
             vm.foreground(true)
             vm.refreshCameras()
+            scheduler.awaitIo("401 with an unreachable verification probe") { vm.authState == AuthState.RECONNECT }
+            route.reach = Reach.NOT_DIRECT
+            remote.check()
+            // The tunnel side is all fakes, so its 10 ms wait for a handshake runs on virtual
+            // time, in steps, and ends well before the first 1 s backoff is due.
+            val settleBy = scheduler.currentTime + 500
+            while ((remote.routeDecision.value.status as? TunnelStatus.Failed)?.noAnswer != true) {
+                assertTrue("The silent tunnel settled within 500 ms", scheduler.currentTime < settleBy)
+                scheduler.advanceTimeBy(10)
+                scheduler.runCurrent()
+            }
+            // RECONNECT is set together with the next backoff, so each wait ends with it scheduled.
+            listOf(1_000L, 2_000L, 4_000L).forEachIndexed { index, backoff ->
+                scheduler.advanceTimeBy(backoff)
+                scheduler.awaitIo("verification after backoff ${index + 1}") {
+                    vm.authHistory.entries.count { "API BACKOFF" in it.text } == index + 1 && vm.authState == AuthState.RECONNECT
+                }
+            }
+            assertTrue(route.tunnelProbes >= 2)
+            assertEquals(1, backend.ups.size)
+            assertEquals(0, backend.downs.get())
+        } finally {
+            timed.cancel()
+            scheduler.runCurrent()
+            Dispatchers.setMain(main)
         }
-        await("401 with an unreachable verification probe") { vm.authState == AuthState.RECONNECT }
-        route.reach = Reach.NOT_DIRECT
-        runOnMain { remote.check() }
-        await("settled silent tunnel") { (remote.routeDecision.value.status as? TunnelStatus.Failed)?.noAnswer == true }
-        waitUntil("three backoff probes", timeoutMs = 20_000) {
-            runOnMain { vm.authHistory.entries.count { "API BACKOFF" in it.text } >= 3 && vm.authState == AuthState.RECONNECT }
-        }
-        assertTrue(route.tunnelProbes >= 2)
-        assertEquals(1, backend.ups.size)
-        assertEquals(0, backend.downs.get())
     }
 
     @Test
@@ -307,6 +353,37 @@ class CameraRouteTest : ViewerSessionFixture() {
     }
 
     @Test
+    fun aRetryAsksAgainWhileTheFailedReadIsStillSavingItsResult() {
+        // A read that has shown its failure goes on to save it for the next start. The suite
+        // only sometimes retried inside that save; holding the store's IO keeps it open.
+        val io = HeldDispatcher()
+        store = testSettingsStore(File(temp.newFolder(), "server.preferences_pb"), storeScope, io)
+        val remote = tunnel(FakeBackend(), FakeRoute(Reach.NO_NETWORK))
+        await("no network") { remote.status == TunnelStatus.NoNetwork }
+        val asked = CountDownLatch(1)
+        val answer = CountDownLatch(1)
+        hooks["/api/fork/app/config"] = {
+            asked.countDown()
+            check(answer.await(5, TimeUnit.SECONDS))
+            MockResponse.Builder().code(503).build()
+        }
+        val vm = viewModel(remoteAccess = remote)
+        assertTrue(asked.await(5, TimeUnit.SECONDS))
+        io.hold()
+        try {
+            answer.countDown()
+            await("camera failure shown while it is saved") { vm.cameras is Remote.Failed }
+            hooks["/api/fork/app/config"] = { MockResponse.Builder().body("""{"cameras":{"front":{}}}""").build() }
+            runOnMain { vm.refreshCameras() }
+            await("retried camera list") { vm.cameraByName("front") != null }
+            assertEquals(2, paths.count { it == "/api/fork/app/config" })
+        } finally {
+            answer.countDown()
+            io.release()
+        }
+    }
+
+    @Test
     fun coldStartWithAFailedTunnelShowsACameraFailureAndAllowsRetry() {
         val remote = tunnel(FakeBackend().apply { failure = "unavailable" }, FakeRoute(Reach.NOT_DIRECT))
         await("failed tunnel") { remote.status is TunnelStatus.Failed }
@@ -390,5 +467,26 @@ class CameraRouteTest : ViewerSessionFixture() {
         }
         await("camera list restored without another route change") { vm.authState == AuthState.READY && vm.cameraByName("front") != null }
         assertEquals(1, paths.count { it == "/api/fork/app/config" })
+    }
+}
+
+/** [Dispatchers.IO], except that work dispatched between [hold] and [release] waits for [release]. */
+private class HeldDispatcher : CoroutineDispatcher() {
+    private val waiting = mutableListOf<Runnable>()
+    private var holding = false
+
+    fun hold() = synchronized(this) { holding = true }
+
+    fun release() {
+        val held = synchronized(this) {
+            holding = false
+            waiting.toList().also { waiting.clear() }
+        }
+        held.forEach { Dispatchers.IO.dispatch(EmptyCoroutineContext, it) }
+    }
+
+    override fun dispatch(context: CoroutineContext, block: Runnable) {
+        val held = synchronized(this) { holding.also { if (it) waiting += block } }
+        if (!held) Dispatchers.IO.dispatch(context, block)
     }
 }

@@ -31,7 +31,6 @@ import com.jtn.frigateviewer.data.buildHttpClient
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,8 +40,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.transformWhile
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.junit4.MockWebServerRule
 import okio.Buffer
@@ -59,6 +57,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
 /** Saving an item's clip through Frigate's exports, and sharing its snapshot, against a fake server only. */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 class ClipsTest {
     @get:Rule val compose = createComposeRule()
@@ -266,16 +265,16 @@ class ClipsTest {
     }
 
     @Test
-    fun aDoubleTapSharesTheSnapshotOnce() {
-        serverRule.server.enqueue(MockResponse.Builder().headersDelay(300, TimeUnit.MILLISECONDS).body(Buffer().write(jpeg)).build())
+    fun aDoubleTapSharesTheSnapshotOnce() = runTest {
+        serverRule.server.enqueue(MockResponse.Builder().body(Buffer().write(jpeg)).build())
         val api = FrigateApi(buildHttpClient(null, pin = null), serverRule.server.url("/").toString())
-        val clips = Clips(scope, onSessionLost = {}, media)
+        val clips = Clips(this, onSessionLost = {}, media)
         val item = ReviewItem(id = "r1", camera = "driveway", startTime = 1.0, endTime = 2.0, severity = "alert", thumbPath = "/t.webp")
 
         val first = clips.shareSnapshot(api, item, "Driveway")
         assertNull("The second tap waits for the first", clips.shareSnapshot(api, item, "Driveway"))
         assertEquals(setOf("r1"), clips.sharingSnapshots)
-        runBlocking { first!!.join() }
+        first!!.join()
 
         assertEquals(1, serverRule.server.requestCount)
         assertEquals(1, media.saved.size)
@@ -284,7 +283,7 @@ class ClipsTest {
     }
 
     @Test
-    fun resetCancelsTheActiveDownloadBeforeItCanSaveOrShare() = runBlocking {
+    fun resetCancelsTheActiveDownloadBeforeItCanSaveOrShare() = runTest {
         val started = CompletableDeferred<Unit>()
         val cancelled = CompletableDeferred<Unit>()
         val files = object : MediaFiles by media {
@@ -297,12 +296,14 @@ class ClipsTest {
                 }
             }
         }
-        val clips = Clips(scope, {}, files)
+        val clips = Clips(this, {}, files)
         val export = ExportInfo("old_session")
         clips.download(api, export, sharing = true)
-        withTimeout(5_000) { started.await() }
+        testScheduler.runCurrent()
+        assertTrue(started.isCompleted)
         clips.reset()
-        withTimeout(5_000) { cancelled.await() }
+        testScheduler.runCurrent()
+        assertTrue(cancelled.isCompleted)
         assertTrue(clips.states.isEmpty())
         assertNull(clips.share)
     }
@@ -331,59 +332,58 @@ class ClipsTest {
     private val api get() = FrigateApi(buildHttpClient(null, pin = null), serverRule.server.url("/").toString())
 
     @Test
-    fun aClipSavedInTheBackgroundIsFollowedWithoutInterruptingTheSave() {
+    fun aClipSavedInTheBackgroundIsFollowedWithoutInterruptingTheSave() = runTest {
         val jobs = FakeJobs()
-        val clips = Clips(scope, onSessionLost = {}, media, jobs)
+        val clips = Clips(backgroundScope, onSessionLost = {}, media, jobs)
 
         clips.save(api, item, "Driveway")
-        compose.awaitMain { jobs.requests.isNotEmpty() }
+        testScheduler.runCurrent()
         assertEquals(ClipRequest("r1", "driveway", 95, 125, clipName("Driveway", 100.0)), jobs.requests.single())
         assertNull("A second tap waits for the first", clips.save(api, item, "Driveway"))
 
-        runBlocking {
-            jobs.states.emit(ClipState.Downloading)
-            jobs.states.emit(ClipState.Saved("content://media/video/9"))
-        }
-        awaitState(clips) { it == ClipState.Saved("content://media/video/9") }
+        jobs.states.emit(ClipState.Downloading)
+        jobs.states.emit(ClipState.Saved("content://media/video/9"))
+        testScheduler.runCurrent()
+        assertEquals(ClipState.Saved("content://media/video/9"), clips.states["r1"])
 
         clips.save(api, item, "Driveway")
-        compose.awaitMain { jobs.requests.size == 2 }
+        testScheduler.runCurrent()
+        assertEquals(2, jobs.requests.size)
     }
 
     @Test
-    fun anOngoingEventCanSaveAnExplicitCutEndingInThePast() {
+    fun anOngoingEventCanSaveAnExplicitCutEndingInThePast() = runTest {
         val jobs = FakeJobs()
-        val clips = Clips(scope, onSessionLost = {}, media, jobs)
+        val clips = Clips(backgroundScope, onSessionLost = {}, media, jobs)
         val ongoing = item.copy(endTime = null)
         assertNull(clips.save(api, ongoing, "Driveway"))
         clips.save(api, ongoing, "Driveway", ClipRange(70, 115))
-        compose.awaitMain { jobs.requests.isNotEmpty() }
+        testScheduler.runCurrent()
         assertEquals(ClipRequest("r1/70/115", "driveway", 70, 115, clipName("Driveway", ClipRange(70, 115))), jobs.requests.single())
         assertNotEquals(jobs.requests.single().name, clipName("Driveway", ClipRange(70, 116)))
     }
 
     @Test
-    fun aJobThatEndsTheSessionSignsOutAndCancelledWorkLeavesNoState() {
+    fun aJobThatEndsTheSessionSignsOutAndCancelledWorkLeavesNoState() = runTest {
         val lost = CopyOnWriteArrayList<UiText?>()
         val jobs = FakeJobs()
-        val clips = Clips(scope, onSessionLost = { lost += it }, media, jobs)
+        val clips = Clips(backgroundScope, onSessionLost = { lost += it }, media, jobs)
 
         clips.save(api, item, "Driveway")
-        runBlocking { jobs.states.emit(ClipState.Failed(Failure.SessionExpired)) }
-        awaitState(clips) { it is ClipState.Failed }
+        jobs.states.emit(ClipState.Failed(Failure.SessionExpired))
+        testScheduler.runCurrent()
+        assertTrue(clips.states["r1"] is ClipState.Failed)
         assertEquals(listOf<UiText?>(null), lost)
 
         jobs.states = MutableSharedFlow(replay = 8)
         clips.save(api, item, "Driveway")
-        runBlocking { jobs.states.emit(null) }
-        awaitState(clips) { it == null }
+        jobs.states.emit(null)
+        testScheduler.runCurrent()
+        assertNull(clips.states["r1"])
 
         clips.reset()
         assertEquals(1, jobs.cancelled)
     }
-
-    /** Waits for the item's state to reach [condition]; the jobs report on the scope's threads. */
-    private fun awaitState(clips: Clips, condition: (ClipState?) -> Boolean) = compose.awaitMain { condition(clips.states["r1"]) }
 
     @Test
     fun namesAreSafeForFiles() {

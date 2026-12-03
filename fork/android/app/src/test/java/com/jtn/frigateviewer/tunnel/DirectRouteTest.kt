@@ -4,7 +4,11 @@ import java.net.ConnectException
 import java.net.InetAddress
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import org.junit.Assert.assertEquals
@@ -20,18 +24,18 @@ class DirectRouteTest {
     @Test
     fun anAddressThatFailsIsFollowedByTheNext() {
         val tried = mutableListOf<Pair<InetAddress, Int>>()
-        connectToAny(listOf(ipv6, ipv4), budgetMs = 2_000) { address, timeoutMs ->
+        connectToAny(listOf(ipv6, ipv4), budgetMs = 2_000, nanoTime = { 0L }) { address, timeoutMs ->
             tried += address to timeoutMs
             if (address == ipv6) throw ConnectException("Network is unreachable")
         }
         assertEquals(listOf(ipv6, ipv4), tried.map { it.first })
-        assertTrue("The first gets a share of the time, not all of it", tried[0].second <= 1_000)
+        assertEquals(listOf(1_000, 2_000), tried.map { it.second })
     }
 
     @Test
     fun whenNoneAnswersTheLastFailureIsTold() {
         val failure = runCatching {
-            connectToAny(listOf(ipv6, ipv4), budgetMs = 500) { address, _ ->
+            connectToAny(listOf(ipv6, ipv4), budgetMs = 500, nanoTime = { 0L }) { address, _ ->
                 throw SocketTimeoutException("no answer from ${address.hostAddress}")
             }
         }.exceptionOrNull()
@@ -40,16 +44,17 @@ class DirectRouteTest {
 
     @Test
     fun theTimeLimitCoversEveryAttempt() {
-        var attempts = 0
+        val budgets = mutableListOf<Int>()
+        var nowMs = 0L
         val failure = runCatching {
-            connectToAny(listOf(ipv6, ipv4, ipv4), budgetMs = 100) { _, timeoutMs ->
-                attempts++
-                Thread.sleep(timeoutMs.toLong() + 60)
+            connectToAny(listOf(ipv6, ipv4, ipv4), budgetMs = 100, nanoTime = { TimeUnit.MILLISECONDS.toNanos(nowMs) }) { _, timeoutMs ->
+                budgets += timeoutMs
+                nowMs += timeoutMs + 60
                 throw SocketTimeoutException("timed out")
             }
         }.exceptionOrNull()
         assertTrue(failure is SocketTimeoutException)
-        assertTrue("Stopped when the time was up, after $attempts", attempts < 3)
+        assertEquals(listOf(33, 3), budgets)
     }
 
     private val wifi = NetView(WIFI, vpn = false, owner = Owner.UNKNOWN, validated = true)
@@ -129,15 +134,21 @@ class DirectRouteTest {
     }
 
     @Test
-    fun aServerThatNeverAnswersIsGivenUpOnInTime() {
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun aServerThatNeverAnswersIsGivenUpOnInTime() = runTest {
         val way = ProbeWay("over Wi-Fi", otherVpn = false, lookup = {
-            kotlinx.coroutines.delay(5_000)
+            delay(5_000)
             arrayOf()
         })
-        val started = System.currentTimeMillis()
-        val probe = runBlocking { probe("https://198.51.100.7:8971/", way, budgetMs = 100) }
-        assertTrue(System.currentTimeMillis() - started < 2_000)
+        val probe = probe(
+            "https://198.51.100.7:8971/",
+            way,
+            budgetMs = 100,
+            nanoTime = { TimeUnit.MILLISECONDS.toNanos(testScheduler.currentTime) },
+            io = StandardTestDispatcher(testScheduler),
+        )
+        assertEquals(100L, testScheduler.currentTime)
         assertEquals("not reached over Wi-Fi to https port 8971 at a public IPv4 address (…7) (no answer in 100 ms)", probe.detail)
-        assertEquals(Reach.NOT_DIRECT, runBlocking { probe("not a url", way) }.reach)
+        assertEquals(Reach.NOT_DIRECT, probe("not a url", way).reach)
     }
 }

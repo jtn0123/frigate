@@ -41,6 +41,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import mockwebserver3.MockResponse
 import mockwebserver3.RecordedRequest
+import mockwebserver3.SocketEffect
 import mockwebserver3.junit4.MockWebServerRule
 import okhttp3.HttpUrl
 import org.junit.After
@@ -117,8 +118,7 @@ class TimelineScreenTest {
                 path.startsWith("/vod/") -> if (recordingMissing) {
                     json("{}", 404)
                 } else {
-                    MockResponse.Builder()
-                        .headersDelay(30, TimeUnit.SECONDS).build()
+                    MockResponse.Builder().onResponseStart(SocketEffect.Stall).build()
                 }
                 path == "/api/driveway/recordings/summary" -> summaryReply(request.url)
                 path.startsWith("/api/driveway/recordings") -> recordings(request).also { asked += request.url }

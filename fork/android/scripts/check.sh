@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs everything CI runs: formatting, static analysis, unit tests with their
-# coverage and its floor, lint, and the debug and minified release builds.
+# coverage and its floor, lint, the debug and minified release builds, and the
+# tests of the scripts here.
 #   --fix    formats before checking
 #   --quick  only detekt and the unit tests, for a fast loop while working
 set -euo pipefail
@@ -24,6 +25,9 @@ if [[ -z "${JAVA_HOME:-}" && -x /usr/libexec/java_home ]]; then
     JAVA_HOME="$(/usr/libexec/java_home -v 21)"
     export JAVA_HOME
 fi
+
+# The scripts' tests take seconds: release.sh and install.sh against a fake build.
+python3 -m unittest discover -s scripts -p 'test_*.py'
 
 if $quick; then
     tasks=(:app:detekt :app:testDebugUnitTest)

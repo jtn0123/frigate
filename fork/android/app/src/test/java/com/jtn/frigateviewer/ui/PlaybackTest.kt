@@ -53,11 +53,11 @@ import com.jtn.frigateviewer.waitOnMain
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.OutputStream
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.RecordedRequest
+import mockwebserver3.SocketEffect
 import mockwebserver3.junit4.MockWebServerRule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -98,11 +98,11 @@ class PlaybackTest {
         }
     }
 
-    /** The server takes its time, so a player stays loading. */
+    /** The server never answers, so a player stays loading. */
     private fun hang() {
         serverRule.server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse =
-                MockResponse.Builder().headersDelay(30, TimeUnit.SECONDS).build()
+                MockResponse.Builder().onResponseStart(SocketEffect.Stall).build()
         }
     }
 

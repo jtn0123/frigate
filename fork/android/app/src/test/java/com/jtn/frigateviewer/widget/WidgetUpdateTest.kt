@@ -10,6 +10,7 @@ import android.view.View
 import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
 import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.awaitIo
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.ServerSettings
@@ -20,20 +21,25 @@ import com.jtn.frigateviewer.ui.json
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.RecordedRequest
+import mockwebserver3.SocketEffect
 import mockwebserver3.junit4.MockWebServerRule
 import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -62,18 +68,19 @@ class WidgetUpdateTest {
         scope.cancel()
     }
 
-    /** A server whose frames each take [frameDelayMs], and everything else [otherDelayMs]. */
-    private fun serve(frameDelayMs: Long = 0, otherDelayMs: Long = 0) {
+    /** Optionally keep frames waiting until every camera request has arrived. */
+    private fun serve(frames: CountDownLatch? = null) {
         serverRule.server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 paths += request.url.encodedPath + "?" + request.url.encodedQuery
                 return when {
-                    request.url.encodedPath.endsWith("/latest.jpg") ->
-                        MockResponse.Builder().body(
-                            Buffer().write(jpegBytes()),
-                        ).headersDelay(frameDelayMs, TimeUnit.MILLISECONDS).build()
+                    request.url.encodedPath.endsWith("/latest.jpg") -> {
+                        frames?.countDown()
+                        check(frames == null || frames.await(2_500, TimeUnit.MILLISECONDS))
+                        MockResponse.Builder().body(Buffer().write(jpegBytes())).build()
+                    }
                     request.url.encodedPath == "/api/review" ->
-                        json(ALERT).newBuilder().headersDelay(otherDelayMs, TimeUnit.MILLISECONDS).build()
+                        json(ALERT)
                     else -> json("{}")
                 }
             }
@@ -96,23 +103,25 @@ class WidgetUpdateTest {
 
     @Test
     fun theFramesAreFetchedSideBySide() {
-        // One after another, three frames would take 3 s, past the limit.
-        serve(frameDelayMs = 1_000)
+        serve(frames = CountDownLatch(cameras.size))
         val contents = runBlocking { api().widgetContents(cameras, ServerSettings(), timeoutMs = 2_500) }
 
         assertTrue(contents.toString(), contents.all { it is WidgetContent.Ready })
     }
 
     @Test
-    fun theWholeUpdateIsBoundedNotEachWidget() {
-        // Waiting for the server would take 5 s.
-        serve(frameDelayMs = 5_000, otherDelayMs = 5_000)
-        val started = System.nanoTime()
-        val contents = runBlocking { api().widgetContents(cameras, ServerSettings(), timeoutMs = 400) }
-        val tookMs = (System.nanoTime() - started) / 1_000_000
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun theWholeUpdateIsBoundedNotEachWidget() = runTest {
+        // Nothing is ever answered: the three frames and the alert count all wait on the one limit.
+        repeat(cameras.size + 1) { serverRule.server.enqueue(MockResponse.Builder().onResponseStart(SocketEffect.Stall).build()) }
+        val update = async { api().widgetContents(cameras, ServerSettings(), timeoutMs = 400) }
+        testScheduler.runCurrent()
+        repeat(cameras.size + 1) { assertNotNull("Request reached the server", serverRule.server.takeRequest(3, TimeUnit.SECONDS)) }
+        testScheduler.advanceTimeBy(399)
+        assertFalse(update.isCompleted)
 
-        assertEquals(List(3) { WidgetContent.Failed(Failure.Timeout) }, contents)
-        assertTrue("Took $tookMs ms", tookMs < 3_000)
+        assertEquals(List(3) { WidgetContent.Failed(Failure.Timeout) }, update.await())
+        assertEquals(400L, testScheduler.currentTime)
     }
 
     @Test
@@ -144,18 +153,23 @@ class WidgetUpdateTest {
     }
 
     @Test
-    fun aSlowSiblingAndSlowBadgeDoNotDelayOrDiscardTheCompletedFrame() {
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun aSlowSiblingAndSlowBadgeDoNotDelayOrDiscardTheCompletedFrame() = runTest {
         val bytes = jpegBytes()
         serverRule.server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest) = when (request.url.encodedPath) {
                 "/api/front/latest.jpg" -> MockResponse.Builder().body(Buffer().write(bytes)).build()
-                else -> json("[]").newBuilder().headersDelay(4, TimeUnit.SECONDS).build()
+                else -> json("[]").newBuilder().onResponseStart(SocketEffect.Stall).build()
             }
         }
         val publications = mutableListOf<Pair<String, WidgetContent>>()
-        runBlocking {
+        val update = async {
             api().widgetContents(cameras.take(2), ServerSettings(), timeoutMs = 1500) { camera, frame -> publications += camera to frame }
         }
+        // Virtual time stands still while the front frame arrives; then the limit ends the rest.
+        testScheduler.awaitIo("the front frame") { publications.isNotEmpty() }
+        update.await()
+
         assertEquals(listOf("front", "yard"), publications.map { it.first })
         assertTrue(publications.first().second is WidgetContent.Ready)
         assertEquals(WidgetContent.Failed(Failure.Timeout), publications.last().second)
