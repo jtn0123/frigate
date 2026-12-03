@@ -770,6 +770,9 @@ exit "${TEST_PY_RC:-0}"
 
         The stub check fails, so the run must still give the lock back.
         `change` names an untracked file, which --fast counts as changed.
+        The run gets locks of its own and a Docker that is not running: the
+        scripts gate runs these tests holding the shared Docker lock, which
+        a nested python gate would otherwise wait on forever.
         """
         git = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com"]
         subprocess.run([*git, "init", "-q", str(root)], check=True)
@@ -779,6 +782,7 @@ exit "${TEST_PY_RC:-0}"
             "fork/scripts/ci-changes.sh": (SCRIPTS / "ci-changes.sh").read_text(),
             "docker/main/requirements-dev.txt": "ruff==1",
             "bin/gitleaks": "#!/bin/sh\nexit 0",
+            "bin/docker": "#!/bin/sh\nexit 1",
             "fork/android/scripts/check.sh": """#!/bin/sh
 test -z "$*" || exit 2
 cat "$FORK_ANDROID_LOCK/owner" > android-ran
@@ -800,14 +804,16 @@ exit 1
             capture_output=True,
             text=True,
             env={
-                **os.environ,
+                **{k: v for k, v in os.environ.items() if not k.startswith("FORK_")},
                 "PATH": str(root / "bin") + os.pathsep + os.environ["PATH"],
                 "FORK_BASE": "HEAD",
                 "FORK_ANDROID_LOCK": str(root / "lock"),
+                "FORK_DOCKER_LOCK": str(root / "docker-lock"),
             },
         )
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertFalse((root / "lock").exists())
+        self.assertFalse((root / "docker-lock").exists())
         return result.stdout
 
     def test_android_gate_runs_the_full_check_holding_the_android_lock(self):
