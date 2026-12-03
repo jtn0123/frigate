@@ -38,7 +38,7 @@ from pathlib import Path
 
 from ci_lock import release as release_lock
 from ci_lock import take
-from local_ci import DOCKER_LOCK, run
+from local_ci import DOCKER_LOCK, Refused, ci_home, run, verify
 from previous_release import list_releases, newest_server_release
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -144,30 +144,31 @@ def plan(repo: str, repo_root: Path, sha: str) -> Plan:
 
 
 def checks_passed(repo: str, sha: str) -> bool:
-    """Read the current local CI status, or the hosted check of the same name."""
-    api = f"repos/{repo}/commits/{sha}"
-    states = run(
-        [
-            "gh",
-            "api",
-            "--paginate",
-            f"{api}/statuses?per_page=100",
-            "--jq",
-            '.[] | select(.context == "Checks passed") | .state',
-        ]
-    ).splitlines()
-    if states:
-        return states[0] == "success"
+    """Whether "Checks passed" on this commit is a result nothing else could post.
+
+    A check run from the GitHub Actions app counts, since only that app can
+    create one. Local CI posts a commit status, which anything holding the
+    owner's token could post, so it counts only when it matches a full run
+    recorded on this Mac (local_ci.py verify --full), as for make promote (D89).
+    """
     hosted = run(
         [
             "gh",
             "api",
-            f"{api}/check-runs?check_name=Checks+passed",
+            f"repos/{repo}/commits/{sha}/check-runs?check_name=Checks+passed",
             "--jq",
-            '.check_runs[0] | (.status == "completed" and .conclusion == "success")',
+            '[.check_runs[] | select(.app.slug == "github-actions")][0] // {}'
+            ' | (.status == "completed" and .conclusion == "success")',
         ]
     )
-    return hosted == "true"
+    if hosted == "true":
+        return True
+    try:
+        verify(repo, sha, True, ci_home() / "logs")
+    except (Refused, OSError, ValueError) as error:
+        print(f"  {sha[:9]} not verified: {error}", file=sys.stderr, flush=True)
+        return False
+    return True
 
 
 def require_checked_main(repo: str, root: Path, sha: str) -> None:
@@ -185,8 +186,9 @@ def require_checked_main(repo: str, root: Path, sha: str) -> None:
         ):
             return
     raise ReleaseError(
-        f"Cannot publish main {sha[:9]}: no successful 'Checks passed' result "
-        "for this commit or an identical tree on next"
+        f"Cannot publish main {sha[:9]}: no verified 'Checks passed' result "
+        "for this commit or an identical tree on next; run "
+        "python3 fork/scripts/local_ci.py ref next on this Mac first"
     )
 
 

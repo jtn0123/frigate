@@ -129,8 +129,9 @@ Local CI: 17 gates passed (Sonar not run), record 3f9a1c0b7e42, device tests not
 - the run's log still has the recorded SHA-256.
 
 `--full` also requires a `ref` run: the commit itself, with no merge, and
-every gate. `make promote` runs `verify --full` on `next`'s tip, so a status
-posted by hand, or by a run on another machine, does not promote. When GitHub
+every gate. `make promote` runs `verify --full` on `next`'s tip, and
+`make release-local` on the `main` commit it publishes, so a status posted by
+hand, or by a run on another machine, neither promotes nor publishes. When GitHub
 Actions runs, a passing "Checks passed" check run from the Actions app is
 accepted instead, since only that app can create one.
 
@@ -172,7 +173,8 @@ tag with its top-level digest, then run the runtime gate.
 from this Mac (`fork/scripts/release_local.py`):
 
 1. verifies "Checks passed" on the fetched `origin/main` commit or an identical
-   Git tree in the fetched history of `origin/next`, then checks that commit out in a worktree of its own, `frigate-wt/release`;
+   Git tree in the fetched history of `origin/next` (an Actions check run, or a
+   status that `local_ci.py verify --full` matches to a run recorded here), then checks that commit out in a worktree of its own, `frigate-wt/release`;
 2. builds the amd64 image with `dependency_images.py`, holding the Docker
    lock, attaches maximum BuildKit provenance and an SBOM, and pushes it as `:main`, `:<version>` and `:<sha>-amd64`;
 3. publishes the GitHub Release `fork/<version>` with `release_notes.py`'s
