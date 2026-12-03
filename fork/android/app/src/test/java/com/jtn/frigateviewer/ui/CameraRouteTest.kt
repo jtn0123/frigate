@@ -21,7 +21,10 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -60,12 +63,8 @@ class CameraRouteTest : ViewerSessionFixture() {
         }
         try {
             runOnMain { vm.refreshCameras() }
-            assertTrue(retryReceived.await(5, TimeUnit.SECONDS))
-            val (loading, state) = runOnMain {
-                (vm.cameraStatus.refreshing && vm.cameras == Remote.Loading) to
-                    "refreshing=${vm.cameraStatus.refreshing} cameras=${vm.cameras} auth=${vm.authState} ${remote.routeDecision.value}"
-            }
-            assertTrue("The retry shows as loading: $state, requests $paths", loading)
+            assertTrue("The retry asked the server again", retryReceived.await(5, TimeUnit.SECONDS))
+            assertTrue("The retry shows as loading", runOnMain { vm.cameraStatus.refreshing && vm.cameras == Remote.Loading })
         } finally {
             finish.countDown()
         }
@@ -354,6 +353,37 @@ class CameraRouteTest : ViewerSessionFixture() {
     }
 
     @Test
+    fun aRetryAsksAgainWhileTheFailedReadIsStillSavingItsResult() {
+        // A read that has shown its failure goes on to save it for the next start. The suite
+        // only sometimes retried inside that save; holding the store's IO keeps it open.
+        val io = HeldDispatcher()
+        store = testSettingsStore(File(temp.newFolder(), "server.preferences_pb"), storeScope, io)
+        val remote = tunnel(FakeBackend(), FakeRoute(Reach.NO_NETWORK))
+        await("no network") { remote.status == TunnelStatus.NoNetwork }
+        val asked = CountDownLatch(1)
+        val answer = CountDownLatch(1)
+        hooks["/api/fork/app/config"] = {
+            asked.countDown()
+            check(answer.await(5, TimeUnit.SECONDS))
+            MockResponse.Builder().code(503).build()
+        }
+        val vm = viewModel(remoteAccess = remote)
+        assertTrue(asked.await(5, TimeUnit.SECONDS))
+        io.hold()
+        try {
+            answer.countDown()
+            await("camera failure shown while it is saved") { vm.cameras is Remote.Failed }
+            hooks["/api/fork/app/config"] = { MockResponse.Builder().body("""{"cameras":{"front":{}}}""").build() }
+            runOnMain { vm.refreshCameras() }
+            await("retried camera list") { vm.cameraByName("front") != null }
+            assertEquals(2, paths.count { it == "/api/fork/app/config" })
+        } finally {
+            answer.countDown()
+            io.release()
+        }
+    }
+
+    @Test
     fun coldStartWithAFailedTunnelShowsACameraFailureAndAllowsRetry() {
         val remote = tunnel(FakeBackend().apply { failure = "unavailable" }, FakeRoute(Reach.NOT_DIRECT))
         await("failed tunnel") { remote.status is TunnelStatus.Failed }
@@ -437,5 +467,26 @@ class CameraRouteTest : ViewerSessionFixture() {
         }
         await("camera list restored without another route change") { vm.authState == AuthState.READY && vm.cameraByName("front") != null }
         assertEquals(1, paths.count { it == "/api/fork/app/config" })
+    }
+}
+
+/** [Dispatchers.IO], except that work dispatched between [hold] and [release] waits for [release]. */
+private class HeldDispatcher : CoroutineDispatcher() {
+    private val waiting = mutableListOf<Runnable>()
+    private var holding = false
+
+    fun hold() = synchronized(this) { holding = true }
+
+    fun release() {
+        val held = synchronized(this) {
+            holding = false
+            waiting.toList().also { waiting.clear() }
+        }
+        held.forEach { Dispatchers.IO.dispatch(EmptyCoroutineContext, it) }
+    }
+
+    override fun dispatch(context: CoroutineContext, block: Runnable) {
+        val held = synchronized(this) { holding.also { if (it) waiting += block } }
+        if (!held) Dispatchers.IO.dispatch(context, block)
     }
 }

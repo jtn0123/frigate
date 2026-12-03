@@ -570,7 +570,10 @@ class AppViewModel(
         val path = checks.route()
         if (api == null || path.status == TunnelStatus.Inactive) return null
         val waitingOnRoute = remoteAccess?.routeReady == false && path == cameraPath
-        if (waitingOnRoute && authState == AuthState.READY && cameraLoad?.isActive == true) return cameraLoad
+        // Joins a read still waiting for its answer. One that has shown its answer can still be
+        // saving it for the next start, and a retry then has to ask again.
+        val answerPending = cameraStatus.refreshing && cameraLoad?.isActive == true
+        if (waitingOnRoute && authState == AuthState.READY && answerPending) return cameraLoad
         if (path != cameraPath) cameraLoad?.cancel()
         cameraPath = path
         return startCameraRead(api, path, verified)?.also { cameraLoad = it }
