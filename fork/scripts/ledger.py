@@ -18,6 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent.parent
 LEDGER = ROOT / "FORK.md"
 ROW_DIR = ROOT / "fork" / "ledger"
+COMPAT_DIR = ROOT / "fork" / "compat"
 HEADER = "| ID | Area | Files | Why | Upstream PR |"
 DIVIDER = "|----|------|-------|-----|-------------|"
 COLUMNS = 5
@@ -112,12 +113,15 @@ def sort_key(row_id: str) -> tuple[str, int]:
     return match.group(1), int(match.group(2))
 
 
-def check(ledger_text: str, row_files: dict[str, str]) -> list[str]:
-    """Validate every row file against the ledger.
+def check(
+    ledger_text: str, row_files: dict[str, str], compat_files: dict[str, str]
+) -> list[str]:
+    """Validate ledger rows and their optional compatibility notes.
 
     Args:
         ledger_text: Contents of FORK.md
         row_files: File name to contents, for everything in fork/ledger
+        compat_files: File name to contents, for notes in fork/compat
 
     Returns:
         One message per problem, in file name order
@@ -126,6 +130,14 @@ def check(ledger_text: str, row_files: dict[str, str]) -> list[str]:
     problems = []
     for name in sorted(row_files):
         problems.extend(check_row_file(name, row_files[name], taken))
+    for name, body in sorted(compat_files.items()):
+        row_id = name.removesuffix(".md")
+        if not name.endswith(".md") or (row_id not in taken and name not in row_files):
+            problems.append(
+                f"fork/compat/{name}: expected <ID>.md with a matching ledger row"
+            )
+        if not body.strip():
+            problems.append(f"fork/compat/{name}: compatibility note is empty")
     return problems
 
 
@@ -166,11 +178,14 @@ def main(argv: list[str]) -> int:
     ledger_text = LEDGER.read_text(encoding="utf-8")
     row_files = read_row_files()
     if argv == ["--check"]:
-        problems = check(ledger_text, row_files)
+        compat_files = read_row_files(COMPAT_DIR)
+        problems = check(ledger_text, row_files, compat_files)
         for problem in problems:
             print(problem)
         if not problems:
-            print(f"fork/ledger: {len(row_files)} row file(s) are valid")
+            print(
+                f"{len(row_files)} ledger row file(s) and {len(compat_files)} compatibility note(s) are valid"
+            )
         return 1 if problems else 0
     if argv:
         print(__doc__)

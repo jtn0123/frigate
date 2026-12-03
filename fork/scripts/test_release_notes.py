@@ -7,6 +7,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 
 import release_notes
 
@@ -57,6 +58,51 @@ class ReleaseNotesTest(unittest.TestCase):
 
     def build(self, previous: str | None = None) -> release_notes.Notes:
         return release_notes.build("main", previous, "dev", cwd=self.repo)
+
+    def write_compat(self, row_id: str, body: str) -> None:
+        path = Path(self.repo, "fork", "compat", f"{row_id}.md")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+
+    def test_compatibility_uses_new_commit_ids_and_release_tree_contents(self) -> None:
+        self.commit("B1: previous fix", "frigate/old.py")
+        self.git("tag", "fork/1")
+        self.commit("UI1 + B10: update settings", "web/src/settings.tsx")
+        self.commit("B2 to B4: update config", "frigate/config.py")
+        self.commit("B10: follow up", "frigate/config.py")
+        for row_id in ("B1", "UI1", "B10", "B3", "B2", "B5"):
+            self.write_compat(row_id, f"- Change for {row_id}.\n")
+        self.write_compat("B2", "- First step.\n- Second step.\n")
+        self.git("add", "fork/compat")
+        self.git("commit", "-qm", "I1: write compatibility notes")
+        self.git("tag", "fork/2")
+        self.write_compat("B2", "- Later edit.\n")
+        self.write_compat("B4", "- Added later.\n")
+        self.git("add", "fork/compat")
+        self.git("commit", "-qm", "I1: revise compatibility notes")
+        self.write_compat("B2", "- Uncommitted edit.\n")
+
+        notes = release_notes.build("fork/2", "fork/1", "dev", cwd=self.repo)
+        markdown = release_notes.to_markdown(notes)
+
+        self.assertEqual(
+            markdown.split("### Compatibility\n\n")[1].split("\n\n### New")[0],
+            "**B2**\n\n- First step.\n- Second step.\n\n"
+            "**B3**\n\n- Change for B3.\n\n**B10**\n\n- Change for B10.\n\n"
+            "**UI1**\n\n- Change for UI1.",
+        )
+
+    def test_compatibility_can_be_the_only_section(self) -> None:
+        self.write_compat("H1", "- Update your settings.\n")
+        self.git("add", "fork/compat")
+        self.commit("H1: document an upgrade", "fork/guide.md")
+
+        markdown = release_notes.to_markdown(self.build())
+
+        self.assertIn(
+            "### Compatibility\n\n**H1**\n\n- Update your settings.", markdown
+        )
+        self.assertNotIn("No user-facing changes.", markdown)
 
     def test_groups_by_ledger_id_and_hides_internal_work(self) -> None:
         self.commit("UI1: add a camera wall", "web/src/wall.tsx")
@@ -157,6 +203,7 @@ class ReleaseNotesTest(unittest.TestCase):
         markdown = release_notes.to_markdown(self.build(previous="v1.0.0"))
 
         self.assertIn("No user-facing changes.", markdown)
+        self.assertNotIn("### Compatibility", markdown)
         self.assertIn(
             "_1 internal change (tests, CI, docs, tooling) not listed._", markdown
         )

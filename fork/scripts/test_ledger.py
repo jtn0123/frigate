@@ -83,9 +83,29 @@ class TestReadRowFiles(unittest.TestCase):
 
 
 class TestRepository(unittest.TestCase):
+    def test_checks_compatibility_notes_against_both_ledger_locations(self):
+        problems = ledger.check(
+            FORK_MD, {"C30.md": ROW}, {"B2.md": "- Old row", "C30.md": "- New row"}
+        )
+        self.assertEqual(problems, [])
+
+    def test_reports_orphan_and_blank_compatibility_notes(self):
+        problems = ledger.check(
+            FORK_MD, {}, {"B2.md": " \n", "B3.md": "- No ledger row"}
+        )
+        self.assertEqual(
+            problems,
+            [
+                "fork/compat/B2.md: compatibility note is empty",
+                "fork/compat/B3.md: expected <ID>.md with a matching ledger row",
+            ],
+        )
+
     def test_the_repository_row_files_are_valid(self):
         problems = ledger.check(
-            ledger.LEDGER.read_text(encoding="utf-8"), ledger.read_row_files()
+            ledger.LEDGER.read_text(encoding="utf-8"),
+            ledger.read_row_files(),
+            ledger.read_row_files(ledger.COMPAT_DIR),
         )
         self.assertEqual(problems, [])
 

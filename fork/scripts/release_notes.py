@@ -27,6 +27,7 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
+from itertools import pairwise
 
 import upstream_base
 
@@ -104,6 +105,7 @@ class Notes:
     internal: int = 0
     # Commits left out because the previous release had them.
     released: int = 0
+    compatibility: dict[str, str] = field(default_factory=dict)
 
 
 def git(*args: str, cwd: str | None = None) -> str:
@@ -276,6 +278,40 @@ def note_line(commit: Commit) -> tuple[str, str] | None:
     return section, line
 
 
+def compatibility_notes(
+    sha: str, prefixes: set[str], cwd: str | None
+) -> dict[str, str]:
+    """Read notes from the release tree for IDs named by its new commits."""
+    directory = "fork/compat/"
+    paths = git("ls-tree", "--name-only", sha, "--", directory, cwd=cwd)
+
+    # Only compare IDs that have note files, even for a wide inclusive range.
+    def id_key(row_id: str) -> tuple[str, int]:
+        category = row_id.rstrip("0123456789")
+        return category, int(row_id[len(category) :])
+
+    available = {}
+    for path in paths.splitlines():
+        row_id = path.removeprefix(directory).removesuffix(".md")
+        if path.endswith(".md") and ID_RE.fullmatch(row_id):
+            available[row_id] = id_key(row_id)
+    selected: set[str] = set()
+    for prefix in prefixes:
+        for group in prefix.split("+"):
+            ids = ID_RE.findall(group)
+            selected.update(available.keys() & ids)
+            for start, end in pairwise(ids):
+                lo, hi = id_key(start), id_key(end)
+                if lo[0] == hi[0]:
+                    selected.update(
+                        i for i, key in available.items() if lo <= key <= hi
+                    )
+    return {
+        row_id: git("show", f"{sha}:{directory}{row_id}.md", cwd=cwd).strip()
+        for row_id in sorted(selected, key=available.__getitem__)
+    }
+
+
 def build(
     ref: str, previous: str | None, upstream: str, cwd: str | None = None
 ) -> Notes:
@@ -288,12 +324,16 @@ def build(
         ),
         first=previous is None,
     )
-    for commit in fork_commits(ref, upstream, cwd):
+    prefixes: set[str] = set()
+    for commit in fork_commits(notes.sha, upstream, cwd):
         if commit.patch_id in released_patches or (
             commit.identity in released_identities
         ):
             notes.released += 1
             continue
+        ids = ledger_ids(commit.subject)
+        if ids:
+            prefixes.add(ids[0])
         entry = note_line(commit)
         if entry is None:
             notes.internal += 1
@@ -302,6 +342,7 @@ def build(
         items = notes.sections.setdefault(section, [])
         if line not in items:
             items.append(line)
+    notes.compatibility = compatibility_notes(notes.sha, prefixes, cwd)
     return notes
 
 
@@ -316,12 +357,18 @@ def to_markdown(notes: Notes, image: str | None = None) -> str:
     else:
         out = [f"Based on upstream `{notes.upstream}`."]
 
+    if notes.compatibility:
+        out.append("\n### Compatibility")
+        for row_id, body in notes.compatibility.items():
+            out.append(f"\n**{row_id}**\n\n{body}")
     for name in SECTIONS:
         items = notes.sections.get(name)
         if items:
             out.append(f"\n### {name}\n")
             out.extend(f"- {item}" for item in items)
-    if not any(notes.sections.get(name) for name in SECTIONS):
+    if not notes.compatibility and not any(
+        notes.sections.get(name) for name in SECTIONS
+    ):
         out.append("\nNo user-facing changes.")
     if notes.internal:
         plural = "change" if notes.internal == 1 else "changes"

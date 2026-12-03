@@ -10,6 +10,7 @@ table in `FORK.md`:
 A new ID gets a new file here and `FORK.md` is left alone, so two pull
 requests never edit the same lines (I35). To update a row that is still in
 `FORK.md`'s table, edit it there. Write a literal pipe inside a cell as `\|`.
+For changes that affect existing setups, add a matching [`fork/compat/<ID>.md`](../compat/README.md).
 
 ```bash
 make ledger                              # the whole ledger, sorted by ID
