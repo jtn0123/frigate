@@ -680,7 +680,7 @@ def _restricted_go2rtc_response(
         if names:
             messages.append(f"{label}: {', '.join(names)}")
 
-    logger.warning("Rejected config change: %s", "; ".join(messages))
+    logger.warning("Rejected config change: %r", "; ".join(messages))
     return JSONResponse(
         content={"success": False, "message": "; ".join(messages)},
         status_code=400,

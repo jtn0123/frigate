@@ -152,6 +152,7 @@ def go2rtc_camera_stream(request: Request, stream_name: str):
 def go2rtc_add_stream(request: Request, stream_name: str, src: str = ""):
     """Add or update a go2rtc stream configuration."""
     if not is_valid_go2rtc_stream_name(stream_name):
+        logger.warning("Rejected invalid go2rtc stream name %r", stream_name)
         return JSONResponse(
             content={"success": False, "message": "Invalid go2rtc stream name"},
             status_code=400,

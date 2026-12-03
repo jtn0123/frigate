@@ -180,6 +180,14 @@ class TestConfigGo2rtcStreamRestrictions(BaseTestHttp):
         assert "Invalid go2rtc stream name" in resp.json()["message"]
         assert self._read_config() == before
 
+    def test_rejected_name_cannot_create_config_log_lines(self):
+        with self.assertLogs("frigate.api.app", "WARNING") as logs:
+            resp = self._save_streams({"porch\r\nlow": ["rtsp://camera/low"]})
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("porch", logs.output[0])
+        self.assertNotIn("\r", logs.output[0])
+        self.assertNotIn("\n", logs.output[0])
+
     def test_set_allows_plain_stream_names(self):
         resp = self._set_streams({"back-yard.main_2": "rtsp://10.0.0.2:554/video"})
         assert resp.status_code == 200, resp.text

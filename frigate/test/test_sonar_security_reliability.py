@@ -12,14 +12,18 @@ from frigate.util import services
 
 class TestCameraLogInjection(unittest.TestCase):
     def test_rejected_stream_name_cannot_create_log_lines(self):
-        with self.assertLogs(camera.logger, "WARNING") as logs:
-            result = camera.go2rtc_add_stream(
-                MagicMock(), "front\r\nforged", "exec:bad"
-            )
-        self.assertEqual(result.status_code, 400)
-        self.assertNotIn("\r", logs.records[0].getMessage())
-        self.assertNotIn("\n", logs.records[0].getMessage())
-        self.assertIn("front", logs.records[0].getMessage())
+        for src in ("", "exec:bad"):
+            with (
+                self.subTest(src=src),
+                patch.object(camera.requests, "put") as put,
+                self.assertLogs(camera.logger, "WARNING") as logs,
+            ):
+                result = camera.go2rtc_add_stream(MagicMock(), "front\r\nforged", src)
+            self.assertEqual(result.status_code, 400)
+            put.assert_not_called()
+            self.assertNotIn("\r", logs.records[0].getMessage())
+            self.assertNotIn("\n", logs.records[0].getMessage())
+            self.assertIn("front", logs.records[0].getMessage())
 
     def test_stream_failures_escape_name_and_remote_response(self):
         response = MagicMock(ok=False, status_code=502, text="remote\r\nforged")
@@ -31,9 +35,7 @@ class TestCameraLogInjection(unittest.TestCase):
                     self.assertLogs(camera.logger, "ERROR") as logs,
                 ):
                     if operation == "add":
-                        result = camera.go2rtc_add_stream(
-                            MagicMock(), "front\r\nforged"
-                        )
+                        result = camera.go2rtc_add_stream(MagicMock(), "front")
                     else:
                         result = camera.go2rtc_delete_stream("front\r\nforged")
                 self.assertEqual(result.status_code, 502)
