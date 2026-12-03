@@ -29,13 +29,16 @@ if $quick; then
     tasks=(:app:detekt :app:testDebugUnitTest)
 else
     tasks=(spotlessCheck :app:detekt :app:testDebugUnitTest :app:koverXmlReportDebug :app:koverVerifyDebug
-        :app:lintDebug :app:assembleDebug :app:assembleRelease)
+        :app:lintDebug :app:assembleDebug :app:assembleRelease :app:assembleDebugAndroidTest)
 fi
 if $fix; then
     tasks=(spotlessApply "${tasks[@]}")
 fi
 ./gradlew "${tasks[@]}"
 $quick && exit 0
+
+# AGP builds instrumentation for one target build type per invocation.
+./gradlew -Pfrigate.testBuildType=minified :app:assembleMinifiedAndroidTest
 
 # The report's last LINE counter is the whole app's; the HTML report has the detail
 # (./gradlew :app:koverHtmlReportDebug). koverVerifyDebug above holds it to the floor

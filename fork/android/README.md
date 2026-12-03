@@ -182,8 +182,11 @@ R8 mapping stay under `app/build/outputs/`. Save the matching
 `mapping/release/mapping.txt` with an APK to read its minified stack traces.
 
 The tests in `app/src/androidTest` exercise the Android Keystore, encrypted settings,
-VPN permissions, and sign-in screen. Local CI runs them on the debug and minified
-builds when an emulator is attached and device-relevant files change. Use
+VPN permissions, and the sign-in screen. The sign-in test enters credentials, accepts
+the plain HTTP prompt, and checks that the camera from the authenticated config appears.
+It uses a temporary settings store and a MockWebServer on device loopback.
+The full `scripts/check.sh` builds both debug and minified device-test APKs without
+a device. Local CI also runs them when an emulator is attached and device-relevant files change. Use
 `--device` to request them explicitly. See [local CI](../LOCAL-CI.md).
 Both Android workflows under `.github/workflows/` are dormant while Actions is disabled.
 
