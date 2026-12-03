@@ -71,6 +71,10 @@ uncovered lines by file. With no diff, only the floors apply.
 - The Android release APK and mapping artifacts. Device tests run for app keep rules, the app
   build file, version catalog, instrumented tests and their workflow. CI uses
   an online emulator for debug and then the R8-minified build under one lock.
+  Before each variant, CI clears its old JUnit XML. Passing requires a successful
+  Gradle exit and fresh XML showing at least one executed test, with no failures,
+  errors or instrumentation crashes (`testRunFailed`). The log includes the
+  failing testcase and its message when available.
   `--device` requests both tests for any change and permits a connected phone
   when no emulator is online. If no eligible device is available, the final
   status says "device tests not run".
