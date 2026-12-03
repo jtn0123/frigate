@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Dashboard
@@ -108,7 +109,12 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
                             } else {
                                 StaggeredGridCells.Adaptive(if (columns == 1) 420.dp else 260.dp)
                             }
+                            val grid = rememberLazyStaggeredGridState()
+                            val visible by remember(grid) {
+                                derivedStateOf { grid.layoutInfo.visibleItemsInfo.mapTo(mutableSetOf()) { it.key } }
+                            }
                             LazyVerticalStaggeredGrid(
+                                state = grid,
                                 columns = cells,
                                 contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -120,6 +126,7 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
                                         api = session.api,
                                         capped = vm.reviewStore.capped,
                                         camera = camera,
+                                        visible = camera.name in visible,
                                         summary = vm.reviewSummary(camera.name),
                                         activityNotice = vm.reviewStore.activityNotice,
                                         now = vm.feed.activity[camera.name]?.let(::activityLabel)?.resolve(),
@@ -148,6 +155,7 @@ internal fun CameraTile(
     compact: Boolean,
     trackReviews: Boolean,
     capped: Boolean = false,
+    visible: Boolean = true,
     onClick: () -> Unit,
 ) {
     val toReview = if (trackReviews && activityNotice == null) summary.unreviewedAlerts else 0
@@ -204,7 +212,8 @@ internal fun CameraTile(
             LiveFrame(
                 api = api,
                 camera = camera.name,
-                intervalMs = 5_000,
+                intervalMs = LocalSnapshotIntervals.current.tile,
+                active = visible,
                 height = snapshotHeight(constraints.maxHeight),
                 modifier = Modifier.fillMaxSize(),
                 contentScale = if (compact) ContentScale.Crop else ContentScale.Fit,

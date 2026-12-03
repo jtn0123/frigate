@@ -9,29 +9,19 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/** With the app lock on, Recents shows no camera frames. */
+/** With the app lock on, screenshots, screen recording and Recents show no camera frames, before and after Android 13. */
 @RunWith(RobolectricTestRunner::class)
 class RecentsTest {
     private fun secure(activity: Activity) = activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0
 
     @Test
-    @Config(sdk = [32])
-    fun beforeAndroid13TheWindowIsSecureWhileLocked() {
+    @Config(sdk = [32, 34])
+    fun theWindowIsSecureOnlyWhileRequireUnlockIsEnabled() {
         Robolectric.buildActivity(Activity::class.java).setup().use { controller ->
             val activity = controller.get()
-            activity.hideFromRecents(true)
+            activity.protectScreenCapture(true)
             assertEquals(true, secure(activity))
-            activity.hideFromRecents(false)
-            assertEquals(false, secure(activity))
-        }
-    }
-
-    @Test
-    @Config(sdk = [34])
-    fun fromAndroid13RecentsGetsABlankCardAndScreenshotsStayAllowed() {
-        Robolectric.buildActivity(Activity::class.java).setup().use { controller ->
-            val activity = controller.get()
-            activity.hideFromRecents(true)
+            activity.protectScreenCapture(false)
             assertEquals(false, secure(activity))
         }
     }

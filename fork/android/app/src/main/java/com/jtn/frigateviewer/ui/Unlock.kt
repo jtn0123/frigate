@@ -67,14 +67,16 @@ fun Activity.authenticate(onResult: (success: Boolean, reason: String?) -> Unit)
 }
 
 /**
- * Keeps the app's content out of Recents while [hidden], as when the app lock
- * is on. Android 13 and later show a blank card; before that only
- * `FLAG_SECURE` hides it, which also blocks screenshots of the app.
+ * Keeps the viewer out of screenshots, screen recordings and Recents while
+ * [enabled], as while Require unlock is on, locked or not. `FLAG_SECURE`
+ * blocks capture and blanks the Recents card on every version; Android 13 and
+ * later are also told not to take a Recents screenshot at all.
  */
-fun Activity.hideFromRecents(hidden: Boolean) {
+fun Activity.protectScreenCapture(enabled: Boolean) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        setRecentsScreenshotEnabled(!hidden)
-    } else if (hidden) {
+        setRecentsScreenshotEnabled(!enabled)
+    }
+    if (enabled) {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
     } else {
         window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)

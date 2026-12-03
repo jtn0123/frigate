@@ -43,7 +43,7 @@ class MseStreamTest {
             }).build(),
         )
 
-        val source = MseStream(client, liveUrl())
+        val source = MseStream(client, liveUrl(), maxQueuedBytes = 5)
         val out = ByteArrayOutputStream()
         val buffer = ByteArray(2)
         while (true) {
@@ -63,12 +63,46 @@ class MseStreamTest {
     }
 
     @Test
-    fun aPlayerThatFallsBehindEndsTheStreamInsteadOfBufferingForever() {
+    fun consumingAFragmentMakesRoomForAnotherFullBudget() {
+        val sockets = LinkedBlockingQueue<WebSocket>()
+        serverRule.server.enqueue(
+            MockResponse.Builder().webSocketUpgrade(object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    sockets.add(webSocket)
+                }
+            }).build(),
+        )
+        val source = MseStream(client, liveUrl(), maxQueuedBytes = 4)
+        try {
+            val writer = checkNotNull(sockets.poll(5, TimeUnit.SECONDS))
+            for (value in listOf(1, 2)) {
+                val fragment = ByteArray(4) { value.toByte() }
+                writer.send(fragment.toByteString())
+                val output = ByteArray(4)
+                assertEquals(4, source.read(output, 0, output.size))
+                assertArrayEquals(fragment, output)
+            }
+        } finally {
+            source.close()
+        }
+    }
+
+    @Test
+    fun aPlayerThatFallsBehindTheMessageLimitEndsTheStream() {
+        assertOverflow(maxQueued = 4, maxQueuedBytes = 100)
+    }
+
+    @Test
+    fun queuedBytesPastTheBudgetEndTheStreamBeforeTheMessageLimit() {
+        assertOverflow(maxQueued = 100, maxQueuedBytes = 7)
+    }
+
+    private fun assertOverflow(maxQueued: Int, maxQueuedBytes: Int) {
         val closed = LinkedBlockingQueue<Throwable>()
         serverRule.server.enqueue(
             MockResponse.Builder().webSocketUpgrade(object : WebSocketListener() {
                 override fun onMessage(webSocket: WebSocket, text: String) {
-                    repeat(20) { webSocket.send(byteArrayOf(it.toByte()).toByteString()) }
+                    repeat(20) { webSocket.send(byteArrayOf(it.toByte(), 0).toByteString()) }
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -76,7 +110,7 @@ class MseStreamTest {
                 }
             }).build(),
         )
-        val source = MseStream(client, liveUrl(), maxQueued = 4)
+        val source = MseStream(client, liveUrl(), maxQueued = maxQueued, maxQueuedBytes = maxQueuedBytes)
 
         assertTrue("The server sees the stream dropped", closed.poll(5, TimeUnit.SECONDS) != null)
         val error = runCatching { repeat(20) { source.read(ByteArray(1), 0, 1) } }.exceptionOrNull()

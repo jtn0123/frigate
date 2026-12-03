@@ -9,6 +9,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ShortcutManager
+import android.view.WindowManager
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
@@ -394,6 +395,52 @@ class MainActivityTest {
             scenario.onActivity { it.onPictureInPictureModeChanged(false, it.resources.configuration) }
             assertEquals(listOf(3), widgetUpdates())
         }
+    }
+
+    @Test
+    fun requireUnlockKeepsTheViewerOutOfScreenCaptureUntilItIsTurnedOff() {
+        var answer: ((Boolean, String?) -> Unit)? = null
+        useServer(appLock = true) { answer = it }
+
+        ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+            awaitText("Frigate is locked")
+            awaitLooper { answer != null }
+            assertTrue("Locked", scenario.secure())
+
+            answer?.invoke(true, null)
+            awaitCameraList()
+            assertTrue("Unlocked, what it shows stays protected", scenario.secure())
+
+            lateinit var vm: AppViewModel
+            scenario.onActivity { vm = ViewModelProvider(it)[AppViewModel::class.java] }
+            vm.setAppLock(false)
+            awaitLooper(what = "the setting saved") { !vm.appLock }
+            awaitLooper(what = "capture allowed again") {
+                compose.mainClock.advanceTimeByFrame()
+                !scenario.secure()
+            }
+        }
+    }
+
+    @Test
+    fun withoutRequireUnlockScreenCaptureIsAllowed() {
+        useServer()
+
+        ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+            awaitCameraList()
+            assertFalse(scenario.secure())
+        }
+    }
+
+    /** Whether screenshots, screen recording and Recents see only a blank window. */
+    private fun ActivityScenario<MainActivity>.secure(): Boolean {
+        var flags = 0
+        onActivity { flags = it.window.attributes.flags }
+        return flags and WindowManager.LayoutParams.FLAG_SECURE != 0
+    }
+
+    private fun awaitCameraList() = awaitLooper(what = "the camera list") {
+        compose.onAllNodes(hasContentDescription("Driveway", substring = true)).fetchSemanticsNodes().isNotEmpty()
     }
 
     /** Waits for [text], running the main looper, where the view model's work resumes after each request. */
