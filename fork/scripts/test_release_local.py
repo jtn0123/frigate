@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import release_local
+from local_ci import Refused
 from release_local import Plan, ReleaseError
 
 SHA = "0c76d56b3d3371374b9932450f7ed9f0e878d964"
@@ -155,16 +156,31 @@ class TestRegistryLogin(unittest.TestCase):
 
 
 class TestCheckedMain(unittest.TestCase):
-    def test_latest_local_status_and_hosted_fallback(self):
-        for replies, expected in [
-            (["success\nfailure"], True),
-            (["pending\nsuccess"], False),
-            (["", "true"], True),
-            (["", "false"], False),
-        ]:
-            with patch.object(release_local, "run", side_effect=replies) as run:
-                self.assertIs(release_local.checks_passed("owner/repo", SHA), expected)
-                self.assertIn("Checks passed", run.call_args_list[0].args[0][-1])
+    def test_an_actions_check_run_needs_no_local_record(self):
+        with (
+            patch.object(release_local, "run", return_value="true") as run,
+            patch.object(release_local, "verify") as verify,
+        ):
+            self.assertTrue(release_local.checks_passed("owner/repo", SHA))
+        command = run.call_args.args[0]
+        self.assertIn("check-runs?check_name=Checks+passed", command[2])
+        self.assertIn('.app.slug == "github-actions"', command[-1])
+        verify.assert_not_called()
+
+    def test_a_status_counts_only_when_a_full_local_run_backs_it(self):
+        for problem in (None, Refused("no run record"), OSError("unreadable")):
+            with (
+                patch.object(release_local, "run", return_value="false"),
+                patch.object(release_local, "verify", side_effect=problem) as verify,
+                patch.object(release_local, "ci_home", return_value=Path("/ci")),
+                redirect_stderr(io.StringIO()) as err,
+            ):
+                self.assertIs(
+                    release_local.checks_passed("owner/repo", SHA), problem is None
+                )
+            verify.assert_called_once_with("owner/repo", SHA, True, Path("/ci/logs"))
+            if problem is not None:
+                self.assertIn(f"{SHA[:9]} not verified: {problem}", err.getvalue())
 
     def test_direct_success_needs_no_tree_search(self):
         with (
@@ -189,7 +205,7 @@ class TestCheckedMain(unittest.TestCase):
                 if green:
                     release_local.require_checked_main("repo", Path("."), SHA)
                 else:
-                    with self.assertRaisesRegex(ReleaseError, "no successful"):
+                    with self.assertRaisesRegex(ReleaseError, "no verified"):
                         release_local.require_checked_main("repo", Path("."), SHA)
                 self.assertEqual(status.call_args.args, ("repo", "b"))
                 self.assertIn("origin/next", git.call_args.args[0])

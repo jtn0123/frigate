@@ -17,7 +17,8 @@ Tooling that exists only in this fork. Nothing here is shipped in the image.
 - `scripts/release_notes.py` writes a release's notes from the fork's own
   commits (tests: `scripts/test_release_notes.py`).
   Add upgrade or rollback steps to [`compat/<ID>.md`](compat/README.md) for the Compatibility section.
-- `scripts/release_local.py` checks that `main` passed checks, builds and pushes
+- `scripts/release_local.py` checks that `main` passed checks (as `make promote`
+  does, with `local_ci.py verify --full`), builds and pushes
   its amd64 image, then publishes the GitHub Release with those notes
   (`make release-local`). See [publishing a release](LOCAL-CI.md#publishing-a-release).
 - `scripts/promote.sh` moves `main` to `next` (`make promote`) once

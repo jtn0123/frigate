@@ -33,7 +33,7 @@ python3 fork/scripts/local_ci.py verify --full <sha>  # match a status to its ru
 
    The `android` area is `fork/android/`, the API spec, the Android workflow
    and `check.sh`, which holds the gate. The device-sensitive paths
-   (`android_device`, below) select it too. Both rules live only in
+   (`android_device`, see [device tests](#device-tests)) select it too. Both rules live only in
    `ci-changes.sh`. A `ref` run and plain `make check` always run the Android
    gate, and `make check-fast` runs it when those paths changed, uncommitted
    and untracked files included. On this Mac (2026-12-02) the gate took 2 s
@@ -76,6 +76,19 @@ covered, measured against the merge base with `origin/next` (in local CI, with
 the base commit it merged). The report lists
 uncovered lines by file. With no diff, only the floors apply.
 
+### Device tests
+
+Device tests run for changes to the app's keep rules, the app build file, the
+version catalog, the instrumented tests and their workflow. CI uses an online
+emulator for the debug build and then the R8-minified build, under one lock.
+Before each variant, CI clears its old JUnit XML. Passing requires a
+successful Gradle exit and fresh XML showing at least one executed test, with
+no failures, errors or instrumentation crashes (`testRunFailed`). The log
+includes the failing testcase and its message when available. `--device`
+requests both tests for any change and permits a connected phone when no
+emulator is online. If no eligible device is available, the final status
+says "device tests not run".
+
 ## Run records and verification
 
 The rulesets accept "Checks passed" from any source, and the runner posts it
@@ -116,8 +129,9 @@ Local CI: 17 gates passed (Sonar not run), record 3f9a1c0b7e42, device tests not
 - the run's log still has the recorded SHA-256.
 
 `--full` also requires a `ref` run: the commit itself, with no merge, and
-every gate. `make promote` runs `verify --full` on `next`'s tip, so a status
-posted by hand, or by a run on another machine, does not promote. When GitHub
+every gate. `make promote` runs `verify --full` on `next`'s tip, and
+`make release-local` on the `main` commit it publishes, so a status posted by
+hand, or by a run on another machine, neither promotes nor publishes. When GitHub
 Actions runs, a passing "Checks passed" check run from the Actions app is
 accepted instead, since only that app can create one.
 
@@ -132,16 +146,11 @@ Only `local_ci.py` posts it, after a run.
 
 - The Sonar quality gate: it needs the owner's `SONAR_TOKEN`. Every success
   description says "Sonar not run".
-- The Android release APK and mapping artifacts. Device tests run for app keep rules, the app
-  build file, version catalog, instrumented tests and their workflow. CI uses
-  an online emulator for debug and then the R8-minified build under one lock.
-  Before each variant, CI clears its old JUnit XML. Passing requires a successful
-  Gradle exit and fresh XML showing at least one executed test, with no failures,
-  errors or instrumentation crashes (`testRunFailed`). The log includes the
-  failing testcase and its message when available.
-  `--device` requests both tests for any change and permits a connected phone
-  when no emulator is online. If no eligible device is available, the final
-  status says "device tests not run".
+- The signed Android release. CI builds and tests the R8-minified app but
+  never signs a release APK. The owner runs `fork/android/scripts/release.sh`,
+  which keeps each signed APK with its R8 mapping under
+  `~/.cache/frigate-android/releases/<versionCode>-<commit>/` (see the app's
+  README, "Releasing").
 - The audio gate builds an amd64 image, which on Apple silicon needs Colima's
   amd64 binfmt registered (it is lost when Colima restarts). The gate checks
   first and prints the command that registers it.
@@ -164,7 +173,8 @@ tag with its top-level digest, then run the runtime gate.
 from this Mac (`fork/scripts/release_local.py`):
 
 1. verifies "Checks passed" on the fetched `origin/main` commit or an identical
-   Git tree in the fetched history of `origin/next`, then checks that commit out in a worktree of its own, `frigate-wt/release`;
+   Git tree in the fetched history of `origin/next` (an Actions check run, or a
+   status that `local_ci.py verify --full` matches to a run recorded here), then checks that commit out in a worktree of its own, `frigate-wt/release`;
 2. builds the amd64 image with `dependency_images.py`, holding the Docker
    lock, attaches maximum BuildKit provenance and an SBOM, and pushes it as `:main`, `:<version>` and `:<sha>-amd64`;
 3. publishes the GitHub Release `fork/<version>` with `release_notes.py`'s
