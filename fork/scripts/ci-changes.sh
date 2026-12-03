@@ -11,7 +11,13 @@
 #              API spec and unittest job) and the Sonar scan they feed. True
 #              whenever web or backend is, since Sonar needs both reports.
 #
-# Anything it cannot diff runs everything.
+#   android=        the Android gate (fork/android/scripts/check.sh, I168).
+#                   True whenever android_device is.
+#   android_device= the instrumented tests on a device, which local CI runs
+#                   for the app's keep rules, build files and androidTest
+#
+# --files reads the changed paths on stdin instead (check.sh --fast passes its
+# uncommitted and untracked files too). Anything it cannot diff runs every gate.
 #
 #   fork/scripts/ci-changes.sh [base-sha]    # default base: origin/next
 set -euo pipefail
@@ -25,25 +31,25 @@ emit() {
     echo "python=$2"
     echo "backend=$3"
     echo "coverage=$4"
+    echo "android=$5"
+    echo "android_device=$6"
   } >>"$out"
 }
 
-if [[ "${GITHUB_EVENT_NAME:-}" == "workflow_dispatch" ]]; then
-  echo "workflow_dispatch: running everything" >&2
-  emit true true true true
+if [[ "${1:-}" == "--files" ]]; then
+  files="$(cat)"
+elif [[ "${GITHUB_EVENT_NAME:-}" == "workflow_dispatch" ]]; then
+  emit true true true true true true
   exit 0
-fi
-# A new branch reports an all-zero "before"; a force push may name a commit
-# that is no longer in the history.
-if [[ -z "$base" || "$base" =~ ^0+$ ]] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+elif [[ -z "$base" || "$base" =~ ^0+$ ]] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
   echo "no usable base (${base:-empty}): running everything" >&2
-  emit true true true true
+  emit true true true true true true
   exit 0
+else
+  files="$(git diff --name-only --no-renames "$base" HEAD)"
+  echo "changed since ${base}:" >&2
+  echo "  ${files//$'\n'/$'\n'  }" >&2
 fi
-
-files="$(git diff --name-only --no-renames "$base" HEAD)"
-echo "changed since ${base}:" >&2
-echo "  ${files//$'\n'/$'\n'  }" >&2
 
 # The workflow and the shell scripts behind the gates affect every job: a pull
 # request that breaks check.sh or the Sonar expiry file must not go green by
@@ -69,6 +75,12 @@ has() {
   grep -Eq "$pattern" <<<"$files"
   return $?
 }
+# The app, the API spec it is generated from and its workflow; check.sh holds
+# the gate itself, so a change there runs it too (I37).
+android_re='^(fork/android/|docs/static/frigate-api\.yaml$|\.github/workflows/fork-android\.yml$|fork/scripts/check\.sh$)'
+android_device_re='^(fork/android/(app/(proguard-[^/]*\.pro$|build\.gradle\.kts$|src/androidTest/)|gradle/libs\.versions\.toml$)|\.github/workflows/fork-android-device\.yml$)'
+android_device="$(has "$android_device_re" && echo true || echo false)"
+android="$(has "$android_re" || [[ "$android_device" == true ]] && echo true || echo false)"
 web="$(has "$web_re" && echo true || echo false)"
 backend="$(has "$backend_re" && echo true || echo false)"
 python="$(has "$py_re" && echo true || echo false)"
@@ -94,5 +106,6 @@ fi
 # run. A pull request is judged on its own lines, so it keeps the filter.
 if [[ "${GITHUB_EVENT_NAME:-}" == "push" && "${GITHUB_REF:-}" == "refs/heads/next" ]]; then
   web=true
+  android=true
 fi
-emit "$web" "$python" "$backend" "$coverage"
+emit "$web" "$python" "$backend" "$coverage" "$android" "$android_device"

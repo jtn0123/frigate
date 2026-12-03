@@ -10,6 +10,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from local_ci import ALL_GATES, RunRecord, description
+
 SCRIPTS = Path(__file__).resolve().parent
 GIT_ENV = {
     "GIT_AUTHOR_NAME": "Test",
@@ -19,12 +21,14 @@ GIT_ENV = {
     "GIT_CONFIG_GLOBAL": os.devnull,
     "GIT_CONFIG_NOSYSTEM": "1",
 }
-# Answers the gh queries promote.sh makes: the "Checks passed" commit status
-# and check run on next (STATUS and CHECK_RUN, success and none by default),
-# and there is no previous release.
+# Answers the gh queries promote.sh makes, and logs each: the "Checks passed"
+# commit status on next (STATUS, success by default, with STATUS_DESCRIPTION),
+# the GitHub Actions check run (CHECK_RUN, none by default) and no previous
+# release.
 GH_STUB = """#!/bin/sh
+echo "$*" >> "$GH_LOG"
 case "$1 $2" in
-  api*/status) echo "${STATUS:-success}" ;;
+  api*/status) printf '{"state":"%s","description":"%s"}' "${STATUS:-success}" "$STATUS_DESCRIPTION" ;;
   api*/check-runs*) echo "${CHECK_RUN:-none/}" ;;
 esac
 """
@@ -44,6 +48,8 @@ class PromoteTest(unittest.TestCase):
         self.env = {
             **os.environ,
             **GIT_ENV,
+            "FORK_CI_HOME": str(root / "ci"),
+            "GH_LOG": str(root / "gh.log"),
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
         }
         subprocess.run(
@@ -96,6 +102,18 @@ class PromoteTest(unittest.TestCase):
     def promote(
         self, *args: str, answer: str = "", **checks: str
     ) -> subprocess.CompletedProcess:
+        # A full local CI run of next's tip, recorded here (D89).
+        sha = self.remote("next")
+        logs = Path(self.env["FORK_CI_HOME"]) / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
+        log = logs / f"20270115-080000-x1-{sha[:9]}.log"
+        log.write_text("gate log")
+        record = RunRecord(sha, "next", tested_sha=sha, state="success")
+        record.gates = dict.fromkeys(ALL_GATES, "passed")
+        checks.setdefault(
+            "STATUS_DESCRIPTION",
+            description("success", list(record.gates), record=record.save(log)),
+        )
         return subprocess.run(
             ["bash", str(SCRIPTS / "promote.sh"), *args],
             cwd=self.repo,
@@ -127,16 +145,43 @@ class PromoteTest(unittest.TestCase):
             result = self.promote("--yes", STATUS=status)
 
             self.assertEqual(result.returncode, 1, result.stderr)
-            self.assertIn(f"is {status}, not success", result.stderr)
+            self.assertIn(f"is {status}", result.stderr)
             self.assertIn("local_ci.py ref next", result.stderr)
             self.assertEqual(self.remote("main"), main)
 
-    def test_a_passed_check_run_from_ci_is_enough(self) -> None:
+    def test_a_green_status_posted_by_hand_is_refused(self) -> None:
+        main = self.new_next_commit()
+
+        # Anything holding the owner's token can post this; no run backs it.
+        result = self.promote(
+            "--yes", STATUS_DESCRIPTION="Local CI: 17 gates passed (Sonar not run)"
+        )
+
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("names no run record", result.stderr)
+        self.assertIn("local_ci.py ref next", result.stderr)
+        self.assertEqual(self.remote("main"), main)
+
+    def test_a_passed_check_run_from_github_actions_is_enough(self) -> None:
         self.new_next_commit()
 
         result = self.promote("--yes", STATUS="none", CHECK_RUN="completed/success")
 
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.remote("main"), self.remote("next"))
+        # Only the Actions app can create that check run, and every query is
+        # a read.
+        calls = Path(self.env["GH_LOG"]).read_text()
+        self.assertIn('select(.app.slug == "github-actions")', calls)
+        self.assertNotIn("POST", calls)
+
+    def test_a_verified_local_run_is_enough(self) -> None:
+        self.new_next_commit()
+
+        result = self.promote("--yes")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("matches run record", result.stdout)
         self.assertEqual(self.remote("main"), self.remote("next"))
 
     def test_refuses_a_commit_pushed_to_main_only(self) -> None:
