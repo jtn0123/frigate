@@ -18,6 +18,7 @@ import androidx.work.testing.TestListenableWorkerBuilder
 import androidx.work.testing.WorkManagerTestInitHelper
 import androidx.work.workDataOf
 import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.awaitIo
 import com.jtn.frigateviewer.container
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.TunnelSettings
@@ -41,9 +42,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.withTimeout
 import mockwebserver3.Dispatcher
@@ -73,6 +74,7 @@ class WidgetDeliveryTest {
     @get:Rule val temp = TemporaryFolder()
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val scope = CoroutineScope(Dispatchers.IO + Job())
+    private val timed = TestScope(StandardTestDispatcher())
     private val widgetManager = AppWidgetManager.getInstance(context)
     private val manager get() = WorkManager.getInstance(context)
 
@@ -97,6 +99,8 @@ class WidgetDeliveryTest {
 
     @After
     fun tearDown() {
+        timed.cancel()
+        timed.testScheduler.runCurrent()
         scope.cancel()
         WorkManagerTestInitHelper.closeWorkDatabase()
     }
@@ -131,15 +135,16 @@ class WidgetDeliveryTest {
         store.saveTunnel(TunnelSettings(tunnelFile(), "home", enabled = true))
         val backend = FakeBackend()
         val route = FakeRoute(Reach.NOT_DIRECT, otherVpn = true)
-        val access = RemoteAccess(scope, store, backend, route, context.packageName)
+        val access = RemoteAccess(timed, store, backend, route, context.packageName)
         access.foreground()
-        withTimeout(5_000) { while (access.status != TunnelStatus.OtherVpnInTheWay) delay(10) }
-        val handoff = scope.async { refreshOnForeground(context, access) }
+        timed.testScheduler.awaitIo("blocked VPN route") { access.status == TunnelStatus.OtherVpnInTheWay }
+        val handoff = timed.async { refreshOnForeground(context, access) }
+        timed.testScheduler.runCurrent()
         val jobs = manager.getWorkInfosByTagFlow(WidgetWorker::class.java.name)
         assertEquals(emptyList<WorkInfo>(), jobs.first())
         route.reach = Reach.DIRECT
         access.check()
-        withTimeout(5_000) { while (access.status != TunnelStatus.OtherVpn || !access.routeReady) delay(10) }
+        timed.testScheduler.awaitIo("ready VPN route") { access.status == TunnelStatus.OtherVpn && access.routeReady }
         Snapshot.sendApplyNotifications()
         withTimeout(5_000) { handoff.await() }
         val work = withTimeout(5_000) { jobs.first { it.isNotEmpty() }.single() }
@@ -156,9 +161,9 @@ class WidgetDeliveryTest {
     fun settledHomeWithAnOriginErrorHandsOffWidgetsWithoutAnotherProbe() = runBlocking {
         val store = context.container.settingsStore
         store.saveTunnel(TunnelSettings(tunnelFile(), "home", enabled = true))
-        val access = RemoteAccess(scope, store, FakeBackend(), FakeRoute(Reach.ORIGIN_ERROR), context.packageName)
+        val access = RemoteAccess(timed, store, FakeBackend(), FakeRoute(Reach.ORIGIN_ERROR), context.packageName)
         access.foreground()
-        withTimeout(5_000) { access.routeDecision.first { it.status == TunnelStatus.Home } }
+        timed.testScheduler.awaitIo("settled home route") { access.routeDecision.value.status == TunnelStatus.Home }
         assertFalse(access.routeReady)
         withTimeout(5_000) { refreshOnForeground(context, access) }
         val jobs = manager.getWorkInfosByTagFlow(WidgetWorker::class.java.name)
@@ -184,19 +189,19 @@ class WidgetDeliveryTest {
                 return prior.check(baseUrl, ownTunnelUp, fingerprint)
             }
         }
-        val access = RemoteAccess(scope, store, FakeBackend(), route, context.packageName)
+        val access = RemoteAccess(timed, store, FakeBackend(), route, context.packageName)
         access.foreground()
-        withTimeout(5_000) { while (!access.routeReady) delay(10) }
+        timed.testScheduler.awaitIo("ready route") { access.routeReady }
         access.background()
         access.foreground()
-        withTimeout(5_000) { probing.await() }
+        timed.testScheduler.awaitIo("fresh route probe") { probing.isCompleted }
         assertFalse(access.routeDecision.value.isSettled)
         assertFalse(access.routeReady)
         val handoff = async(start = CoroutineStart.UNDISPATCHED) { refreshOnForeground(context, access) }
         val jobs = manager.getWorkInfosByTagFlow(WidgetWorker::class.java.name)
         assertTrue(jobs.first().isEmpty())
         answer.complete(Unit)
-        withTimeout(5_000) { while (!access.routeReady) delay(10) }
+        timed.testScheduler.awaitIo("ready route") { access.routeReady }
         Snapshot.sendApplyNotifications()
         withTimeout(5_000) { handoff.await() }
         val job = withTimeout(5_000) { jobs.first { it.isNotEmpty() }.single() }
@@ -207,7 +212,6 @@ class WidgetDeliveryTest {
 
     @Test
     fun tunnelIdleCloseWaitsForAnInFlightWidgetAtTheEndOfTheMinute() = runBlocking {
-        val timed = TestScope()
         val store = context.container.settingsStore
         store.saveTunnel(TunnelSettings(tunnelFile(), "home", enabled = true))
         val backend = FakeBackend()
@@ -222,20 +226,14 @@ class WidgetDeliveryTest {
                 return MockResponse.Builder().body(Buffer().write(bytes)).build()
             }
         }
-        suspend fun pumpUntil(condition: () -> Boolean) = withTimeout(10_000) {
-            while (!condition()) {
-                timed.elapse(0)
-                delay(5)
-            }
-        }
         try {
             access.foreground()
-            pumpUntil { access.routeReady }
+            timed.testScheduler.awaitIo("connected tunnel", 10_000) { access.routeReady }
             assertEquals(TunnelStatus.Connected, access.status)
             refreshOnForeground(context, access, timed)
             val jobs = manager.getWorkInfosByTagFlow(WidgetWorker::class.java.name)
             val queued = scope.async { jobs.first { it.isNotEmpty() }.single() }
-            pumpUntil { queued.isCompleted }
+            timed.testScheduler.awaitIo("widget work enqueued", 10_000) { queued.isCompleted }
             access.background()
             timed.elapse(59_000)
             WorkManagerTestInitHelper.getTestDriver(context)!!.setAllConstraintsMet(queued.await().id)
@@ -244,10 +242,9 @@ class WidgetDeliveryTest {
             assertEquals(0, backend.downs.get())
             reply.countDown()
             withTimeout(10_000) { jobs.first { it.single().state.isFinished } }
-            pumpUntil { backend.downs.get() == 1 }
+            timed.testScheduler.awaitIo("tunnel released", 10_000) { backend.downs.get() == 1 }
         } finally {
             reply.countDown()
-            timed.cancel()
         }
     }
 

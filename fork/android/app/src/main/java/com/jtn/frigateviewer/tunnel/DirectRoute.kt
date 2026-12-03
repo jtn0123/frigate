@@ -14,6 +14,7 @@ import java.net.InetAddress
 import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
 import javax.net.SocketFactory
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -24,11 +25,16 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
  * (often an IPv6 one) does not use up the time the others need. Throws the
  * last failure when none connects.
  */
-internal inline fun connectToAny(addresses: List<InetAddress>, budgetMs: Int, connect: (InetAddress, timeoutMs: Int) -> Unit) {
-    val deadline = System.nanoTime() + budgetMs * NANOS_PER_MS
+internal inline fun connectToAny(
+    addresses: List<InetAddress>,
+    budgetMs: Int,
+    nanoTime: () -> Long = System::nanoTime,
+    connect: (InetAddress, timeoutMs: Int) -> Unit,
+) {
+    val deadline = nanoTime() + budgetMs * NANOS_PER_MS
     var failure: IOException = UnknownHostException("No address found")
     for ((index, address) in addresses.withIndex()) {
-        val leftMs = (deadline - System.nanoTime()) / NANOS_PER_MS
+        val leftMs = (deadline - nanoTime()) / NANOS_PER_MS
         if (leftMs <= 0) break
         try {
             connect(address, (leftMs / (addresses.size - index)).toInt().coerceAtLeast(1))
@@ -148,17 +154,24 @@ internal class ProbeWay(
  * name is looked up that way too, so a name only the home router knows
  * resolves at home, or through a VPN to home.
  */
-internal suspend fun probe(baseUrl: String, way: ProbeWay, budgetMs: Int = PROBE_MS, fingerprint: String? = null): Probe {
+internal suspend fun probe(
+    baseUrl: String,
+    way: ProbeWay,
+    budgetMs: Int = PROBE_MS,
+    fingerprint: String? = null,
+    nanoTime: () -> Long = System::nanoTime,
+    io: CoroutineDispatcher = Dispatchers.IO,
+): Probe {
     val url = baseUrl.toHttpUrlOrNull() ?: return Probe(Reach.NOT_DIRECT, "the server address cannot be read")
     val via = "${way.description} to ${url.scheme} port ${url.port} at ${describeHost(url.host)}"
-    val started = System.nanoTime()
+    val started = nanoTime()
     var answer = OriginAnswer.UNREACHED
     var originProblem: String? = null
     val failure = withTimeoutOrNull(budgetMs.toLong()) {
-        kotlinx.coroutines.withContext(Dispatchers.IO) {
+        kotlinx.coroutines.withContext(io) {
             try {
                 val addresses = way.lookup(url.host).toList()
-                connectToAny(addresses, budgetMs) { address, timeoutMs ->
+                connectToAny(addresses, budgetMs, nanoTime) { address, timeoutMs ->
                     try {
                         answer = requestVersion(url, fingerprint, address, way.sockets, timeoutMs)
                     } catch (e: OriginProblem) {
@@ -173,7 +186,7 @@ internal suspend fun probe(baseUrl: String, way: ProbeWay, budgetMs: Int = PROBE
             }
         }
     } ?: "no answer in $budgetMs ms"
-    val ms = (System.nanoTime() - started) / NANOS_PER_MS
+    val ms = (nanoTime() - started) / NANOS_PER_MS
     return if (failure.isEmpty()) {
         Probe(Reach.DIRECT, "answered $via in $ms ms", way.otherVpn, answer)
     } else if (originProblem != null) {

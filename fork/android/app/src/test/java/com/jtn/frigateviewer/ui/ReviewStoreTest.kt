@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import mockwebserver3.SocketEffect
 import mockwebserver3.junit4.MockWebServerRule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -246,7 +247,8 @@ class ReviewStoreTest {
 
     @Test
     fun aResetDropsTheRunningRefreshSoTheNextSessionLoadsItsOwn() = runBlocking {
-        server.enqueue(MockResponse.Builder().headersDelay(500, TimeUnit.MILLISECONDS).body(sample).build())
+        // Never answered, so the old refresh is surely still running when the session resets.
+        server.enqueue(MockResponse.Builder().onResponseStart(SocketEffect.Stall).build())
         server.enqueue(MockResponse.Builder().body("[${review("n1", "front", "alert", 4000.0)}]").build())
         val old = store.refresh(api)!!
         server.takeRequest()

@@ -2,13 +2,16 @@ package com.jtn.frigateviewer
 
 import android.os.Looper
 import java.time.Duration
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import org.robolectric.Shadows.shadowOf
 
 // How the tests wait for work on real threads: OkHttp and MockWebServer,
 // Dispatchers.IO, an ExoPlayer's playback thread. A wait checks its condition
 // every few milliseconds and fails once its time is up; none sleeps for a fixed
 // time. Work on a test dispatcher moves on virtual time instead (advanceUntil in
-// tunnel/TunnelFakes.kt).
+// tunnel/TunnelFakes.kt). When a test mixes the two, awaitIo waits for the real
+// work while running what is due on the test dispatcher, so virtual time stands
+// still until the test moves it.
 
 /** How long a wait gives its condition unless it says otherwise. */
 const val WAIT_MS = 5_000L
@@ -27,6 +30,16 @@ fun waitUntil(what: String = "the condition", timeoutMs: Long = WAIT_MS, between
         Thread.sleep(POLL_MS)
         between()
     }
+}
+
+/**
+ * [waitUntil] for work on real threads, running what is due on this scheduler
+ * before each check; its clock never moves, so a virtual timeout cannot fire
+ * while a real request is still under way.
+ */
+fun TestCoroutineScheduler.awaitIo(what: String, timeoutMs: Long = WAIT_MS, condition: () -> Boolean) = waitUntil(what, timeoutMs) {
+    runCurrent()
+    condition()
 }
 
 /**
