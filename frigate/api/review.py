@@ -69,6 +69,12 @@ def review(
     current_user: dict = Depends(get_current_user),
     allowed_cameras: list[str] = Depends(get_allowed_cameras_for_filter),
 ):
+    """List reviews overlapping the requested time window.
+
+    With neither bound, the window covers the last 24 hours. A missing
+    `before` defaults to now. With `before` alone, the lower bound is 0.
+    An explicit `after`, including 0, is honored.
+    """
     if isinstance(current_user, JSONResponse):
         return current_user
 

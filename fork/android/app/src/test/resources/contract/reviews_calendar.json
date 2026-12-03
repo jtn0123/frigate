@@ -1,0 +1,32 @@
+[
+  {
+    "camera": "front_door",
+    "data": {},
+    "end_time": 1699913620.0,
+    "has_been_reviewed": false,
+    "id": "yesterday",
+    "severity": "alert",
+    "start_time": 1699913600.0,
+    "thumb_path": "False"
+  },
+  {
+    "camera": "front_door",
+    "data": {},
+    "end_time": 1699917205.0,
+    "has_been_reviewed": false,
+    "id": "overlap",
+    "severity": "detection",
+    "start_time": 1699917190.0,
+    "thumb_path": "False"
+  },
+  {
+    "camera": "front_door",
+    "data": {},
+    "end_time": 1699917200.0,
+    "has_been_reviewed": false,
+    "id": "expired",
+    "severity": "detection",
+    "start_time": 1699917180.0,
+    "thumb_path": "False"
+  }
+]

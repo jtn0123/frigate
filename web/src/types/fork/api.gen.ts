@@ -1309,6 +1309,12 @@ export interface paths {
         /**
          * Review
          * @description **Access:** Any authenticated user.
+         *
+         *     List reviews overlapping the requested time window.
+         *
+         *     With neither bound, the window covers the last 24 hours. A missing
+         *     `before` defaults to now. With `before` alone, the lower bound is 0.
+         *     An explicit `after`, including 0, is honored.
          */
         get: operations["review_review_get"];
         put?: never;

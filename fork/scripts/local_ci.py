@@ -262,6 +262,22 @@ def junit_error(root: ET.Element) -> str | None:
     return None
 
 
+def file_clock_ns(directory: Path) -> int:
+    """Return the current time as this directory's file system records it.
+
+    Linux stamps files from a coarse kernel clock that can trail time.time_ns()
+    by a few milliseconds, so a report written right after a start time read
+    from the system clock could look older than the run. A marker written in
+    the same directory gives a start time from the same clock as the reports.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    marker = directory / ".started"
+    marker.touch()
+    stamp = marker.stat().st_mtime_ns
+    marker.unlink()
+    return stamp
+
+
 def device_result_error(directory: Path, started_ns: int) -> str | None:
     """Return the first problem in this variant's connected JUnit reports."""
     reports = sorted(directory.rglob("*.xml"))
@@ -834,7 +850,7 @@ class Runner:
                 if variant == "minified":
                     cmd.append("-Pfrigate.testBuildType=minified")
                 cmd.append(f":app:connected{variant.capitalize()}AndroidTest")
-                started_ns = time.time_ns()
+                started_ns = file_clock_ns(reports)
                 code = self.logged(cmd, log, cwd=app, env=env)
                 error = device_result_error(reports, started_ns)
                 if code or error:

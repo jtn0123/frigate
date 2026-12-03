@@ -1,0 +1,22 @@
+[
+  {
+    "camera": "front_door",
+    "data": {},
+    "end_time": 1700000005.0,
+    "has_been_reviewed": false,
+    "id": "detection-id",
+    "severity": "detection",
+    "start_time": 1700000002.0,
+    "thumb_path": "False"
+  },
+  {
+    "camera": "front_door",
+    "data": {},
+    "end_time": 1699917205.0,
+    "has_been_reviewed": false,
+    "id": "overlap",
+    "severity": "detection",
+    "start_time": 1699917190.0,
+    "thumb_path": "False"
+  }
+]
