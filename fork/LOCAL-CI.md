@@ -82,13 +82,15 @@ uncovered lines by file. With no diff, only the floors apply.
   and the GitHub Release. Without Actions, `make promote` moves `main` but no
   image or release follows; `make release-local` publishes them (below).
 
-## Publishing a release
+## Refreshing base image digests
 
-Monthly, hold the shared Docker lock and run
-`DOCKER_CONTEXT=colima docker buildx imagetools inspect <tag>` for
-`debian:12`, `debian:12-slim` and the tagged Go builder in `docker/main/Dockerfile`.
+`docker/main/Dockerfile` pins `debian:12`, `debian:12-slim` and the tagged Go
+builder by digest (F30). Monthly, hold the shared Docker lock and run
+`DOCKER_CONTEXT=colima docker buildx imagetools inspect <tag>` for each.
 Check that each index lists linux/amd64 and linux/arm64, update each use of the
 tag with its top-level digest, then run the runtime gate.
+
+## Publishing a release
 
 `make release-local` does what "Fork - Build image" does for a `main` push,
 from this Mac (`fork/scripts/release_local.py`):
