@@ -111,12 +111,14 @@ abstract class ViewerSessionFixture {
         saved: SavedStateHandle = SavedStateHandle(),
         media: MediaFiles? = null,
         remoteAccess: RemoteAccess? = null,
+        isMainThread: () -> Boolean = { false },
     ) = AppViewModel(
         saved,
         store,
         media = media,
         remoteAccess = remoteAccess,
         elapsed = elapsed,
+        isMainThread = isMainThread,
     ).also { vm ->
         viewModels += vm
         await("settings load") { vm.loaded }

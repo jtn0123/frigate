@@ -210,7 +210,13 @@ class CameraRouteTest : ViewerSessionFixture() {
             val remote = RemoteAccess(timed, settings, backend, route, "test", handshakeMs = 10, log = log, clock = clock)
             remote.foreground()
             scheduler.awaitIo("home route") { remote.routeDecision.value.routeReady }
-            val vm = AppViewModel(SavedStateHandle(), settings, remoteAccess = remote, elapsed = clock)
+            val vm = AppViewModel(
+                SavedStateHandle(),
+                settings,
+                remoteAccess = remote,
+                elapsed = clock,
+                isMainThread = { false },
+            )
             viewModels += vm
             scheduler.awaitIo("initial cameras") { vm.cameras is Remote.Ready }
             hooks["/api/fork/app/config"] = { MockResponse.Builder().code(401).build() }

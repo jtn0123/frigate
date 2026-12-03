@@ -118,6 +118,7 @@ class AppViewModel(
     clipJobs: ClipJobs? = null,
     private val trustedRoute: (Session, String) -> Boolean = Session::trustedRoute,
     elapsed: () -> Long = SystemClock::elapsedRealtime,
+    isMainThread: () -> Boolean = ::isAndroidMainThread,
 ) : ViewModel() {
 
     /** False until settings load, so the login screen does not flash on start. */
@@ -208,8 +209,16 @@ class AppViewModel(
     val loggingIn get() = form.loggingIn
     fun clearLoginError() = form.clearLoginError()
 
-    private val checks =
-        SessionVerifier(sessionScope, remoteAccess, { session }, trustedRoute, ::authEvent, ::verificationFinished, { renewal?.retry() })
+    private val checks = SessionVerifier(
+        sessionScope,
+        remoteAccess,
+        { session },
+        trustedRoute,
+        ::authEvent,
+        ::verificationFinished,
+        { renewal?.retry() },
+        isMainThread,
+    )
     var authState: AuthState
         get() = checks.authState
         private set(value) {
@@ -217,7 +226,7 @@ class AppViewModel(
         }
     private var storageFailures by mutableStateOf(0)
     val canReplaceKey get() = storageFailures >= STORAGE_RECOVERY_ATTEMPTS
-    val unsavedSession get() = session?.settings?.generation == UNSAVED_GENERATION
+    val unsavedSession get() = session != null && savedSettings.generation == UNSAVED_GENERATION
     private var endWrite: Job? = null
     private var clearOutstanding = false
     private var retryJob: Job? = null
@@ -538,7 +547,7 @@ class AppViewModel(
     }
 
     /** Whether to show review status; off for people who browse activity without reviewing it. */
-    val trackReviews: Boolean get() = session?.settings?.trackReviews ?: true
+    val trackReviews: Boolean get() = if (session != null) savedSettings.trackReviews else true
 
     /** Saves a preference change; the session keeps its client because only preferences changed. */
     var settingsSaveFailed by mutableStateOf(false)
@@ -794,14 +803,22 @@ class AppViewModel(
 }
 
 private class ViewerSettings {
-    var session by mutableStateOf<Session?>(null)
+    private var current by mutableStateOf<Session?>(null)
+    var session: Session?
+        get() = current
+        set(value) {
+            if (value != null) active = value.settings
+            current = value
+        }
     var disconnected by mutableStateOf(ServerSettings())
-    val saved get() = session?.settings ?: disconnected
+    private var active by mutableStateOf(ServerSettings())
+    val saved get() = if (current != null) active else disconnected
 
-    fun apply(current: Session, next: ServerSettings, lockChanged: () -> Unit) {
-        if (current.settings == next) return
-        val changed = current.settings.appLock != next.appLock
-        current.applySettings(next)
+    fun apply(session: Session, next: ServerSettings, lockChanged: () -> Unit) {
+        if (session.settings == next) return
+        val changed = session.settings.appLock != next.appLock
+        session.applySettings(next)
+        if (current === session) active = next
         if (changed) lockChanged()
     }
 }
@@ -890,11 +907,16 @@ private fun Failure.probeResult(trusted: Boolean): ProbeResult = when (this) {
     else -> ProbeResult.UNREACHED
 }
 
+internal fun isAndroidMainThread(): Boolean = Looper.getMainLooper().isCurrentThread
+
 // Only a refused request waits for the session's shared verification. New calls during
 // a prolonged verification fail immediately, leaving transport threads free for the probe.
 // A cancelled call stops waiting, so a closed screen does not hold a transport thread.
-private fun Deferred<Boolean>.transportResult(cancelled: () -> Boolean): Boolean {
-    if (android.os.Build.VERSION.SDK_INT > 0 && Looper.getMainLooper().isCurrentThread) return false
+internal fun Deferred<Boolean>.transportResult(
+    cancelled: () -> Boolean,
+    isMainThread: () -> Boolean = ::isAndroidMainThread,
+): Boolean {
+    if (isMainThread()) return false
     return try {
         runBlocking {
             withTimeoutOrNull(ROUTE_WAIT_MS) {
@@ -947,6 +969,7 @@ private class SessionVerifier(
     private val authEvent: (String) -> Unit,
     private val onFinished: (ProbeResult, RouteDecision?, String) -> Unit,
     private val onRenewalRetry: () -> Unit,
+    private val isMainThread: () -> Boolean = ::isAndroidMainThread,
 ) {
     private val transportState = MutableStateFlow(AuthState.READY)
     private var visibleState by mutableStateOf(AuthState.READY)
@@ -1010,7 +1033,7 @@ private class SessionVerifier(
             verify = { category, cancelled ->
                 val state = transportState.value
                 owner.isActive && (state.allowsViewer || state == AuthState.VERIFYING) &&
-                    start(original, category, ownerScope = ownScope).transportResult(cancelled)
+                    start(original, category, ownerScope = ownScope).transportResult(cancelled, isMainThread)
             },
             refused = { category -> ownScope.launch { onRefusal(category) } },
             settledGeneration = { route().takeIf { it.isSettled }?.settledGeneration },

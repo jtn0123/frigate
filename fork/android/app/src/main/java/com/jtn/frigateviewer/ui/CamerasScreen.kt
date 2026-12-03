@@ -28,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -58,7 +59,8 @@ import com.jtn.frigateviewer.data.Session
 @Composable
 fun CamerasScreen(vm: AppViewModel, session: Session) {
     val cameras = (vm.cameras as? Remote.Ready)?.value
-    val columns = session.settings.gridColumns
+    val settings by session.settingsFlow.collectAsState()
+    val columns = settings.gridColumns
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(
             title = stringResource(R.string.cameras_title),

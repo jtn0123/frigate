@@ -316,7 +316,13 @@ class AppViewModelTest : ViewerSessionFixture() {
         val payload = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString("""{"exp":1}""".toByteArray())
         runBlocking { store.save(ServerSettings(baseUrl = url(), username = "admin", token = "header.$payload.signature")) }
         failing["/api/profile"] = 401
-        val vm = AppViewModel(SavedStateHandle(), store, trustedRoute = { _, _ -> false }, elapsed = elapsed).also { viewModels += it }
+        val vm = AppViewModel(
+            SavedStateHandle(),
+            store,
+            trustedRoute = { _, _ -> false },
+            elapsed = elapsed,
+            isMainThread = { false },
+        ).also { viewModels += it }
         await("expiry confirmed") { vm.loginError == uiText(R.string.failure_session_expired) && vm.session == null }
         assertEquals(uiText(R.string.failure_session_expired), viewModel().loginError)
     }
@@ -465,7 +471,12 @@ class AppViewModelTest : ViewerSessionFixture() {
         }
         val locked = AtomicBoolean(true)
         val cipher = TokenCipher { if (locked.get()) throw ProviderException("locked") else key }
-        val vm = AppViewModel(SavedStateHandle(), SettingsStore(db, cipher, marker), elapsed = elapsed).also { viewModels += it }
+        val vm = AppViewModel(
+            SavedStateHandle(),
+            SettingsStore(db, cipher, marker),
+            elapsed = elapsed,
+            isMainThread = { false },
+        ).also { viewModels += it }
         await("retry instead of login") { vm.authState == AuthState.STORAGE_RETRY }
         assertFalse(runOnMain { vm.loaded })
         repeat(4) {
@@ -485,7 +496,7 @@ class AppViewModelTest : ViewerSessionFixture() {
     fun anUnsavedLoginReportsTheSaveFailure() {
         val db = PreferenceDataStoreFactory.create(scope = storeScope) { File(temp.root, "locked.preferences_pb") }
         val locked = SettingsStore(db, TokenCipher { throw ProviderException("locked") }, marker).also { it.routes = testRoutes }
-        val vm = AppViewModel(SavedStateHandle(), locked, elapsed = elapsed).also {
+        val vm = AppViewModel(SavedStateHandle(), locked, elapsed = elapsed, isMainThread = { false }).also {
             viewModels += it
         }
         await("login form") { vm.loaded }

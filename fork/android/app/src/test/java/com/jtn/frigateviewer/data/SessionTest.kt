@@ -40,4 +40,32 @@ class SessionTest {
         assertEquals("No certificate is saved unseen", "", saved.certificatePin)
         assertEquals("Nothing was sent", 0, server.requestCount)
     }
+
+    @Test
+    fun applySettingsAfterWithInterceptorIsSeenByBothSessions() {
+        val initial = ServerSettings(
+            baseUrl = "https://frigate.local/",
+            username = "admin",
+            token = "jwt1",
+            generation = 1L,
+            gridColumns = 1,
+            trackReviews = true,
+        )
+        val original = Session(initial)
+        val wrapped = original.withInterceptor { chain -> chain.proceed(chain.request()) }
+        val updated = initial.copy(gridColumns = 2, trackReviews = false)
+
+        wrapped.applySettings(updated)
+
+        assertEquals(updated, wrapped.settings)
+        assertEquals(updated, original.settings)
+        assertEquals(updated, wrapped.settingsFlow.value)
+        assertEquals(updated, original.settingsFlow.value)
+
+        val reverted = updated.copy(gridColumns = 1)
+        original.applySettings(reverted)
+
+        assertEquals(reverted, original.settings)
+        assertEquals(reverted, wrapped.settings)
+    }
 }
