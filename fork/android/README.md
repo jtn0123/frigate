@@ -426,8 +426,10 @@ FRIGATE_RELEASE_KEY_PASSWORD=the same password
 Environment variables with the same names work too, as on CI. With none of the four
 set, `assembleRelease` signs with the debug key as before; with only some set, the
 build stops and names the missing ones. Pass `--require-release-key` to
-`scripts/release.sh` to refuse before building unless all four `FRIGATE_RELEASE_*`
-environment variables are set. Check which key signed an APK with
+`scripts/release.sh` to make Gradle stop before building unless all four are set
+(in either place) and to refuse to keep an APK signed with the debug key. The
+kept `signing` value comes from the APK's certificate: `debug` for Android's debug
+certificate (`CN=Android Debug`), otherwise `release`. Check which key signed an APK with
 `apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk`.
 
 Android only installs an update signed with the same key as the installed app, so
@@ -451,8 +453,8 @@ Cut a new Android release from a clean checkout once the changes for it are read
    [local CI](../LOCAL-CI.md)). This runs `scripts/check.sh` plus the debug and
    R8-minified instrumented tests in `app/src/androidTest`.
 3. **Build, sign, and keep the release artifacts** from a clean checkout of the
-   merged commit. Export the four `FRIGATE_RELEASE_*` signing environment variables
-   (see [Release signing](#release-signing)), then run
+   merged commit. With the release key set up (see
+   [Release signing](#release-signing)), run
    `scripts/release.sh --require-release-key` from `fork/android` (or
    `scripts/install.sh <host:port>` for a local install over wireless debugging,
    which still works without a release key). As described in

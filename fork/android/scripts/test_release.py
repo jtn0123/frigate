@@ -35,9 +35,19 @@ DEBUG_CERT_SHA256 = "b" * 64
 
 # Writes what assembleRelease leaves in app/build/outputs, as AGP formats it.
 # FAKE_GRADLE=fail fails the build; FAKE_GRADLE=no-mapping skips R8's mapping.
+# FAKE_RELEASE_KEY=set stands for the four FRIGATE_RELEASE_* values, which the
+# real build reads from Gradle properties or the environment; without it,
+# -Pfrigate.requireReleaseKey=true stops the build as build.gradle.kts does.
 GRADLEW = """#!/bin/sh
 echo "$@" >> gradle-calls
 [ "$FAKE_GRADLE" = fail ] && exit 1
+case " $* " in
+  *" -Pfrigate.requireReleaseKey=true "*)
+    if [ "$FAKE_RELEASE_KEY" != set ]; then
+      echo "Release signing is required (--require-release-key) but none of [FRIGATE_RELEASE_KEYSTORE] is set" >&2
+      exit 1
+    fi ;;
+esac
 mkdir -p app/build/outputs/apk/release app/build/outputs/mapping/release
 printf 'apk built from %s' "$(cat source.txt)" > app/build/outputs/apk/release/app-release.apk
 cat > app/build/outputs/apk/release/output-metadata.json <<'EOF'
@@ -68,23 +78,31 @@ printf 'com.jtn.frigateviewer.A -> a:\\n' > app/build/outputs/mapping/release/ma
 """
 
 # Mimics `apksigner verify --print-certs` output, including a JVM warning on stderr.
+# The APK carries the release certificate when FAKE_RELEASE_KEY=set and the
+# debug keystore's otherwise; FAKE_CERT=debug or release overrides that.
 # FAKE_APKSIGNER=fail exits nonzero; FAKE_APKSIGNER=no-digest omits the SHA-256 line.
 APKSIGNER = f"""#!/bin/sh
 echo "$@" >> "$APKSIGNER_LOG"
 echo "WARNING: restricted method note on stderr" >&2
 [ "$FAKE_APKSIGNER" = fail ] && exit 1
-[ "$FAKE_APKSIGNER" = no-digest ] && {{ echo "Signer #1 certificate DN: CN=Test"; exit 0; }}
-if [ -n "$FRIGATE_RELEASE_KEYSTORE" ]; then
+cert="$FAKE_CERT"
+if [ -z "$cert" ]; then
+  if [ "$FAKE_RELEASE_KEY" = set ]; then cert=release; else cert=debug; fi
+fi
+if [ "$cert" = release ]; then
+  dn="CN=Frigate Viewer"
   digest="{RELEASE_CERT_SHA256.upper()}"
 else
+  dn="C=US, O=Android, CN=Android Debug"
   digest="{DEBUG_CERT_SHA256}"
 fi
+[ "$FAKE_APKSIGNER" = no-digest ] && {{ echo "Signer #1 certificate DN: $dn"; exit 0; }}
 if [ "$FAKE_APKSIGNER" = v2-format ]; then
-  echo "V2 Signer: certificate DN: C=US, O=Android, CN=Frigate Test"
+  echo "V2 Signer: certificate DN: $dn"
   echo "V2 Signer: certificate SHA-256 digest: $digest"
   echo "V2 Signer: certificate SHA-1 digest: 0000000000000000000000000000000000000000"
 else
-  echo "Signer #1 certificate DN: CN=Frigate Test"
+  echo "Signer #1 certificate DN: $dn"
   echo "Signer #1 certificate SHA-256 digest: $digest"
   echo "Signer #1 certificate SHA-1 digest: 0000000000000000000000000000000000000000"
 fi
@@ -136,6 +154,8 @@ class ReleaseTest(unittest.TestCase):
             "ANDROID_SDK_ROOT",
             "FAKE_GRADLE",
             "FAKE_APKSIGNER",
+            "FAKE_RELEASE_KEY",
+            "FAKE_CERT",
         ):
             self.env.pop(var, None)
         self.git("init", "-q")
@@ -220,6 +240,15 @@ class ReleaseTest(unittest.TestCase):
             apksigner_calls,
         )
 
+    def test_a_release_key_from_gradle_properties_is_recorded(self) -> None:
+        # The README keeps the values in ~/.gradle/gradle.properties, which
+        # only Gradle reads: the environment has none of them.
+        kept = self.release(FAKE_RELEASE_KEY="set")
+
+        metadata = self.metadata(kept)
+        self.assertEqual("release", metadata["signing"])
+        self.assertEqual(RELEASE_CERT_SHA256, metadata["signingCertSha256"])
+
     def test_release_signing_records_release_mode_and_never_leaks_values(self) -> None:
         signing_env = {
             "FRIGATE_RELEASE_KEYSTORE": "/secret/path/test-release.jks",
@@ -227,55 +256,62 @@ class ReleaseTest(unittest.TestCase):
             "FRIGATE_RELEASE_KEY_ALIAS": "secret-key-alias",
             "FRIGATE_RELEASE_KEY_PASSWORD": "secret-key-password",
         }
-        result = self.run_script("release.sh", "--require-release-key", **signing_env)
+        result = self.run_script(
+            "release.sh", "--require-release-key", FAKE_RELEASE_KEY="set", **signing_env
+        )
 
         self.assertEqual(0, result.returncode, result.stderr)
         kept = Path(result.stdout.strip())
         metadata = self.metadata(kept)
         self.assertEqual("release", metadata["signing"])
         self.assertEqual(RELEASE_CERT_SHA256, metadata["signingCertSha256"])
+        self.assertEqual(
+            "-q :app:assembleRelease -Pfrigate.requireReleaseKey=true\n",
+            (self.repo / "gradle-calls").read_text(),
+        )
         raw_metadata = (kept / "metadata.properties").read_text()
         for secret in signing_env.values():
             self.assertNotIn(secret, result.stdout)
             self.assertNotIn(secret, result.stderr)
             self.assertNotIn(secret, raw_metadata)
 
-    def test_require_release_key_refuses_when_signing_values_are_missing(self) -> None:
-        with self.subTest("none set"):
-            result = self.run_script("release.sh", "--require-release-key")
+    def test_require_release_key_stops_the_build_without_a_key(self) -> None:
+        result = self.run_script("release.sh", "--require-release-key")
 
-            self.assertEqual(2, result.returncode)
-            for name in SIGNING_VARS:
-                self.assertIn(name, result.stderr)
-            self.assertFalse((self.repo / "gradle-calls").exists())
+        self.assertNotEqual(0, result.returncode)
+        self.assertEqual("", result.stdout)
+        self.assertIn("--require-release-key", result.stderr)
+        self.assertEqual(
+            "-q :app:assembleRelease -Pfrigate.requireReleaseKey=true\n",
+            (self.repo / "gradle-calls").read_text(),
+        )
+        self.assertFalse(self.releases.exists() and any(self.releases.iterdir()))
 
-        with self.subTest("partially set"):
-            result = self.run_script(
-                "release.sh",
-                "--require-release-key",
-                FRIGATE_RELEASE_KEYSTORE="/secret/store.jks",
-                FRIGATE_RELEASE_KEY_ALIAS="secret-alias",
-            )
-
-            self.assertEqual(2, result.returncode)
-            self.assertIn("FRIGATE_RELEASE_KEYSTORE_PASSWORD", result.stderr)
-            self.assertIn("FRIGATE_RELEASE_KEY_PASSWORD", result.stderr)
-            self.assertNotIn("/secret/store.jks", result.stderr)
-            self.assertNotIn("secret-alias", result.stderr)
-            self.assertFalse((self.repo / "gradle-calls").exists())
-
-    def test_partial_signing_values_are_refused_without_flag(self) -> None:
+    def test_require_release_key_refuses_an_apk_signed_with_the_debug_key(
+        self,
+    ) -> None:
         result = self.run_script(
             "release.sh",
-            FRIGATE_RELEASE_KEYSTORE="/secret/store.jks",
+            "--require-release-key",
+            FAKE_RELEASE_KEY="set",
+            FAKE_CERT="debug",
         )
 
         self.assertEqual(2, result.returncode)
-        self.assertIn("FRIGATE_RELEASE_KEYSTORE_PASSWORD", result.stderr)
-        self.assertIn("FRIGATE_RELEASE_KEY_ALIAS", result.stderr)
-        self.assertIn("FRIGATE_RELEASE_KEY_PASSWORD", result.stderr)
-        self.assertNotIn("/secret/store.jks", result.stderr)
-        self.assertFalse((self.repo / "gradle-calls").exists())
+        self.assertEqual("", result.stdout)
+        self.assertIn("signed with the debug key", result.stderr)
+        self.assertEqual([], list(self.releases.iterdir()))
+
+    def test_signing_is_read_from_the_apk_not_the_environment(self) -> None:
+        # Variables in the environment do not make a build release-signed;
+        # the certificate in the APK decides.
+        kept = self.release(
+            FRIGATE_RELEASE_KEYSTORE="/secret/store.jks", FAKE_CERT="debug"
+        )
+
+        metadata = self.metadata(kept)
+        self.assertEqual("debug", metadata["signing"])
+        self.assertEqual(DEBUG_CERT_SHA256, metadata["signingCertSha256"])
 
     def test_newest_build_tools_apksigner_is_selected(self) -> None:
         for older in ("9.0.0", "35.0.0"):
@@ -288,9 +324,16 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(DEBUG_CERT_SHA256, self.metadata(kept)["signingCertSha256"])
 
     def test_apksigner_v2_signer_output_format_is_parsed(self) -> None:
-        kept = self.release(FAKE_APKSIGNER="v2-format")
+        for cert, digest in (
+            ("debug", DEBUG_CERT_SHA256),
+            ("release", RELEASE_CERT_SHA256),
+        ):
+            with self.subTest(cert=cert):
+                kept = self.release(FAKE_APKSIGNER="v2-format", FAKE_CERT=cert)
 
-        self.assertEqual(DEBUG_CERT_SHA256, self.metadata(kept)["signingCertSha256"])
+                metadata = self.metadata(kept)
+                self.assertEqual(cert, metadata["signing"])
+                self.assertEqual(digest, metadata["signingCertSha256"])
 
     def test_apksigner_failure_or_missing_digest_keeps_nothing(self) -> None:
         for mode in ("fail", "no-digest"):

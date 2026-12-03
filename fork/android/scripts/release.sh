@@ -8,9 +8,10 @@
 # The copy goes to $FRIGATE_ANDROID_RELEASE_DIR (default
 # ${XDG_DATA_HOME:-$HOME/.local/share}/frigate-android/releases), in
 # <versionCode>-<commit>/, or in <versionCode>-<commit>-dirty-<UTC time>/ for
-# uncommitted changes. With --require-release-key, the script refuses before
-# building unless all four FRIGATE_RELEASE_* signing variables are set. The
-# script prints the kept directory last. install.sh builds releases through it.
+# uncommitted changes. With --require-release-key, Gradle stops before
+# building unless the four FRIGATE_RELEASE_* values are set, and an APK signed
+# with the debug key is not kept. The script prints the kept directory last.
+# install.sh builds releases through it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -19,41 +20,11 @@ for arg in "$@"; do
     case "$arg" in
         --require-release-key) require_release_key=true ;;
         *)
-            sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' >&2
+            sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//' >&2
             exit 2
             ;;
     esac
 done
-
-# Decide release versus debug strictly from presence of the four signing
-# environment variables; never print, log or store their values.
-missing_signing=""
-missing_count=0
-[[ -n "${FRIGATE_RELEASE_KEYSTORE:-}" ]] || {
-    missing_signing="${missing_signing:+$missing_signing }FRIGATE_RELEASE_KEYSTORE"
-    missing_count=$((missing_count + 1))
-}
-[[ -n "${FRIGATE_RELEASE_KEYSTORE_PASSWORD:-}" ]] || {
-    missing_signing="${missing_signing:+$missing_signing }FRIGATE_RELEASE_KEYSTORE_PASSWORD"
-    missing_count=$((missing_count + 1))
-}
-[[ -n "${FRIGATE_RELEASE_KEY_ALIAS:-}" ]] || {
-    missing_signing="${missing_signing:+$missing_signing }FRIGATE_RELEASE_KEY_ALIAS"
-    missing_count=$((missing_count + 1))
-}
-[[ -n "${FRIGATE_RELEASE_KEY_PASSWORD:-}" ]] || {
-    missing_signing="${missing_signing:+$missing_signing }FRIGATE_RELEASE_KEY_PASSWORD"
-    missing_count=$((missing_count + 1))
-}
-
-if [[ $missing_count -eq 0 ]]; then
-    signing=release
-elif [[ $require_release_key == true || $missing_count -lt 4 ]]; then
-    echo "Release signing requires all four environment variables; missing: $missing_signing" >&2
-    exit 2
-else
-    signing=debug
-fi
 
 default_releases="${XDG_DATA_HOME:-$HOME/.local/share}/frigate-android/releases"
 releases="${FRIGATE_ANDROID_RELEASE_DIR:-$default_releases}"
@@ -112,10 +83,16 @@ if [[ -z "${JAVA_HOME:-}" && -x /usr/libexec/java_home ]]; then
     JAVA_HOME="$(/usr/libexec/java_home -v 21)"
     export JAVA_HOME
 fi
-# Gradle signs it: with the release key when FRIGATE_RELEASE_* are set (and
-# stops naming any that are missing), otherwise with the debug key. Its
+# Gradle signs it: with the release key when the four FRIGATE_RELEASE_* values
+# are set, as Gradle properties or environment variables (and stops naming any
+# that are missing), otherwise with the debug key. Only Gradle reads those
+# values; with --require-release-key it stops when they are not set. Its
 # output goes to stderr, so stdout carries only the directory.
-./gradlew -q :app:assembleRelease >&2
+gradle_args=(-q :app:assembleRelease)
+if [[ $require_release_key == true ]]; then
+    gradle_args+=(-Pfrigate.requireReleaseKey=true)
+fi
+./gradlew "${gradle_args[@]}" >&2
 built="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
 outputs=app/build/outputs
@@ -136,21 +113,32 @@ if ! cert_output="$("$apksigner" verify --print-certs "$apk")"; then
     echo "apksigner failed to verify $apk." >&2
     exit 1
 fi
-cert_sha256="$(python3 -c '
+# The certificate says which key signed the APK, whichever way Gradle got it.
+# Android's debug keystore always holds the certificate CN=Android Debug.
+signer="$(python3 -c '
 import re, sys
+prefix = r"^(?:Signer #1|V\d+ Signer:?) certificate "
+digest = dn = None
 for line in sys.stdin:
-    match = re.match(
-        r"^(?:Signer #1|V\d+ Signer:?) certificate SHA-256 digest:\s*([0-9a-fA-F]{64})\s*$",
-        line,
-    )
-    if match:
-        print(match.group(1).lower())
-        sys.exit(0)
-sys.exit(1)
+    line = line.rstrip("\n")
+    if digest is None and (match := re.match(prefix + r"SHA-256 digest:\s*([0-9a-fA-F]{64})\s*$", line)):
+        digest = match.group(1).lower()
+    elif dn is None and (match := re.match(prefix + r"DN:\s*(.*)$", line)):
+        dn = match.group(1)
+if digest is None or dn is None:
+    sys.exit(1)
+debug = re.search(r"(?:^|,)\s*CN=Android Debug\s*(?:,|$)", dn)
+print(digest, "debug" if debug else "release")
 ' <<< "$cert_output")" || {
-    echo "Could not read signing certificate SHA-256 digest from apksigner." >&2
+    echo "Could not read the signing certificate's SHA-256 digest and name from apksigner." >&2
     exit 1
 }
+cert_sha256="${signer% *}"
+signing="${signer#* }"
+if [[ $require_release_key == true && $signing == debug ]]; then
+    echo "The APK is signed with the debug key, so it is not kept; set up the release key (README, \"Release signing\")." >&2
+    exit 2
+fi
 
 # AGP's output-metadata.json is JSON, and stock macOS has no jq.
 version="$(python3 -c '
