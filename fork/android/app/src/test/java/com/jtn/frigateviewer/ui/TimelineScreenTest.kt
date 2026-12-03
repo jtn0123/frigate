@@ -8,6 +8,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
@@ -16,6 +17,7 @@ import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -173,7 +175,7 @@ class TimelineScreenTest {
     fun eventButtonsJumpToTheNeighboringAlerts() {
         show(now - 900)
 
-        val earlier = compose.onNodeWithText("Earlier event").performScrollTo()
+        val earlier = awaitEventButton("Earlier event").performScrollTo()
         val pane = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
         fun scroll() = pane.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
         val before = scroll()
@@ -182,10 +184,10 @@ class TimelineScreenTest {
         assertEquals(before, scroll(), 1f)
         assertEquals("Five seconds before the later alert", clock(now - 3605), at())
 
-        compose.onNodeWithText("Earlier event").performScrollTo().performClick()
+        awaitEventButton("Earlier event").performScrollTo().performClick()
         assertEquals(clock(now - 7205), at())
 
-        compose.onNodeWithText("Later event").performScrollTo().performClick()
+        awaitEventButton("Later event").performScrollTo().performClick()
         assertEquals(clock(now - 3605), at())
     }
 
@@ -240,6 +242,12 @@ class TimelineScreenTest {
             """{"start_time": $from, "end_time": $to, "duration": ${((to - from) * 1000).toLong()}}"""
         }
         return json("""{"spans": [], "codecs_compatible": true, "timelines": {"auto": [$spans], "main": [], "sub": []}}""")
+    }
+
+    private fun awaitEventButton(label: String): SemanticsNodeInteraction {
+        val enabled = hasText(label) and isEnabled()
+        compose.awaitMain { compose.onAllNodes(enabled).fetchSemanticsNodes().isNotEmpty() }
+        return compose.onNode(enabled)
     }
 
     private fun awaitAt(time: Long) = compose.awaitMain { at() == clock(time) }
@@ -370,7 +378,7 @@ class TimelineScreenTest {
             compose.onNode(hasText("Retry") and hasAnySibling(hasText(message))).performScrollTo().performClick()
             compose.awaitMain { compose.onAllNodes(hasText(message)).fetchSemanticsNodes().isEmpty() }
         }
-        compose.onNodeWithText("Earlier event").performScrollTo().performClick()
+        awaitEventButton("Earlier event").performScrollTo().performClick()
         awaitAt(now - 3605)
         assertEquals(1, players.size)
     }
@@ -392,7 +400,7 @@ class TimelineScreenTest {
         compose.onNodeWithContentDescription("Timeline").assertDoesNotExist()
         compose.onNodeWithContentDescription("Show timeline controls").assertIsOff().performClick()
         compose.onNodeWithContentDescription("Day overview").assertExists()
-        compose.onNodeWithText("Earlier event").performScrollTo().performClick()
+        awaitEventButton("Earlier event").performScrollTo().performClick()
         awaitAt(now - 3605)
         compose.onNodeWithText("Later event").assertExists()
         compose.runOnIdle { landscape = false }
@@ -464,7 +472,7 @@ class TimelineScreenTest {
         } finally {
             latch.countDown()
         }
-        compose.onNodeWithText("Later event").performScrollTo().performClick()
+        awaitEventButton("Later event").performScrollTo().performClick()
         awaitAt(now - 7205)
         assertEquals(1, players.size)
     }
