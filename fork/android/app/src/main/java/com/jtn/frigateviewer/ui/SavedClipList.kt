@@ -39,8 +39,8 @@ internal class SavedClipList(private val onSessionLost: (UiText?) -> Unit) {
     /** There may be an older page, and nothing stops reading it. */
     val wantsOlder: Boolean get() = ready?.more == true && older == null
 
-    /** Some clip is still being made, or still to begin, so the screen follows it. */
-    val pending: Boolean get() = queued.isNotEmpty() || rows.any { it.inProgress }
+    /** Some clip in the list read is still being made, or still to begin, so the screen follows it. */
+    val pending: Boolean get() = ready != null && (queued.isNotEmpty() || rows.any { it.inProgress })
 
     private val ready get() = (pages as? Remote.Ready)?.value
 

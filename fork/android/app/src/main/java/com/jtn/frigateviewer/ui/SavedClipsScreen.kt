@@ -61,7 +61,7 @@ import com.jtn.frigateviewer.data.exportInfo
 import com.jtn.frigateviewer.data.exportUrl
 import java.net.HttpURLConnection.HTTP_NOT_FOUND
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 @Composable
@@ -90,13 +90,12 @@ internal fun SavedClipsScreen(vm: AppViewModel, session: Session, playingId: Str
             opened = true
             // A clip of older footage than the pages reach is listed once its export is known.
             launch { snapshotFlow { vm.clips.startedExports }.collect { list.addStarted(api, it) } }
-            // Clips still being made are followed, whichever page or start brought them in;
-            // collectLatest ends the loop once none is.
-            snapshotFlow { list.pending }.collectLatest { pending ->
-                while (pending) {
-                    delay(EXPORT_POLL_MS)
-                    list.poll(api)
-                }
+            // Clips still being made are followed, whichever page or start brought them in. The
+            // state is read afresh each time, so the loop waits, not spins, once none is.
+            while (true) {
+                snapshotFlow { list.pending }.first { it }
+                delay(EXPORT_POLL_MS)
+                list.poll(api)
             }
         }
     }
