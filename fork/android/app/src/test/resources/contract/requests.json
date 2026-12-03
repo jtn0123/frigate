@@ -9,6 +9,7 @@
   },
   "exports": {
     "saved": "/api/exports?limit=100",
+    "older": "/api/exports?limit=100&before=1.7E9&before_id=export-id",
     "single": "/api/exports/export-id"
   },
   "streams": {

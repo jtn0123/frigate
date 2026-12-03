@@ -8,10 +8,15 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Download
@@ -20,6 +25,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -35,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -43,6 +50,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.data.EXPORT_POLL_MS
 import com.jtn.frigateviewer.data.ExportInfo
 import com.jtn.frigateviewer.data.ExportStatus
 import com.jtn.frigateviewer.data.Failure
@@ -51,8 +59,9 @@ import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.data.deleteExport
 import com.jtn.frigateviewer.data.exportInfo
 import com.jtn.frigateviewer.data.exportUrl
-import com.jtn.frigateviewer.data.savedExports
+import java.net.HttpURLConnection.HTTP_NOT_FOUND
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 @Composable
@@ -65,21 +74,32 @@ internal fun SavedClipsScreen(vm: AppViewModel, session: Session, playingId: Str
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     val lost = LocalSessionLost.current
-    var rows by remember(api) { mutableStateOf<Remote<List<ExportInfo>>>(Remote.Loading) }
+    val list = vm.clips.savedList
+    val scroll = rememberLazyListState()
     var refresh by remember { mutableIntStateOf(0) }
+    // Opening the screen reads the list afresh; back from a clip opened in it, the pages read so far stay.
+    var opened by rememberSaveable { mutableStateOf(false) }
     var confirmId by rememberSaveable { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<String?>(null) }
     var message by remember { mutableStateOf<UiText?>(null) }
     LaunchedEffect(api, refresh, lifecycle) {
+        var replace = !opened || refresh > 0
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            var previous = emptyList<ExportInfo>()
-            do {
-                rows = loadRemote({ lost() }) { api.savedExports(previous) }
-                previous = (rows as? Remote.Ready)?.value.orEmpty()
-                if (previous.none { it.inProgress }) break
-                delay(2_000)
-            } while (true)
+            list.load(api, replace)
+            replace = false
+            opened = true
+            // A clip of older footage than the pages reach is listed once its export is known; those in progress are followed.
+            snapshotFlow { vm.clips.startedExports }.collectLatest { started ->
+                list.addStarted(api, started)
+                while (list.pending) {
+                    delay(EXPORT_POLL_MS)
+                    list.poll(api)
+                }
+            }
         }
+    }
+    LaunchedEffect(api, list, scroll) {
+        snapshotFlow { list.wantsOlder && scroll.nearEnd() }.collect { wanted -> if (wanted) launch { list.loadOlder(api) } }
     }
     Column(Modifier.fillMaxSize().background(Palette.Chrome)) {
         DetailHeader(stringResource(R.string.saved_clips), onBack = vm.nav::back) {
@@ -89,10 +109,10 @@ internal fun SavedClipsScreen(vm: AppViewModel, session: Session, playingId: Str
             Column {
                 ClipSortLabel()
                 message?.let { Text(it.resolve(), Modifier.padding(16.dp), color = Palette.Alert) }
-                RemoteContent(rows, onRetry = { refresh++ }) { items ->
-                    if (items.isEmpty()) EmptyState(Icons.Outlined.VideoLibrary, stringResource(R.string.clips_empty))
-                    LazyColumn(Modifier.navigationBarsPadding()) {
-                        items(items, key = { it.id }) { clip ->
+                RemoteContent(list.pages, onRetry = { refresh++ }) { pages ->
+                    if (pages.rows.isEmpty()) EmptyState(Icons.Outlined.VideoLibrary, stringResource(R.string.clips_empty))
+                    LazyColumn(Modifier.navigationBarsPadding(), state = scroll) {
+                        items(pages.rows, key = { it.id }) { clip ->
                             SavedClipRow(
                                 clip,
                                 vm.cameraLabel(clip.camera),
@@ -111,12 +131,13 @@ internal fun SavedClipsScreen(vm: AppViewModel, session: Session, playingId: Str
                                 deleteEnabled = deleting == null,
                             )
                         }
+                        olderClips(list.older, onRetry = list::retryOlder)
                     }
                 }
             }
         }
     }
-    val target = (rows as? Remote.Ready)?.value?.find { it.id == confirmId }
+    val target = list.rows.find { it.id == confirmId }
     if (target != null) {
         AlertDialog(
             onDismissRequest = { confirmId = null },
@@ -128,15 +149,55 @@ internal fun SavedClipsScreen(vm: AppViewModel, session: Session, playingId: Str
                     deleting = target.id
                     scope.launch {
                         val result = loadRemote({ lost() }) { api.deleteExport(target.id) }
-                        message = (result as? Remote.Failed)?.failure?.deleteMessage()
+                        val failure = (result as? Remote.Failed)?.failure
+                        message = failure?.deleteMessage()
+                        // Gone either way; the rest of the list, and where it is scrolled to, stay.
+                        if (failure == null || (failure as? Failure.Http)?.code == HTTP_NOT_FOUND) list.removed(target.id)
                         deleting = null
-                        refresh++
                     }
                 }) { Text(stringResource(R.string.clips_delete), color = Palette.Alert) }
             },
         )
     }
 }
+
+/** The row after the last clip while the next page is read, or a Retry if it could not be. */
+private fun LazyListScope.olderClips(state: Remote<Unit>?, onRetry: () -> Unit) {
+    when (state) {
+        Remote.Loading -> item(key = OLDER_KEY) {
+            LoadingLine(stringResource(R.string.clips_loading_older), Modifier.padding(horizontal = 16.dp))
+        }
+        is Remote.Failed -> item(key = OLDER_KEY) {
+            RetryLine(stringResource(R.string.clips_older_failed), Modifier.padding(horizontal = 16.dp), onRetry)
+        }
+        else -> Unit
+    }
+}
+
+/** One line saying the next page is being read; a [RetryLine] takes its place if it fails. */
+@Composable
+private fun LoadingLine(text: String, modifier: Modifier = Modifier) {
+    Row(modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+        Text(
+            text,
+            style = MaterialTheme.typography.bodySmall,
+            color = Palette.TextSecondary,
+            modifier = Modifier.weight(1f).padding(start = 8.dp),
+        )
+    }
+}
+
+/** The last rows are showing, so the next page is wanted before the list runs out. */
+private fun LazyListState.nearEnd(): Boolean {
+    val info = layoutInfo
+    val last = info.visibleItemsInfo.lastOrNull()?.index ?: return false
+    return last >= info.totalItemsCount - LOAD_AHEAD_ROWS
+}
+
+/** How many rows from the end of the list the next page is read. */
+private const val LOAD_AHEAD_ROWS = 5
+private const val OLDER_KEY = "older"
 
 internal fun Failure.deleteMessage() = when (this) {
     Failure.Forbidden, is Failure.Refused -> uiText(R.string.clips_delete_forbidden)

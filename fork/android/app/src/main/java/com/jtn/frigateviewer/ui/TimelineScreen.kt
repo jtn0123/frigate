@@ -60,6 +60,7 @@ import com.jtn.frigateviewer.data.MotionBucket
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.Session
+import com.jtn.frigateviewer.data.marksCut
 import com.jtn.frigateviewer.data.recordedDays
 import com.jtn.frigateviewer.data.recordingSpans
 import com.jtn.frigateviewer.data.remote
@@ -240,6 +241,9 @@ private fun TimelinePlayback(
         }
         if (events is Remote.Failed) {
             RetryLine(stringResource(R.string.timeline_events_unavailable), RetryGroup) { eventAttempt++ }
+        }
+        if (marksCut(sorted)) {
+            Text(stringResource(R.string.timeline_events_capped), style = MaterialTheme.typography.bodySmall, color = Palette.TextSecondary)
         }
         DayOverview(from, end, position, sorted, onPick = play)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

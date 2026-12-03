@@ -253,6 +253,31 @@ class TestViewerContract(BaseTestHttp):
                     self.assertEqual([row["id"] for row in reply.json()], ids)
                     self._golden("reviews_" + name, reply)
 
+    def test_export_page_request(self):
+        """The app's next-page request returns the exports after its last row."""
+        for export_id, date in (
+            ("newer", START + 60),
+            ("export-z", START),
+            ("export-a", START),
+            ("earlier", START - 60),
+        ):
+            Export.create(
+                id=export_id,
+                camera=CAMERA,
+                name=export_id,
+                date=date,
+                video_path=f"/tmp/contract/{export_id}.mp4",
+                thumb_path=f"/tmp/contract/{export_id}.jpg",
+                in_progress=False,
+            )
+        paths = json.loads((GOLDENS / "requests.json").read_text())["exports"]
+        self.assertEqual(paths.keys(), {"saved", "older", "single"})
+        with AuthTestClient(self.create_app()) as client:
+            # The app's last row was export-id, so its tie export-a comes next.
+            reply = client.get(paths["older"].removeprefix("/api"))
+        self.assertEqual(reply.status_code, 200)
+        self.assertEqual([row["id"] for row in reply.json()], ["export-a", "earlier"])
+
     def test_live_stream_auth_requests(self):
         cameras = self.minimal_config["cameras"]
         cameras["garage"] = deepcopy(cameras[CAMERA])

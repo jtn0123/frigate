@@ -109,8 +109,12 @@ class ServerContractTest {
         val paths = requests.getValue("exports")
         val expected = ExportInfo(id, "Entrance", camera, start.toDouble(), true, "/tmp/contract/export.mp4")
         reply("exports")
-        assertEquals(listOf(expected), api.savedExports(emptyList()))
+        assertEquals(listOf(expected), api.exportPage())
         assertEquals(paths.getValue("saved"), server.takeRequest().target)
+        // The next page starts after the last row read; the server replays this request.
+        reply("exports")
+        api.exportPage(after = expected)
+        assertEquals(paths.getValue("older"), server.takeRequest().target)
         reply("export")
         assertEquals(expected, api.exportInfo(id))
         assertEquals(paths.getValue("single"), server.takeRequest().target)

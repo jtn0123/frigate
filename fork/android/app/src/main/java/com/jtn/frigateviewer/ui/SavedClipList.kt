@@ -1,0 +1,115 @@
+package com.jtn.frigateviewer.ui
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.jtn.frigateviewer.data.ExportInfo
+import com.jtn.frigateviewer.data.ExportPages
+import com.jtn.frigateviewer.data.FrigateApi
+import com.jtn.frigateviewer.data.Remote
+import com.jtn.frigateviewer.data.exportPage
+import com.jtn.frigateviewer.data.exportsById
+import com.jtn.frigateviewer.data.exportsNow
+
+/**
+ * Saved Clips' list, a page at a time, kept by the view model so a clip opened
+ * from it and closed again finds the pages read so far still there. Each
+ * change is made to the list as it is once its request returns, so reading the
+ * next page and following the clips in progress never undo one another.
+ */
+internal class SavedClipList(private val onSessionLost: (UiText?) -> Unit) {
+    /** The session's API the list was read from; another one starts it afresh. */
+    private var source: FrigateApi? = null
+
+    var pages by mutableStateOf<Remote<ExportPages>>(Remote.Loading)
+        private set
+
+    /** The next page: null while none is being read, [Remote.Loading] while one is, and [Remote.Failed] until [retryOlder]. */
+    var older by mutableStateOf<Remote<Unit>?>(null)
+        private set
+
+    val rows: List<ExportInfo> get() = ready?.rows.orEmpty()
+
+    /** There may be an older page, and nothing stops reading it. */
+    val wantsOlder: Boolean get() = ready?.more == true && older == null
+
+    /** Some clip is still being made, so the screen follows it. */
+    val pending: Boolean get() = rows.any { it.inProgress }
+
+    private val ready get() = (pages as? Remote.Ready)?.value
+
+    /**
+     * Reads the newest page from [api]: in place of the list when [replace] or
+     * when there is none yet, and otherwise into it, keeping the older pages.
+     * A list already shown stays when the newest page cannot be read.
+     */
+    suspend fun load(api: FrigateApi, replace: Boolean) {
+        use(api)
+        val result = loadRemote(onSessionLost) { api.exportPage() }
+        if (api !== source) return
+        val current = ready
+        if (result is Remote.Ready) {
+            pages = Remote.Ready(if (replace || current == null) ExportPages().plus(result.value) else current.newest(result.value))
+            if (replace && older is Remote.Failed) older = null
+        } else if (replace || current == null) {
+            (result as? Remote.Failed)?.let { pages = it }
+        }
+    }
+
+    /** Reads the page after the last one, unless one is being read, the last one failed, or there is none. */
+    suspend fun loadOlder(api: FrigateApi) {
+        if (api !== source) return
+        val from = ready?.takeIf { it.more && older == null } ?: return
+        older = Remote.Loading
+        var outcome: Remote<Unit>? = null
+        try {
+            val result = loadRemote(onSessionLost) { api.exportPage(from.cursor) }
+            val current = ready?.takeIf { api === source && it.cursor == from.cursor }
+            if (result is Remote.Ready && current != null) pages = Remote.Ready(current.plus(result.value))
+            outcome = result as? Remote.Failed
+        } finally {
+            // Left unfinished (the screen closed), the page is read again when it is next wanted.
+            if (api === source) older = outcome
+        }
+    }
+
+    /** Lets the next page be read again after it failed. */
+    fun retryOlder() {
+        if (older is Remote.Failed) older = null
+    }
+
+    /** Adds those of [ids], exports this app started, that the pages read so far do not have. */
+    suspend fun addStarted(api: FrigateApi, ids: Set<String>) {
+        if (api !== source || ready == null) return
+        val missing = ids - rows.mapTo(HashSet()) { it.id }
+        if (missing.isEmpty()) return
+        val found = loadRemote(onSessionLost) { api.exportsById(missing) }
+        if (found is Remote.Ready && api === source) ready?.let { pages = Remote.Ready(it.merged(found.value)) }
+    }
+
+    /** Reads the clips still being made again, and only those. */
+    suspend fun poll(api: FrigateApi) {
+        val making = rows.filter { it.inProgress }
+        if (api !== source || making.isEmpty()) return
+        val read = loadRemote(onSessionLost) { api.exportsNow(making) }
+        if (read is Remote.Ready && api === source) ready?.let { pages = Remote.Ready(it.merged(read.value)) }
+    }
+
+    /** Drops [id], a clip deleted from the server. */
+    fun removed(id: String) {
+        ready?.let { pages = Remote.Ready(it.merged(mapOf(id to null))) }
+    }
+
+    /** Forgets the list, for a new session. */
+    fun reset() {
+        source = null
+        pages = Remote.Loading
+        older = null
+    }
+
+    private fun use(api: FrigateApi) {
+        if (api === source) return
+        reset()
+        source = api
+    }
+}

@@ -61,9 +61,10 @@ interface ClipJobs {
     /**
      * Saves [request]'s clip, unless the same item's is already underway, and
      * follows it: the flow ends with [ClipState.Saved] or [ClipState.Failed],
-     * or with null if the work was cancelled.
+     * or with null if the work was cancelled. [onExport] is told the ID of the
+     * server export it waits for, once there is one, perhaps more than once.
      */
-    fun save(api: FrigateApi, request: ClipRequest): Flow<ClipState?>
+    fun save(api: FrigateApi, request: ClipRequest, onExport: (String) -> Unit = {}): Flow<ClipState?>
 
     /** Stops every clip still saving, as when signing out. */
     fun cancelAll()
@@ -71,9 +72,9 @@ interface ClipJobs {
 
 /** Saves clips in the collecting coroutine itself, so they stop with it; for tests and as a fallback. */
 class ScopedClipJobs(private val media: MediaFiles) : ClipJobs {
-    override fun save(api: FrigateApi, request: ClipRequest): Flow<ClipState?> = flow {
+    override fun save(api: FrigateApi, request: ClipRequest, onExport: (String) -> Unit): Flow<ClipState?> = flow {
         emit(ClipState.Preparing)
-        val result = remote { api.saveClip(media, request, onDownloading = { emit(ClipState.Downloading) }) }
+        val result = remote { api.saveClip(media, request, onStarted = { onExport(it) }, onDownloading = { emit(ClipState.Downloading) }) }
         emit(result.clipState)
     }
 
@@ -117,6 +118,16 @@ class Clips(
     var notice by mutableStateOf<UiText?>(null)
         private set
 
+    /**
+     * The server exports this session's clips are made from, by ID, so Saved
+     * Clips lists each one, even one of older footage than its pages reach.
+     */
+    var startedExports by mutableStateOf<Set<String>>(emptySet())
+        private set
+
+    /** Saved Clips' pages, kept while a clip opened from them plays. */
+    internal val savedList = SavedClipList(onSessionLost)
+
     private val downloads = mutableMapOf<String, Job>()
 
     val available: Boolean get() = media != null && jobs != null
@@ -135,7 +146,7 @@ class Clips(
         if (states[stateKey].busy || !ClipRange(request.start, request.end).valid) return null
         set(stateKey, ClipState.Preparing)
         return scope.launch {
-            jobs.save(api, request).collect { state ->
+            jobs.save(api, request) { id -> if (id !in startedExports) startedExports = startedExports + id }.collect { state ->
                 val failure = (state as? ClipState.Failed)?.failure
                 if (failure?.endsSession == true) onSessionLost(failure.signInReason)
                 states = if (state == null) states - stateKey else states + (stateKey to state)
@@ -210,6 +221,8 @@ class Clips(
         downloads.clear()
         jobs?.cancelAll()
         states = emptyMap()
+        startedExports = emptySet()
+        savedList.reset()
         sharingSnapshots = emptySet()
         share = null
         notice = null

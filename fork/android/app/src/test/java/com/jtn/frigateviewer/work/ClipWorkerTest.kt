@@ -177,7 +177,8 @@ class ClipWorkerTest {
 
         val result = runBlocking { worker().doWork() }
 
-        assertEquals(ListenableWorker.Result.success(workDataOf(ClipWorker.KEY_URI to "content://media/external/video/media/7")), result)
+        val output = workDataOf(ClipWorker.KEY_URI to "content://media/external/video/media/7", ClipWorker.KEY_EXPORT to "driveway_abc")
+        assertEquals(ListenableWorker.Result.success(output), result)
         assertEquals("${request.name}.mp4", saved.single().first)
         assertArrayEquals(clip, saved.single().second)
         assertTrue(asked.contains("POST /api/export/driveway/start/1699999995/end/1700000025"))
@@ -228,8 +229,9 @@ class ClipWorkerTest {
         val id = UUID.randomUUID()
         context.getSharedPreferences(ClipWorker.EXPORTS, Context.MODE_PRIVATE).edit().putString(id.toString(), "driveway_earlier").commit()
 
-        runBlocking { worker(id).doWork() }
+        val result = runBlocking { worker(id).doWork() }
 
+        assertEquals("driveway_earlier", (result as ListenableWorker.Result.Success).outputData.getString(ClipWorker.KEY_EXPORT))
         assertTrue("No second export: $asked", asked.none { it.startsWith("POST /api/export/") })
         assertTrue(asked.contains("GET /api/jobs/export/driveway_earlier"))
         assertFalse("Forgotten once done", context.getSharedPreferences(ClipWorker.EXPORTS, Context.MODE_PRIVATE).contains(id.toString()))
@@ -430,12 +432,14 @@ class ClipWorkerTest {
     fun theScreenFollowsTheWorkToItsEndAndASecondTapJoinsIt() {
         val jobs = useWorkManager()
 
-        val first = scope.async { jobs.save(api, request).toList() }
+        val exports = CopyOnWriteArrayList<String>()
+        val first = scope.async { jobs.save(api, request) { exports += it }.toList() }
         val work = enqueued("r1")
         val second = scope.async { jobs.save(api, request).toList() }
         connect(work)
         val states = runBlocking { withTimeout(TIMEOUT_MS) { listOf(first.await(), second.await()) } }
 
+        assertEquals("The export is told to the screen", setOf("driveway_abc"), exports.toSet())
         states.forEach { assertEquals(ClipState.Saved("content://media/external/video/media/7"), it.last()) }
         assertEquals(ClipState.Preparing, states[0].first())
         assertEquals("One export for both taps", 1, asked.count { it.startsWith("POST /api/export/") })

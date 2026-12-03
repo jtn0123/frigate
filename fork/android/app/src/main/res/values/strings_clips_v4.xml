@@ -23,6 +23,8 @@
     <string name="clips_empty">No saved clips</string>
     <string name="clips_unavailable">This clip is no longer available.</string>
     <string name="clips_sort_order">Sorted by recording time</string>
+    <string name="clips_loading_older">Loading older clips</string>
+    <string name="clips_older_failed">Couldn’t load older clips</string>
     <string name="clips_named_action">%1$s, %2$s</string>
     <string name="clips_delete_in_use">This clip is still in use. Try deleting it later.</string>
     <string name="clips_export_error">The server could not complete the clip.</string>

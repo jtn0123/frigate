@@ -64,6 +64,9 @@ class ClipWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     private val replacementKey get() = "$id.replaced"
     private val postingKey get() = "$id.posting"
 
+    /** The export this work waits for, told to the screens following it so Saved Clips can list it. */
+    private var waitingFor: String? = null
+
     override suspend fun doWork(): Result {
         val request = clipRequestOf(inputData) ?: return Result.failure()
         return saveRequest(request)
@@ -116,9 +119,8 @@ class ClipWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         // Only a request that may have reached the server can have started an export
         // whose reply was lost. Any other earlier attempt is safe to start afresh.
         val export = if (checkpoint == null && exports.getBoolean(postingKey, false)) {
-            val recovered = api.recoverExport(request) ?: throw IOException(applicationContext.getString(R.string.clip_export_unconfirmed))
-            rememberExport(recovered)
-            recovered
+            // save() makes it the checkpoint before anything else.
+            api.recoverExport(request) ?: throw IOException(applicationContext.getString(R.string.clip_export_unconfirmed))
         } else {
             checkpoint
         }
@@ -136,31 +138,38 @@ class ClipWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     }
 
     // WorkManager clears progress between attempts, so keep the ID in a durable per-work checkpoint.
-    private fun rememberExport(export: String) = exports.edit(commit = true) {
-        putString(exportKey, export)
-        remove(postingKey)
+    // The screens following the work are told it too, so Saved Clips can list the export.
+    private suspend fun rememberExport(export: String) {
+        exports.edit(commit = true) {
+            putString(exportKey, export)
+            remove(postingKey)
+        }
+        waitingFor = export
+        setProgress(workDataOf(KEY_EXPORT to export))
     }
 
     private fun posting(sent: Boolean) = exports.edit(commit = true) { if (sent) putBoolean(postingKey, true) else remove(postingKey) }
 
-    private suspend fun save(api: FrigateApi, media: MediaFiles, request: ClipRequest, export: String?) =
-        api.saveClip(
+    private suspend fun save(api: FrigateApi, media: MediaFiles, request: ClipRequest, started: String?): String {
+        started?.let { rememberExport(it) }
+        return api.saveClip(
             media,
             request,
-            exportId = export,
+            exportId = started,
             onPosting = { posting(sent = true) },
             onNotSent = { posting(sent = false) },
-            onStarted = ::rememberExport,
+            onStarted = { rememberExport(it) },
         ) {
-            setProgress(workDataOf(KEY_STAGE to STAGE_DOWNLOADING))
+            setProgress(workDataOf(KEY_STAGE to STAGE_DOWNLOADING, KEY_EXPORT to waitingFor))
             promote(request, downloading = true)
         }
+    }
 
     /** Says how it went, and gives the clip's URI, or the failure, to the screens. */
     private fun finished(request: ClipRequest, outcome: Remote<String>): Result = when (outcome) {
         is Remote.Ready -> {
             notifications.saved(request, outcome.value)
-            Result.success(workDataOf(KEY_URI to outcome.value))
+            Result.success(workDataOf(KEY_URI to outcome.value, KEY_EXPORT to waitingFor))
         }
         is Remote.Failed -> {
             notifications.failed(request, outcome.failure)
@@ -191,6 +200,7 @@ class ClipWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         const val TAG = "clip"
         const val KEY_URI = "uri"
         const val KEY_STAGE = "stage"
+        const val KEY_EXPORT = "export"
         const val MAX_RETRIES = 5
         const val STAGE_DOWNLOADING = "downloading"
         const val EXPORTS = "clip_exports"
@@ -205,7 +215,7 @@ class ClipWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
 class WorkClipJobs(private val context: Context) : ClipJobs {
     private val manager by lazy { WorkManager.getInstance(context) }
 
-    override fun save(api: FrigateApi, request: ClipRequest): Flow<ClipState?> = flow {
+    override fun save(api: FrigateApi, request: ClipRequest, onExport: (String) -> Unit): Flow<ClipState?> = flow {
         val name = uniqueName(request.itemId)
         val work = OneTimeWorkRequestBuilder<ClipWorker>()
             .setInputData(request.toData())
@@ -216,6 +226,7 @@ class WorkClipJobs(private val context: Context) : ClipJobs {
             .build()
         manager.enqueueUniqueWork(name, ExistingWorkPolicy.KEEP, work).await()
         val followed = manager.getWorkInfosForUniqueWorkFlow(name).mapNotNull { it.lastOrNull() }.transformWhile { info ->
+            (info.progress.getString(ClipWorker.KEY_EXPORT) ?: info.outputData.getString(ClipWorker.KEY_EXPORT))?.let(onExport)
             emit(clipStateOf(info))
             !info.state.isFinished
         }
