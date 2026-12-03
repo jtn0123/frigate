@@ -49,7 +49,12 @@ internal suspend fun FrigateApi.reviewPage(
 ): ReviewPage = readReviewPage(reviewUrl(severity, camera, after, labels = labels), limit)
 
 /** Publish each page as it arrives. The mixed endpoint fills alerts before detections. */
-internal suspend fun FrigateApi.reviewDay(limit: Int, window: DayWindow? = null, onPartial: suspend (ReviewPage) -> Unit): ReviewPage {
+internal suspend fun FrigateApi.reviewDay(
+    limit: Int,
+    window: DayWindow?,
+    rollingAfter: () -> Long,
+    onPartial: suspend (ReviewPage) -> Unit,
+): ReviewPage {
     val url = reviewUrl(after = window?.after).newBuilder().apply {
         window?.let { addQueryParameter("before", it.before.toString()) }
     }.build()
@@ -67,7 +72,13 @@ internal suspend fun FrigateApi.reviewDay(limit: Int, window: DayWindow? = null,
         // Follow whichever severity can still have the newest unread item.
         val cursor = cursors.maxBy { it.before ?: Double.POSITIVE_INFINITY }
         val requested = limit + cursor.overlap
-        val older = readReviewPage(cursor.url(url), requested).items
+        // A before-only query has no lower bound. Keep the rolling day on cursor pages.
+        val base = if (window == null && cursor.before != null) {
+            url.newBuilder().setQueryParameter("after", rollingAfter().toString()).build()
+        } else {
+            url
+        }
+        val older = readReviewPage(cursor.url(base), requested).items
         cursors.remove(cursor)
         if (cursor.accepts(older)) {
             older.associateByTo(byId) { it.id }

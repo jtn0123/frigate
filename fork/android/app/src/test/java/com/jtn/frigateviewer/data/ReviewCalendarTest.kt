@@ -44,6 +44,29 @@ class ReviewCalendarTest {
     }
 
     @Test
+    fun rollingDayKeepsItsLowerBoundWhenPagingBySeverity() = runBlocking {
+        val now = 200_000L
+        val cutoff = now - 86_400
+        val recent = ReviewItem("recent", "yard", now - 30.0, severity = "alert", thumbPath = "t")
+        val old = recent.copy(id = "old", startTime = cutoff - 60.0, endTime = cutoff - 30.0)
+        respond { req ->
+            val url = req.url
+            val rows = when {
+                url.queryParameter("severity") == "detection" -> emptyList()
+                url.queryParameter("before") == null -> listOf(recent)
+                url.queryParameter("after") == cutoff.toString() -> listOf(recent)
+                else -> listOf(recent, old)
+            }
+            json(Json.encodeToString(rows))
+        }
+        val store = ReviewStore(this, limit = 1, clock = { now * 1000 }) {}
+        store.refresh(api)!!.join()
+        assertNull(requests.first().url.queryParameter("after"))
+        assertEquals(cutoff.toString(), requests.single { it.url.queryParameter("before") != null }.url.queryParameter("after"))
+        assertEquals(listOf(recent), store.filtered)
+    }
+
+    @Test
     fun countsAreCalendarDaysInTheSameZoneAndCameraAsThePicker() = runBlocking {
         respond { json("""{"last24Hours":{"total_alert":99},"other":{},"$day":{"total_alert":2,"total_detection":3}}""") }
         assertEquals(23 * 3600L, window.before - window.after)

@@ -1,7 +1,7 @@
 /**
  * Fork: mark every finished, unreviewed review item as reviewed (UI155).
  *
- * `GET review` falls back to the last 24 hours when `after` is left out, so
+ * `GET review` falls back to the last 24 hours when both time bounds are left out, so
  * the command palette's "Mark all as reviewed" left older items unreviewed.
  * This asks from the start of time and works in pages: marked items drop out
  * of the unreviewed list, so each page reads it again from the top.
@@ -12,7 +12,7 @@ import type { ReviewSegment } from "@/types/review";
 
 export const MARK_ALL_PAGE_SIZE = 500;
 
-// The API treats an `after` of 0 as missing and uses the last 24 hours.
+// Older servers treat zero as missing. One second after the epoch works on both.
 const FROM_THE_START = 1;
 
 /**
