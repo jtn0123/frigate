@@ -66,17 +66,11 @@ class TestGates(unittest.TestCase):
             {"web": True, "python": False, "backend": True, "coverage": True},
         )
 
-    def test_android_job_follows_the_workflow_paths(self):
-        self.assertTrue(local_ci.touches_android(["fork/android/app/build.gradle.kts"]))
-        self.assertTrue(
-            local_ci.touches_android([".github/workflows/fork-android.yml"])
-        )
-        self.assertFalse(
-            local_ci.touches_android([".github/workflows/fork-android-device.yml"])
-        )
-        self.assertFalse(
-            local_ci.touches_android(["web/src/App.tsx", "fork/ledger/X1.md"])
-        )
+    def test_android_areas_select_the_full_gate(self):
+        for area in ("android", "android_device"):
+            self.assertEqual(
+                local_ci.gates_for({area: True}, False), ["gitleaks", "android"]
+            )
 
 
 class TestLocks(unittest.TestCase):
@@ -138,22 +132,6 @@ class TestLocks(unittest.TestCase):
 
 
 class TestDevice(unittest.TestCase):
-    def test_device_paths_match_the_workflow(self):
-        for path in (
-            "app/proguard-rules.pro",
-            "app/build.gradle.kts",
-            "gradle/libs.versions.toml",
-            "app/src/androidTest/java/Test.kt",
-        ):
-            self.assertRegex("fork/android/" + path, local_ci.ANDROID_DEVICE_RE)
-        self.assertRegex(
-            ".github/workflows/fork-android-device.yml", local_ci.ANDROID_DEVICE_RE
-        )
-        self.assertNotRegex(
-            "fork/android/app/src/test/Test.kt", local_ci.ANDROID_DEVICE_RE
-        )
-        self.assertTrue(local_ci.touches_android(["docs/static/frigate-api.yaml"]))
-
     def attempt(
         self, listing, explicit=False, results=(0, 0), reports=("pass", "pass")
     ):
@@ -270,9 +248,7 @@ class TestDevice(unittest.TestCase):
             runner.home = Path(directory)
             runner.device = False
             runner.prepare = MagicMock(return_value=True)
-            runner.changes = MagicMock(
-                return_value=({}, [".github/workflows/fork-android-device.yml"])
-            )
+            runner.changes = MagicMock(return_value={"android_device": True})
             runner.run_jobs = MagicMock(return_value=True)
             runner.device_tests = MagicMock(return_value=None)
             runner.post = MagicMock()
@@ -341,7 +317,7 @@ class TestNeedsRun(unittest.TestCase):
 
 class TestDescription(unittest.TestCase):
     def test_counts_the_android_job_and_names_no_machine(self):
-        text = local_ci.description("success", ["gitleaks", "scripts"], android=True)
+        text = local_ci.description("success", ["gitleaks", "scripts", "android"])
         self.assertEqual(text, "Local CI: 3 jobs passed (Sonar not run)")
         self.assertLessEqual(len(text), local_ci.DESCRIPTION_MAX)
 
@@ -430,6 +406,71 @@ exit "${TEST_PY_RC:-0}"
             self.assertEqual(
                 (root / "python-runs").read_text().splitlines(), ["python"] * 2
             )
+
+    def android_check(self, root: Path, *args: str, change: str = "") -> str:
+        """Runs check.sh in a repository whose Android check records its lock.
+
+        The stub check fails, so the run must still give the lock back.
+        `change` names an untracked file, which --fast counts as changed.
+        """
+        git = ["git", "-c", "user.name=test", "-c", "user.email=test@example.com"]
+        subprocess.run([*git, "init", "-q", str(root)], check=True)
+        for name, content in {
+            "fork/scripts/e2e-port.py": "print(4190)",
+            "fork/scripts/targets.sh": "#!/bin/sh\necho frigate",
+            "fork/scripts/ci-changes.sh": (SCRIPTS / "ci-changes.sh").read_text(),
+            "docker/main/requirements-dev.txt": "ruff==1",
+            "bin/gitleaks": "#!/bin/sh\nexit 0",
+            "fork/android/scripts/check.sh": """#!/bin/sh
+test -z "$*" || exit 2
+cat "$FORK_ANDROID_LOCK/owner" > android-ran
+exit 1
+""",
+        }.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+            path.chmod(0o755)
+        subprocess.run([*git, "add", "."], cwd=root, check=True)
+        subprocess.run([*git, "commit", "-qm", "base"], cwd=root, check=True)
+        if change:
+            (root / change).parent.mkdir(parents=True, exist_ok=True)
+            (root / change).write_text("changed\n")
+        result = subprocess.run(
+            ["bash", str(SCRIPTS / "check.sh"), *args],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            env={
+                **os.environ,
+                "PATH": str(root / "bin") + os.pathsep + os.environ["PATH"],
+                "FORK_BASE": "HEAD",
+                "FORK_ANDROID_LOCK": str(root / "lock"),
+            },
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertFalse((root / "lock").exists())
+        return result.stdout
+
+    def test_android_gate_runs_the_full_check_holding_the_android_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            out = self.android_check(root, "--gates", "android")
+            owner = json.loads((root / "android-ran").read_text())
+            self.assertEqual(owner["purpose"], f"android gate {root.name}")
+            self.assertIn("✗  android", out)
+
+    def test_fast_check_runs_android_only_for_android_paths(self):
+        for change, selected in (
+            ("fork/android/app/src/main/java/App.kt", True),
+            ("docs/static/frigate-api.yaml", True),
+            ("fork/README.md", False),
+        ):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as tmp:
+                out = self.android_check(Path(tmp), "--fast", change=change)
+                self.assertEqual((Path(tmp) / "android-ran").exists(), selected)
+                skipped = "android    not run: no Android changes"
+                self.assertEqual(skipped in out, not selected, out)
 
     def test_an_unknown_gate_stops_before_anything_runs(self):
         result = self.check("--gates", "lint,bogus")

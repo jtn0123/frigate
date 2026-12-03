@@ -28,9 +28,17 @@ python3 fork/scripts/local_ci.py pr 252 --device   # also the instrumented Andro
    | coverage | vitest (Web unit), python (mypy, API spec, unittest), coverage |
    | python | ruff, mypy_fork, scripts, locks (Python - Lint) |
    | backend | runtime (non-root NVR runtime), audio (Audio companion) |
+   | android | android (full Gradle check and both instrumentation builds) |
 
-   A change under `fork/android` or to `docs/static/frigate-api.yaml` also runs `fork/android/scripts/check.sh`
-   (Fork - Android). A `ref` run, like a push, runs everything.
+   The `android` area is `fork/android/`, the API spec, the Android workflow
+   and `check.sh`, which holds the gate. The device-sensitive paths
+   (`android_device`, below) select it too. Both rules live only in
+   `ci-changes.sh`. A `ref` run and plain `make check` always run the Android
+   gate, and `make check-fast` runs it when those paths changed, uncommitted
+   and untracked files included. On this Mac (2026-12-02) the gate took 2 s
+   with nothing to rebuild, 7 s in a new worktree, where Gradle's build cache
+   supplied the tasks, and 3.5 minutes with every task rerun and no cache.
+   Waits for the Android lock come on top.
 3. Posts "Checks passed" as pending, then success or failure. The full log is
    in `~/.cache/frigate-ci/logs/`.
 

@@ -11,13 +11,17 @@
 # the CI-only jobs: locks (the audio lock and the advisory audit), runtime (the
 # non-root NVR startup) and audio (the audio companion image). With
 # FORK_DOCKER_LOCK set to a lock directory, every Docker gate holds that lock
-# while it runs, so it never builds beside another worktree's images.
+# while it runs, so it never builds beside another worktree's images. The
+# android gate runs fork/android/scripts/check.sh (Fork - Android, I168)
+# holding the Android lock ($FORK_ANDROID_LOCK, default
+# /tmp/frigate-android.lock), which local CI's device tests share.
 #
 # --fast compares against the merge base with $FORK_BASE (default origin/next),
 # including uncommitted and untracked files: vitest runs only tests affected by
-# the change, e2e runs only changed specs, and the Python gates run only when
-# Python changed. lint and typecheck always cover the whole tree (their caches
-# keep that fast). Run the full check before opening a PR.
+# the change, e2e runs only changed specs, the Python gates run only when
+# Python changed, and the android gate only for ci-changes.sh's android paths.
+# lint and typecheck always cover the whole tree (their caches keep that
+# fast). Run the full check before opening a PR.
 #
 # Two lanes: the host gates run one after another, the Docker gates beside
 # them. Running the Node gates side by side saved ~4s on an idle machine and
@@ -37,7 +41,7 @@ set -uo pipefail
 
 cd "$(git rev-parse --show-toplevel)" || exit 1
 mode=full
-host_gates=" lint typecheck ratchet vitest i18n ruff mypy_fork gitleaks scripts locks build "
+host_gates=" lint typecheck ratchet vitest i18n ruff mypy_fork gitleaks scripts locks android build "
 docker_gates=" python runtime audio "
 wanted=()
 case "${1:-}" in
@@ -194,6 +198,19 @@ with_docker_lock() (
   "$@"
 )
 
+# Fork - Android's whole check, holding the lock every Gradle run on this
+# machine shares; the trap gives it back however the check ends. The SDK
+# default is where Android Studio installs it.
+gate_android() (
+  local lock="${FORK_ANDROID_LOCK:-/tmp/frigate-android.lock}"
+  python3 "$lock_script" take "$lock" "android gate $(basename "$PWD")" >&3 || exit 1
+  trap 'python3 "$lock_script" release "$lock"' EXIT
+  if [[ -z "${ANDROID_HOME:-}" && -d "$HOME/Library/Android/sdk" ]]; then
+    export ANDROID_HOME="$HOME/Library/Android/sdk"
+  fi
+  fork/android/scripts/check.sh
+)
+
 run_in_docker() {
   if ! docker info >/dev/null 2>&1; then
     echo "Docker is not running; start it with 'colima start' and re-run."
@@ -315,6 +332,13 @@ host=(lint typecheck ratchet vitest i18n ruff mypy_fork gitleaks)
 docker_lane=()
 e2e_lane=()
 if [[ "$mode" == fast ]]; then
+  # The one Android path rule, shared with local CI (I168).
+  areas="$(GITHUB_OUTPUT=/dev/stdout fork/scripts/ci-changes.sh --files <<<"$changed")" || exit 1
+  if grep -qx 'android=true' <<<"$areas"; then
+    host+=(android)
+  else
+    skip android "no Android changes"
+  fi
   if touches "$scripts_gates"; then
     host+=(scripts)
   else
@@ -354,7 +378,7 @@ elif [[ "$mode" == gates ]]; then
     host=(vitest ${rest[@]+"${rest[@]}"})
   fi
 else
-  host+=(scripts build)
+  host+=(scripts android build)
   e2e_lane=(e2e)
   docker_lane=(python)
 fi

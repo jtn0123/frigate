@@ -15,9 +15,10 @@ from any source).
 A pull request is tested as CI tests it: its head merged into its base, in a
 worktree of its own (frigate-wt/ci), with the jobs fork/scripts/ci-changes.sh
 picks for the change. Those run through fork/scripts/check.sh --gates from
-this checkout, so the gate list is always the current one. A change under
-fork/android also runs the Android gate. Device-sensitive paths run the
-instrumented tests on an emulator, and --device also permits a phone. A push (ref) runs every job.
+this checkout, so the gate list is always the current one. ci-changes.sh's
+android area selects the Android gate, and its android_device area the
+instrumented tests on an emulator; --device asks for those for any change and
+also permits a phone. A push (ref) runs every job.
 
 Not run here: the Sonar quality gate, which needs the owner's SONAR_TOKEN.
 The status description says so.
@@ -33,7 +34,6 @@ import datetime
 import hashlib
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -49,13 +49,6 @@ CONTEXT = "Checks passed"
 SCRIPTS = Path(__file__).resolve().parent
 DOCKER_LOCK = "/tmp/frigate-docker.lock"
 ANDROID_LOCK = "/tmp/frigate-android.lock"
-ANDROID_RE = re.compile(
-    r"^(fork/android/|docs/static/frigate-api\.yaml$|\.github/workflows/fork-android\.yml$)"
-)
-ANDROID_DEVICE_RE = re.compile(
-    r"^(fork/android/(app/(proguard-[^/]*\.pro$|build\.gradle\.kts$|src/androidTest/)"
-    r"|gradle/libs\.versions\.toml$)|\.github/workflows/fork-android-device\.yml$)"
-)
 # Every gate check.sh --gates knows, in the order CI's jobs list them.
 ALL_GATES = (
     "gitleaks",
@@ -63,6 +56,7 @@ ALL_GATES = (
     "typecheck",
     "ratchet",
     "i18n",
+    "android",
     "build",
     "e2e",
     "vitest",
@@ -111,6 +105,8 @@ def gates_for(areas: dict[str, bool], everything: bool) -> list[str]:
     wanted = {"gitleaks"}
     if areas.get("web"):
         wanted |= {"lint", "typecheck", "ratchet", "i18n", "build", "e2e"}
+    if areas.get("android") or areas.get("android_device"):
+        wanted.add("android")
     if areas.get("coverage"):
         wanted |= {"vitest", "python", "coverage"}
     if areas.get("python"):
@@ -128,11 +124,6 @@ def parse_areas(output: str) -> dict[str, bool]:
         if sep:
             areas[key.strip()] = value.strip() == "true"
     return areas
-
-
-def touches_android(files: list[str]) -> bool:
-    """Whether the change needs the Android job (fork-android.yml's paths)."""
-    return any(ANDROID_RE.match(name) for name in files)
 
 
 def read_junit(report: Path) -> ET.Element:
@@ -200,14 +191,12 @@ def device_result_error(directory: Path, started_ns: int) -> str | None:
     return None
 
 
-def description(
-    state: str, gates: list[str], android: bool, device_skipped: bool = False
-) -> str:
+def description(state: str, gates: list[str], device_skipped: bool = False) -> str:
     """The status line GitHub shows next to "Checks passed".
 
     It names no machine: the status is public, and host names carry user names.
     """
-    jobs = len(gates) + (1 if android else 0)
+    jobs = len(gates)
     words = {
         "pending": f"Local CI: running {jobs} jobs",
         "success": f"Local CI: {jobs} jobs passed (Sonar not run)",
@@ -514,22 +503,18 @@ class Runner:
         finally:
             release(lock)
 
-    def changes(self, target: Target) -> tuple[dict[str, bool], list[str]]:
-        """ci-changes.sh's areas and the changed files, against the base."""
+    def changes(self, target: Target) -> dict[str, bool]:
+        """ci-changes.sh's areas, against the base."""
         base = f"origin/{target.base}" if target.base else "HEAD^"
         out = subprocess.run(
-            ["fork/scripts/ci-changes.sh", base],
+            [str(SCRIPTS / "ci-changes.sh"), base],
             cwd=self.worktree,
             capture_output=True,
             text=True,
             env={**os.environ, "GITHUB_OUTPUT": "/dev/stdout"},
             check=True,
         ).stdout
-        files = run(
-            ["git", "diff", "--name-only", "--no-renames", base, "HEAD"],
-            cwd=self.worktree,
-        )
-        return parse_areas(out), files.splitlines()
+        return parse_areas(out)
 
     def test(self, target: Target) -> bool:
         """Runs one target and posts its result. True when it passed.
@@ -562,22 +547,21 @@ class Runner:
                 f"Local CI: conflicts with {target.base}; merge it into the branch",
             )
             return False
-        areas, files = self.changes(target)
+        areas = self.changes(target)
+        if self.device:
+            areas["android_device"] = True
         gates = gates_for(areas, target.everything)
-        device_wanted = self.device or any(ANDROID_DEVICE_RE.match(f) for f in files)
-        android = target.everything or touches_android(files) or device_wanted
-        self.post(target.sha, "pending", description("pending", gates, android))
-        ok = self.run_jobs(gates, android, log)
+        device_wanted = areas.get("android_device", False)
+        self.post(target.sha, "pending", description("pending", gates))
+        ok = self.run_jobs(gates, log)
         device_result = self.device_tests(log) if device_wanted else True
         ok = ok and device_result is not False
         state = "success" if ok else "failure"
-        self.post(
-            target.sha, state, description(state, gates, android, device_result is None)
-        )
+        self.post(target.sha, state, description(state, gates, device_result is None))
         print(f"   {state}: {log}", flush=True)
         return ok
 
-    def run_jobs(self, gates: list[str], android: bool, log: Path) -> bool:
+    def run_jobs(self, gates: list[str], log: Path) -> bool:
         ok = True
         if gates:
             env = self.python_env(log)
@@ -598,17 +582,6 @@ class Runner:
                     log,
                     cwd=self.worktree,
                 )
-        if android:
-            env = dict(os.environ)
-            env.setdefault(
-                "ANDROID_HOME", str(Path.home() / "Library" / "Android" / "sdk")
-            )
-            app = self.worktree / "fork" / "android"
-            ok = (
-                self.locked(ANDROID_LOCK, ["scripts/check.sh"], log, cwd=app, env=env)
-                == 0
-                and ok
-            )
         return ok
 
     def device_tests(self, log: Path) -> bool | None:

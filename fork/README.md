@@ -8,8 +8,8 @@ Tooling that exists only in this fork. Nothing here is shipped in the image.
   Dev tools and the complete runtime dependency lock are installed
   before the sources are copied, so a Python edit rebuilds it in about a second.
   Used by `make test-py` and local CI.
-- `scripts/check.sh` runs every CI gate locally (`make check`), or only what
-  changed since `origin/next` (`make check-fast`). Host gates run one after
+- `scripts/check.sh` runs every CI gate locally (`make check`), the Android
+  app's included, or only what changed since `origin/next` (`make check-fast`). Host gates run one after
   another, the Docker gates beside them; see the script header for why.
 - `scripts/local_ci.py` runs CI on this machine and posts the result to the
   pull request as its "Checks passed" status (`make ci PR=<n>`, or
