@@ -30,7 +30,7 @@
     <string name="set_live_video">Live video</string>
     <string name="set_live_video_detail">go2rtc over Frigate\'s MSE stream, with snapshots as a fallback</string>
     <string name="set_require_unlock">Require unlock</string>
-    <string name="set_require_unlock_detail">Ask for your fingerprint or screen lock when opening Frigate and after 30 seconds away.</string>
+    <string name="set_require_unlock_detail">Ask for your fingerprint or screen lock when opening Frigate and after 30 seconds away. Also blocks screenshots and screen recording.</string>
     <string name="set_require_unlock_unavailable">Set a screen lock in Android\'s settings to use this.</string>
     <!-- What tapping a settings row does, for TalkBack; %1$s is the row's label: "Show Tunnel log". -->
     <string name="set_show_row">Show %1$s</string>

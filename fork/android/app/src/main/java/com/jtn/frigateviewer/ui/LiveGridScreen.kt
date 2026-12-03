@@ -183,11 +183,18 @@ private fun LiveTile(vm: AppViewModel, session: Session, camera: Camera, covered
                     fit,
                     route = (vm.remoteAccess?.routeChanges ?: 0) + retries,
                     covered = covered,
+                    minimumSnapshotMs = LocalSnapshotIntervals.current.grid,
                 ) {
                     state = it
                 }
             } else {
-                FittedLiveFrame(session.api, camera.name, intervalMs = 2_000, modifier = fit, active = !covered)
+                FittedLiveFrame(
+                    session.api,
+                    camera.name,
+                    intervalMs = LocalSnapshotIntervals.current.grid,
+                    modifier = fit,
+                    active = !covered,
+                )
             }
         }
         Row(Modifier.align(Alignment.TopStart).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

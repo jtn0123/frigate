@@ -9,8 +9,9 @@ import androidx.media3.datasource.DataSpec
 import java.io.IOException
 import java.net.HttpURLConnection.HTTP_FORBIDDEN
 import java.net.HttpURLConnection.HTTP_UNAUTHORIZED
-import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -36,21 +37,26 @@ class MseStream(
     url: String,
     private val readTimeoutSeconds: Long = 10,
     /** The most messages held for the player; a player that falls this far behind ends the stream. */
-    maxQueued: Int = MAX_QUEUED,
+    private val maxQueued: Int = MAX_QUEUED,
+    /** The most bytes held for the player, which large keyframes can reach well before [maxQueued]. */
+    private val maxQueuedBytes: Int = MAX_QUEUED_BYTES,
 ) {
 
     private sealed interface Event {
-        class Data(val bytes: ByteArray) : Event
+        class Data(val bytes: ByteString) : Event
         class Failed(val error: IOException) : Event
         data object Closed : Event
     }
 
-    private val events = LinkedBlockingQueue<Event>(maxQueued)
+    private val events = ArrayDeque<Event>()
+    private val lock = ReentrantLock()
+    private val ready = lock.newCondition()
+    private var queuedBytes = 0
 
-    /** Set when the player fell too far behind and the stream was dropped. */
-    @Volatile private var overflow: IOException? = null
+    /** Ends the stream at once, ahead of anything queued: a player too far behind, or [close]. */
+    private var terminal: Event? = null
     private val socket: WebSocket = client.newWebSocket(Request.Builder().url(url).build(), Listener())
-    private var current = ByteArray(0)
+    private var current = ByteString.EMPTY
     private var position = 0
     private var finished = false
 
@@ -69,21 +75,31 @@ class MseStream(
             }
         }
         val count = minOf(length, current.size - position)
-        System.arraycopy(current, position, buffer, offset, count)
+        current.copyInto(position, buffer, offset, count)
         position += count
         return count
     }
 
     /** The next event, waiting up to the read timeout; a dropped stream fails at once. */
-    private fun next(): Event {
-        overflow?.let { return Event.Failed(it) }
-        return events.poll(readTimeoutSeconds, TimeUnit.SECONDS)
+    private fun next(): Event = lock.withLock {
+        var remaining = TimeUnit.SECONDS.toNanos(readTimeoutSeconds)
+        while (terminal == null && events.isEmpty() && remaining > 0) {
+            remaining = ready.awaitNanos(remaining)
+        }
+        terminal ?: events.removeFirstOrNull()?.also { if (it is Event.Data) queuedBytes -= it.bytes.size }
             ?: Event.Failed(IOException("No video from the live stream for $readTimeoutSeconds seconds"))
     }
 
-    fun close() {
-        socket.cancel()
+    private fun finish(event: Event) {
+        terminal = event
         events.clear()
+        queuedBytes = 0
+        ready.signalAll()
+    }
+
+    fun close() {
+        lock.withLock { if (terminal == null) finish(Event.Closed) }
+        socket.cancel()
     }
 
     private inner class Listener : WebSocketListener() {
@@ -100,7 +116,7 @@ class MseStream(
         }
 
         override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-            deliver(webSocket, Event.Data(bytes.toByteArray()))
+            deliver(webSocket, Event.Data(bytes))
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -123,10 +139,18 @@ class MseStream(
          * stream with an error, which the player retries from the live edge.
          */
         private fun deliver(webSocket: WebSocket, event: Event) {
-            if (!events.offer(event) && overflow == null) {
-                overflow = IOException("The live stream arrived faster than it could be played")
-                webSocket.cancel()
+            lock.withLock {
+                if (terminal != null) return
+                val size = (event as? Event.Data)?.bytes?.size ?: 0
+                if (events.size < maxQueued && size <= maxQueuedBytes - queuedBytes) {
+                    events.addLast(event)
+                    queuedBytes += size
+                    ready.signal()
+                    return
+                }
+                finish(Event.Failed(IOException("The live stream arrived faster than it could be played")))
             }
+            webSocket.cancel()
         }
     }
 
@@ -137,8 +161,11 @@ class MseStream(
          */
         const val SUPPORTED_CODECS = "avc1.640029,avc1.64002A,avc1.640033,hvc1.1.6.L153.B0,mp4a.40.2,mp4a.40.5"
 
-        /** About 20 seconds of fragments at 25 frames a second, a few tens of megabytes at most. */
+        /** About 20 seconds of fragments at 25 frames a second. */
         const val MAX_QUEUED = 500
+
+        /** About 16 seconds of an 8 Mbit/s 4K stream. */
+        const val MAX_QUEUED_BYTES = 16 * 1024 * 1024
     }
 }
 

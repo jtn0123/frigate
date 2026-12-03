@@ -9,8 +9,9 @@ Tested server range: Frigate 0.18.x (fork base 0.18.2).
 - **Sign in** with Frigate's own login on port 8971, or with no login on port 5000.
   For Frigate's self-signed certificate, the app shows its SHA-256 fingerprint once
   for you to trust, then accepts only that certificate.
-- **Cameras**: every camera as a tile, refreshed from `latest.jpg` every 5 seconds,
-  with its unreviewed count and last activity. One or two columns.
+- **Cameras**: every camera as a tile, refreshed from `latest.jpg` every 5 seconds while
+  on screen (every 15 seconds on mobile data or away from home), with its unreviewed
+  count and last activity. One or two columns.
 - **Camera detail**: real-time live video from go2rtc, with HD/SD, mute and fullscreen;
   the last 15 minutes, hour or 6 hours of recordings; and the camera's activity for
   the last 24 hours. Live video stops while the app is in the background.
@@ -177,7 +178,8 @@ scripts/check.sh --quick            # only detekt and the unit tests, while work
 
 Local CI runs `scripts/check.sh` for Android changes. It checks formatting, detekt,
 unit tests, lint, and the debug and minified release builds. Kover enforces the
-90% unit test line coverage floor in `app/build.gradle.kts`. The release APK and
+90% unit test line coverage floor in `app/build.gradle.kts`, and any Kotlin compiler
+warning in the app, its unit tests or its device tests fails the build. The release APK and
 R8 mapping stay under `app/build/outputs/`. Save the matching
 `mapping/release/mapping.txt` with an APK to read its minified stack traces.
 
@@ -291,6 +293,8 @@ When it cannot start, the camera falls back to refreshing snapshots.
   excluded from backups and device transfer.
 - The WireGuard file, private key included, is encrypted with the same Keystore key and
   is never logged or shown. Its tunnel is limited to this app whatever the file says.
+- With **Require unlock** on, the viewer is kept out of screenshots, screen recordings
+  and Recents, locked or not.
 - With **Self-signed certificate** on, only the certificate you trusted is accepted. If
   it changes, the app signs out and shows the new fingerprint at sign-in.
 - Plain HTTP (port 5000) is allowed because Frigate often runs that way on a LAN.

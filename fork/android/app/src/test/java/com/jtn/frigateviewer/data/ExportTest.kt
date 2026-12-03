@@ -58,20 +58,23 @@ class ExportTest {
 
     private val notFound = MockResponse.Builder().code(404).body("""{"success": false, "message": "Job not found"}""").build()
 
-    private suspend fun TestScope.await(api: FrigateApi, timeoutMs: Long = EXPORT_TIMEOUT_MS) =
-        api.awaitExport("front_1", timeoutMs = timeoutMs, clock = { testScheduler.currentTime })
+    private suspend fun TestScope.await(api: FrigateApi, timeoutMs: Long = EXPORT_TIMEOUT_MS): ExportInfo {
+        val start = testScheduler.timeSource.markNow()
+        return api.awaitExport("front_1", timeoutMs = timeoutMs, clock = { start.elapsedNow().inWholeMilliseconds })
+    }
 
     private suspend fun TestScope.failure(api: FrigateApi, timeoutMs: Long = EXPORT_TIMEOUT_MS) =
         runCatching { await(api, timeoutMs) }.exceptionOrNull()
 
     @Test
     fun theJobIsPolledAndTheExportReadOnceWhenItSucceeds() = runTest {
+        val start = testScheduler.timeSource.markNow()
         val api = api(job = { if (it < 4) job("running") else job("success") }, export = { body(done) })
         assertEquals("/media/frigate/exports/front_1.mp4", await(api).videoPath)
         assertEquals(4, asked("/api/jobs/export/front_1"))
         assertEquals(1, asked("/api/exports/front_1"))
         assertEquals("the whole list of exports is never downloaded", 0, asked("/api/exports"))
-        assertEquals("three polls apart", 3 * EXPORT_POLL_MS, testScheduler.currentTime)
+        assertEquals("three polls apart", 3 * EXPORT_POLL_MS, start.elapsedNow().inWholeMilliseconds)
     }
 
     @Test
