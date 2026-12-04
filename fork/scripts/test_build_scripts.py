@@ -8,8 +8,6 @@ import re
 import unittest
 from pathlib import Path
 
-import release_local
-
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / "docker/main"
 
@@ -67,6 +65,11 @@ class TestBuildScripts(unittest.TestCase):
 
 class TestEmulatorHints(unittest.TestCase):
     def test_every_registration_hint_names_the_same_pinned_emulator(self):
+        # Imported here, not at the top: test_local_ci.py replaces local_ci in
+        # sys.modules while tests are collected, and a release_local imported
+        # before that would hold a different Refused than test_release_local's.
+        import release_local
+
         for name in ("fork/LOCAL-CI.md", "fork/scripts/check.sh"):
             text = (ROOT / name).read_text()
             self.assertIn(release_local.BINFMT_IMAGE, text, name)
