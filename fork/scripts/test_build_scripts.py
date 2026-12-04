@@ -75,6 +75,25 @@ class TestEmulatorHints(unittest.TestCase):
             self.assertIn(release_local.BINFMT_IMAGE, text, name)
             self.assertNotIn("tonistiigi/binfmt --install", text, name)
 
+    def test_the_release_vm_docs_create_the_vm_and_context_releases_use(self):
+        import release_local  # see above
+
+        vm = ROOT / "fork/release-vm/frigate-release.yaml"
+        config = vm.read_text()
+        docs = (ROOT / "fork/LOCAL-CI.md").read_text()
+        # Docker's own builder in a rootful VM is what runs under Rosetta.
+        self.assertIn("base: template:docker-rootful", config)
+        self.assertRegex(config, r"rosetta:\n\s+enabled: true\n\s+binfmt: true")
+        self.assertIn(
+            "limactl start --name frigate-release fork/release-vm/frigate-release.yaml",
+            docs,
+        )
+        self.assertIn(
+            f"docker context create {release_local.RELEASE_VM_CONTEXT} --docker "
+            '"host=unix:///Volumes/2TB/lima-rosetta/frigate-release/sock/docker.sock"',
+            docs,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
