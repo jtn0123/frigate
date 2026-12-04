@@ -233,6 +233,21 @@ assert result.shape == (20, 6) and np.isfinite(result).all()
 """,
             )
             print("CPU inference passed", flush=True)
+            # The bundled audio model must be readable by the runtime user too.
+            execute(
+                "python3",
+                "-c",
+                """
+import threading
+import numpy as np
+from frigate.const import AUDIO_DURATION, AUDIO_SAMPLE_RATE
+from frigate.events.audio import AudioTfl
+detector = AudioTfl(threading.Event())
+silence = np.zeros(int(round(AUDIO_DURATION * AUDIO_SAMPLE_RATE)), dtype=np.float32)
+assert isinstance(detector.detect(silence), list)
+""",
+            )
+            print("Audio inference passed", flush=True)
             start, end = recordings[0]
             execute(
                 "curl",
