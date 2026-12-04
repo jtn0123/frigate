@@ -19,6 +19,11 @@ IMAGE = "ghcr.io/jtn0123/frigate"
 
 
 PIN = IMAGE + "@sha256:" + "a" * 64
+QEMU = release_local.EMULATORS["qemu"]
+ROSETTA = release_local.EMULATORS["rosetta"]
+VM = ["docker", "--context", "lima-frigate-release"]
+# What glibc's loader prints under QEMU 10.2.3 or Rosetta.
+CURRENT = "  x86-64-v3 (supported, searched)\n  x86-64-v2 (supported, searched)"
 
 
 def a_plan(released: bool = False, previous: str | None = "fork/0.18.2-1.57") -> Plan:
@@ -275,7 +280,17 @@ class TestPreflightAndBuilder(unittest.TestCase):
             release_local.subprocess, "run", return_value=MagicMock(returncode=1)
         ):
             with self.assertRaisesRegex(ReleaseError, "colima start"):
-                release_local.preflight(Path("/nonexistent/config.json"))
+                release_local.preflight(Path("/nonexistent/config.json"), QEMU)
+
+    def test_a_stopped_release_vm_says_how_to_start_it_or_use_qemu(self):
+        with patch.object(
+            release_local.subprocess, "run", return_value=MagicMock(returncode=1)
+        ) as run:
+            with self.assertRaises(ReleaseError) as raised:
+                release_local.preflight(Path("/nonexistent/config.json"), ROSETTA)
+        self.assertEqual(run.call_args.args[0], VM + ["info"])
+        self.assertIn("limactl start frigate-release", str(raised.exception))
+        self.assertIn("--emulator qemu", str(raised.exception))
 
     def test_a_missing_login_names_the_owners_steps(self):
         with (
@@ -285,22 +300,30 @@ class TestPreflightAndBuilder(unittest.TestCase):
             patch.object(release_local, "has_registry_login", return_value=False),
         ):
             with self.assertRaisesRegex(ReleaseError, "docker login ghcr.io"):
-                release_local.preflight(Path("/nonexistent/config.json"))
+                release_local.preflight(Path("/nonexistent/config.json"), ROSETTA)
+
+    def docker(self, missing_builder=False, probe=CURRENT, probe_fails=False):
+        """A fake subprocess.run for the builder check and the test build."""
+
+        def answer(command, **kwargs):
+            if "build" in command:
+                self.assertEqual(kwargs["input"], release_local.EMULATOR_PROBE)
+                return MagicMock(
+                    returncode=int(probe_fails), stdout="", stderr=f"#5 {probe}"
+                )
+            return MagicMock(returncode=int(missing_builder))
+
+        return patch.object(release_local.subprocess, "run", side_effect=answer)
 
     def test_a_missing_builder_is_created_with_the_workflows_parallelism(self):
         with (
             tempfile.TemporaryDirectory() as directory,
+            self.docker(missing_builder=True),
             patch.object(
-                release_local.subprocess, "run", return_value=MagicMock(returncode=1)
-            ),
-            patch.object(
-                release_local,
-                "run",
-                return_value="Platforms: linux/arm64, linux/amd64\n"
-                "  x86-64-v3 (supported, searched)",
+                release_local, "run", return_value="Platforms: linux/arm64, linux/amd64"
             ) as run,
         ):
-            release_local.ensure_builder(Path(directory))
+            release_local.ensure_builder(Path(directory), QEMU)
             config = (Path(directory) / "buildkitd.toml").read_text()
         self.assertIn("max-parallelism = 2", config)
         create = run.call_args_list[0].args[0]
@@ -309,20 +332,15 @@ class TestPreflightAndBuilder(unittest.TestCase):
 
     def test_a_builder_without_amd64_says_how_to_register_it(self):
         with (
-            patch.object(
-                release_local.subprocess, "run", return_value=MagicMock(returncode=0)
-            ),
+            self.docker(),
             patch.object(release_local, "run", return_value="Platforms: linux/arm64"),
         ):
             with self.assertRaisesRegex(ReleaseError, "tonistiigi/binfmt"):
-                release_local.ensure_builder(Path("/unused"))
+                release_local.ensure_builder(Path("/unused"), QEMU)
 
     def test_a_builder_started_before_the_emulator_is_restarted_once(self):
-        new_qemu = "  x86-64-v3 (supported, searched)"
         with (
-            patch.object(
-                release_local.subprocess, "run", return_value=MagicMock(returncode=0)
-            ),
+            self.docker(),
             patch.object(
                 release_local,
                 "run",
@@ -330,11 +348,10 @@ class TestPreflightAndBuilder(unittest.TestCase):
                     "Platforms: linux/arm64",
                     "",
                     "Platforms: linux/arm64, linux/amd64",
-                    new_qemu,
                 ],
             ) as run,
         ):
-            release_local.ensure_builder(Path("/unused"))
+            release_local.ensure_builder(Path("/unused"), QEMU)
         commands = [call.args[0] for call in run.call_args_list]
         self.assertEqual(commands[1], ["docker", "buildx", "stop", "frigate-release"])
         self.assertEqual(commands[2][:3], ["docker", "buildx", "inspect"])
@@ -343,36 +360,54 @@ class TestPreflightAndBuilder(unittest.TestCase):
         # What glibc's loader prints under QEMU 7.0.0, which crashes gcc.
         old_qemu = "  x86-64-v4\n  x86-64-v3\n  x86-64-v2 (supported, searched)"
         with (
+            self.docker(probe=old_qemu) as docker,
             patch.object(
-                release_local.subprocess, "run", return_value=MagicMock(returncode=0)
+                release_local, "run", return_value="Platforms: linux/arm64, linux/amd64"
             ),
-            patch.object(
-                release_local,
-                "run",
-                side_effect=["Platforms: linux/arm64, linux/amd64", old_qemu],
-            ) as run,
         ):
             with self.assertRaisesRegex(ReleaseError, "qemu-v10.2.3@sha256:"):
-                release_local.ensure_builder(Path("/unused"))
-        self.assertEqual(run.call_args.args[0], release_local.EMULATOR_PROBE)
-        self.assertIn("--platform", release_local.EMULATOR_PROBE)
+                release_local.ensure_builder(Path("/unused"), QEMU)
+        probe = docker.call_args.args[0]
+        self.assertEqual(probe[:3], ["docker", "buildx", "build"])
+        self.assertEqual(probe[probe.index("--builder") + 1], "frigate-release")
+        self.assertEqual(probe[probe.index("--platform") + 1], "linux/amd64")
+        self.assertIn("--no-cache", probe)
 
     def test_a_current_emulator_passes_the_probe(self):
-        new_qemu = (
-            "  x86-64-v3 (supported, searched)\n  x86-64-v2 (supported, searched)"
-        )
         with (
+            self.docker(),
             patch.object(
-                release_local.subprocess, "run", return_value=MagicMock(returncode=0)
-            ),
-            patch.object(
-                release_local,
-                "run",
-                side_effect=["Platforms: linux/arm64, linux/amd64", new_qemu],
+                release_local, "run", return_value="Platforms: linux/arm64, linux/amd64"
             ) as run,
         ):
-            release_local.ensure_builder(Path("/unused"))
-        self.assertEqual(run.call_count, 2)
+            release_local.ensure_builder(Path("/unused"), QEMU)
+        self.assertEqual(run.call_count, 1)
+
+    def test_a_failed_test_build_shows_why(self):
+        with (
+            self.docker(probe="exec format error", probe_fails=True),
+            patch.object(
+                release_local, "run", return_value="Platforms: linux/arm64, linux/amd64"
+            ),
+        ):
+            with self.assertRaisesRegex(ReleaseError, "(?s)failed.*exec format error"):
+                release_local.ensure_builder(Path("/unused"), QEMU)
+
+    def test_the_release_vm_needs_only_the_test_build(self):
+        # Its builder never lists amd64 (BuildKit's own check rejects Rosetta),
+        # so nothing is created, inspected or restarted there.
+        with self.docker() as docker, patch.object(release_local, "run") as run:
+            release_local.ensure_builder(Path("/unused"), ROSETTA)
+        run.assert_not_called()
+        probe = docker.call_args.args[0]
+        self.assertEqual(probe[:5], VM + ["buildx", "build"])
+        self.assertEqual(probe[probe.index("--builder") + 1], "lima-frigate-release")
+
+    def test_a_release_vm_without_rosetta_is_refused(self):
+        for probe, fails in (("exec format error", True), ("x86-64-v2", False)):
+            with self.subTest(probe=probe), self.docker(probe=probe, probe_fails=fails):
+                with self.assertRaisesRegex(ReleaseError, "--emulator qemu"):
+                    release_local.ensure_builder(Path("/unused"), ROSETTA)
 
 
 class TestSteps(unittest.TestCase):
@@ -400,7 +435,7 @@ class TestSteps(unittest.TestCase):
             patch.object(release_local.subprocess, "run", side_effect=failure) as run,
         ):
             with self.assertRaises(subprocess.CalledProcessError):
-                release_local.build(a_plan(), Path("/src"), Path("/out"), False)
+                release_local.build(a_plan(), Path("/src"), Path("/out"), False, QEMU)
         take.assert_called_once_with(release_local.DOCKER_LOCK, "release build")
         rmdir.assert_called_once_with(release_local.DOCKER_LOCK)
         command = run.call_args.args[0]
@@ -411,6 +446,29 @@ class TestSteps(unittest.TestCase):
             command[command.index("--amd64-tags") + 1], ",".join(a_plan().tags)
         )
         self.assertEqual(command[command.index("--builder") + 1], "frigate-release")
+
+    def test_the_release_vm_build_targets_its_context_and_builder(self):
+        environment = {"DOCKER_HOST": "unix:///elsewhere", "DOCKER_CONTEXT": "colima"}
+        with (
+            patch.dict(os.environ, environment),
+            patch.object(release_local, "take"),
+            patch.object(release_local, "release_lock"),
+            patch.object(release_local.subprocess, "run") as run,
+        ):
+            release_local.build(a_plan(), Path("/src"), Path("/out"), False, ROSETTA)
+            qemu_env = QEMU.build_env()
+        command = run.call_args.args[0]
+        env = run.call_args.kwargs["env"]
+        self.assertEqual(
+            command[command.index("--builder") + 1], "lima-frigate-release"
+        )
+        # dependency_images.py takes the context from the environment, and
+        # DOCKER_HOST would win over it.
+        self.assertNotIn("--context", command)
+        self.assertEqual(env["DOCKER_CONTEXT"], "lima-frigate-release")
+        self.assertNotIn("DOCKER_HOST", env)
+        self.assertEqual(qemu_env["DOCKER_CONTEXT"], "colima")
+        self.assertEqual(qemu_env["DOCKER_HOST"], "unix:///elsewhere")
 
     def test_publish_writes_the_notes_and_creates_the_latest_release(self):
         with (
@@ -548,6 +606,22 @@ class TestMain(unittest.TestCase):
         self.assertEqual(self.main(a_plan(), "--dry-run"), 0)
         self.assertEqual(self.called(), [])
         self.assertIn(f"{IMAGE}:main", self.output.getvalue())
+        self.assertIn("builder lima-frigate-release (rosetta)", self.output.getvalue())
+
+    def test_the_release_vm_is_the_default_and_qemu_is_a_choice(self):
+        home = Path(os.environ["FORK_RELEASE_HOME"])
+        choices = (("rosetta", [], ROSETTA), ("qemu", ["--emulator", "qemu"], QEMU))
+        for name, argv, emulator in choices:
+            # A home each: both runs start within the same second.
+            with (
+                self.subTest(name),
+                patch.dict(os.environ, {"FORK_RELEASE_HOME": str(home / name)}),
+            ):
+                self.steps.reset_mock()
+                self.assertEqual(self.main(a_plan(), *argv), 0)
+                self.assertIs(self.steps.preflight.call_args.args[1], emulator)
+                self.assertIs(self.steps.ensure_builder.call_args.args[1], emulator)
+                self.assertIs(self.steps.build.call_args.args[4], emulator)
 
     def test_a_release_checks_first_then_builds_then_publishes(self):
         self.assertEqual(self.main(a_plan()), 0)

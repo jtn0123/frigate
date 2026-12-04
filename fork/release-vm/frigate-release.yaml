@@ -1,0 +1,21 @@
+# Lima VM that builds release images with Rosetta instead of QEMU (I183).
+# fork/LOCAL-CI.md, "The release VM", shows how to create and start it.
+#
+# Rootful Docker: rootless Docker hides the sysfs files OpenVINO reads while
+# the dependency build converts models. Only dockerd's built-in builder runs
+# amd64 steps under Rosetta; a docker-container BuildKit builder rejects
+# Rosetta and quietly falls back to its own old QEMU (moby/buildkit#7052).
+# The template's containerd image store lets that builder push registry
+# caches and attestations.
+base: template:docker-rootful
+vmType: vz
+vmOpts:
+  vz:
+    rosetta:
+      enabled: true
+      binfmt: true
+# The Mac has 18 cores and 48 GiB, and Colima keeps 20 GiB for local CI.
+cpus: 16
+memory: 24GiB
+# Holds BuildKit's cache of the dependency build plus the pushed images.
+disk: 150GiB

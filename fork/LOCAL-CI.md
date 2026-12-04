@@ -170,8 +170,8 @@ tag with its top-level digest, then run the runtime gate.
 
 ## amd64 emulation in Colima
 
-The audio gate and `make release-local` build amd64 images, which on Apple
-silicon run under QEMU. With `binfmt: true`, Colima registers the QEMU 7.0.0
+The audio gate and `make release-local ARGS="--emulator qemu"` build amd64
+images in Colima, which on Apple silicon run them under QEMU. With `binfmt: true`, Colima registers the QEMU 7.0.0
 baked into its VM every time it starts. That version has no AVX2 and crashes
 gcc partway through the dependency build. Turn it off and register a pinned
 current QEMU once the VM is up, in `~/.colima/default/colima.yaml`:
@@ -186,10 +186,11 @@ provision:
 Then run `colima restart`, which stops every container. To check the emulator,
 run `/lib64/ld-linux-x86-64.so.2 --help` in a `--platform linux/amd64` Debian
 container. A current QEMU lists `x86-64-v3 (supported, searched)`, and 7.0.0
-lists a bare `x86-64-v3`. `make release-local` runs this check before it
-builds. It also restarts its builder once when the builder lists no amd64:
-Docker starts the builder before the provision step runs, and BuildKit looks
-for emulators only when it starts. Without a restart, replace the registered
+lists a bare `x86-64-v3`. `make release-local` runs the same check in a
+one-step build with its builder before it builds. It also restarts its
+builder once when the builder lists no amd64: Docker starts the builder
+before the provision step runs, and BuildKit looks for emulators only when it
+starts. Without a restart, replace the registered
 emulator directly:
 
 ```bash
@@ -202,6 +203,55 @@ dependency build reuses its layers. To free space, cap it with
 `docker buildx prune --builder frigate-release --max-used-space 60gb`, never
 `-af`, which costs the next release a cold dependency build of about an hour.
 Refreshing the base image digests (above) recompiles everything anyway.
+
+## The release VM
+
+`make release-local` builds in a Lima VM of its own, where Rosetta runs the
+amd64 steps instead of QEMU. Rosetta compiled intel-media-driver, the slowest
+dependency, in about 730 s, where QEMU in Colima took 2640 s, and a cold build
+of all the dependencies takes about 15 minutes instead of about 50. The image
+it built had the same packages and files as the QEMU build of that commit and
+passed the same non-root runtime check.
+`fork/release-vm/frigate-release.yaml` describes the VM:
+
+- Rootful Docker. Rootless Docker hides sysfs files that OpenVINO reads when
+  the dependency build converts its models, and the converter crashes.
+- Docker's built-in builder (the `docker` driver). A docker-container builder
+  fails BuildKit's Rosetta check and quietly falls back to its bundled QEMU,
+  which lacks x86-64-v3 (moby/buildkit#7052). The containerd image store,
+  which the template turns on, lets the built-in builder push registry caches
+  and attestations.
+- 16 CPUs, 24 GiB and a 150 GiB disk. The Mac has 18 cores and 48 GiB, and
+  Colima keeps 20 GiB; a cold build peaked at about 7 GiB in use. The release
+  takes the Docker lock that local CI's Docker gates hold, so the two never
+  build at once.
+
+The VM only builds. Frigate stalls at startup when it runs there under
+Rosetta, whichever emulator built the image, so check images in Colima or on
+the server.
+
+Create it once. Lima keeps the disk under `LIMA_HOME`, and on an HFS+ drive
+the disk takes its full size, so pick a drive with room. Set `LIMA_HOME` on
+each command rather than exporting it in a shell that also runs `colima`,
+which runs Lima under a home of its own:
+
+```bash
+LIMA_HOME=/Volumes/2TB/lima-rosetta limactl start --name frigate-release fork/release-vm/frigate-release.yaml
+docker context create lima-frigate-release --docker "host=unix:///Volumes/2TB/lima-rosetta/frigate-release/sock/docker.sock"
+```
+
+Before a release, start it with
+`LIMA_HOME=/Volumes/2TB/lima-rosetta limactl start frigate-release`, and stop
+it afterwards to give its memory back. `make release-local` checks that it
+answers and that an amd64 step lists `x86-64-v3 (supported`, as under QEMU,
+and `make release-local ARGS="--emulator qemu"` builds in Colima instead. The
+VM's builder lists only `linux/arm64`, because BuildKit's own emulator check
+rejects Rosetta, yet the kernel runs its amd64 steps under Rosetta; the test
+build is what shows they work. To free space in the VM, cap the build cache
+with `docker --context lima-frigate-release builder prune --max-used-space 60gb`
+and remove pushed images with
+`docker --context lima-frigate-release image prune -a`; the registry keeps
+them.
 
 ## Publishing a release
 
@@ -241,13 +291,14 @@ environment to your existing cosign key reference (a key file path or KMS URI).
 Cosign handles the key. If either setting is missing, the script reports the
 image as unsigned. A signing error stops publication of the release notes.
 
-The build runs under amd64 emulation, so a cold one (dependencies included)
-takes about an hour. A build that reuses the dependency image takes minutes.
+A cold build (dependencies included) takes about 16 minutes in the release VM
+and about an hour under QEMU in Colima. A build that reuses
+the dependency image takes minutes.
 The image is reused while its key is unchanged: `dependency_images.py` hashes
 `docker/main`, the bake file, the label maps and the runtime locks with the
 UTC month, and a test checks that the key covers every file the dependency
-stages read. It needs Colima running with a current amd64 emulator, and
-Docker signed in to `ghcr.io` with a token that can write packages. The
+stages read. It needs the release VM running (or, with `--emulator qemu`,
+Colima with a current amd64 emulator), and Docker signed in to `ghcr.io` with a token that can write packages. The
 owner signs in once (agents never read or create the token):
 
 ```bash

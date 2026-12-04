@@ -14,6 +14,10 @@ repository, this does the same from the Mac:
 
     make release-local                                 # build, push, release
     python3 fork/scripts/release_local.py --dry-run    # only print the plan
+    make release-local ARGS="--emulator qemu"          # build in Colima
+
+The build runs in the release VM (fork/release-vm), where Rosetta runs the
+amd64 steps several times faster than QEMU does in Colima (I183).
 
 Versions are <upstream base>-<date>.local<n>, so they never collide with the
 workflow's <date>.<run number>. A commit that already has a release keeps its
@@ -47,6 +51,9 @@ BUILDER = "frigate-release"
 # The workflow's BuildKit setting: two operations at a time bounds memory.
 BUILDKITD_CONFIG = "[worker.oci]\n  max-parallelism = 2\n"
 SERVER_TAG_PREFIX = "fork/"
+# The docker context of the Lima VM fork/release-vm/frigate-release.yaml
+# describes. Docker names a context's built-in builder after the context.
+RELEASE_VM_CONTEXT = "lima-frigate-release"
 # The amd64 emulator that fork/LOCAL-CI.md registers in Colima, pinned by digest.
 BINFMT_IMAGE = (
     "tonistiigi/binfmt:qemu-v10.2.3@sha256:"
@@ -58,21 +65,95 @@ REGISTER_EMULATOR = (
 )
 # glibc's loader lists the x86-64 levels the CPU offers. QEMU before 7.2 has no
 # AVX2, so it lacks x86-64-v3; Colima registers its own QEMU 7.0.0 when it
-# starts, and that one crashes gcc partway through the dependency build.
-EMULATOR_PROBE = [
-    "docker",
-    "run",
-    "--rm",
-    "--platform",
-    "linux/amd64",
-    "debian:12@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75",
-    "/lib64/ld-linux-x86-64.so.2",
-    "--help",
-]
+# starts, and that one crashes gcc partway through the dependency build. A
+# one-step build, not a container, so the emulator checked is the builder's.
+EMULATOR_PROBE = (
+    "FROM debian:12@sha256:"
+    "1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75\n"
+    "RUN /lib64/ld-linux-x86-64.so.2 --help\n"
+)
 
 
 class ReleaseError(Exception):
     """A precondition failed; the message says what to do."""
+
+
+@dataclass(frozen=True)
+class Emulator:
+    """Where a release builds, and what to do when that Docker cannot."""
+
+    context: str | None  # None builds with the current context (Colima)
+    builder: str
+    # The release creates this docker-container builder itself and restarts it
+    # when it started before the emulator was registered.
+    own_builder: bool
+    not_running: str
+    no_amd64: str
+    too_old: str
+
+    def docker(self, *args: str) -> list[str]:
+        """A docker command line for this emulator's context."""
+        context = ["--context", self.context] if self.context else []
+        return ["docker", *context, *args]
+
+    def build_env(self) -> dict[str, str]:
+        """The environment of dependency_images.py for this emulator.
+
+        It takes the context from DOCKER_CONTEXT, because its --context accepts
+        only the benchmark contexts and the script is part of the dependency
+        key. DOCKER_HOST would override DOCKER_CONTEXT, so it is dropped.
+        """
+        env = dict(os.environ)
+        if self.context:
+            env.pop("DOCKER_HOST", None)
+            env["DOCKER_CONTEXT"] = self.context
+        return env
+
+
+RELEASE_VM_HELP = 'fork/LOCAL-CI.md, "The release VM"'
+EMULATORS = {
+    # Only dockerd's built-in builder runs amd64 steps under Rosetta: a
+    # docker-container builder rejects it and quietly falls back to its own
+    # QEMU, which has no x86-64-v3 (moby/buildkit#7052).
+    "rosetta": Emulator(
+        context=RELEASE_VM_CONTEXT,
+        builder=RELEASE_VM_CONTEXT,
+        own_builder=False,
+        not_running=(
+            "The release VM does not answer. Start it with limactl start "
+            "frigate-release, using the LIMA_HOME it was created in, or create "
+            f"it once as {RELEASE_VM_HELP} shows. To build in Colima under "
+            "QEMU instead, pass --emulator qemu"
+        ),
+        no_amd64=(
+            "The release VM cannot run amd64 steps. It needs Rosetta with "
+            "binfmt, as fork/release-vm/frigate-release.yaml sets; recreate it "
+            f"as {RELEASE_VM_HELP} shows, or pass --emulator qemu"
+        ),
+        too_old=(
+            "The release VM's amd64 emulation lacks x86-64-v3, so it is not "
+            "Rosetta. Recreate the VM from fork/release-vm/frigate-release.yaml "
+            f"as {RELEASE_VM_HELP} shows, or pass --emulator qemu"
+        ),
+    ),
+    "qemu": Emulator(
+        context=None,
+        builder=BUILDER,
+        own_builder=True,
+        not_running="Docker is not running. Start it: colima start",
+        no_amd64=(
+            "The builder cannot build amd64 (Colima loses its emulation when it "
+            "restarts). Register it, then run this again:\n" + REGISTER_EMULATOR
+        ),
+        too_old=(
+            "The amd64 emulator is too old to compile the dependencies (Colima "
+            "registers QEMU 7.0.0 when it starts, and gcc crashes under it). "
+            "Register a current one, then run this again:\n"
+            + REGISTER_EMULATOR
+            + "\nfork/LOCAL-CI.md shows how to keep it registered across restarts."
+        ),
+    ),
+}
 
 
 @dataclass
@@ -234,10 +315,10 @@ def require_checked_main(repo: str, root: Path, sha: str) -> None:
     )
 
 
-def preflight(docker_config: Path) -> None:
+def preflight(docker_config: Path, emulator: Emulator) -> None:
     """Fail before a long build when it could not push."""
-    if subprocess.run(["docker", "info"], capture_output=True).returncode:
-        raise ReleaseError("Docker is not running. Start it: colima start")
+    if subprocess.run(emulator.docker("info"), capture_output=True).returncode:
+        raise ReleaseError(emulator.not_running)
     if not has_registry_login(docker_config):
         raise ReleaseError(
             "Docker is not signed in to ghcr.io, so the image cannot be pushed.\n"
@@ -247,45 +328,76 @@ def preflight(docker_config: Path) -> None:
         )
 
 
-def ensure_builder(home: Path) -> None:
-    """A docker-container builder like the workflow's, able to build amd64."""
+def ensure_builder(home: Path, emulator: Emulator) -> None:
+    """A builder that runs amd64 steps on an emulator that compiles reliably.
+
+    Under QEMU it is a docker-container builder like the workflow's; in the
+    release VM it is that Docker's built-in builder.
+    """
+    # The release VM's builder never lists amd64: BuildKit's own emulator check
+    # rejects Rosetta (moby/buildkit#7052), yet the kernel runs its amd64 steps
+    # under Rosetta all the same. The test build below is what shows that.
+    if emulator.own_builder:
+        create_builder(home, emulator)
+    if "x86-64-v3 (supported" not in probe_emulator(emulator):
+        raise ReleaseError(emulator.too_old)
+
+
+def create_builder(home: Path, emulator: Emulator) -> None:
+    """Create the docker-container builder if missing, and make it see amd64."""
+    builder = emulator.builder
     if subprocess.run(
-        ["docker", "buildx", "inspect", BUILDER], capture_output=True
+        emulator.docker("buildx", "inspect", builder), capture_output=True
     ).returncode:
         config = home / "buildkitd.toml"
         config.write_text(BUILDKITD_CONFIG)
         run(
-            [
-                "docker",
+            emulator.docker(
                 "buildx",
                 "create",
                 "--name",
-                BUILDER,
+                builder,
                 "--driver",
                 "docker-container",
                 "--buildkitd-config",
                 str(config),
-            ]
+            )
         )
-    platforms = run(["docker", "buildx", "inspect", "--bootstrap", BUILDER])
+    platforms = run(emulator.docker("buildx", "inspect", "--bootstrap", builder))
     if "linux/amd64" not in platforms:
         # BuildKit looks for emulators only when it starts, and Docker restarts
         # the builder before Colima's ready provision step registers QEMU.
-        run(["docker", "buildx", "stop", BUILDER])
-        platforms = run(["docker", "buildx", "inspect", "--bootstrap", BUILDER])
+        run(emulator.docker("buildx", "stop", builder))
+        platforms = run(emulator.docker("buildx", "inspect", "--bootstrap", builder))
     if "linux/amd64" not in platforms:
-        raise ReleaseError(
-            "The builder cannot build amd64 (Colima loses its emulation when it "
-            "restarts). Register it, then run this again:\n" + REGISTER_EMULATOR
-        )
-    if "x86-64-v3 (supported" not in run(EMULATOR_PROBE):
-        raise ReleaseError(
-            "The amd64 emulator is too old to compile the dependencies (Colima "
-            "registers QEMU 7.0.0 when it starts, and gcc crashes under it). "
-            "Register a current one, then run this again:\n"
-            + REGISTER_EMULATOR
-            + "\nfork/LOCAL-CI.md shows how to keep it registered across restarts."
-        )
+        raise ReleaseError(emulator.no_amd64)
+
+
+def probe_emulator(emulator: Emulator) -> str:
+    """What glibc's loader prints in an amd64 step of emulator's builder."""
+    result = subprocess.run(
+        emulator.docker(
+            "buildx",
+            "build",
+            "--builder",
+            emulator.builder,
+            "--platform",
+            "linux/amd64",
+            "--no-cache",
+            "--progress",
+            "plain",
+            "--output",
+            "type=cacheonly",
+            "-",
+        ),
+        input=EMULATOR_PROBE,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode:
+        tail = "\n".join(result.stderr.strip().splitlines()[-5:])
+        raise ReleaseError(f"{emulator.no_amd64}\nThe amd64 test build failed:\n{tail}")
+    return result.stdout + result.stderr
 
 
 def checkout(repo_root: Path, worktree: Path, sha: str) -> None:
@@ -299,8 +411,14 @@ def checkout(repo_root: Path, worktree: Path, sha: str) -> None:
     run(["make", "version"], cwd=worktree)
 
 
-def build(release: Plan, source: Path, output: Path, rebuild: bool) -> None:
-    """Builds and pushes the amd64 image, holding the fork's Docker lock."""
+def build(
+    release: Plan, source: Path, output: Path, rebuild: bool, emulator: Emulator
+) -> None:
+    """Builds and pushes the amd64 image, holding the fork's Docker lock.
+
+    The release VM holds it too: running beside a Colima job would ask more
+    memory of the Mac than it has.
+    """
     command = [
         sys.executable,
         "-u",
@@ -315,13 +433,13 @@ def build(release: Plan, source: Path, output: Path, rebuild: bool) -> None:
         "--amd64-tags",
         ",".join(release.tags),
         "--builder",
-        BUILDER,
+        emulator.builder,
         "--output",
         str(output),
     ] + (["--rebuild-dependencies"] if rebuild else [])
     take(DOCKER_LOCK, "release build")
     try:
-        subprocess.run(command, check=True)
+        subprocess.run(command, check=True, env=emulator.build_env())
     finally:
         release_lock(DOCKER_LOCK)
 
@@ -427,7 +545,14 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="refresh system packages, bypassing the dependency layer cache",
     )
+    parser.add_argument(
+        "--emulator",
+        choices=sorted(EMULATORS),
+        default="rosetta",
+        help="build in the release VM under Rosetta (default) or in Colima under QEMU",
+    )
     args = parser.parse_args(argv)
+    emulator = EMULATORS[args.emulator]
     repo_root = Path(run(["git", "rev-parse", "--show-toplevel"]))
     common = Path(
         run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"])
@@ -458,17 +583,18 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  release fork/{release.version} exists; not publishing it again")
         else:
             print(f"  release fork/{release.version} (previous: {release.previous})")
+        print(f"  builder {emulator.builder} ({args.emulator})", flush=True)
         if args.dry_run:
             return 0
         require_checked_main(REPO, repo_root, sha)
-        preflight(docker_config)
+        preflight(docker_config, emulator)
         home.mkdir(parents=True, exist_ok=True)
-        ensure_builder(home)
+        ensure_builder(home, emulator)
         stamp = time.strftime("%Y%m%d-%H%M%S")
         output = home / "builds" / f"{stamp}-{sha[:9]}"
         output.mkdir(parents=True)
         checkout(repo_root, worktree, sha)
-        build(release, worktree, output, args.rebuild_dependencies)
+        build(release, worktree, output, args.rebuild_dependencies, emulator)
         image = pushed_image(release, output)
         print(f"Pushed {image}", flush=True)
         sign(image)
