@@ -22,6 +22,10 @@ def load_tests(_loader: unittest.TestLoader, _tests: unittest.TestSuite, _patter
         "test_registry_error_is_not_treated_as_missing_dependencies",
         "test_registry_digest_is_used_without_rehashing_formatted_output",
         "test_application_change_reuses_key_but_dependency_change_invalidates_it",
+        "test_runtime_lock_change_invalidates_dependencies",
+        "test_unrelated_docker_files_do_not_invalidate_amd64_dependencies",
+        "test_missing_runtime_locks_fail_instead_of_reusing_incomplete_key",
+        "test_each_architecture_reuses_its_own_dependency_image",
         "test_missing_input_fails_instead_of_reusing_incomplete_key",
         "test_runtime_references_require_exact_digest",
     )

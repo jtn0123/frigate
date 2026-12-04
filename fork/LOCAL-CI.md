@@ -152,9 +152,9 @@ Only `local_ci.py` posts it, after a run.
   signed APK with its R8 mapping and signing metadata under
   `${XDG_DATA_HOME:-$HOME/.local/share}/frigate-android/releases/<versionCode>-<commit>/`
   (see the app's README, "Releasing").
-- The audio gate builds an amd64 image, which on Apple silicon needs Colima's
-  amd64 binfmt registered (it is lost when Colima restarts). The gate checks
-  first and prints the command that registers it.
+- The audio gate builds an amd64 image, which on Apple silicon needs an amd64
+  emulator registered in Colima (see "amd64 emulation in Colima" below). The
+  gate checks first and prints the command that registers it.
 - Publishing. Promoting pushes `main`, and "Fork - Build image" (a GitHub
   Actions workflow) is what builds and pushes `ghcr.io/jtn0123/frigate:main`
   and the GitHub Release. Without Actions, `make promote` moves `main` but no
@@ -167,6 +167,41 @@ builder by digest (F30). Monthly, hold the shared Docker lock and run
 `DOCKER_CONTEXT=colima docker buildx imagetools inspect <tag>` for each.
 Check that each index lists linux/amd64 and linux/arm64, update each use of the
 tag with its top-level digest, then run the runtime gate.
+
+## amd64 emulation in Colima
+
+The audio gate and `make release-local` build amd64 images, which on Apple
+silicon run under QEMU. With `binfmt: true`, Colima registers the QEMU 7.0.0
+baked into its VM every time it starts. That version has no AVX2 and crashes
+gcc partway through the dependency build. Turn it off and register a pinned
+current QEMU once the VM is up, in `~/.colima/default/colima.yaml`:
+
+```yaml
+binfmt: false
+provision:
+  - mode: ready
+    script: docker run --privileged --rm tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install amd64
+```
+
+Then run `colima restart`, which stops every container. To check the emulator,
+run `/lib64/ld-linux-x86-64.so.2 --help` in a `--platform linux/amd64` Debian
+container. A current QEMU lists `x86-64-v3 (supported, searched)`, and 7.0.0
+lists a bare `x86-64-v3`. `make release-local` runs this check before it
+builds. It also restarts its builder once when the builder lists no amd64:
+Docker starts the builder before the provision step runs, and BuildKit looks
+for emulators only when it starts. Without a restart, replace the registered
+emulator directly:
+
+```bash
+docker run --privileged --rm tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --uninstall qemu-x86_64
+docker run --privileged --rm tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install amd64
+```
+
+Keep the `frigate-release` builder's cache between releases: the next
+dependency build reuses its layers. To free space, cap it with
+`docker buildx prune --builder frigate-release --max-used-space 60gb`, never
+`-af`, which costs the next release a cold dependency build of about an hour.
+Refreshing the base image digests (above) recompiles everything anyway.
 
 ## Publishing a release
 
@@ -207,8 +242,11 @@ Cosign handles the key. If either setting is missing, the script reports the
 image as unsigned. A signing error stops publication of the release notes.
 
 The build runs under amd64 emulation, so a cold one (dependencies included)
-takes hours; a build that reuses the month's dependency image is much
-shorter. It needs Colima running with its amd64 binfmt registered, and
+takes about an hour. A build that reuses the dependency image takes minutes.
+The image is reused while its key is unchanged: `dependency_images.py` hashes
+`docker/main`, the bake file, the label maps and the runtime locks with the
+UTC month, and a test checks that the key covers every file the dependency
+stages read. It needs Colima running with a current amd64 emulator, and
 Docker signed in to `ghcr.io` with a token that can write packages. The
 owner signs in once (agents never read or create the token):
 

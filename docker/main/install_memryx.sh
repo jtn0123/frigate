@@ -1,5 +1,5 @@
 #!/bin/bash
-set -e
+set -euo pipefail
 
 # Keep transport restrictions consistent for every download in this stage.
 download_https() {

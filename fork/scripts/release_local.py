@@ -47,6 +47,28 @@ BUILDER = "frigate-release"
 # The workflow's BuildKit setting: two operations at a time bounds memory.
 BUILDKITD_CONFIG = "[worker.oci]\n  max-parallelism = 2\n"
 SERVER_TAG_PREFIX = "fork/"
+# The amd64 emulator that fork/LOCAL-CI.md registers in Colima, pinned by digest.
+BINFMT_IMAGE = (
+    "tonistiigi/binfmt:qemu-v10.2.3@sha256:"
+    "400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0"
+)
+REGISTER_EMULATOR = (
+    f"  docker run --privileged --rm {BINFMT_IMAGE} --uninstall qemu-x86_64\n"
+    f"  docker run --privileged --rm {BINFMT_IMAGE} --install amd64"
+)
+# glibc's loader lists the x86-64 levels the CPU offers. QEMU before 7.2 has no
+# AVX2, so it lacks x86-64-v3; Colima registers its own QEMU 7.0.0 when it
+# starts, and that one crashes gcc partway through the dependency build.
+EMULATOR_PROBE = [
+    "docker",
+    "run",
+    "--rm",
+    "--platform",
+    "linux/amd64",
+    "debian:12@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75",
+    "/lib64/ld-linux-x86-64.so.2",
+    "--help",
+]
 
 
 class ReleaseError(Exception):
@@ -247,10 +269,22 @@ def ensure_builder(home: Path) -> None:
         )
     platforms = run(["docker", "buildx", "inspect", "--bootstrap", BUILDER])
     if "linux/amd64" not in platforms:
+        # BuildKit looks for emulators only when it starts, and Docker restarts
+        # the builder before Colima's ready provision step registers QEMU.
+        run(["docker", "buildx", "stop", BUILDER])
+        platforms = run(["docker", "buildx", "inspect", "--bootstrap", BUILDER])
+    if "linux/amd64" not in platforms:
         raise ReleaseError(
             "The builder cannot build amd64 (Colima loses its emulation when it "
-            "restarts). Register it, then run this again:\n"
-            "  docker run --privileged --rm tonistiigi/binfmt --install amd64"
+            "restarts). Register it, then run this again:\n" + REGISTER_EMULATOR
+        )
+    if "x86-64-v3 (supported" not in run(EMULATOR_PROBE):
+        raise ReleaseError(
+            "The amd64 emulator is too old to compile the dependencies (Colima "
+            "registers QEMU 7.0.0 when it starts, and gcc crashes under it). "
+            "Register a current one, then run this again:\n"
+            + REGISTER_EMULATOR
+            + "\nfork/LOCAL-CI.md shows how to keep it registered across restarts."
         )
 
 

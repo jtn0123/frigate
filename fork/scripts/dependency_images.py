@@ -11,21 +11,38 @@ import subprocess
 import time
 from pathlib import Path
 
-# Include entire Docker directories, so new scripts, patches, and lock files
-# invalidate the image without requiring a hand-maintained list of each file.
+# Include the whole docker/main directory, so new scripts, patches, and lock
+# files invalidate the image without a hand-maintained list of each file. The
+# rest are the repository files the dependency stages read from outside it;
+# test_dependency_images.py checks that every file the stages read is covered.
 INPUT_PATHS = (
-    "docker",
+    "docker/main",
+    "docker/fork-dependencies.hcl",
     ".dockerignore",
     "labelmap.txt",
     "audio-labelmap.txt",
-    "fork/requirements-dev.lock",
+    "fork/scripts/runtime_lock.py",
     "fork/scripts/dependency_images.py",
 )
+# The wheels stage copies every architecture's runtime lock.
+RUNTIME_LOCKS = "fork/requirements-runtime-*.lock"
+# The ROCm image builds on the regular dependencies with its own Dockerfile.
+ROCM_INPUT_PATHS = ("docker/rocm",)
 
 
-def dependency_key(source: Path, refresh: str) -> str:
+def dependency_inputs(source: Path, arch: str) -> tuple[str, ...]:
+    """List the inputs of one dependency image, so others cannot invalidate it."""
+    locks = sorted(
+        path.relative_to(source).as_posix() for path in source.glob(RUNTIME_LOCKS)
+    )
+    if not locks:
+        raise FileNotFoundError(source / RUNTIME_LOCKS)
+    return INPUT_PATHS + tuple(locks) + (ROCM_INPUT_PATHS if arch == "rocm" else ())
+
+
+def dependency_key(source: Path, refresh: str, arch: str = "amd64") -> str:
     """Hash dependency inputs, permissions, and the explicit refresh generation."""
-    return input_key(source, INPUT_PATHS, refresh)
+    return input_key(source, dependency_inputs(source, arch), refresh)
 
 
 def web_key(source: Path, refresh: str) -> str:
@@ -170,12 +187,12 @@ def main() -> None:
         bake += ["--provenance=mode=max", "--sbom=true"]
     if args.builder:
         bake += ["--builder", args.builder]
-    key = dependency_key(args.source, args.refresh)
     frontend_key = web_key(args.source, args.refresh)
     # Without --rocm-tags only the amd64 image is built and only its
     # dependencies are needed (the local release, I164).
     arches = ("amd64", "rocm") if args.rocm_tags else ("amd64",)
-    tags = {arch: f"{args.repository}:deps-{key}-{arch}" for arch in arches}
+    keys = {arch: dependency_key(args.source, args.refresh, arch) for arch in arches}
+    tags = {arch: f"{args.repository}:deps-{keys[arch]}-{arch}" for arch in arches}
     tags["web"] = f"{args.repository}:web-{frontend_key}"
     started = time.monotonic()
     images = {arch: image_digest(docker, tag) for arch, tag in tags.items()}
@@ -235,7 +252,7 @@ def main() -> None:
         return time.monotonic() - start
 
     dependency_seconds = 0.0
-    print(f"Dependency key: {key}; reuse: {reused}", flush=True)
+    print(f"Dependency keys: {keys}; reuse: {reused}", flush=True)
     # The "dependencies" group builds both variants; amd64-runtime is one of them.
     dependency_target = "dependencies" if args.rocm_tags else "amd64-runtime"
     prepare = ([] if reused else [dependency_target]) + ([] if web_reused else ["web"])
@@ -256,7 +273,8 @@ def main() -> None:
         env["DEPENDENCY_ROCM_IMAGE"] = validate_digest(resolved["rocm"])
     # Save exact dependencies even if a subsequent application build fails.
     report = {
-        "key": key,
+        "key": keys["amd64"],
+        "keys": keys,
         "web_key": frontend_key,
         "refresh": args.refresh,
         "images": images,
