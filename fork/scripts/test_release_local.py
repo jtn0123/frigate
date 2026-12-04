@@ -294,7 +294,10 @@ class TestPreflightAndBuilder(unittest.TestCase):
                 release_local.subprocess, "run", return_value=MagicMock(returncode=1)
             ),
             patch.object(
-                release_local, "run", return_value="Platforms: linux/arm64, linux/amd64"
+                release_local,
+                "run",
+                return_value="Platforms: linux/arm64, linux/amd64\n"
+                "  x86-64-v3 (supported, searched)",
             ) as run,
         ):
             release_local.ensure_builder(Path(directory))
@@ -313,6 +316,48 @@ class TestPreflightAndBuilder(unittest.TestCase):
         ):
             with self.assertRaisesRegex(ReleaseError, "tonistiigi/binfmt"):
                 release_local.ensure_builder(Path("/unused"))
+
+    def test_an_emulator_without_avx2_is_refused_before_the_long_build(self):
+        # What glibc's loader prints under QEMU 7.0.0, which crashes gcc.
+        old_qemu = "  x86-64-v4\n  x86-64-v3\n  x86-64-v2 (supported, searched)"
+        with (
+            patch.object(
+                release_local.subprocess, "run", return_value=MagicMock(returncode=0)
+            ),
+            patch.object(
+                release_local,
+                "run",
+                side_effect=["Platforms: linux/arm64, linux/amd64", old_qemu],
+            ) as run,
+        ):
+            with self.assertRaisesRegex(ReleaseError, "qemu-v10.2.3@sha256:"):
+                release_local.ensure_builder(Path("/unused"))
+        self.assertEqual(run.call_args.args[0], release_local.EMULATOR_PROBE)
+        self.assertIn("--platform", release_local.EMULATOR_PROBE)
+
+    def test_every_registration_hint_names_the_same_pinned_emulator(self):
+        root = Path(__file__).resolve().parents[2]
+        for name in ("fork/LOCAL-CI.md", "fork/scripts/check.sh"):
+            text = (root / name).read_text()
+            self.assertIn(release_local.BINFMT_IMAGE, text, name)
+            self.assertNotIn("tonistiigi/binfmt --install", text, name)
+
+    def test_a_current_emulator_passes_the_probe(self):
+        new_qemu = (
+            "  x86-64-v3 (supported, searched)\n  x86-64-v2 (supported, searched)"
+        )
+        with (
+            patch.object(
+                release_local.subprocess, "run", return_value=MagicMock(returncode=0)
+            ),
+            patch.object(
+                release_local,
+                "run",
+                side_effect=["Platforms: linux/arm64, linux/amd64", new_qemu],
+            ) as run,
+        ):
+            release_local.ensure_builder(Path("/unused"))
+        self.assertEqual(run.call_count, 2)
 
 
 class TestSteps(unittest.TestCase):

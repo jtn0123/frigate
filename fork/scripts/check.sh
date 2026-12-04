@@ -268,7 +268,8 @@ audio_in_docker() {
   base="$(awk '/^FROM /{print $2; exit}' fork/audio_trial/Dockerfile)"
   if ! docker run --rm --platform linux/amd64 --network none "$base" true; then
     echo "amd64 emulation is missing. Register it, then run the gate again:" >&2
-    echo "  docker run --privileged --rm tonistiigi/binfmt --install amd64" >&2
+    echo "  docker run --privileged --rm tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install amd64" >&2
+    echo "fork/LOCAL-CI.md, \"amd64 emulation in Colima\", keeps it across restarts." >&2
     return 1
   fi
   docker build -q --platform linux/amd64 -t "$tag" fork/audio_trial &&
