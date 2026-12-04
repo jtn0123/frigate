@@ -317,6 +317,28 @@ class TestPreflightAndBuilder(unittest.TestCase):
             with self.assertRaisesRegex(ReleaseError, "tonistiigi/binfmt"):
                 release_local.ensure_builder(Path("/unused"))
 
+    def test_a_builder_started_before_the_emulator_is_restarted_once(self):
+        new_qemu = "  x86-64-v3 (supported, searched)"
+        with (
+            patch.object(
+                release_local.subprocess, "run", return_value=MagicMock(returncode=0)
+            ),
+            patch.object(
+                release_local,
+                "run",
+                side_effect=[
+                    "Platforms: linux/arm64",
+                    "",
+                    "Platforms: linux/arm64, linux/amd64",
+                    new_qemu,
+                ],
+            ) as run,
+        ):
+            release_local.ensure_builder(Path("/unused"))
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(commands[1], ["docker", "buildx", "stop", "frigate-release"])
+        self.assertEqual(commands[2][:3], ["docker", "buildx", "inspect"])
+
     def test_an_emulator_without_avx2_is_refused_before_the_long_build(self):
         # What glibc's loader prints under QEMU 7.0.0, which crashes gcc.
         old_qemu = "  x86-64-v4\n  x86-64-v3\n  x86-64-v2 (supported, searched)"

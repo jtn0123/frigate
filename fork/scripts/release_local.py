@@ -269,6 +269,11 @@ def ensure_builder(home: Path) -> None:
         )
     platforms = run(["docker", "buildx", "inspect", "--bootstrap", BUILDER])
     if "linux/amd64" not in platforms:
+        # BuildKit looks for emulators only when it starts, and Docker restarts
+        # the builder before Colima's ready provision step registers QEMU.
+        run(["docker", "buildx", "stop", BUILDER])
+        platforms = run(["docker", "buildx", "inspect", "--bootstrap", BUILDER])
+    if "linux/amd64" not in platforms:
         raise ReleaseError(
             "The builder cannot build amd64 (Colima loses its emulation when it "
             "restarts). Register it, then run this again:\n" + REGISTER_EMULATOR

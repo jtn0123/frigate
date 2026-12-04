@@ -187,7 +187,10 @@ Then run `colima restart`, which stops every container. To check the emulator,
 run `/lib64/ld-linux-x86-64.so.2 --help` in a `--platform linux/amd64` Debian
 container. A current QEMU lists `x86-64-v3 (supported, searched)`, and 7.0.0
 lists a bare `x86-64-v3`. `make release-local` runs this check before it
-builds. Without a restart, replace the registered emulator directly:
+builds. It also restarts its builder once when the builder lists no amd64:
+Docker starts the builder before the provision step runs, and BuildKit looks
+for emulators only when it starts. Without a restart, replace the registered
+emulator directly:
 
 ```bash
 docker run --privileged --rm tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --uninstall qemu-x86_64
