@@ -18,6 +18,72 @@ dependencies = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(dependencies)
 
 
+def dockerfile_stages(text: str) -> dict[str, tuple[str, list[str]]]:
+    """Map each named stage to its base and instructions, joining continued lines."""
+    stages: dict[str, tuple[str, list[str]]] = {}
+    current = None
+    for line in re.sub(r"\\\n", " ", text).splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        stage = re.match(
+            r"FROM\s+(?:--platform=\S+\s+)?(\S+)\s+AS\s+(\S+)$", line, re.IGNORECASE
+        )
+        if stage:
+            current = stage.group(2)
+            stages[current] = (stage.group(1), [])
+        elif current:
+            stages[current][1].append(line)
+    return stages
+
+
+def stage_closure(
+    stages: dict[str, tuple[str, list[str]]], targets: list[str], args: dict[str, str]
+) -> tuple[set[str], set[str]]:
+    """Find the stages the targets build on, and the names this file does not define."""
+
+    def expand(name: str) -> str:
+        for arg, value in args.items():
+            name = name.replace("${" + arg + "}", value).replace("$" + arg, value)
+        return name
+
+    reached: set[str] = set()
+    external: set[str] = set()
+    pending = list(targets)
+    while pending:
+        name = expand(pending.pop())
+        if name in reached:
+            continue
+        if name not in stages:
+            external.add(name)
+            continue
+        reached.add(name)
+        base, instructions = stages[name]
+        pending.append(base)
+        pending.extend(re.findall(r"\bfrom=([^\s,]+)", " ".join(instructions)))
+    return reached, external
+
+
+def repository_paths(instructions: list[str]) -> set[str]:
+    """List the build-context paths that COPY, ADD and bind mounts read."""
+    paths: set[str] = set()
+    for line in instructions:
+        for mount in re.findall(r"--mount=(\S+)", line):
+            options = dict(o.split("=", 1) for o in mount.split(",") if "=" in o)
+            if options.get("type", "bind") == "bind" and "from" not in options:
+                paths.add(options["source"])
+        words = line.split()
+        if words[0].upper() in ("COPY", "ADD") and not any(
+            word.startswith("--from=") for word in words
+        ):
+            sources = [word for word in words[1:] if not word.startswith("--")][:-1]
+            paths.update(source for source in sources if "://" not in source)
+    return {
+        re.sub(r"\$\{?\w+\}?", "*", path.removeprefix("./")).rstrip("/")
+        for path in paths
+    }
+
+
 class TestDependencyImages(unittest.TestCase):
     def test_regular_application_stage_does_not_repeat_system_setup(self):
         source = (
@@ -372,28 +438,160 @@ class TestDependencyImages(unittest.TestCase):
                 "localhost:5007/image@" + digest,
             )
 
+    def dependency_fixture(self, root):
+        """Create every dependency input, with a file inside each directory."""
+        for name in (
+            dependencies.INPUT_PATHS
+            + dependencies.ROCM_INPUT_PATHS
+            + (
+                "fork/requirements-runtime-amd64.lock",
+                "fork/requirements-runtime-arm64.lock",
+            )
+        ):
+            path = root / name
+            if name in ("docker/main", "docker/rocm"):
+                path.mkdir(parents=True)
+                (path / "Dockerfile").write_text("FROM debian:12\n")
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("fixture\n")
+
     def test_application_change_reuses_key_but_dependency_change_invalidates_it(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for name in dependencies.INPUT_PATHS:
-                path = root / name
-                if name == "docker":
-                    path.mkdir()
-                    (path / "Dockerfile").write_text("FROM debian:12\n")
-                else:
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_text("fixture\n")
+            self.dependency_fixture(root)
             key = dependencies.dependency_key(root, "2026-09")
             (root / "frigate").mkdir()
             (root / "frigate/app.py").write_text("changed application\n")
             self.assertEqual(key, dependencies.dependency_key(root, "2026-09"))
-            dependency = root / "docker/new-install-script.sh"
+            dependency = root / "docker/main/new-install-script.sh"
             dependency.write_text("dependency\n")
             changed = dependencies.dependency_key(root, "2026-09")
             self.assertNotEqual(key, changed)
             dependency.chmod(0o755)
             self.assertNotEqual(changed, dependencies.dependency_key(root, "2026-09"))
             self.assertNotEqual(key, dependencies.dependency_key(root, "2026-10"))
+
+    def test_runtime_lock_change_invalidates_dependencies(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.dependency_fixture(root)
+            key = dependencies.dependency_key(root, "2026-09")
+            # The wheels stage copies every architecture's lock, not only amd64's.
+            (root / "fork/requirements-runtime-arm64.lock").write_text("bumped\n")
+            changed = dependencies.dependency_key(root, "2026-09")
+            self.assertNotEqual(key, changed)
+            (root / "fork/requirements-runtime-riscv64.lock").write_text("new\n")
+            self.assertNotEqual(changed, dependencies.dependency_key(root, "2026-09"))
+
+    def test_unrelated_docker_files_do_not_invalidate_amd64_dependencies(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.dependency_fixture(root)
+            amd64 = dependencies.dependency_key(root, "2026-09", "amd64")
+            rocm = dependencies.dependency_key(root, "2026-09", "rocm")
+            self.assertNotEqual(amd64, rocm)
+            for name in (
+                "docker/fork-runtime.Dockerfile",
+                "docker/tensorrt/Dockerfile",
+                "fork/requirements-dev.lock",
+            ):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("application or other variant\n")
+            self.assertEqual(amd64, dependencies.dependency_key(root, "2026-09"))
+            self.assertEqual(rocm, dependencies.dependency_key(root, "2026-09", "rocm"))
+            (root / "docker/rocm/rocm.hcl").write_text("ROCm only\n")
+            self.assertEqual(amd64, dependencies.dependency_key(root, "2026-09"))
+            self.assertNotEqual(
+                rocm, dependencies.dependency_key(root, "2026-09", "rocm")
+            )
+
+    def test_missing_runtime_locks_fail_instead_of_reusing_incomplete_key(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.dependency_fixture(root)
+            for lock in (root / "fork").glob("requirements-runtime-*.lock"):
+                lock.unlink()
+            with self.assertRaises(FileNotFoundError):
+                dependencies.dependency_key(root, "2026-09")
+
+    def test_each_architecture_reuses_its_own_dependency_image(self):
+        digest = "example.invalid/image@sha256:" + "a" * 64
+        with tempfile.TemporaryDirectory() as directory:
+            argv = [
+                "dependency_images.py",
+                "--repository",
+                "example.invalid/image",
+                "--cache",
+                "example.invalid/image:cache",
+                "--amd64-tags",
+                "example.invalid/image:app-amd64",
+                "--rocm-tags",
+                "example.invalid/image:app-rocm",
+                "--output",
+                directory,
+            ]
+            with (
+                patch.object(sys, "argv", argv),
+                patch.object(
+                    dependencies,
+                    "dependency_key",
+                    side_effect=lambda _source, _refresh, arch: f"{arch}-key",
+                ),
+                patch.object(dependencies, "web_key", return_value="web-key"),
+                patch.object(
+                    dependencies, "image_digest", return_value=digest
+                ) as image_digest,
+                patch.object(dependencies.subprocess, "run"),
+            ):
+                dependencies.main()
+            inspected = [call.args[1] for call in image_digest.call_args_list]
+            report = json.loads((Path(directory) / "results.json").read_text())
+        self.assertEqual(
+            inspected,
+            [
+                "example.invalid/image:deps-amd64-key-amd64",
+                "example.invalid/image:deps-rocm-key-rocm",
+                "example.invalid/image:web-web-key",
+            ],
+        )
+        self.assertEqual(report["key"], "amd64-key")
+        self.assertEqual(report["keys"], {"amd64": "amd64-key", "rocm": "rocm-key"})
+
+    def assert_inputs_cover(self, root, dockerfile, targets, arch):
+        """Every file the targets' stages read must be in that image's key."""
+        stages = dockerfile_stages((root / dockerfile).read_text())
+        reached, external = stage_closure(stages, targets, {"HSA_OVERRIDE": "0"})
+        inputs = dependencies.dependency_inputs(root, arch)
+        referenced = {dockerfile, "docker/fork-dependencies.hcl", ".dockerignore"}
+        for name in reached:
+            referenced |= repository_paths(stages[name][1])
+        for pattern in sorted(referenced):
+            matches = [path.relative_to(root).as_posix() for path in root.glob(pattern)]
+            self.assertTrue(matches, f"{dockerfile} reads missing {pattern}")
+            for match in matches:
+                self.assertTrue(
+                    any(match == i or match.startswith(i + "/") for i in inputs),
+                    f"{match} is read by the {arch} dependencies but not in their key",
+                )
+        return reached, external
+
+    def test_dependency_key_covers_every_file_the_dependency_stages_read(self):
+        root = Path(__file__).resolve().parents[2]
+        reached, external = self.assert_inputs_cover(
+            root, "docker/main/Dockerfile", ["frigate-runtime"], "amd64"
+        )
+        self.assertTrue({"deps", "wheels", "nginx", "models"} <= reached)
+        # Only the application build reads these, so they stay out of the key.
+        self.assertFalse(reached & {"devcontainer", "web-build", "rootfs", "frigate"})
+        self.assertNotIn("fork/requirements-dev.lock", dependencies.INPUT_PATHS)
+        reached, external = self.assert_inputs_cover(
+            root, "docker/rocm/Dockerfile", ["rocm-runtime"], "rocm"
+        )
+        self.assertIn("rocm", reached)
+        # The ROCm stages build on these regular stages, already covered above.
+        self.assertEqual(external - {"scratch"}, {"deps", "wget"})
 
     def test_missing_input_fails_instead_of_reusing_incomplete_key(self):
         with tempfile.TemporaryDirectory() as directory:

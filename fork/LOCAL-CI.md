@@ -207,8 +207,11 @@ Cosign handles the key. If either setting is missing, the script reports the
 image as unsigned. A signing error stops publication of the release notes.
 
 The build runs under amd64 emulation, so a cold one (dependencies included)
-takes hours; a build that reuses the month's dependency image is much
-shorter. It needs Colima running with its amd64 binfmt registered, and
+takes about an hour. A build that reuses the dependency image takes minutes.
+The image is reused while its key is unchanged: `dependency_images.py` hashes
+`docker/main`, the bake file, the label maps and the runtime locks with the
+UTC month, and a test checks that the key covers every file the dependency
+stages read. It needs Colima running with its amd64 binfmt registered, and
 Docker signed in to `ghcr.io` with a token that can write packages. The
 owner signs in once (agents never read or create the token):
 
