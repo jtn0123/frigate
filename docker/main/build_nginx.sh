@@ -84,5 +84,6 @@ cd /tmp/nginx
     --add-module=../nginx-vod-module \
     --with-cc-opt="-O3 -Wno-error=implicit-fallthrough"
 
-make CC="ccache gcc" -j$(nproc) && make install
+make CC="ccache gcc" -j$(nproc)
+make install
 rm -rf /usr/local/nginx/html /usr/local/nginx/conf/*.default

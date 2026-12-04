@@ -41,7 +41,8 @@ declare -A edgetpu_checksums=(
 download_https --output /tmp/libedgetpu1-max.deb "https://github.com/feranick/libedgetpu/releases/download/16.0TF2.17.1-1/libedgetpu1-max_16.0tf2.17.1-1.bookworm_${TARGETARCH}.deb"
 echo "${edgetpu_checksums[${TARGETARCH}]}  /tmp/libedgetpu1-max.deb" | sha256sum -c -
 unset DEBIAN_FRONTEND
-yes | dpkg -i /tmp/libedgetpu1-max.deb && export DEBIAN_FRONTEND=noninteractive
+{ yes || true; } | dpkg -i /tmp/libedgetpu1-max.deb
+export DEBIAN_FRONTEND=noninteractive
 rm /tmp/libedgetpu1-max.deb
 
 # install mesa-teflon-delegate from bookworm-backports
@@ -97,11 +98,11 @@ fi
 # arch specific packages
 if [[ "${TARGETARCH}" == "amd64" ]]; then
   # Install non-free version of i965 driver
-  sed -i -E "/^Components: main$/s/main/main contrib non-free non-free-firmware/" "/etc/apt/sources.list.d/debian.sources" \
-      && apt-get -qq update \
-      && apt-get install --no-install-recommends --no-install-suggests -y i965-va-driver-shaders \
-      && sed -i -E "/^Components: main contrib non-free non-free-firmware$/s/main contrib non-free non-free-firmware/main/" "/etc/apt/sources.list.d/debian.sources" \
-      && apt-get update
+  sed -i -E "/^Components: main$/s/main/main contrib non-free non-free-firmware/" "/etc/apt/sources.list.d/debian.sources"
+  apt-get -qq update
+  apt-get install --no-install-recommends --no-install-suggests -y i965-va-driver-shaders
+  sed -i -E "/^Components: main contrib non-free non-free-firmware$/s/main contrib non-free non-free-firmware/main/" "/etc/apt/sources.list.d/debian.sources"
+  apt-get update
 
     # install amd / intel-i965 driver packages
     apt-get -qq install --no-install-recommends --no-install-suggests -y \

@@ -17,7 +17,9 @@ PYSQLITE3_VERSION="0.5.3"
 # Install libsqlite3-dev if not present (needed for some base images like NVIDIA TensorRT)
 if ! dpkg -l | grep -q libsqlite3-dev; then
   echo "Installing libsqlite3-dev for compilation..."
-  apt-get update && apt-get install -y libsqlite3-dev && rm -rf /var/lib/apt/lists/*
+  apt-get update
+  apt-get install -y libsqlite3-dev
+  rm -rf /var/lib/apt/lists/*
 fi
 
 # Fetch the pre-built sqlite amalgamation instead of building from source
