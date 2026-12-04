@@ -357,13 +357,6 @@ class TestPreflightAndBuilder(unittest.TestCase):
         self.assertEqual(run.call_args.args[0], release_local.EMULATOR_PROBE)
         self.assertIn("--platform", release_local.EMULATOR_PROBE)
 
-    def test_every_registration_hint_names_the_same_pinned_emulator(self):
-        root = Path(__file__).resolve().parents[2]
-        for name in ("fork/LOCAL-CI.md", "fork/scripts/check.sh"):
-            text = (root / name).read_text()
-            self.assertIn(release_local.BINFMT_IMAGE, text, name)
-            self.assertNotIn("tonistiigi/binfmt --install", text, name)
-
     def test_a_current_emulator_passes_the_probe(self):
         new_qemu = (
             "  x86-64-v3 (supported, searched)\n  x86-64-v2 (supported, searched)"

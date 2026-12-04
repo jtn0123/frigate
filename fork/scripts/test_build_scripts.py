@@ -1,10 +1,17 @@
-"""Keep the image build scripts stopping at their first failed command."""
+"""Check the image build scripts and their setup hints in the whole checkout.
+
+These read docker/main and fork/LOCAL-CI.md, which the thin coverage image
+does not carry, so this file is not in targets.sh's py_script_tests.
+"""
 
 import re
 import unittest
 from pathlib import Path
 
-SCRIPTS = Path(__file__).resolve().parents[2] / "docker/main"
+import release_local
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPTS = ROOT / "docker/main"
 
 
 def shell_options(text: str) -> set[str]:
@@ -56,6 +63,14 @@ class TestBuildScripts(unittest.TestCase):
             {"errexit", "nounset", "pipefail"},
         )
         self.assertEqual(shell_options("set -e\n"), {"errexit"})
+
+
+class TestEmulatorHints(unittest.TestCase):
+    def test_every_registration_hint_names_the_same_pinned_emulator(self):
+        for name in ("fork/LOCAL-CI.md", "fork/scripts/check.sh"):
+            text = (ROOT / name).read_text()
+            self.assertIn(release_local.BINFMT_IMAGE, text, name)
+            self.assertNotIn("tonistiigi/binfmt --install", text, name)
 
 
 if __name__ == "__main__":
