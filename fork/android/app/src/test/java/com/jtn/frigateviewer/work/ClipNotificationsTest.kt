@@ -23,7 +23,8 @@ class ClipNotificationsTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
     private val notifications by lazy { ClipNotifications(context) }
     private val manager by lazy { context.getSystemService(NotificationManager::class.java) }
-    private val request = ClipRequest("r1", "driveway", 1_699_999_995, 1_700_000_025, "Driveway 2023-11-14 22.13.20")
+    private val request =
+        ClipRequest("r1", "driveway", 1_699_999_995, 1_700_000_025, "Driveway 2023-11-14 22.13.20", cameraLabel = "Driveway")
 
     @Before
     fun allowNotifications() {
@@ -32,11 +33,32 @@ class ClipNotificationsTest {
 
     private fun assertPrivateWithGenericPublicVersion(notification: Notification, expectedPublicTitle: String) {
         assertEquals(Notification.VISIBILITY_PRIVATE, notification.visibility)
-        assertEquals(request.name, notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+        val title = notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString()
+        org.junit.Assert.assertTrue(title.endsWith(" · 30 s · Driveway"))
         val publicVersion = notification.publicVersion
         assertNotNull("Expected a generic public version for the lock screen", publicVersion)
         assertEquals(expectedPublicTitle, publicVersion.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
         assertNull(publicVersion.extras.getCharSequence(Notification.EXTRA_TEXT))
+    }
+
+    @Test
+    fun aWorkerUsesThePhoneClockAndAnAbsoluteDayEvenForTodaysClip() {
+        val at = java.time.LocalDate.now().atTime(15, 30).atZone(java.time.ZoneId.systemDefault()).toEpochSecond()
+        val clip = request.copy(start = at, end = at + 300)
+        val setting = android.provider.Settings.System.TIME_12_24
+        val resolver = context.contentResolver
+        val previous = android.provider.Settings.System.getString(resolver, setting)
+        try {
+            listOf("24" to "15:30", "12" to "3:30").forEach { (clock, time) ->
+                android.provider.Settings.System.putString(resolver, setting, clock)
+                val title = notifications.progress(clip, false).notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString()
+                val day = com.jtn.frigateviewer.ui.clipDay(java.time.LocalDate.now(), relative = false).resolve(context.resources)
+                org.junit.Assert.assertTrue(title.startsWith("$day $time"))
+                org.junit.Assert.assertTrue(title.endsWith(" · 5 min · Driveway"))
+            }
+        } finally {
+            android.provider.Settings.System.putString(resolver, setting, previous)
+        }
     }
 
     @Test
