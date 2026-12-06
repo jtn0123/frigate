@@ -75,10 +75,10 @@ class FailureTextTest {
         assertEquals("The server did not start the export", Failure.Export(ExportIssue.NOT_STARTED).text.english())
         assertEquals("The server stopped making the clip", Failure.Export(ExportIssue.STOPPED).text.english())
         assertEquals(
-            "The export took too long. It may still appear in Frigate’s Exports",
+            "The export took too long. Check Saved clips in Settings.",
             Failure.Export(ExportIssue.TIMED_OUT).text.english(),
         )
-        assertEquals("Check Frigate’s Exports for this clip", Failure.Export(ExportIssue.UNCONFIRMED).text.english())
+        assertEquals("Check Saved clips in Settings.", Failure.Export(ExportIssue.UNCONFIRMED).text.english())
     }
 
     @Test

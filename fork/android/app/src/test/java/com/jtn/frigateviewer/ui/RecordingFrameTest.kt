@@ -33,7 +33,9 @@ class RecordingFrameTest {
         )
         server.server.enqueue(MockResponse.Builder().body(Buffer().write(jpg)).build())
         val window = checkNotNull(FrameWindow.fromPlaylist(api.vodUrl("porch", 100, 114)))
-        assertArrayEquals(jpg, window.serverFrame(api, 2375, 6007))
+        val time = checkNotNull(window.frameTime(api, 2375, 6007))
+        assertEquals(110.375, time, 0.0)
+        assertArrayEquals(jpg, api.recordingFrame(window.camera, time))
         val coverage = server.server.takeRequest().url
         assertEquals("100", coverage.queryParameter("after"))
         assertEquals("114", coverage.queryParameter("before"))
@@ -45,7 +47,7 @@ class RecordingFrameTest {
     @Test
     fun aPlaylistWhoseLeadingMediaHasSinceExpiredUsesTheDisplayedFrame() = runBlocking {
         server.server.enqueue(json("""{"timelines":{"auto":[{"start_time":110,"end_time":114,"duration":4000}]}}"""))
-        assertNull(FrameWindow("porch", 100, 114).serverFrame(api, 2375, 6000))
+        assertNull(FrameWindow("porch", 100, 114).frameTime(api, 2375, 6000))
         assertEquals(1, server.server.requestCount)
     }
 
