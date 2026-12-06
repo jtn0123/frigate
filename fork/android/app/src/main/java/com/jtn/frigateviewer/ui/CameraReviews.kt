@@ -6,20 +6,26 @@ import java.time.ZoneId
 
 /** Visit Review for a camera without losing the screen or filters underneath it. */
 internal fun AppViewModel.visitCameraReviews(camera: String, severity: Severity) {
-    nav.push(Overlay.CameraReviews(camera, severity, cameraFilter, this.severity, reviewStore.calendar.pickedDay?.toEpochDay()))
+    val calendar = reviewStore.calendar
+    val selectedOn = calendar.selectedOn ?: reviewStore.today(System.currentTimeMillis())
+    nav.push(
+        Overlay.CameraReviews(camera, severity, cameraFilter, this.severity, calendar.pickedDay?.toEpochDay(), selectedOn.toEpochDay()),
+    )
     reviewStore.calendar.reset()
     cameraFilter = camera
     this.severity = severity
 }
 
 internal fun AppViewModel.restoreReviewFilters(visit: Overlay.CameraReviews) {
-    cameraFilter = visit.previousCamera
+    val zone = ZoneId.systemDefault()
+    val today = reviewStore.today(System.currentTimeMillis(), zone)
+    val current = visit.selectedOn == today.toEpochDay()
+    cameraFilter = visit.previousCamera.takeIf { current }
     severity = visit.previousSeverity
     reviewStore.calendar.reset()
-    val day = visit.previousDay ?: return
+    val day = visit.previousDay?.takeIf { current } ?: return
     session?.api?.let {
-        val zone = ZoneId.systemDefault()
-        reviewStore.calendar.selectDay(it, LocalDate.ofEpochDay(day), reviewStore.today(System.currentTimeMillis(), zone), zone)
+        reviewStore.calendar.selectDay(it, LocalDate.ofEpochDay(day), today, zone)
     }
 }
 

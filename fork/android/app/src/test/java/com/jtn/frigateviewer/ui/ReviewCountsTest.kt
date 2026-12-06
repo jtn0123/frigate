@@ -2,7 +2,9 @@ package com.jtn.frigateviewer.ui
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Severity
 import com.jtn.frigateviewer.data.buildHttpClient
@@ -70,6 +72,27 @@ class ReviewCountsTest {
         assertEquals(ReviewCounts(alerts = 1, detections = 1, all = 2, unreviewed = 0), store.counts)
         store.severity = Severity.ALL
         assertEquals(ReviewCounts(alerts = 1, detections = 1, all = 2, unreviewed = 1), store.counts)
+    }
+
+    @Test
+    fun markAllAndUndoChangeOnlyTheUnreviewedRowsInTheVisibleFilter() {
+        val vm = compose.showApp(serverRule.server, temp.root, scope) { request ->
+            if (request.url.encodedPath == "/api/review") json(sample(System.currentTimeMillis() / 1000 - 60)) else null
+        }
+        compose.runOnIdle { vm.nav.tab = Tab.REVIEW }
+        compose.onNodeWithContentDescription("Mark all as reviewed").performClick()
+        compose.onNodeWithText("Mark reviewed").performClick()
+        compose.awaitText("Undo")
+        assertEquals(setOf("a3", "a1"), compose.runOnIdle { vm.reviewMessage!!.undoIds })
+        compose.onNodeWithText("Undo").performClick()
+        compose.awaitMain { vm.reviewStore.pendingMarks.isEmpty() && vm.reviewCounts.unreviewed == 2 }
+        assertEquals(
+            setOf("a2"),
+            compose.runOnIdle {
+                (vm.reviews as com.jtn.frigateviewer.data.Remote.Ready).value
+                    .filter { it.reviewed }.map { it.id }.toSet()
+            },
+        )
     }
 
     @Test

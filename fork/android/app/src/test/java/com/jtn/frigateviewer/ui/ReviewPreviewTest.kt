@@ -2,13 +2,18 @@ package com.jtn.frigateviewer.ui
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
@@ -70,11 +75,26 @@ class ReviewPreviewTest {
         assertFalse(other.isCanceled())
     }
 
+    private class PreviewPlayer(player: ExoPlayer) : ExoPlayer by player {
+        val listeners = mutableSetOf<Player.Listener>()
+        override fun prepare() = Unit
+        override fun addListener(listener: Player.Listener) {
+            listeners += listener
+        }
+        override fun removeListener(listener: Player.Listener) {
+            listeners -= listener
+        }
+    }
+
     @Test
     fun aHeldRowPlaysTheMutedPreviewAndReleaseDoesNotOpenOrMarkIt() {
-        val players = mutableListOf<ExoPlayer>()
+        val players = mutableListOf<PreviewPlayer>()
         val vm = compose.showApp(server.server, temp.root, scope, content = {
-            CompositionLocalProvider(LocalPlayerFactory provides { builder -> builder.build().also(players::add) }) { App(it) }
+            CompositionLocalProvider(
+                LocalPlayerFactory provides { builder ->
+                    PreviewPlayer(builder.build()).also(players::add)
+                },
+            ) { App(it) }
         }) { request ->
             when (request.url.encodedPath) {
                 "/api/review" -> json(
@@ -102,12 +122,22 @@ class ReviewPreviewTest {
             assertEquals(0f, player.volume)
             assertTrue(player.currentMediaItem!!.localConfiguration!!.uri.toString().endsWith("/api/review/r/preview?format=mp4"))
         }
+        val progress = SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)
+        compose.onNode(progress).assertExists()
+        compose.runOnIdle { player.listeners.forEach { it.onPlaybackStateChanged(Player.STATE_READY) } }
+        compose.onNode(progress).assertDoesNotExist()
         row.performTouchInput { up() }
         compose.awaitMain { player.isReleased }
         row.performSemanticsAction(SemanticsActions.OnLongClick)
         compose.onNode(isPopup()).assertExists()
         compose.mainClock.advanceTimeBy(400)
         compose.awaitMain { players.size == 2 }
+        compose.runOnIdle {
+            val error = PlaybackException("preview", null, PlaybackException.ERROR_CODE_UNSPECIFIED)
+            players.last().listeners.forEach { it.onPlayerError(error) }
+        }
+        compose.onNodeWithText("Preview unavailable").assertExists()
+        compose.onNode(progress).assertDoesNotExist()
         compose.onNodeWithContentDescription("Close").performClick()
         compose.awaitMain { players.size == 2 && players.last().isReleased }
         compose.onNodeWithContentDescription("Preview", useUnmergedTree = true).performClick()

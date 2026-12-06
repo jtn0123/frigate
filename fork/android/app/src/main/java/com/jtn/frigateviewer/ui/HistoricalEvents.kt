@@ -34,5 +34,9 @@ internal class HistoricalEvents(private val scope: CoroutineScope, private val o
         }
     }
 
+    fun mark(ids: Set<String>, reviewed: Boolean) {
+        for (id in ids) find(id)?.let { remember(it.copy(reviewed = reviewed)) }
+    }
+
     fun clear() = items.clear()
 }

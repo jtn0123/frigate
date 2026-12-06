@@ -128,6 +128,33 @@ class ReviewStoreTest {
     }
 
     @Test
+    fun markingAgainDuringUndoWritesInOrderAndOffersUndoOnlyForTheNewChange() = runBlocking {
+        loadSample()
+        server.enqueue(MockResponse.Builder().body("{}").build())
+        store.markReviewed(api, store.filtered.take(1), undoable = true)!!.join()
+        server.takeRequest()
+        val release = java.util.concurrent.CountDownLatch(1)
+        server.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest): MockResponse {
+                check(release.await(5, TimeUnit.SECONDS))
+                return MockResponse.Builder().body("{}").build()
+            }
+        }
+        val undo = store.undo(api, store.message!!)!!
+        val mark = try {
+            assertEquals("""{"ids":["a3"],"reviewed":false}""", server.takeRequest(2, TimeUnit.SECONDS)!!.body?.utf8())
+            store.markReviewed(api, store.filtered.take(1), undoable = true)!!
+        } finally {
+            release.countDown()
+        }
+        undo.join()
+        mark.join()
+        assertEquals("""{"ids":["a3"],"reviewed":true}""", server.takeRequest(2, TimeUnit.SECONDS)!!.body?.utf8())
+        assertTrue(store.filtered.first().reviewed)
+        assertEquals(setOf("a3"), store.message!!.undoIds)
+    }
+
+    @Test
     fun aRefusedUndoLeavesTheItemReviewed() = runBlocking {
         loadSample()
         server.enqueue(MockResponse.Builder().body("{}").build())

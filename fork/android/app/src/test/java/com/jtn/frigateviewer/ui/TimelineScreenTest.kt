@@ -17,6 +17,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnySibling
@@ -521,6 +522,9 @@ class TimelineScreenTest {
         compose.onNodeWithText("Last 24 hours").performClick()
         compose.onNode(hasText(label(day)) and hasAnyAncestor(isDialog())).performClick()
         compose.awaitMain { eventReads.any { it.queryParameter("after") == dayStart.toString() } }
+        compose.onNodeWithText(label(day)).performClick()
+        compose.onNode(hasText(label(day)) and hasAnyAncestor(isDialog())).assertIsSelected()
+        compose.onNodeWithText("Cancel").performClick()
         val step = compose.onNodeWithContentDescription("Timeline").fetchSemanticsNode()
             .config[SemanticsActions.CustomActions].first { it.label == "Forward 1 hour" }
         compose.runOnIdle { step.action() }
