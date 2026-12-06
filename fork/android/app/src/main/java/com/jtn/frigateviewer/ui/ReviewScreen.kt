@@ -231,6 +231,7 @@ private fun ReviewHeader(vm: AppViewModel, session: Session, unreviewed: Int, re
     val selectedDay = store.calendar.pickedDay?.let { dayLabel(it, today).resolve() } ?: stringResource(R.string.rev_last_24_hours)
     ScreenHeader(
         title = stringResource(R.string.rev_tab_review),
+        onBack = if (vm.nav.overlays.lastOrNull() is Overlay.CameraReviews) ({ vm.nav.back() }) else null,
         subtitle = store.listNotice?.resolve() ?: store.qualifyDayCounts(
             when {
                 !vm.trackReviews || (source.capped && unreviewed == 0) -> selectedDay

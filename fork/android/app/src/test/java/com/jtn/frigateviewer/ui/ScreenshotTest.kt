@@ -53,6 +53,7 @@ import com.jtn.frigateviewer.data.ReviewData
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.Session
+import com.jtn.frigateviewer.data.Severity
 import com.jtn.frigateviewer.tunnel.FakeBackend
 import com.jtn.frigateviewer.tunnel.FakeRoute
 import com.jtn.frigateviewer.tunnel.Reach
@@ -336,7 +337,44 @@ class ScreenshotTest {
     }
 
     @Test
-    fun camerasAtMoment() {
+    fun cameraStreamSettings() {
+        val vm = viewModel()
+        val camera = Camera("driveway", "Driveway", 0, true, emptyMap(), 16, 9)
+        compose.setContent {
+            FrigateTheme { CameraSettingsSheet(vm, camera, listOf("Main", "Sub"), streamIndex = 1, onStream = {}, onDismiss = {}) }
+        }
+        compose.onNodeWithText("Sub").assertExists()
+        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+            .captureRoboImage(roborazziOptions = options)
+    }
+
+    @Test
+    fun cameraDetail() {
+        MockWebServer().use { server ->
+            server.start()
+            val vm = compose.showApp(server, temp.root, storeScope, content = { FrigateTheme { App(it) } }) { request ->
+                when (request.url.encodedPath) {
+                    "/api/fork/app/config" -> json(
+                        """{"cameras":{"driveway":{"friendly_name":"Driveway"},"garden":{}},"go2rtc":{"streams":{}}}""",
+                    )
+                    "/api/driveway/latest.jpg" -> MockResponse.Builder().body(Buffer().write(driveway)).build()
+                    else -> null
+                }
+            }
+            compose.runOnIdle { vm.nav.openCamera("driveway") }
+            compose.awaitMain { vm.snapshots["driveway"].frame != null }
+            compose.onNodeWithContentDescription("Next camera").assertExists()
+            compose.onRoot().captureRoboImage(roborazziOptions = options)
+        }
+    }
+
+    @Test
+    fun camerasAtMoment() = momentScreen(openCamera = false)
+
+    @Test
+    fun cameraAtMomentGap() = momentScreen(openCamera = true)
+
+    private fun momentScreen(openCamera: Boolean) {
         MockWebServer().use { server ->
             server.start()
             val cameras = """{"cameras":{"driveway":{"friendly_name":"Driveway"},"garden":{"friendly_name":"Garden"},
@@ -348,6 +386,7 @@ class ScreenshotTest {
                     request.url.encodedPath == "/api/profile" -> json(
                         """{"username":"owner","allowed_cameras":["driveway","garden","front_door"]}""",
                     )
+                    request.url.encodedPath.endsWith("/coverage") -> json("""{"timelines":{"auto":[]}}""")
                     request.url.encodedPath.endsWith("snapshot.jpg") -> MockResponse.Builder().body(Buffer().write(driveway)).build()
                     else -> null
                 }
@@ -357,6 +396,11 @@ class ScreenshotTest {
                 compose.onAllNodes(hasContentDescription("Recorded picture"), useUnmergedTree = true).fetchSemanticsNodes().size == 3
             }
             compose.onNodeWithText("Private camera").assertDoesNotExist()
+            if (openCamera) {
+                compose.onNodeWithText("Garden").performClick()
+                compose.awaitText("No video at this time")
+                compose.awaitMain { compose.onAllNodes(hasContentDescription("Recorded picture")).fetchSemanticsNodes().size == 1 }
+            }
             compose.onRoot().captureRoboImage(roborazziOptions = options)
         }
     }
@@ -524,6 +568,19 @@ class ScreenshotTest {
             compose.runOnIdle { vm.nav.tab = Tab.REVIEW }
             show(vm)
         }
+    }
+
+    @Test
+    fun cameraCountReview() = historyScreen { vm ->
+        compose.runOnIdle {
+            vm.nav.openCamera("driveway")
+            vm.visitCameraReviews("driveway", Severity.ALERT)
+        }
+        compose.awaitText("Last 24 hours · 1 to review")
+        val title = compose.onNodeWithText("Review").fetchSemanticsNode().boundsInRoot
+        val back = compose.onNodeWithContentDescription("Back").fetchSemanticsNode().boundsInRoot
+        org.junit.Assert.assertTrue("Back leads the Review header", back.right <= title.left)
+        compose.onRoot().captureRoboImage(roborazziOptions = options)
     }
 
     @Test

@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.ui
 
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -58,6 +59,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -82,7 +85,8 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem, imageLoade
     val camera = vm.cameraByName(item.camera)
     // Navigate within whatever list the user came from: the camera's activity
     // when opened from a camera, otherwise the current review filter.
-    val list = if (vm.nav.overlays.any { it is Overlay.CameraDetail }) vm.reviewsFor(item.camera) else vm.filteredReviews
+    val source = vm.nav.overlays.lastOrNull { it is Overlay.CameraDetail || it is Overlay.CameraReviews }
+    val list = if (source is Overlay.CameraDetail) vm.reviewsFor(item.camera) else vm.filteredReviews
     val (older, newer) = adjacentReviews(list, item)
     val clock = LocalClock.current
     val openTimeline = {
@@ -121,7 +125,11 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem, imageLoade
             }
             // With "mark reviewed when opened" on, it already is; otherwise this is the way to.
             if (vm.trackReviews && !item.reviewed) {
-                IconButton(onClick = { vm.markReviewed(item) }) {
+                val feedback = LocalHapticFeedback.current
+                IconButton(onClick = {
+                    feedback.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                    vm.markReviewed(item)
+                }) {
                     Icon(Icons.Outlined.Done, contentDescription = stringResource(R.string.rev_mark_reviewed))
                 }
             }
@@ -137,7 +145,7 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem, imageLoade
         details.filter { it.subLabels.isNotEmpty() || it.plates.isNotEmpty() }.map { it.title(vm.reviewStore.objectAttributes) }
             .distinct().filter { it != title }.forEach { Text(it) }
         (listOfNotNull(item.data.summary) + details.mapNotNull { it.description }).distinct().forEach { Text(it) }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Pill(
                 stringResource(if (item.isAlert) R.string.rev_alert else R.string.rev_detection),
                 if (item.isAlert) Palette.Alert else Palette.Detection,
@@ -146,7 +154,12 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem, imageLoade
             Text(eventWhen(item).resolve(), style = MaterialTheme.typography.bodyMedium.merge(Tabular), color = Palette.TextSecondary)
         }
         if (camera != null) {
-            OutlinedButton(onClick = openTimeline, modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = openTimeline,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.TextPrimary),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(Icons.Outlined.Timeline, contentDescription = null, modifier = Modifier.padding(end = 6.dp))
                 Text(stringResource(R.string.timeline_before_after))
             }
         }
@@ -159,7 +172,7 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem, imageLoade
         vm.clips.states[item.id]?.let { state ->
             ClipStatus(state, onSavedClips = { vm.nav.push(Overlay.SavedClips()) }, onShare = { vm.clips.shareClip(item) })
         }
-        if (camera != null && vm.nav.overlays.none { it is Overlay.CameraDetail }) {
+        if (camera != null && vm.nav.overlays.filterIsInstance<Overlay.CameraDetail>().lastOrNull()?.camera != camera.name) {
             OutlinedButton(
                 onClick = { vm.nav.openCamera(camera.name) },
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.TextPrimary),
@@ -172,7 +185,7 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem, imageLoade
     }
 }
 
-/** "Last 15 minutes" or "Last 1 hour": how much a recording of [minutes] covers. */
+/** "Last 15 minutes" or "Last hour": how much a recording of [minutes] covers. */
 internal fun recordingLabel(minutes: Int): UiText =
     if (minutes < 60) uiPlural(R.plurals.last_minutes, minutes) else uiPlural(R.plurals.last_hours, minutes / 60)
 
@@ -233,15 +246,16 @@ internal fun PlaybackLayout(
     if (landscape) {
         Column(Modifier.fillMaxSize().background(Color.Black)) {
             Box(Modifier.fillMaxWidth().weight(1f)) {
-                VodVideo(playback, Modifier.fillMaxSize(), missingVideo, vm.media, frameCamera)
+                VodVideo(playback, Modifier.fillMaxSize(), missingVideo, vm.media, frameCamera, fullscreenBar = true)
                 // One row, so a long title ends short of the actions rather than under them. The
                 // shade keeps white icons legible over a bright picture.
                 Row(
                     Modifier.fillMaxWidth().background(TopShade).safeDrawingPadding().padding(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = { vm.nav.back() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.rev_back), tint = Color.White)
+                    val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+                    OverlayIconButton(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.rev_back)) {
+                        dispatcher?.onBackPressed()
                     }
                     Text(
                         title,

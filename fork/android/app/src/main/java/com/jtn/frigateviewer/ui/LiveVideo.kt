@@ -242,6 +242,7 @@ fun LiveVideo(
                 intervalMs = maxOf(minimumSnapshotMs, if (state.fallback) FAILED_SNAPSHOT_MS else CONNECTING_SNAPSHOT_MS),
                 modifier = Modifier.fillMaxSize(),
                 active = !covered,
+                showSpinner = state != LiveState.CONNECTING,
             )
         }
         // One surface for the player's whole life, hidden until the first frame
@@ -276,9 +277,16 @@ fun LiveVideo(
  * fixed sizes, rather than a fixed 720p whatever the view.
  */
 @Composable
-internal fun FittedLiveFrame(api: FrigateApi, camera: String, intervalMs: Long, modifier: Modifier = Modifier, active: Boolean = true) {
+internal fun FittedLiveFrame(
+    api: FrigateApi,
+    camera: String,
+    intervalMs: Long,
+    modifier: Modifier = Modifier,
+    active: Boolean = true,
+    showSpinner: Boolean = true,
+) {
     BoxWithConstraints(modifier) {
-        LiveFrame(api, camera, intervalMs, snapshotHeight(constraints.maxHeight), Modifier.fillMaxSize(), active)
+        LiveFrame(api, camera, intervalMs, snapshotHeight(constraints.maxHeight), Modifier.fillMaxSize(), active, showSpinner = showSpinner)
     }
 }
 

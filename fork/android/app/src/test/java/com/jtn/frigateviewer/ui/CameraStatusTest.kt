@@ -2,6 +2,7 @@ package com.jtn.frigateviewer.ui
 
 import android.content.Context
 import android.content.Intent
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasContentDescription
@@ -10,6 +11,7 @@ import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
@@ -19,6 +21,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.Severity
 import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.CountDownLatch
@@ -151,6 +155,65 @@ class CameraStatusTest {
         compose.onNode(hasContentDescription("Front", substring = true)).assertExists()
         compose.onNodeWithText("Retry").performClick()
         compose.awaitMain { reviews.get() == 3 && vm.reviewStore.activityNotice == null }
+    }
+
+    @Test
+    fun steppingUsesGridOrderAndPullingRefreshesTheOpenCamerasActivity() {
+        val requests = AtomicInteger()
+        val vm = compose.showApp(server.server, temp.root, scope) { request ->
+            when (request.url.encodedPath) {
+                "/api/fork/app/config" -> json("""{"cameras":{"yard":{},"door":{}},"go2rtc":{"streams":{}}}""")
+                "/api/review" -> {
+                    requests.incrementAndGet()
+                    json("[]")
+                }
+                else -> null
+            }
+        }
+        val names = (vm.cameras as Remote.Ready).value.map { it.name }
+        compose.runOnIdle { vm.nav.openCamera(names.first()) }
+        compose.onNodeWithContentDescription("Previous camera").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Next camera").performClick()
+        compose.onNodeWithContentDescription("Next camera").assertIsNotEnabled()
+        compose.runOnIdle { assertEquals(listOf(Overlay.CameraDetail(names.last())), vm.nav.overlays.toList()) }
+        val before = requests.get()
+        compose.onNode(hasScrollToIndexAction()).performTouchInput { swipeDown() }
+        compose.awaitMain { requests.get() > before }
+        compose.onNodeWithContentDescription("Previous camera").performClick()
+        compose.runOnIdle { assertEquals(listOf(Overlay.CameraDetail(names.first())), vm.nav.overlays.toList()) }
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.runOnIdle { assertEquals(emptyList<Overlay>(), vm.nav.overlays.toList()) }
+    }
+
+    @Test
+    fun backingOutOfCameraCountsRestoresTheScreenAndDayThatWereOpen() {
+        val vm = compose.showApp(server.server, temp.root, scope) { request ->
+            if (request.url.encodedPath == "/api/fork/app/config") json(config) else null
+        }
+        val today = LocalDate.now()
+        val yesterday = today.minusDays(1)
+        compose.runOnIdle {
+            vm.nav.tab = Tab.REVIEW
+            vm.cameraFilter = "previous"
+            vm.severity = Severity.DETECTION
+            vm.reviewStore.calendar.selectDay(checkNotNull(vm.session).api, yesterday, today, ZoneId.systemDefault())
+            vm.nav.openCamera("front")
+        }
+        compose.onNodeWithText("Alerts").performClick()
+        compose.awaitText("No alerts on Front")
+        compose.runOnIdle {
+            assertEquals("front", vm.cameraFilter)
+            assertEquals(Severity.ALERT, vm.severity)
+            assertEquals(null, vm.reviewStore.calendar.pickedDay)
+        }
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(Overlay.CameraDetail("front")), vm.nav.overlays.toList())
+            assertEquals("previous", vm.cameraFilter)
+            assertEquals(Severity.DETECTION, vm.severity)
+            assertEquals(yesterday, vm.reviewStore.calendar.pickedDay)
+            assertEquals(Tab.REVIEW, vm.nav.tab)
+        }
     }
 
     @Test
