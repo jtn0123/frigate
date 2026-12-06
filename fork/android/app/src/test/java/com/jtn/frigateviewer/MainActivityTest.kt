@@ -9,15 +9,17 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ShortcutManager
+import android.graphics.drawable.ColorDrawable
 import android.view.WindowManager
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.test.captureToImage
-import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.core.view.WindowCompat
@@ -357,6 +359,13 @@ class MainActivityTest {
             awaitText("Connect")
             val pixels = compose.onRoot().captureToImage().toPixelMap()
             assertEquals(AppTheme.OCEAN.colors.background, pixels[4, pixels.height / 2])
+        }
+        // The next launch paints the window before its new view model can read the saved session.
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity {
+                val background = it.window.decorView.background as ColorDrawable
+                assertEquals(AppTheme.OCEAN.colors.background.toArgb(), background.color)
+            }
         }
     }
 

@@ -6,6 +6,7 @@ import com.jtn.frigateviewer.awaitIo
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.TunnelSettings
+import com.jtn.frigateviewer.data.pictureOwner
 import com.jtn.frigateviewer.tunnel.DirectRoute
 import com.jtn.frigateviewer.tunnel.FakeBackend
 import com.jtn.frigateviewer.tunnel.FakeRoute
@@ -16,6 +17,7 @@ import com.jtn.frigateviewer.tunnel.RemoteAccess
 import com.jtn.frigateviewer.tunnel.TunnelLog
 import com.jtn.frigateviewer.tunnel.TunnelStatus
 import com.jtn.frigateviewer.tunnel.tunnelFile
+import com.jtn.frigateviewer.widget.widgetKey
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -342,7 +344,8 @@ class CameraRouteTest : ViewerSessionFixture() {
         } finally {
             release.countDown()
         }
-        await("loader settled after the obsolete 401") { vm.cameras is Remote.Failed && !vm.cameraStatus.refreshing }
+        await("loader settled after the obsolete 401") { vm.cameras !is Remote.Loading && !vm.cameraStatus.refreshing }
+        assertEquals("An obsolete profile cannot broaden access", null, runOnMain { vm.cameraByName("back") })
         runOnMain { vm.refreshCameras() }
         await("camera permissions read on the settled route") {
             vm.controls.isAdmin && vm.cameras is Remote.Ready && vm.cameraByName("back") == null && !vm.cameraStatus.refreshing
@@ -358,9 +361,12 @@ class CameraRouteTest : ViewerSessionFixture() {
         await("settled offline route") { remote.status == TunnelStatus.NoNetwork }
         bodies["/api/fork/app/config"] = """{"cameras":{"front":{},"back":{},"removed":{}}}"""
         bodies["/api/profile"] = """{"username":"admin","allowed_cameras":["front","removed"]}"""
+        val directory = temp.newFolder()
+        store.startup.frames.directory = directory
         val vm = viewModel(remoteAccess = remote)
         await("confirmed front camera") { vm.startup.confirmed?.size == 2 }
         val owner = runOnMain { requireNotNull(vm.session).settings }
+        val frontPicture = File(directory, widgetKey(owner.pictureOwner, "front")).apply { writeBytes(byteArrayOf(1)) }
         runOnMain { vm.foreground(true) }
         bodies["/api/fork/app/config"] = """{"cameras":{"front":{},"back":{}}}"""
         failing["/api/profile"] = 503
@@ -370,12 +376,15 @@ class CameraRouteTest : ViewerSessionFixture() {
         await("cached notice") { vm.cameraStatus.cachedAt != null && !vm.cameraStatus.refreshing }
         assertEquals(listOf("front"), (runOnMain { vm.cameras } as Remote.Ready).value.map { it.name })
         assertEquals("front", runBlocking { store.startup.restore(owner) }?.cameras?.single()?.name)
+        assertTrue("The previously permitted picture survives the interruption", frontPicture.exists())
         bodies["/api/profile"] = """{"username":"admin","allowed_cameras":["back"]}"""
         failing.remove("/api/profile")
         com.jtn.frigateviewer.waitUntil("automatic retry reads the new permissions", timeoutMs = 10_000) {
             runOnMain { vm.cameraStatus.cachedAt == null && vm.startup.confirmed?.singleOrNull()?.name == "back" }
         }
         assertEquals(null, runOnMain { vm.cameraByName("front") })
+        assertEquals("back", runBlocking { store.startup.restore(owner) }?.cameras?.single()?.name)
+        assertFalse("The no-longer-permitted picture was removed", frontPicture.exists())
     }
 
     @Test

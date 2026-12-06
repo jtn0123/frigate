@@ -75,14 +75,7 @@ internal class CameraStartup(private val cache: StartupCache, initial: Snapshots
 
     suspend fun update(owner: ServerSettings, config: Remote<ServerConfig>, profile: Remote<Profile>?, foreground: Boolean) {
         val previous = cameras
-        val result = when {
-            profile is Remote.Failed -> profile
-            config is Remote.Ready -> requireNotNull(profile).map { access ->
-                config.value.cameras.filter { access.allowedCameras?.contains(it.name) != false }
-            }
-            config is Remote.Failed -> config
-            else -> Remote.Loading
-        }
+        val result = cameraList(config, profile)
         val retained = if (result is Remote.Failed && result.failure.canKeepCached) restrict(config, profile) else previous
         cameras = status.finish(retained, result)
         val cachedAt = status.cachedAt
@@ -99,6 +92,15 @@ internal class CameraStartup(private val cache: StartupCache, initial: Snapshots
             val grid = list?.let { StartupGrid(owner.pictureOwner, cachedAt ?: System.currentTimeMillis(), it) }
             cache.save(owner, grid)
         }
+    }
+
+    private fun cameraList(config: Remote<ServerConfig>, profile: Remote<Profile>?): Remote<List<Camera>> = when {
+        profile is Remote.Failed -> profile
+        config is Remote.Ready -> requireNotNull(profile).map { access ->
+            config.value.cameras.filter { access.allowedCameras?.contains(it.name) != false }
+        }
+        config is Remote.Failed -> config
+        else -> Remote.Loading
     }
 
     private fun scheduleRetry() {

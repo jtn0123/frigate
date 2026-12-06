@@ -3,10 +3,9 @@ package com.jtn.frigateviewer
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
-import android.view.View
-import android.view.ViewTreeObserver
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -16,11 +15,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.toArgb
+import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.lifecycleScope
@@ -34,7 +34,6 @@ import com.jtn.frigateviewer.alerts.expiryGeneration
 import com.jtn.frigateviewer.ui.App
 import com.jtn.frigateviewer.ui.AppTheme
 import com.jtn.frigateviewer.ui.AppViewModel
-import com.jtn.frigateviewer.ui.AuthState
 import com.jtn.frigateviewer.ui.FrigateTheme
 import com.jtn.frigateviewer.ui.LocalPip
 import com.jtn.frigateviewer.ui.LockGate
@@ -88,9 +87,11 @@ class MainActivity : ComponentActivity() {
                 ShortcutTarget(it, savedInstanceState.getString("shortcut_camera"))
             }
         }
-        val allowFirstDraw = window.decorView.waitForTheme()
+        // Only the palette ID is mirrored here so the window and Compose can use it before DataStore returns.
+        val launchTheme = AppTheme.byId(getPreferences(MODE_PRIVATE).getString(LAUNCH_THEME, null).orEmpty())
+        window.setBackgroundDrawable(ColorDrawable(launchTheme.colors.background.toArgb()))
         setContent {
-            ViewerTheme(allowFirstDraw) {
+            ViewerTheme(launchTheme) {
                 // Protected until the settings are read, so no frame is captured before the lock is known.
                 val captureProtected = !vm.loaded || vm.appLock
                 DisposableEffect(captureProtected) {
@@ -131,11 +132,13 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun ViewerTheme(allowFirstDraw: () -> Unit, content: @Composable () -> Unit) {
-        val theme = vm.theme
-        if (vm.loaded || vm.authState == AuthState.STORAGE_RETRY) SideEffect(allowFirstDraw)
-        LaunchedEffect(vm.loaded, theme) {
-            if (vm.loaded && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) splashScreen.setSplashScreenTheme(theme.launchStyle)
+    private fun ViewerTheme(launchTheme: AppTheme, content: @Composable () -> Unit) {
+        val theme = if (vm.loaded) vm.theme else launchTheme
+        LaunchedEffect(vm.loaded, vm.unsavedSession, theme) {
+            if (vm.loaded && !vm.unsavedSession) {
+                getPreferences(MODE_PRIVATE).edit { putString(LAUNCH_THEME, theme.id) }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) splashScreen.setSplashScreenTheme(theme.launchStyle)
+            }
         }
         FrigateTheme(theme, content)
     }
@@ -209,17 +212,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-/** Hold the launch surface until Compose has applied the palette or can show a storage error. */
-private fun View.waitForTheme(): () -> Unit {
-    var ready = false
-    viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
-        override fun onPreDraw(): Boolean {
-            if (ready) viewTreeObserver.removeOnPreDrawListener(this)
-            return ready
-        }
-    })
-    return { ready = true }
-}
+private const val LAUNCH_THEME = "launch_theme"
 
 internal val AppTheme.launchStyle: Int get() = when (this) {
     AppTheme.T3_CODE -> R.style.Theme_FrigateViewer_Launch
