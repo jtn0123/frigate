@@ -112,7 +112,15 @@ class SettingsStoreTest {
         val choices = mapOf("driveway" to "main", "side" to "sub")
         store.updateSession(login) { it.copy(cameraStreams = choices) }
         assertEquals(choices, store.settings.first().cameraStreams)
-        assertEquals(choices, store.save(login.copy(token = "two")).cameraStreams)
+        val renewed = store.save(login.copy(token = "two"))
+        assertEquals(choices, renewed.cameraStreams)
+        assertFalse(store.clearSession(expected = login))
+        assertEquals(choices, store.settings.first().cameraStreams)
+        assertTrue(store.clearSession(expected = renewed))
+        assertTrue(store.settings.first().cameraStreams.isEmpty())
+        val again = store.save(login)
+        assertTrue(again.cameraStreams.isEmpty())
+        store.updateSession(again) { it.copy(cameraStreams = choices) }
         assertTrue(store.save(login.copy(username = "other")).cameraStreams.isEmpty())
         assertTrue(store.settings.first().cameraStreams.isEmpty())
     }

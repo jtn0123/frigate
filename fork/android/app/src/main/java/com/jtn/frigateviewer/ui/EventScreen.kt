@@ -182,7 +182,7 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem, imageLoade
     }
 }
 
-/** "Last 15 minutes" or "Last 1 hour": how much a recording of [minutes] covers. */
+/** "Last 15 minutes" or "Last hour": how much a recording of [minutes] covers. */
 internal fun recordingLabel(minutes: Int): UiText =
     if (minutes < 60) uiPlural(R.plurals.last_minutes, minutes) else uiPlural(R.plurals.last_hours, minutes / 60)
 

@@ -9,6 +9,7 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -91,11 +92,11 @@ class EventScreenTest {
     }
 
     /** The app in a window of [window], or as it comes; [markOnOpen] as the setting, which leaves Mark reviewed to offer when off. */
-    private fun show(window: DpSize? = null, markOnOpen: Boolean = true): AppViewModel {
+    private fun show(window: DpSize? = null, markOnOpen: Boolean = true, rows: String = reviews): AppViewModel {
         serverRule.server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
                 "/api/fork/app/config" -> MockResponse.Builder().body(config).build()
-                "/api/review" -> MockResponse.Builder().body(reviews).build()
+                "/api/review" -> MockResponse.Builder().body(rows).build()
                 else -> if (request.url.encodedPath.endsWith("/coverage")) {
                     json("""{"timelines":{"auto":[]}}""")
                 } else {
@@ -135,6 +136,24 @@ class EventScreenTest {
         compose.onNodeWithText("Older").assertIsEnabled()
 
         compose.runOnIdle { assertEquals("Stepping replaces the screen", 1, vm.nav.overlays.size) }
+    }
+
+    @Test
+    fun eventStepsStayWithinTheCameraCountSeverityAndDoNotOfferItsCameraAgain() {
+        val detection = """{"id":"motion","camera":"driveway","start_time":1700000250,"end_time":1700000260,
+            "severity":"detection","thumb_path":"/t/motion.webp"}"""
+        val rows = reviews.replaceFirst("\"person\"", "\"truck\"").dropLast(1) + ",$detection]"
+        val vm = show(rows = rows)
+        compose.runOnIdle { vm.nav.openCamera("driveway") }
+        compose.onNodeWithText("Alerts").performClick()
+        compose.onNode(hasContentDescription("Truck", substring = true)).performClick()
+        compose.runOnIdle { assertEquals("new", vm.openEventId()) }
+        compose.onNodeWithText("Watch Driveway live").assertDoesNotExist()
+        compose.onNodeWithText("Older").performClick()
+        compose.runOnIdle { assertEquals("middle", vm.openEventId()) }
+        compose.onNodeWithText("Newer").performClick()
+        compose.runOnIdle { assertEquals("new", vm.openEventId()) }
+        compose.onNodeWithText("Newer").assertIsNotEnabled()
     }
 
     @Test

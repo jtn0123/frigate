@@ -115,12 +115,19 @@ class FullscreenControlsTest {
     }
 
     @Test
-    fun backInFullscreenLeavesItBeforeTheCamera() {
+    fun backInFullscreenLeavesItBeforeTheCamera() = checkBackFromCamera(::back)
+
+    @Test
+    fun backArrowInFullscreenLeavesItBeforeTheCamera() = checkBackFromCamera {
+        compose.onNodeWithContentDescription("Back").performClick()
+    }
+
+    private fun checkBackFromCamera(leaveFullscreen: () -> Unit) {
         val vm = show()
         compose.runOnIdle { vm.nav.openCamera("driveway") }
         compose.onNodeWithContentDescription("Exit fullscreen").assertExists()
 
-        compose.onNodeWithContentDescription("Back").performClick()
+        leaveFullscreen()
         compose.runOnIdle { assertEquals(listOf(Overlay.CameraDetail("driveway")), vm.nav.overlays) }
         assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT, requested())
 
@@ -143,12 +150,19 @@ class FullscreenControlsTest {
     }
 
     @Test
-    fun backInAFullscreenRecordingLeavesItBeforeTheRecording() {
+    fun backInAFullscreenRecordingLeavesItBeforeTheRecording() = checkBackFromRecording(::back)
+
+    @Test
+    fun backArrowInAFullscreenRecordingLeavesItBeforeTheRecording() = checkBackFromRecording {
+        compose.onNodeWithContentDescription("Back").performClick()
+    }
+
+    private fun checkBackFromRecording(leaveFullscreen: () -> Unit) {
         val vm = show()
         compose.runOnIdle { vm.openEvent(vm.reviewById("one")!!) }
         compose.onNodeWithContentDescription("Exit fullscreen").assertExists()
 
-        compose.onNodeWithContentDescription("Back").performClick()
+        leaveFullscreen()
 
         compose.runOnIdle { assertEquals(Overlay.Event("one"), vm.nav.overlays.last()) }
         assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT, requested())

@@ -17,7 +17,9 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Timeline
 import androidx.compose.material.icons.outlined.VideocamOff
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -102,8 +104,12 @@ internal fun MomentScreen(vm: AppViewModel, session: Session, moment: Overlay.Mo
                     cameras.any { it.name == camera } -> {
                         OutlinedButton(
                             onClick = { vm.nav.push(Overlay.Timeline(camera, moment.at)) },
-                            modifier = Modifier.padding(horizontal = 16.dp),
-                        ) { Text(stringResource(R.string.camera_open_timeline)) }
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.TextPrimary),
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                        ) {
+                            Icon(Icons.Outlined.Timeline, contentDescription = null, modifier = Modifier.padding(end = 6.dp))
+                            Text(stringResource(R.string.camera_open_timeline))
+                        }
                         MomentVideo(session, camera, moment.at, loader, vm.media)
                     }
                     else -> EmptyState(Icons.Outlined.VideocamOff, stringResource(R.string.cam_unavailable))

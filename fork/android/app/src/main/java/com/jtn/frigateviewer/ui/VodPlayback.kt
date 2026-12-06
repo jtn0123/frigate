@@ -298,7 +298,7 @@ internal fun VodVideo(
                 if (playerView != null) {
                     val controlsInset = if (fullscreenBar) {
                         Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
-                            .padding(top = 60.dp)
+                            .padding(start = 4.dp, top = 60.dp, end = 4.dp)
                     } else {
                         Modifier.padding(top = 48.dp)
                     }

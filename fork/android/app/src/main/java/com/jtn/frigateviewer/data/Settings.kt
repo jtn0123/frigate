@@ -161,6 +161,10 @@ class SettingsStore(
 
         const val STREAM_PREFIX = "camera_stream_"
 
+        fun removeStreams(p: MutablePreferences) {
+            p.asMap().keys.filter { it.name.startsWith(STREAM_PREFIX) }.forEach { p.remove(it) }
+        }
+
         private fun streams(p: Preferences) = p.asMap().entries.mapNotNull { (key, value) ->
             if (key.name.startsWith(STREAM_PREFIX) && value is String) key.name.removePrefix(STREAM_PREFIX) to value else null
         }.toMap()
@@ -337,7 +341,7 @@ class SettingsStore(
         p[Keys.tokenCookie] = settings.tokenCookie
         p[Keys.selfSigned] = settings.selfSignedCert
         p[Keys.certificatePin] = settings.certificatePin
-        p.asMap().keys.filter { it.name.startsWith(Keys.STREAM_PREFIX) }.forEach { p.remove(it) }
+        Keys.removeStreams(p)
         settings.cameraStreams.forEach { (camera, stream) -> p[stringPreferencesKey(Keys.STREAM_PREFIX + camera)] = stream }
         p[Keys.gridColumns] = settings.gridColumns
         p[Keys.markReviewed] = settings.markReviewedOnOpen
@@ -423,6 +427,7 @@ class SettingsStore(
                 if (!stillCurrent()) return@edit
             }
             cleared = true
+            Keys.removeStreams(p)
             p.writeAlerts(emptyMap())
             p[reasonKey] = reason.name
             p.remove(gridKey)

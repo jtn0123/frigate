@@ -245,7 +245,7 @@ internal fun AppSnackbarHost(state: SnackbarHostState, modifier: Modifier = Modi
 
 @Composable
 private fun Screens(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
-    // Each screen keeps what it saves (its scroll, folded days, the stream chosen) while
+    // Each screen keeps what it saves (its scroll position and folded days) while
     // others are pushed over it, and forgets it once closed, so opening it again starts afresh.
     val states = rememberSaveableStateHolder()
     val overlays = vm.nav.overlays
@@ -282,7 +282,9 @@ private fun screenKey(index: Int, overlay: Overlay): String = if (overlay is Ove
 @Composable
 private fun OverlayScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader, overlay: Overlay, covered: Boolean) {
     when (overlay) {
-        is Overlay.CameraReviews -> ReviewScreen(vm, session, imageLoader)
+        is Overlay.CameraReviews -> Box(Modifier.fillMaxSize().background(Palette.Chrome).navigationBarsPadding()) {
+            ReviewScreen(vm, session, imageLoader)
+        }
         is Overlay.CameraDetail -> vm.cameraByName(overlay.camera)
             ?.let { CameraDetailScreen(vm, session, it, imageLoader) }
             ?: Unavailable(vm, vm.cameras, onRetry = vm::refreshCameras)
