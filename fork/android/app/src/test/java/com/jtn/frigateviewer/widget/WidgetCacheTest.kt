@@ -21,7 +21,9 @@ import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.SettingsStore
 import com.jtn.frigateviewer.data.TokenCipher
 import com.jtn.frigateviewer.installTestContainer
+import com.jtn.frigateviewer.nextRequest
 import com.jtn.frigateviewer.ui.testSessionMarker
+import com.jtn.frigateviewer.withinDeadline
 import java.io.File
 import java.io.IOException
 import java.time.Duration
@@ -278,7 +280,7 @@ class WidgetCacheTest {
         } finally {
             release.countDown()
         }
-        earlier.await()
+        withinDeadline("earlier widget refresh") { earlier.await() }
         assertNull(image())
         assertEquals(saved.fetchedAt, pictures.read(owner, "yard")?.fetchedAt)
         val unavailable = CompletableDeferred<Unit>()
@@ -416,7 +418,7 @@ class WidgetCacheTest {
         server.server.enqueue(MockResponse.Builder().body(Buffer().write(jpegBytes())).build())
         runBlocking { updates.refresh(ids) }
         assertEquals(1, server.server.requestCount)
-        assertEquals("360", server.server.takeRequest().url.queryParameter("height"))
+        assertEquals("360", server.server.nextRequest().url.queryParameter("height"))
         assertNotNull(image(7))
         assertNotNull(image(9))
         server.server.enqueue(MockResponse.Builder().code(403).build())
@@ -464,13 +466,13 @@ class WidgetCacheTest {
         } finally {
             releaseProfile.countDown()
         }
-        refresh.await()
+        withinDeadline("widget refresh after profile verification") { refresh.await() }
         updates.refresh(ids)
         assertEquals(1, profiles.get())
         assertNotNull(image(7))
         assertNull(image(9))
         assertTrue(text(9, R.id.widget_message).contains("denied"))
-        assertTrue(store.settings.first().canResume)
+        assertTrue(withinDeadline("saved widget settings") { store.settings.first() }.canResume)
     }
 
     @Test
@@ -484,7 +486,7 @@ class WidgetCacheTest {
         assertNotNull(image(9))
         repeat(2) { server.server.enqueue(MockResponse.Builder().code(401).build()) }
         updates.refresh(intArrayOf(7))
-        assertTrue(store.settings.first().canResume)
+        assertTrue(withinDeadline("saved widget settings") { store.settings.first() }.canResume)
         val restarted = WidgetUpdates(context)
         assertEquals(ids.toList(), restarted.local(ids).toList())
         assertTrue(restarted.refresh(ids).isEmpty())
@@ -521,7 +523,7 @@ class WidgetCacheTest {
             assertNull(image())
             assertNotNull(image(9))
             assertNotNull(pictures.read(owner, "door"))
-            assertTrue(store.settings.first().canResume)
+            assertTrue(withinDeadline("saved widget settings") { store.settings.first() }.canResume)
         }
     }
 
@@ -638,7 +640,7 @@ class WidgetCacheTest {
             } finally {
                 respond.countDown()
             }
-            fetch.await()
+            withinDeadline("held widget frame") { fetch.await() }
             assertNull(image())
             assertNull(image(9))
             assertNull(pictures.read(owner, "yard"))
@@ -656,7 +658,7 @@ class WidgetCacheTest {
         assertNotNull(server.server.takeRequest(5, TimeUnit.SECONDS))
         WidgetChoices(context)[7] = WidgetChoice("door", "Door")
         updates.local(requestIds)
-        fetch.await()
+        withinDeadline("held widget frame") { fetch.await() }
         assertNull(image())
         assertNull(pictures.read(owner, "yard"))
     }

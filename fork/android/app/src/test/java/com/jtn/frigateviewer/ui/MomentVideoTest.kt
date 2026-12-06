@@ -13,6 +13,7 @@ import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.Session
+import com.jtn.frigateviewer.nextRequest
 import com.jtn.frigateviewer.waitOnMain
 import java.io.ByteArrayOutputStream
 import java.net.SocketTimeoutException
@@ -148,8 +149,8 @@ class MomentVideoTest {
         compose.awaitText("No access to this camera")
         compose.onNodeWithText("Retry").assertDoesNotExist()
         assertEquals(3, requests.get())
-        assertEquals("/frame.jpg", server.takeRequest().url.encodedPath)
-        assertEquals("/frame.jpg", server.takeRequest().url.encodedPath)
+        assertEquals("/frame.jpg", server.nextRequest().url.encodedPath)
+        assertEquals("/frame.jpg", server.nextRequest().url.encodedPath)
     }
 
     @Test
@@ -163,8 +164,8 @@ class MomentVideoTest {
             CompositionLocalProvider(LocalSessionLost provides { lost++ }) { HistoricalPicture(urls, loader) }
         }
         compose.awaitMain { lost == 1 }
-        assertEquals("/frame.jpg", server.takeRequest().url.encodedPath)
-        assertEquals("/thumbnail.jpg", server.takeRequest().url.encodedPath)
+        assertEquals("/frame.jpg", server.nextRequest().url.encodedPath)
+        assertEquals("/thumbnail.jpg", server.nextRequest().url.encodedPath)
         compose.onNodeWithText("Picture unavailable").assertDoesNotExist()
     }
 

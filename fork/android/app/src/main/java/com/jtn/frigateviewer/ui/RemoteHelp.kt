@@ -5,10 +5,13 @@ import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -76,7 +79,8 @@ internal fun showCameraRemoteHelp(vm: AppViewModel): Boolean {
         if (remote?.unreachable == true) {
             Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp)) {
                 CachedCameraText(message, cachedAt, TextAlign.Start)
-                RouteActions(remote, Alignment.Start, onCheck = vm.cameraStatus::begin)
+                RouteConsent(remote, compact = true)
+                RouteActions(remote, Alignment.Start, compact = true, onCheck = vm.cameraStatus::begin)
             }
         } else {
             CachedUpdateLine(message, cachedAt, vm::refreshCameras)
@@ -117,7 +121,7 @@ private fun ObserveCameraPictures(vm: AppViewModel, remote: RemoteAccess, camera
 internal fun LoginRemoteHelp(vm: AppViewModel, retry: () -> Unit) {
     val remote = vm.remoteAccess ?: return
     var log by rememberSaveable { mutableStateOf(false) }
-    TextButton(onClick = { log = true }) { Text(stringResource(R.string.set_wg_tunnel_log)) }
+    TextButton(onClick = { log = true }, contentPadding = RouteActionPadding) { Text(stringResource(R.string.set_wg_tunnel_log)) }
     if (log) {
         Dialog(onDismissRequest = { log = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             TunnelLogScreen(remote, vm.savedSettings.baseUrl) { log = false }
@@ -135,16 +139,30 @@ private val RemoteAccess.unreachable get() = status == TunnelStatus.ExternalUnav
 
 @Composable
 internal fun RouteHelp(remote: RemoteAccess, centered: Boolean, retryLogin: (() -> Unit)? = null) {
-    Text(statusText(remote.status).resolve(), textAlign = if (centered) TextAlign.Center else TextAlign.Start)
-    if (remote.status == TunnelStatus.NeedsPermission || remote.status == TunnelStatus.OtherVpnInTheWay) ConsentAction(remote)
+    Text(
+        statusText(remote.status).resolve(),
+        if (centered) Modifier else Modifier.padding(horizontal = 4.dp),
+        textAlign = if (centered) TextAlign.Center else TextAlign.Start,
+    )
+    RouteConsent(remote)
     RouteActions(remote, if (centered) Alignment.CenterHorizontally else Alignment.Start, retryLogin)
 }
+
+@Composable
+private fun RouteConsent(remote: RemoteAccess, compact: Boolean = false) {
+    if (remote.status == TunnelStatus.NeedsPermission || remote.status == TunnelStatus.OtherVpnInTheWay) {
+        ConsentAction(remote, compact = compact)
+    }
+}
+
+private val RouteActionPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
 
 @Composable
 private fun RouteActions(
     remote: RemoteAccess,
     alignment: Alignment.Horizontal,
     retryLogin: (() -> Unit)? = null,
+    compact: Boolean = false,
     onCheck: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -172,9 +190,13 @@ private fun RouteActions(
             retryRoute()
         }
     }
+    val centered = alignment == Alignment.CenterHorizontally
+    val padding = if (centered) ButtonDefaults.TextButtonContentPadding else RouteActionPadding
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, alignment)) {
-        TextButton(onClick = ::retryRoute, enabled = !checking) { Text(stringResource(R.string.retry)) }
-        TextButton(onClick = {
+        TextButton(onClick = ::retryRoute, enabled = !checking, contentPadding = if (compact) PaddingValues(0.dp) else padding) {
+            Text(stringResource(R.string.retry), if (centered) Modifier else Modifier.widthIn(min = ButtonDefaults.MinWidth))
+        }
+        TextButton(contentPadding = padding, onClick = {
             try {
                 context.startActivity(wifiManIntent(context.packageManager::getLaunchIntentForPackage))
                 returningFromVpn = true

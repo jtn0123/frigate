@@ -387,17 +387,17 @@ class TimelineScreenTest {
 
     @Test
     fun retryingCoverageRestoresTheGapAwareClockOnTheSamePlaylist() {
-        var failing = true
+        val failing = java.util.concurrent.atomic.AtomicBoolean(true)
         landscape = true
         show(now - 6500, expectStrip = false, media = AndroidMediaFiles(ApplicationProvider.getApplicationContext())) { request ->
-            if (failing) json("{}", 503) else coverage(request)
+            if (failing.get()) json("{}", 503) else coverage(request)
         }
         val message = "Could not load recording times"
         compose.awaitText(message)
         compose.onNodeWithContentDescription("Hide timeline controls").assertIsOn()
         val save = compose.onNodeWithContentDescription("Save clip")
         save.assertIsNotEnabled()
-        failing = false
+        failing.set(false)
         compose.onNode(hasText("Retry") and hasAnySibling(hasText(message))).performScrollTo().performClick()
         awaitAt(now - 6000)
         compose.onNodeWithText(message).assertDoesNotExist()
@@ -405,13 +405,19 @@ class TimelineScreenTest {
         assertEquals(1, players.size)
     }
 
+    private fun previousDayButton() = (hasContentDescription("Previous recorded day") and isEnabled()).let { enabled ->
+        compose.awaitMain(what = "recorded days to enable Previous") { compose.onAllNodes(enabled).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(enabled)
+    }
+
     @Test
     fun switchingRecordedDaysSkipsGapsAndKeepsThePausedPlayer() {
         show(now - 900)
         val player = compose.runOnIdle { players.single().also { it.pause() } }
+        val previous = previousDayButton()
         assertEquals(zone.id, summaries.single().queryParameter("timezone"))
         compose.onNodeWithContentDescription("Next recorded day").assertIsNotEnabled()
-        compose.onNodeWithContentDescription("Previous recorded day").performClick()
+        previous.performClick()
         val olderStart = olderDay.atStartOfDay(zone).toEpochSecond()
         compose.awaitMain { eventReads.any { it.queryParameter("after") == olderStart.toString() } }
         assertEquals(clock(olderDay.plusDays(1).atStartOfDay(zone).toEpochSecond() - 300), at())
@@ -430,9 +436,16 @@ class TimelineScreenTest {
     fun aDayWithAsManyEventsAsOneReadReturnsSaysSomeMayBeMissing() {
         val notice = "This day has too many events to mark them all; some may be missing."
         dayMarks = FrigateApi.REVIEW_LIMIT
-        show(now - 900)
-        compose.awaitText(notice)
-        compose.onNodeWithContentDescription("Previous recorded day").performClick()
+        val release = CountDownLatch(1)
+        holdSummary = release
+        try {
+            show(now - 900)
+            compose.awaitText(notice)
+            compose.onNodeWithContentDescription("Previous recorded day").assertIsNotEnabled()
+        } finally {
+            release.countDown()
+        }
+        previousDayButton().performClick()
         val olderStart = olderDay.atStartOfDay(zone).toEpochSecond()
         compose.awaitMain { eventReads.any { it.queryParameter("after") == olderStart.toString() } }
         compose.awaitMain { compose.onAllNodes(hasText(notice)).fetchSemanticsNodes().isEmpty() }
@@ -569,7 +582,7 @@ class TimelineScreenTest {
         try {
             show(now - 900)
             compose.awaitMain { summaries.isNotEmpty() && eventReads.isNotEmpty() }
-            compose.onNodeWithContentDescription("Previous recorded day").performClick()
+            previousDayButton().performClick()
             compose.awaitMain { eventReads.any { it.queryParameter("after") == olderDay.atStartOfDay(zone).toEpochSecond().toString() } }
             compose.onNodeWithContentDescription("Next recorded day").performClick()
             compose.awaitMain { eventReads.count { it.queryParameter("after") == dayStart.toString() } == 2 }

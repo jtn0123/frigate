@@ -48,6 +48,7 @@ import com.jtn.frigateviewer.data.FakeMediaStore
 import com.jtn.frigateviewer.data.MediaFiles
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.Session
+import com.jtn.frigateviewer.nextRequest
 import com.jtn.frigateviewer.runMainLooper
 import com.jtn.frigateviewer.waitOnMain
 import java.io.ByteArrayOutputStream
@@ -217,8 +218,8 @@ class PlaybackTest {
                 "Frame saved to Pictures/Frigate"
         }
         org.junit.Assert.assertArrayEquals(frame, store.file.readBytes())
-        assertTrue(serverRule.server.takeRequest().url.encodedPath.endsWith("/coverage"))
-        assertEquals("/api/porch/recordings/101.25/snapshot.jpg", serverRule.server.takeRequest().url.encodedPath)
+        assertTrue(serverRule.server.nextRequest().url.encodedPath.endsWith("/coverage"))
+        assertEquals("/api/porch/recordings/101.25/snapshot.jpg", serverRule.server.nextRequest().url.encodedPath)
         assertEquals("${clipName("Front door", 101.25)}.jpg", store.values.getAsString(MediaStore.MediaColumns.DISPLAY_NAME))
         assertEquals("Pictures/Frigate", store.values.getAsString(MediaStore.MediaColumns.RELATIVE_PATH))
         compose.runOnIdle { player.playing = true }

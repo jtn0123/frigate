@@ -2,6 +2,7 @@ package com.jtn.frigateviewer.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -37,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.jtn.frigateviewer.R
@@ -48,6 +50,13 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
+
+internal fun previousReviewDate(days: List<LocalDate>?, picked: LocalDate?, today: LocalDate): LocalDate? =
+    if (days == null) {
+        (picked?.minusDays(1) ?: today).takeUnless { it < today.minusDays(30) }
+    } else {
+        days.lastOrNull { it <= today && (picked == null || it < picked) }
+    }
 
 @Composable
 internal fun ReviewDayPicker(store: ReviewStore, api: FrigateApi, today: LocalDate, zone: ZoneId, status: String) {
@@ -63,11 +72,8 @@ internal fun ReviewDayPicker(store: ReviewStore, api: FrigateApi, today: LocalDa
     val key = ReviewDayScope(camera, today, zone)
     val days = store.recordingDays[key]
     val picked = store.calendar.pickedDay
-    LaunchedEffect(api, key, picked, choosing) { store.recordingDays.load(api, key) }
-    val previous = when (days) {
-        null -> picked?.minusDays(1) ?: today
-        else -> days.lastOrNull { it <= today && (picked == null || it < picked) }
-    }
+    LaunchedEffect(api, key, picked, choosing, LocalNow.current / FULL_EVERY_MS) { store.recordingDays.load(api, key) }
+    val previous = previousReviewDate(days, picked, today)
     val next = when (days) {
         null -> picked?.plusDays(1)?.takeIf { it <= today }
         else -> days.firstOrNull { picked != null && it > picked && it <= today }
@@ -76,9 +82,12 @@ internal fun ReviewDayPicker(store: ReviewStore, api: FrigateApi, today: LocalDa
         IconButton(onClick = { previous?.let(choose) }, enabled = previous != null) {
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, stringResource(R.string.timeline_previous_day))
         }
-        TextButton(onClick = { choosing = true }, modifier = Modifier.weight(1f)) {
+        TextButton(onClick = { choosing = true }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(0.dp)) {
             Icon(Icons.Outlined.CalendarMonth, stringResource(R.string.review_pick_day))
-            Text(status, Modifier.padding(start = 6.dp))
+            Column(Modifier.padding(start = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(status, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (store.listNotice == null) store.listFetches.limitNotice?.let { Text(it.resolve(), softWrap = false) }
+            }
         }
         IconButton(onClick = { if (next != null) choose(next) else store.calendar.reset() }, enabled = picked != null) {
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, stringResource(R.string.timeline_next_day))

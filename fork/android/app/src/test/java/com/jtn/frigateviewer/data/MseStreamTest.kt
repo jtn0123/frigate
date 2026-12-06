@@ -1,6 +1,7 @@
 package com.jtn.frigateviewer.data
 
 import com.jtn.frigateviewer.data.liveUrl
+import com.jtn.frigateviewer.nextRequest
 import com.jtn.frigateviewer.ui.testRoutes
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -56,7 +57,7 @@ class MseStreamTest {
         assertArrayEquals(byteArrayOf(1, 2, 3, 4, 5), out.toByteArray())
         val hello = requests.poll(5, TimeUnit.SECONDS)
         assertTrue(hello!!.startsWith("""{"type":"mse","value":"avc1"""))
-        val handshake = serverRule.server.takeRequest()
+        val handshake = serverRule.server.nextRequest()
         assertEquals("/live/mse/api/ws", handshake.url.encodedPath)
         assertEquals("front_door", handshake.url.queryParameter("src"))
         assertEquals("frigate_token=tok", handshake.headers["Cookie"])

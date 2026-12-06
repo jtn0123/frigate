@@ -401,7 +401,7 @@ private fun ShareSheet(request: ShareRequest?, onShown: () -> Unit) {
 private fun Unavailable(vm: AppViewModel, source: Remote<*>?, onRetry: () -> Unit = {}) {
     Column(Modifier.fillMaxSize()) {
         IconButton(onClick = { vm.nav.back() }, modifier = Modifier.statusBarsPadding().padding(start = 4.dp, top = 4.dp)) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.rev_back))
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.navigate_back))
         }
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             when (source) {

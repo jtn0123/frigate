@@ -102,7 +102,7 @@
     <string name="set_login_group">Login</string>
     <string name="set_login_address">Server address</string>
     <string name="set_login_self_signed">Self-signed certificate</string>
-    <string name="set_login_self_signed_detail">For Frigate\'s built-in HTTPS on port 8971. You confirm the certificate once, and after that only that certificate is trusted.</string>
+    <string name="set_login_self_signed_detail">For Frigate\'s HTTPS on port 8971. Confirm once to trust only this certificate.</string>
     <string name="set_login_username">Username (optional)</string>
     <string name="set_login_password">Password</string>
     <string name="set_login_connect">Connect</string>

@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.data
 
+import com.jtn.frigateviewer.nextRequest
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
 import mockwebserver3.junit4.MockWebServerRule
@@ -37,7 +38,7 @@ class ReviewSnapshotTest {
         val bytes = runBlocking { api.reviewSnapshot(item(detections = listOf("ev1", "ev2"))) }
 
         assertArrayEquals(jpeg, bytes)
-        assertEquals("/api/events/ev1/snapshot.jpg", serverRule.server.takeRequest().url.encodedPath)
+        assertEquals("/api/events/ev1/snapshot.jpg", serverRule.server.nextRequest().url.encodedPath)
     }
 
     @Test
@@ -47,7 +48,7 @@ class ReviewSnapshotTest {
         val bytes = runBlocking { api.reviewSnapshot(item(startTime = START)) }
 
         assertArrayEquals(jpeg, bytes)
-        val segments = serverRule.server.takeRequest().url.pathSegments
+        val segments = serverRule.server.nextRequest().url.pathSegments
         assertEquals(listOf("api", "driveway", "recordings"), segments.take(3))
         assertEquals("snapshot.jpg", segments.last())
         // A second after it began, so the frame is from inside the recording.

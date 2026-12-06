@@ -5,6 +5,7 @@ import com.jtn.frigateviewer.data.RecordingSpan
 import com.jtn.frigateviewer.data.recordingFrame
 import com.jtn.frigateviewer.data.recordingFrameUrl
 import com.jtn.frigateviewer.data.vodUrl
+import com.jtn.frigateviewer.nextRequest
 import java.io.IOException
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
@@ -36,10 +37,10 @@ class RecordingFrameTest {
         val time = checkNotNull(window.frameTime(api, 2375, 6007))
         assertEquals(110.375, time, 0.0)
         assertArrayEquals(jpg, api.recordingFrame(window.camera, time))
-        val coverage = server.server.takeRequest().url
+        val coverage = server.server.nextRequest().url
         assertEquals("100", coverage.queryParameter("after"))
         assertEquals("114", coverage.queryParameter("before"))
-        val picture = server.server.takeRequest().url
+        val picture = server.server.nextRequest().url
         assertEquals("/nvr/api/porch/recordings/110.375/snapshot.jpg", picture.encodedPath)
         assertNull(picture.query)
     }

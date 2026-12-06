@@ -97,6 +97,10 @@ class StartupGridTest : ViewerSessionFixture() {
             clock.awaitIo("timer request in flight") { reads() == beforeTimer + 1 }
             assertFalse(vm.cameraStatus.refreshing)
             assertEquals(stamp, vm.cameraStatus.cachedAt)
+            vm.foreground(false)
+            vm.foreground(true)
+            clock.runCurrent()
+            assertTrue(vm.startup.reading)
             release.countDown()
             // Let the timer finish and schedule the next retry before backgrounding.
             clock.awaitIo("timer response applied") { !vm.startup.reading }

@@ -166,7 +166,7 @@ class WidgetTest {
         val label = root.text(R.id.widget_label)
         val name = root.bounds(label)
         val refresh = root.refreshAbove(name)
-        val available = minOf(dp(48), name.top - 2 * dp(1))
+        val available = minOf(dp(48), name.top - dp(1))
         assertEquals(available, refresh.width())
         assertEquals(available, refresh.height())
         assertEquals(1, label.lineCount)
@@ -196,6 +196,22 @@ class WidgetTest {
                 Triple(220, 180, 3),
             ),
         )
+    }
+
+    @Test
+    @Config(qualifiers = "420dpi")
+    fun refreshIsAtLeast48DpAt420Dpi() = assertRefreshTarget()
+
+    @Test
+    @Config(qualifiers = "560dpi")
+    fun refreshIsAtLeast48DpAt560Dpi() = assertRefreshTarget()
+
+    private fun assertRefreshTarget() {
+        setWidgetSize(151, 96)
+        val root = shown(choice, ready(0)) as ViewGroup
+        root.layoutAt(151, 96)
+        val target = root.bounds(root.findViewById(R.id.widget_refresh))
+        assertTrue("Refresh $target needs at least ${dp(48)} px on each side", target.width() >= dp(48) && target.height() >= dp(48))
     }
 
     @Test

@@ -52,7 +52,7 @@ class ReviewStore(
         get() = (reviews as? Remote.Ready)?.value.orEmpty()
 
     internal val calendar = ReviewCalendar(scope, limit, recentLimit, clock, elapsed, onSessionLost) { marking }
-    internal val recordingDays = ReviewRecordingDays(scope, onSessionLost)
+    internal val recordingDays = ReviewRecordingDays(scope, elapsed, onSessionLost)
     internal val listFetches get() = if (!calendar.bounded) fetches else calendar.history
     val listReviews get() = if (!calendar.bounded) reviews else calendar.historical
     private val dayRows get() = (listReviews as? Remote.Ready)?.value.orEmpty()

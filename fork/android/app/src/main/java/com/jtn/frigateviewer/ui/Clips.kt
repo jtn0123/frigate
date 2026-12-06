@@ -16,6 +16,7 @@ import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.remote
 import com.jtn.frigateviewer.data.reviewSnapshot
 import com.jtn.frigateviewer.data.saveClip
+import java.time.Clock
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -250,15 +251,24 @@ private const val NAME_STAMP = """\d{4}-\d{2}-\d{2} \d{2}\.\d{2}\.\d{2}"""
 private val generatedName = Regex("""(.+) $NAME_STAMP(?: - ($NAME_STAMP) (Z|[+-]\d{4}))?""")
 
 /** In a notification the date stays absolute and the recording time precedes even a long camera label. */
-internal fun ExportInfo.displayTitle(cameraLabel: String, end: Double? = null, notificationClock24: Boolean? = null): UiText {
+internal fun ExportInfo.displayTitle(
+    cameraLabel: String,
+    end: Double? = null,
+    notificationClock24: Boolean? = null,
+    clock: Clock = Clock.systemDefaultZone(),
+): UiText {
     val match = generatedName.matchEntire(name)
     val start = date
-    if (match == null || start == null) return UiText.Plain(name.ifBlank { id })
+    if (name.isNotBlank() && (match == null || start == null)) return UiText.Plain(name)
+    val label = cameraLabel.ifBlank { camera.ifBlank { id } }
+    if (start == null) {
+        return if (label == id) UiText.Plain(id) else uiText(R.string.clip_title_parts, label, id)
+    }
     val patterns = timePatterns(notificationClock24 ?: use24HourClock)
-    val at = Instant.ofEpochSecond(start.toLong()).atZone(ZoneId.systemDefault())
-    val day = clipDay(at.toLocalDate(), patterns, relative = notificationClock24 == null)
-    val dateTime = uiText(R.string.clip_title_date, day, at.format(patterns.time))
-    val storedEnd = match.groups[2]?.value?.let { stamp ->
+    val at = Instant.ofEpochSecond(start.toLong()).atZone(clock.zone)
+    val day = clipDay(at.toLocalDate(), patterns, relative = notificationClock24 == null, clock = clock)
+    val dateTime = uiText(R.string.clip_title_date, day, at.format(if (name.isBlank()) patterns.clock else patterns.time))
+    val storedEnd = match?.groups?.get(2)?.value?.let { stamp ->
         try {
             java.time.LocalDateTime.parse(stamp, nameFormat).toEpochSecond(java.time.ZoneOffset.of(match.groupValues[3])).toDouble()
         } catch (_: java.time.DateTimeException) {
@@ -272,14 +282,19 @@ internal fun ExportInfo.displayTitle(cameraLabel: String, end: Double? = null, n
         dateTime
     }
     return if (notificationClock24 == null) {
-        uiText(R.string.clip_title_parts, cameraLabel, whenAndLength)
+        uiText(R.string.clip_title_parts, label, whenAndLength)
     } else {
-        uiText(R.string.clip_title_parts, whenAndLength, cameraLabel)
+        uiText(R.string.clip_title_parts, whenAndLength, label)
     }
 }
 
-internal fun clipDay(date: LocalDate, patterns: TimePatterns = timePatterns(), relative: Boolean = true): UiText {
-    val today = LocalDate.now()
+internal fun clipDay(
+    date: LocalDate,
+    patterns: TimePatterns = timePatterns(),
+    relative: Boolean = true,
+    clock: Clock = Clock.systemDefaultZone(),
+): UiText {
+    val today = LocalDate.now(clock)
     return when {
         relative && date == today -> uiText(R.string.day_today)
         relative && date == today.minusDays(1) -> uiText(R.string.day_yesterday)
@@ -287,7 +302,7 @@ internal fun clipDay(date: LocalDate, patterns: TimePatterns = timePatterns(), r
     }
 }
 
-private fun clipLength(seconds: Int): UiText {
+internal fun clipLength(seconds: Int): UiText {
     val minutes = seconds / 60
     val remainder = seconds % 60
     return when {

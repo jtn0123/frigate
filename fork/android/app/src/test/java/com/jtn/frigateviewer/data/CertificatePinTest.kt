@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.data
 
+import com.jtn.frigateviewer.nextRequest
 import java.io.IOException
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
@@ -48,7 +49,7 @@ class CertificatePinTest {
         // As a widget update does after the app signed in: another client, the same certificate.
         api(CertificatePin(serverFingerprint.lowercase())).version()
 
-        val requests = List(server.requestCount) { server.takeRequest() }
+        val requests = List(server.requestCount) { server.nextRequest() }
         assertEquals("No second handshake", listOf(0, 0), requests.map { it.connectionIndex })
     }
 

@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.jtn.frigateviewer.ui.testSessionMarker
+import com.jtn.frigateviewer.withinDeadline
 import java.io.File
 import java.io.IOException
 import java.security.ProviderException
@@ -51,17 +52,17 @@ class SessionPersistenceTest {
                 if (replace) store.save(saved.copy(username = "other")) else store.clearSession()
             }.exceptionOrNull()
             assertTrue(error is IOException)
-            assertTrue(store.settings.first().signedOut)
-            assertNotNull(primary.data.first()[stringPreferencesKey("token")])
-            scope.coroutineContext.job.cancelAndJoin()
+            assertTrue(withinDeadline("persisted session") { store.settings.first() }.signedOut)
+            assertNotNull(withinDeadline("persisted session") { primary.data.first() }[stringPreferencesKey("token")])
+            withinDeadline("DataStore shutdown") { scope.coroutineContext.job.cancelAndJoin() }
 
             val reopenedScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
             val reopened = SettingsStore(db(reopenedScope), cipher, testSessionMarker(temp.root, reopenedScope))
-            assertFalse(reopened.settings.first().canResume)
+            assertFalse(withinDeadline("persisted session") { reopened.settings.first() }.canResume)
             val next = reopened.save(login.copy(username = "new"))
             assertTrue(next.generation > saved.generation)
-            assertEquals(next, reopened.settings.first())
-            reopenedScope.coroutineContext.job.cancelAndJoin()
+            assertEquals(next, withinDeadline("persisted session") { reopened.settings.first() })
+            withinDeadline("DataStore shutdown") { reopenedScope.coroutineContext.job.cancelAndJoin() }
         }
     }
 

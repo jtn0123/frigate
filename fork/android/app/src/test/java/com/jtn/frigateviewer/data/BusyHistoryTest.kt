@@ -1,6 +1,7 @@
 package com.jtn.frigateviewer.data
 
 import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.nextRequest
 import com.jtn.frigateviewer.ui.ReviewStore
 import com.jtn.frigateviewer.ui.uiText
 import java.util.concurrent.CountDownLatch
@@ -56,7 +57,7 @@ class BusyHistoryTest {
         assertEquals(listOf("latest", "same", "a1005"), results.take(3).map { it.id })
         assertEquals(SEARCH_LIMIT, results.size)
         repeat(2) {
-            val request = server.server.takeRequest().url
+            val request = server.server.nextRequest().url
             assertEquals("car", request.queryParameter("labels"))
             assertEquals("3000", request.queryParameter("before"))
         }

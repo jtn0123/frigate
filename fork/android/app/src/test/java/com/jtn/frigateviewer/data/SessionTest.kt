@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.data
 
+import com.jtn.frigateviewer.nextRequest
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -24,7 +25,7 @@ class SessionTest {
 
         assertEquals("renewed", saved.token)
         assertEquals("Nothing else changes", 2, saved.gridColumns)
-        assertEquals("frigate_token=expiring", server.takeRequest().headers["Cookie"])
+        assertEquals("frigate_token=expiring", server.nextRequest().headers["Cookie"])
     }
 
     @Test

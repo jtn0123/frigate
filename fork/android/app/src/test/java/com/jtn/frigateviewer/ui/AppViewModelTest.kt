@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.awaitValue
 import com.jtn.frigateviewer.data.AuthResource
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.MediaFiles
@@ -56,7 +57,7 @@ class AppViewModelTest : ViewerSessionFixture() {
 
         signIn(vm)
 
-        assertEquals("jwt1", runBlocking { store.settings.first() }.token)
+        assertEquals("jwt1", store.settings.awaitValue("saved settings").token)
         await("cameras after sign-in") { vm.cameras is Remote.Ready }
         assertEquals("Reuse the verified config", 1, paths.count { it == "/api/fork/app/config" })
         assertTrue("Stored encrypted", file.readBytes().decodeToString().contains("v1:"))
@@ -133,7 +134,7 @@ class AppViewModelTest : ViewerSessionFixture() {
         runOnMain { vm.trustCertificate() }
         await("session") { vm.session != null }
 
-        assertEquals(certificateFingerprint(cert.certificate), runBlocking { store.settings.first() }.certificatePin)
+        assertEquals(certificateFingerprint(cert.certificate), store.settings.awaitValue("saved settings").certificatePin)
     }
 
     @Test
@@ -151,25 +152,28 @@ class AppViewModelTest : ViewerSessionFixture() {
 
         assertEquals(emptyList<Overlay>(), runOnMain { vm.nav.overlays })
         assertEquals(Tab.CAMERAS, runOnMain { vm.nav.tab })
-        assertEquals("", runBlocking { store.settings.first() }.token)
-        assertEquals("The address is kept for signing in again", url(), runBlocking { store.settings.first() }.baseUrl)
+        assertEquals("", store.settings.awaitValue("saved settings").token)
+        assertEquals("The address is kept for signing in again", url(), store.settings.awaitValue("saved settings").baseUrl)
     }
 
     @Test
     fun signingOutOfAServerWithNoLoginIsKeptAfterARestart() {
         val vm = viewModel()
         runOnMain { vm.login(url(), "", "", selfSignedCert = false) }
-        await("session") { vm.session != null }
+        await("no-login sign-in result") { !vm.loggingIn }
+        assertNotNull("Initial sign-in: ${vm.loginError}", runOnMain { vm.session })
 
         runOnMain { vm.logout() }
-        await("sign-out") { vm.session == null && runBlocking { store.settings.first() }.signedOut }
+        await("sign-out") { vm.session == null }
+        store.settings.awaitValue("persisted sign-out") { it.signedOut }
 
         val restarted = viewModel()
         assertNull("Port 5000 needs no login, but the user signed out", runOnMain { restarted.session })
 
         runOnMain { restarted.login(url(), "", "", selfSignedCert = false) }
-        await("signed in again") { restarted.session != null }
-        assertFalse(runBlocking { store.settings.first() }.signedOut)
+        await("second sign-in result") { !restarted.loggingIn }
+        assertNotNull("Second sign-in: ${restarted.loginError}", runOnMain { restarted.session })
+        assertFalse(store.settings.awaitValue("saved settings").signedOut)
     }
 
     @Test
@@ -231,7 +235,7 @@ class AppViewModelTest : ViewerSessionFixture() {
         signIn(vm)
 
         runOnMain { vm.setTheme(AppTheme.EMBER) }
-        await("theme saved") { runBlocking { store.settings.first() }.theme == "ember" }
+        store.settings.awaitValue("theme saved") { it.theme == "ember" }
         runOnMain { vm.logout() }
         await("sign-out") { vm.session == null }
 
@@ -246,7 +250,7 @@ class AppViewModelTest : ViewerSessionFixture() {
         signIn(vm)
 
         runOnMain { vm.setAppLock(true) }
-        await("lock saved") { runBlocking { store.settings.first() }.appLock }
+        store.settings.awaitValue("lock saved") { it.appLock }
         runOnMain { vm.logout() }
         await("sign-out") { vm.session == null }
 
@@ -305,7 +309,7 @@ class AppViewModelTest : ViewerSessionFixture() {
         await("confirmed profile rejection") { vm.session == null && vm.loginError == uiText(R.string.auth_server_ended) }
         assertEquals("Only the independent profile check can end the session", 1, confirmations.get())
 
-        assertEquals("", runBlocking { store.settings.first() }.token)
+        assertEquals("", store.settings.awaitValue("saved settings").token)
         assertEquals(uiText(R.string.auth_server_ended), runOnMain { vm.loginError })
         assertFalse("Nothing to revoke", "/api/logout" in paths)
         assertNotNull("Stays on the sign-in screen with the address", runOnMain { vm.savedSettings.baseUrl.ifEmpty { null } })
@@ -362,7 +366,7 @@ class AppViewModelTest : ViewerSessionFixture() {
             await("feed reopened") { vm.feed.connected }
             assertEquals(2, attempts.get())
             assertEquals(2, paths.count { it == "/api/profile" })
-            assertEquals("jwt1", runBlocking { store.settings.first() }.token)
+            assertEquals("jwt1", store.settings.awaitValue("saved settings").token)
         } finally {
             runBlocking { follow.cancelAndJoin() }
         }
@@ -410,7 +414,7 @@ class AppViewModelTest : ViewerSessionFixture() {
         val failure = runCatching { runBlocking { session.api.markReviewed(listOf("r1")) } }.exceptionOrNull()
         assertEquals(AuthResource.COMMAND, (failure as ResourceRefused).resource)
         assertEquals(1, paths.count { it == "/api/reviews/viewed" })
-        assertEquals("jwt1", runBlocking { store.settings.first() }.token)
+        assertEquals("jwt1", store.settings.awaitValue("saved settings").token)
         val history = vm.authHistory.entries.joinToString { it.text }
         assertTrue("SNAPSHOT 401" in history)
         listOf("Cookie", "jwt1", "frigate_token", "secret_query", "hidden", "admin").forEach { assertFalse(it in history) }
@@ -429,7 +433,7 @@ class AppViewModelTest : ViewerSessionFixture() {
             hooks["/api/profile"] = { answer }
             runOnMain { vm.sessionRefused(session) }
             await("reconnect state") { vm.authState == AuthState.RECONNECT }
-            assertEquals("jwt1", runBlocking { store.settings.first() }.token)
+            assertEquals("jwt1", store.settings.awaitValue("saved settings").token)
             assertNotNull(runOnMain { vm.session })
             hooks.remove("/api/profile")
             runOnMain { vm.retryAuth() }
@@ -459,7 +463,7 @@ class AppViewModelTest : ViewerSessionFixture() {
 
         await("new credential confirmed") { vm.authState == AuthState.READY }
         assertEquals(3, paths.count { it == "/api/profile" })
-        assertEquals("renewed", runBlocking { store.settings.first() }.token)
+        assertEquals("renewed", store.settings.awaitValue("saved settings").token)
     }
 
     @Test
@@ -510,7 +514,7 @@ class AppViewModelTest : ViewerSessionFixture() {
                     throw ProviderException("locked")
                 },
                 marker,
-            ).let { runBlocking { it.settings.first().canResume } },
+            ).let { it.settings.awaitValue("saved settings").canResume },
         )
     }
 
@@ -575,7 +579,7 @@ class AppViewModelTest : ViewerSessionFixture() {
         hooks.remove("/api/profile")
         release.countDown()
         await("old route ignored and new route confirmed") { vm.authState == AuthState.READY }
-        assertEquals("jwt1", runBlocking { store.settings.first() }.token)
+        assertEquals("jwt1", store.settings.awaitValue("saved settings").token)
 
         // The prior check is done. A disconnected profile must recover when the route next settles.
         hooks["/api/profile"] = { MockResponse.Builder().code(503).build() }
@@ -609,7 +613,7 @@ class AppViewModelTest : ViewerSessionFixture() {
         assertEquals(500L, keepAliveInterval(1))
         assertFalse(renewed.await(650, TimeUnit.MILLISECONDS))
         runOnMain { vm.foreground(true) }
-        await("foreground renewal persisted") { runBlocking { store.settings.first().token == "new" } }
+        store.settings.awaitValue("foreground renewal persisted") { it.token == "new" }
         runOnMain { vm.foreground(false) }
         val background = CountDownLatch(1)
         hooks["/api/profile"] = {
@@ -628,7 +632,7 @@ class AppViewModelTest : ViewerSessionFixture() {
         await("reviews to fail") { vm.reviews is Remote.Failed }
 
         assertNotNull("Still signed in", runOnMain { vm.session })
-        assertEquals("jwt1", runBlocking { store.settings.first() }.token)
+        assertEquals("jwt1", store.settings.awaitValue("saved settings").token)
         assertEquals(Failure.Forbidden, (runOnMain { vm.reviews } as Remote.Failed).failure)
     }
 
@@ -718,7 +722,7 @@ class AppViewModelTest : ViewerSessionFixture() {
 
         assertTrue("The new session is kept", runOnMain { vm.session } === second)
         assertNull(runOnMain { vm.loginError })
-        assertEquals("jwt1", runBlocking { store.settings.first() }.token)
+        assertEquals("jwt1", store.settings.awaitValue("saved settings").token)
     }
 
     @Test
@@ -731,9 +735,9 @@ class AppViewModelTest : ViewerSessionFixture() {
         runBlocking { store.update { it.copy(token = "jwt2") } }
         await("the app to take it up") { vm.session?.token == "jwt2" }
         runOnMain { vm.toggleGridColumns() }
-        await("the preference to be saved") { runBlocking { store.settings.first() }.gridColumns == 2 }
+        store.settings.awaitValue("the preference to be saved") { it.gridColumns == 2 }
 
-        assertEquals("A preference does not put the old token back", "jwt2", runBlocking { store.settings.first() }.token)
+        assertEquals("A preference does not put the old token back", "jwt2", store.settings.awaitValue("saved settings").token)
         val before = paths.size
         runOnMain { vm.refreshCameras() }
         await("a request") { paths.size > before }

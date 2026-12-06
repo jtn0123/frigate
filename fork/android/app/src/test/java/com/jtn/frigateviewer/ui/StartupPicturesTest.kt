@@ -10,6 +10,7 @@ import com.jtn.frigateviewer.data.SettingsStore
 import com.jtn.frigateviewer.data.SignOutReason
 import com.jtn.frigateviewer.data.StartupGrid
 import com.jtn.frigateviewer.data.pictureOwner
+import com.jtn.frigateviewer.withinDeadline
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -113,7 +114,7 @@ class StartupPicturesTest {
         assertFalse(directory.exists())
         production.startup.save(saved, grid)
         disk.save(camera.name, bitmap, 2, false)
-        val locked = production.settings.first()
+        val locked = withinDeadline("stored picture settings") { production.settings.first() }
         assertEquals(grid, production.startup.restore(locked))
         assertNull(production.startup.frames.pictures(locked))
         assertNull(disk.read(camera.name))
@@ -123,7 +124,7 @@ class StartupPicturesTest {
         assertNotNull(disk.read(camera.name))
         assertTrue(production.clearSession(SignOutReason.EXPIRED, saved))
         assertFalse(directory.exists())
-        assertEquals(2, production.settings.first().gridColumns)
+        assertEquals(2, withinDeadline("stored picture settings") { production.settings.first() }.gridColumns)
         assertEquals(2, production.save(saved).gridColumns)
     }
 
@@ -150,16 +151,19 @@ class StartupPicturesTest {
                 live.await()
             }
         }
-        started.await()
-        assertEquals(uiText(R.string.preview_last_available), snapshots[camera.name].label)
-        assertEquals(2L, snapshots[camera.name].takenAt)
-        live.complete(PreviewFrame(savedFrame.jpeg, false))
-        kotlinx.coroutines.withTimeout(5000) {
-            while (snapshots[camera.name].cached) kotlinx.coroutines.yield()
+        try {
+            withinDeadline("live frame request to start") { started.await() }
+            assertEquals(uiText(R.string.preview_last_available), snapshots[camera.name].label)
+            assertEquals(2L, snapshots[camera.name].takenAt)
+            live.complete(PreviewFrame(savedFrame.jpeg, false))
+            kotlinx.coroutines.withTimeout(5000) {
+                while (snapshots[camera.name].cached) kotlinx.coroutines.yield()
+            }
+            assertNull(snapshots[camera.name].label)
+            assertEquals(3L, snapshots[camera.name].takenAt)
+        } finally {
+            following.cancelAndJoin()
         }
-        assertNull(snapshots[camera.name].label)
-        assertEquals(3L, snapshots[camera.name].takenAt)
-        following.cancelAndJoin()
     }
 
     @Test
@@ -184,7 +188,16 @@ class StartupPicturesTest {
                 assertTrue(store.clearSession(expected = saved))
                 null
             }
-            assertEquals(if (replacement == null) 2 else 1, store.settings.first().gridColumns)
+            assertEquals(
+                if (replacement ==
+                    null
+                ) {
+                    2
+                } else {
+                    1
+                },
+                withinDeadline("stored picture settings") { store.settings.first() }.gridColumns,
+            )
             disk.save(camera.name, bitmap, 2, false)
             store.startup.save(saved, grid)
             assertFalse(dir.exists())

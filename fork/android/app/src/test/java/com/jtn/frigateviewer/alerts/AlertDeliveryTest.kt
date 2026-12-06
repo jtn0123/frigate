@@ -20,8 +20,11 @@ import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.data.StartupGrid
 import com.jtn.frigateviewer.data.pictureOwner
+import com.jtn.frigateviewer.nextRequest
+import com.jtn.frigateviewer.runWithDeadline
 import com.jtn.frigateviewer.ui.json
 import com.jtn.frigateviewer.ui.testSettingsStore
+import com.jtn.frigateviewer.withinDeadline
 import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
@@ -33,6 +36,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -115,7 +119,7 @@ class AlertDeliveryTest {
         allow()
         val key = "back_yard"
         optIn(key)
-        val login = store.settings.first()
+        val login = savedSettings()
         val camera = Camera(key, "Kitchen garden", 0, true, emptyMap(), 16, 9)
         val grid = StartupGrid(login.pictureOwner, now, listOf(camera))
         for (confirmed in listOf(true, false)) {
@@ -163,7 +167,7 @@ class AlertDeliveryTest {
         profile()
         server.server.enqueue(MockResponse.Builder().code(503).build())
         check.run()
-        assertEquals(mapOf("yard" to AlertCursor(100_000)), store.settings.first().cameraAlerts)
+        assertEquals(mapOf("yard" to AlertCursor(100_000)), savedSettings().cameraAlerts)
         assertTrue(manager.activeNotifications.isEmpty())
 
         profile()
@@ -176,7 +180,7 @@ class AlertDeliveryTest {
             yard.copy(id = "old", startTime = 99.0),
         )
         check.run()
-        val saved = store.settings.first()
+        val saved = savedSettings()
         val posted = manager.activeNotifications.single().notification
         assertEquals("2 new alerts. Tap to review the latest.", posted.extras.getCharSequence("android.text"))
         val channel = manager.getNotificationChannel(posted.channelId)
@@ -203,13 +207,13 @@ class AlertDeliveryTest {
         profile()
         reviews(yard, yard.copy(id = "newer", startTime = 102.0))
         check.run()
-        assertEquals(saved.cameraAlerts.getValue("yard").postedAtMs, store.settings.first().cameraAlerts.getValue("yard").postedAtMs)
+        assertEquals(saved.cameraAlerts.getValue("yard").postedAtMs, savedSettings().cameraAlerts.getValue("yard").postedAtMs)
         now += 1_000
         profile()
         reviews(yard, yard.copy(id = "latest", startTime = 405.5))
         check.run()
         assertEquals("New alert. Tap to review.", manager.activeNotifications.single().notification.extras.getCharSequence("android.text"))
-        val requests = List(server.server.requestCount) { server.server.takeRequest().url }
+        val requests = List(server.server.requestCount) { server.server.nextRequest().url }
         val reads = requests.filter { it.encodedPath == "/api/review" }
         assertEquals(listOf("100", "100", "105", "405"), reads.map { it.queryParameter("after") })
         assertTrue(reads.all { it.queryParameter("severity") == "alert" && it.queryParameter("cameras") == "yard" })
@@ -226,7 +230,7 @@ class AlertDeliveryTest {
             profile()
             reviews()
             check.run()
-            assertEquals(now, store.settings.first().lastAlertCheckMs)
+            assertEquals(now, savedSettings().lastAlertCheckMs)
             now += 1_000
             if (stage == "review") profile()
             server.server.enqueue(MockResponse.Builder().code(401).build())
@@ -239,19 +243,19 @@ class AlertDeliveryTest {
             server.server.enqueue(MockResponse.Builder().code(401).build())
             check.run()
             assertTrue(manager.activeNotifications.isEmpty())
-            assertEquals(now - 1_000, store.settings.first().lastAlertCheckMs)
-            assertTrue(store.settings.first().alertLoginRequired)
+            assertEquals(now - 1_000, savedSettings().lastAlertCheckMs)
+            assertTrue(savedSettings().alertLoginRequired)
             profile()
             reviews()
             check.run()
-            assertFalse(store.settings.first().alertExpiryNotified)
+            assertFalse(savedSettings().alertExpiryNotified)
             server.server.enqueue(MockResponse.Builder().code(401).build())
             check.run()
             assertEquals(1, manager.activeNotifications.size)
             manager.cancelAll()
             store.update { it.copy(token = "renewed") }
-            assertFalse(store.settings.first().alertExpiryNotified)
-            assertFalse(store.settings.first().alertLoginRequired)
+            assertFalse(savedSettings().alertExpiryNotified)
+            assertFalse(savedSettings().alertLoginRequired)
         }
     }
 
@@ -262,11 +266,11 @@ class AlertDeliveryTest {
         optIn("yard")
         server.server.enqueue(MockResponse.Builder().code(401).build())
         check.run()
-        assertTrue(store.settings.first().alertExpiryNotified)
+        assertTrue(savedSettings().alertExpiryNotified)
         profile()
         server.server.enqueue(MockResponse.Builder().code(500).build())
         check.run()
-        val settings = store.settings.first()
+        val settings = savedSettings()
         assertFalse(settings.alertExpiryNotified)
         assertFalse(settings.alertLoginRequired)
         assertEquals(0L, settings.lastAlertCheckMs)
@@ -281,7 +285,7 @@ class AlertDeliveryTest {
         server.server.enqueue(json("""{"username":"other","allowed_cameras":["yard"]}"""))
         check.run()
         assertEquals(1, server.server.requestCount)
-        assertNull(store.settings.first().cameraAlerts["yard"]?.after)
+        assertNull(savedSettings().cameraAlerts["yard"]?.after)
         assertTrue(manager.activeNotifications.isEmpty())
     }
 
@@ -298,7 +302,7 @@ class AlertDeliveryTest {
                 override fun dispatch(request: mockwebserver3.RecordedRequest): MockResponse {
                     if (request.url.encodedPath == "/api/profile") return json("""{"allowed_cameras":["yard"]}""")
                     started.complete(Unit)
-                    runBlocking { release.await() }
+                    runWithDeadline("release held alert response") { release.await() }
                     return json(Json.encodeToString(listOf(yard)))
                 }
             }
@@ -309,41 +313,43 @@ class AlertDeliveryTest {
                     "lock" -> store.update { it.copy(appLock = true) }
                     "permission" -> granted = false
                     "signout" -> store.clearSession()
-                    "replace" -> store.save(store.settings.first().copy(username = "other", token = "test"))
+                    "replace" -> store.save(savedSettings().copy(username = "other", token = "test"))
                 }
             } finally {
                 release.complete(Unit)
             }
-            running.await()
+            withinDeadline("completed alert delivery") { running.await() }
             assertTrue(change, manager.activeNotifications.isEmpty())
-            assertNull(store.settings.first().cameraAlerts["yard"]?.postedAtMs)
+            assertNull(savedSettings().cameraAlerts["yard"]?.postedAtMs)
         }
     }
 
     @Test
     fun firstPollUsesTheRecorderTimeAtOptInAfterADeviceClockJump() = runBlocking {
         allow()
-        val saved = store.settings.first()
+        val saved = savedSettings()
         server.server.enqueue(
             MockResponse.Builder().addHeader("Date", "Thu, 01 Jan 1970 00:01:40 GMT")
                 .body("""{"allowed_cameras":["yard"]}""").build(),
         )
         val sample = Session(saved).api.alertAccess(saved)
         store.alerts.setEnabled(saved, "yard", true, sample.serverNowMs())
-        val cursor = store.settings.first().cameraAlerts.getValue("yard")
+        val cursor = savedSettings().cameraAlerts.getValue("yard")
         assertEquals(100L, cursor.enabledServerMs!! / 1000)
         // Before this first poll the device clock was corrected to match the recorder.
         profile()
         reviews(yard.copy(id = "old", startTime = 99.0), yard)
         check.run()
-        val query = List(3) { server.server.takeRequest() }.last().url
+        val query = List(3) { server.server.nextRequest() }.last().url
         assertEquals("100", query.queryParameter("after"))
         assertEquals("New alert. Tap to review.", manager.activeNotifications.single().notification.extras.getCharSequence("android.text"))
     }
 
     @Test
     fun observerFailuresAreContainedAndOnlyLogTheExceptionType() = runBlocking {
-        AlertWork.start(scope, app, flow { throw IllegalStateException("private details") }).join()
+        withinDeadline("failed alert observer to stop") {
+            AlertWork.start(scope, app, flow { throw IllegalStateException("private details") }).join()
+        }
         assertTrue(scope.isActive)
         assertEquals("Alert scheduler failed: IllegalStateException", ShadowLog.getLogsForTag("FrigateAlerts").last().msg)
     }
@@ -360,25 +366,24 @@ class AlertDeliveryTest {
             shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
             AlertWork.refreshPermission()
             awaitScheduled(false)
-            assertEquals(WorkInfo.State.CANCELLED, work.getWorkInfoById(first.id).get()?.state)
+            assertEquals(WorkInfo.State.CANCELLED, work.getWorkInfoById(first.id).get(5, TimeUnit.SECONDS)?.state)
             allow()
             AlertWork.refreshPermission()
             assertTrue(awaitScheduled(true).single().id != first.id)
-            assertTrue("The subscription survives revocation", "yard" in store.settings.first().cameraAlerts)
+            assertTrue("The subscription survives revocation", "yard" in savedSettings().cameraAlerts)
         } finally {
             observer.cancel()
-            observer.join()
+            withinDeadline("cancelled alert observer to stop") { observer.join() }
             WorkManagerTestInitHelper.closeWorkDatabase()
         }
     }
 
+    private suspend fun savedSettings() = withinDeadline("saved alert settings") { store.settings.first() }
+
     private suspend fun awaitScheduled(active: Boolean): List<WorkInfo> = kotlinx.coroutines.withTimeout(10_000) {
-        var jobs = work.getWorkInfosForUniqueWork(AlertWork.PERIODIC).get().filterNot { it.state.isFinished }
-        while (jobs.isNotEmpty() != active) {
-            kotlinx.coroutines.delay(10)
-            jobs = work.getWorkInfosForUniqueWork(AlertWork.PERIODIC).get().filterNot { it.state.isFinished }
-        }
-        jobs
+        work.getWorkInfosForUniqueWorkFlow(AlertWork.PERIODIC)
+            .map { jobs -> jobs.filterNot { it.state.isFinished } }
+            .first { it.isNotEmpty() == active }
     }
 
     @Test
@@ -386,24 +391,24 @@ class AlertDeliveryTest {
         val config = Configuration.Builder().setExecutor(SynchronousExecutor()).setTaskExecutor(SynchronousExecutor()).build()
         WorkManagerTestInitHelper.initializeTestWorkManager(app, config)
         try {
-            val empty = store.settings.first()
+            val empty = savedSettings()
             AlertWork.observe(app, flowOf(empty), flowOf(0L))
             AlertWork.foreground(app, empty)
-            assertTrue(work.getWorkInfosForUniqueWork(AlertWork.FOREGROUND).get().isEmpty())
-            assertTrue(work.getWorkInfosForUniqueWork(AlertWork.PERIODIC).get().isEmpty())
+            assertTrue(work.getWorkInfosForUniqueWork(AlertWork.FOREGROUND).get(5, TimeUnit.SECONDS).isEmpty())
+            assertTrue(work.getWorkInfosForUniqueWork(AlertWork.PERIODIC).get(5, TimeUnit.SECONDS).isEmpty())
             allow()
             optIn("yard")
-            val saved = store.settings.first()
+            val saved = savedSettings()
             AlertWork.observe(app, flowOf(saved, saved), flowOf(0L))
             repeat(2) { AlertWork.foreground(app, saved) }
-            val periodic = work.getWorkInfosForUniqueWork(AlertWork.PERIODIC).get().single()
+            val periodic = work.getWorkInfosForUniqueWork(AlertWork.PERIODIC).get(5, TimeUnit.SECONDS).single()
             assertEquals(TimeUnit.MINUTES.toMillis(15), periodic.periodicityInfo?.repeatIntervalMillis)
-            for (job in listOf(periodic, work.getWorkInfosForUniqueWork(AlertWork.FOREGROUND).get().single())) {
+            for (job in listOf(periodic, work.getWorkInfosForUniqueWork(AlertWork.FOREGROUND).get(5, TimeUnit.SECONDS).single())) {
                 assertEquals(NetworkType.CONNECTED, job.constraints.requiredNetworkType)
             }
             // Recreated process: the observer never saw the old login in memory.
             AlertWork.observe(app, flowOf(saved.copy(signedOut = true)), flowOf(0L))
-            assertEquals(WorkInfo.State.CANCELLED, work.getWorkInfoById(periodic.id).get()?.state)
+            assertEquals(WorkInfo.State.CANCELLED, work.getWorkInfoById(periodic.id).get(5, TimeUnit.SECONDS)?.state)
         } finally {
             WorkManagerTestInitHelper.closeWorkDatabase()
         }

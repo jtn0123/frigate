@@ -3,6 +3,7 @@ package com.jtn.frigateviewer.ui
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import com.jtn.frigateviewer.awaitValue
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.tunnel.FakeBackend
@@ -102,7 +103,7 @@ class RouteReplayTest {
             release.countDown()
             assertTrue(finished.await(5, TimeUnit.SECONDS))
             assertNotNull(runBlocking(main) { vm.session })
-            assertEquals("test-session", runBlocking { store.settings.first().token })
+            assertEquals("test-session", store.settings.awaitValue("saved settings").token)
             assertEquals(2, calls["/api/profile"])
             assertEquals(2, calls["/api/fork/app/config"])
         } finally {

@@ -255,7 +255,7 @@ class CameraStatusTest {
                 else -> null
             }
         }
-        compose.onNodeWithText("1 camera · 1 alert to review · Partial day").assertExists()
+        compose.onNodeWithText("1 camera · 1 alert to review · Partial\u00a0day").assertExists()
         compose.onNode(
             hasText("1+") and hasAnyAncestor(isSelectable() and hasAnyDescendant(hasText("Review"))),
             useUnmergedTree = true,
@@ -266,7 +266,8 @@ class CameraStatusTest {
         compose.onNodeWithText("999+").assertExists()
         compose.onNodeWithText("Retry").assertDoesNotExist()
         compose.runOnIdle { vm.showReviews("front", Severity.ALL) }
-        compose.onNodeWithText("Last 24 hours · 1000 to review · Partial day").assertExists()
+        compose.onNodeWithText("Last 24 hours · 1000 to review").assertExists()
+        compose.onNodeWithText("Partial\u00a0day").assertExists()
         compose.onNodeWithText("Alerts 1+").assertExists()
         compose.onNodeWithText("Detections 999+").assertExists()
         compose.onNodeWithText("All 1000+").assertExists()
