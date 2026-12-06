@@ -61,7 +61,7 @@ appdirs==1.4.*
 argcomplete==3.7.*
 contextlib2==0.6.*
 distlib==0.4.*
-filelock==4.2.1
+filelock==4.3.3
 future==0.18.*
 importlib-metadata==5.1.*
 importlib-resources==5.1.*
