@@ -44,6 +44,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -185,10 +186,59 @@ class WidgetTest {
     @Test
     @Config(qualifiers = "200dpi")
     fun cachedFailureKeepsTheFullRefreshTargetAndSpokenStatusAtEveryNonCompactSize() {
+        assertFailureLayouts(
+            listOf(
+                Triple(151, 96, 1),
+                Triple(180, 109, 1),
+                Triple(180, 110, 2),
+                Triple(180, 129, 2),
+                Triple(180, 130, 3),
+                Triple(220, 180, 3),
+            ),
+        )
+    }
+
+    @Test
+    @Config(qualifiers = "200dpi")
+    fun largeTextDropsWholeStatusLinesOnShortWidgets() {
+        RuntimeEnvironment.setFontScale(1.3f)
+        assertFailureLayouts(listOf(Triple(151, 96, 1), Triple(180, 110, 1)))
+    }
+
+    @Test
+    fun theSpokenStatusSurvivesWhenNoWholeLineFits() {
+        RuntimeEnvironment.setFontScale(2f)
+        setWidgetSize(151, 96)
+        val root = shown(choice, ready(0)) as ViewGroup
+        root.layoutAt(151, 96)
+        val status = root.text(R.id.widget_status)
+        assertEquals(0, status.maxLines)
+        assertEquals(0, status.height)
+        assertEquals("${choice.label}, ${status.text}", root.contentDescription)
+    }
+
+    @Test
+    fun noSizeOptionsUseTheDefaultWidgetHeight() {
+        assertEquals(2, shown(choice, ready(0)).text(R.id.widget_status).maxLines)
+    }
+
+    @Test
+    fun largeReadyWidgetDimsOnlyTheCaptionAndItsFade() {
+        setWidgetSize(220, 180)
+        val root = shown(choice, ready(0)) as ViewGroup
+        root.layoutAt(220, 180)
+        val label = root.bounds(root.text(R.id.widget_label))
+        val scrim = root.bounds(root.findViewById<View>(R.id.widget_scrim))
+        assertEquals(label.top - dp(24), scrim.top)
+        assertEquals(root.height, scrim.bottom)
+        assertTrue(scrim.top > root.height / 2)
+    }
+
+    private fun assertFailureLayouts(sizes: List<Triple<Int, Int, Int>>) {
         val picture = ready(0).picture
         val failure = WidgetContent.Failed(Failure.CertificateRejected)
         val reason = context.getString(R.string.failure_certificate_rejected)
-        for ((width, height, lines) in listOf(Triple(151, 96, 1), Triple(180, 110, 2), Triple(220, 180, 3))) {
+        for ((width, height, lines) in sizes) {
             setWidgetSize(width, height)
             val widget = views(context, 7, choice, failure, picture, now = picture.fetchedAt)
             val root = widget.apply(context, FrameLayout(context)) as ViewGroup
@@ -204,6 +254,12 @@ class WidgetTest {
                 if (lines < 3) assertTrue("Expected truncation at ${width}x$height", status.layout.getEllipsisCount(lines - 1) > 0)
                 val bounds = root.bounds(status)
                 assertTrue(bounds.top >= label.bottom && bounds.bottom <= root.height)
+                val textHeight = status.layout.getLineBottom(lines - 1)
+                assertTrue(
+                    "All $lines lines need $textHeight px in ${status.height} px at ${width}x$height",
+                    textHeight <= status.height - status.totalPaddingBottom,
+                )
+                if (context.resources.configuration.fontScale == 1f) assertTrue(root.height - bounds.bottom >= dp(6))
                 assertTrue(status.text.startsWith("$reason · Updated "))
                 assertEquals("${choice.label}, ${status.text}", root.contentDescription)
             }

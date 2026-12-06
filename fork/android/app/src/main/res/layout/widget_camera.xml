@@ -33,71 +33,88 @@
             android:textSize="14sp" />
     </FrameLayout>
 
-    <!-- Keep at least 40dp above the compact caption and 52dp above the expanded caption. -->
+    <!-- An expanded widget reserves 10dp more for its full-size Refresh target. -->
     <FrameLayout
         android:id="@+id/widget_refresh_extra"
         android:layout_width="1dp"
-        android:layout_height="12dp"
+        android:layout_height="10dp"
         android:layout_alignParentTop="true"
         android:importantForAccessibility="no"
         android:visibility="invisible" />
 
-    <!-- The scrim starts above the caption without taking space from Refresh. -->
-    <FrameLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_alignTop="@id/widget_caption_area"
-        android:layout_alignParentBottom="true"
-        android:layout_marginTop="-24dp"
-        android:background="@drawable/widget_scrim" />
-
-    <LinearLayout
+    <!-- Refresh can use the top of this area. Only the text and its 24dp fade dim the picture. -->
+    <RelativeLayout
         android:id="@+id/widget_caption_area"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_alignParentBottom="true"
         android:layout_below="@id/widget_refresh_extra"
-        android:layout_marginTop="40dp"
-        android:gravity="bottom"
-        android:orientation="vertical"
-        android:paddingHorizontal="12dp"
-        android:paddingBottom="4dp">
-
-        <TextView
-            android:id="@+id/widget_label"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:textColor="#FFFFFFFF"
-            android:textSize="15sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/widget_status"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:ellipsize="end"
-            android:maxLines="3"
-            android:includeFontPadding="false"
-            android:textColor="#FFEEEEEE"
-            android:textSize="12sp" />
+        android:layout_marginTop="16dp"
+        android:gravity="bottom">
 
         <FrameLayout
-            android:id="@+id/widget_compact_caption"
+            android:id="@+id/widget_scrim"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:visibility="gone">
+            android:layout_alignTop="@id/widget_caption"
+            android:layout_alignBottom="@id/widget_caption"
+            android:layout_marginTop="-24dp"
+            android:background="@drawable/widget_scrim" />
+
+        <LinearLayout
+            android:id="@+id/widget_caption"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:orientation="vertical"
+            android:paddingHorizontal="12dp">
+
             <TextView
-                android:id="@+id/widget_problem"
-                android:layout_width="wrap_content"
+                android:id="@+id/widget_label"
+                android:includeFontPadding="false"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:maxLines="1"
+                android:textColor="#FFFFFFFF"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/widget_status"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="3"
+                android:includeFontPadding="false"
                 android:textColor="#FFEEEEEE"
                 android:textSize="12sp" />
-        </FrameLayout>
-    </LinearLayout>
+
+            <FrameLayout
+                android:id="@+id/widget_compact_caption"
+                android:paddingBottom="4dp"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:visibility="gone">
+                <TextView
+                    android:id="@+id/widget_problem"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textColor="#FFEEEEEE"
+                    android:textSize="12sp" />
+            </FrameLayout>
+
+            <!-- An expanded caption keeps up to 6dp below the last complete status line. -->
+            <FrameLayout
+                android:id="@+id/widget_status_inset"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:importantForAccessibility="no"
+                android:minHeight="6dp" />
+        </LinearLayout>
+    </RelativeLayout>
 
     <TextView
         android:id="@+id/widget_badge"
@@ -116,7 +133,7 @@
         android:textStyle="bold"
         android:visibility="gone" />
 
-    <!-- RelativeLayout includes the caption's top margin in layout_above. Let Refresh use that reserved space. -->
+    <!-- Refresh can use the caption area's 16dp top margin and the 24dp fade above the text. -->
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="match_parent"

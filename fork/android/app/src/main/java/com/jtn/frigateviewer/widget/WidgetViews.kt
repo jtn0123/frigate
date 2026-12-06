@@ -1,9 +1,7 @@
 package com.jtn.frigateviewer.widget
 
-import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.text.format.DateFormat
-import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
 import com.jtn.frigateviewer.R
@@ -67,35 +65,6 @@ private fun Context.emptyMessage(choice: WidgetChoice?, content: WidgetContent):
     choice == null -> getString(R.string.widget_choose_camera)
     content is WidgetContent.CameraOffline || content is WidgetContent.Ready -> getString(R.string.widget_no_picture)
     else -> status(content)
-}
-
-private const val COMPACT_WIDTH_DP = 150
-private const val COMPACT_HEIGHT_DP = 95
-private const val COMPACT_LABEL_SP = 14f
-private const val LABEL_SP = 15f
-private const val TWO_STATUS_LINES_HEIGHT_DP = 110
-private const val THREE_STATUS_LINES_HEIGHT_DP = 130
-
-internal fun resizedCaption(context: Context, id: Int) = RemoteViews(context.packageName, R.layout.widget_camera).apply {
-    fitCaption(context, id)
-}
-
-private fun RemoteViews.fitCaption(context: Context, id: Int) {
-    val options = AppWidgetManager.getInstance(context).getAppWidgetOptions(id)
-    val height = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT)
-    val compact = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH) in 1..COMPACT_WIDTH_DP ||
-        height in 1..COMPACT_HEIGHT_DP
-    val statusLines = when {
-        height >= THREE_STATUS_LINES_HEIGHT_DP -> 3
-        height >= TWO_STATUS_LINES_HEIGHT_DP -> 2
-        else -> 1
-    }
-    setInt(R.id.widget_status, "setMaxLines", statusLines)
-    setViewVisibility(R.id.widget_refresh_extra, if (compact) View.GONE else View.INVISIBLE)
-    setViewVisibility(R.id.widget_status, if (compact) View.GONE else View.VISIBLE)
-    setViewVisibility(R.id.widget_large_message, if (compact) View.GONE else View.VISIBLE)
-    setTextViewTextSize(R.id.widget_label, TypedValue.COMPLEX_UNIT_SP, if (compact) COMPACT_LABEL_SP else LABEL_SP)
-    setViewVisibility(R.id.widget_compact_caption, if (compact) View.VISIBLE else View.GONE)
 }
 
 private fun bodyIntent(context: Context, id: Int, choice: WidgetChoice?, content: WidgetContent) =
