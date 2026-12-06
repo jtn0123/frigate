@@ -109,8 +109,12 @@ android {
     // Compose UI tests run on the JVM under Robolectric, which needs the resources.
     testOptions {
         unitTests.isIncludeAndroidResources = true
-        // Robolectric's Android 16 shadows reach into FileDescriptor internals.
-        unitTests.all { it.jvmArgs("--add-opens=java.base/java.io=ALL-UNNAMED", "--add-exports=java.base/jdk.internal.access=ALL-UNNAMED") }
+        unitTests.all {
+            // Robolectric's Android 16 shadows reach into FileDescriptor internals.
+            it.jvmArgs("--add-opens=java.base/java.io=ALL-UNNAMED", "--add-exports=java.base/jdk.internal.access=ALL-UNNAMED")
+            // MockWebServer binds one address. Keep localhost lookups on the same IPv4 loopback listener.
+            it.systemProperty("java.net.preferIPv4Stack", "true")
+        }
     }
 
     packaging {

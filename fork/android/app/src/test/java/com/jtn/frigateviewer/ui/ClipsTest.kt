@@ -34,6 +34,7 @@ import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.MediaFiles
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.buildHttpClient
+import com.jtn.frigateviewer.queuedServerRule
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.time.Clock
@@ -53,7 +54,6 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
-import mockwebserver3.junit4.MockWebServerRule
 import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -73,7 +73,7 @@ import org.robolectric.RobolectricTestRunner
 class ClipsTest {
     @get:Rule val compose = createComposeRule()
 
-    @get:Rule val serverRule = MockWebServerRule()
+    @get:Rule val serverRule = queuedServerRule()
 
     @get:Rule val temp = TemporaryFolder()
 

@@ -1,13 +1,13 @@
 package com.jtn.frigateviewer.data
 
 import com.jtn.frigateviewer.nextRequest
+import com.jtn.frigateviewer.queuedServerRule
 import com.jtn.frigateviewer.ui.offsetRange
 import com.jtn.frigateviewer.ui.validationError
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.RecordedRequest
-import mockwebserver3.junit4.MockWebServerRule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -16,7 +16,7 @@ import org.junit.Rule
 import org.junit.Test
 
 class SavedExportsTest {
-    @get:Rule val server = MockWebServerRule()
+    @get:Rule val server = queuedServerRule()
 
     private fun selectedRange(start: Long, end: Long, from: String, to: String, now: Long) =
         offsetRange(start, end, from, to)?.takeIf { it.validationError(now) == null }

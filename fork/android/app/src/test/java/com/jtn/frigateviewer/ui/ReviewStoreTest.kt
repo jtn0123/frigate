@@ -9,16 +9,19 @@ import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.Severity
 import com.jtn.frigateviewer.data.buildHttpClient
 import com.jtn.frigateviewer.nextRequest
+import com.jtn.frigateviewer.queuedServerRule
 import com.jtn.frigateviewer.runWithDeadline
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.SocketEffect
-import mockwebserver3.junit4.MockWebServerRule
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -31,14 +34,20 @@ import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class ReviewStoreTest {
-    @get:Rule val serverRule = MockWebServerRule()
+    @get:Rule val serverRule = queuedServerRule()
 
     @get:Rule val httpFailures = HttpFailureRule()
     private val server: MockWebServer get() = serverRule.server
 
     private val sessionLost = mutableListOf<UiText?>()
-    private val store = ReviewStore(CoroutineScope(Dispatchers.Unconfined)) { sessionLost += it }
+    private val scope = CoroutineScope(Dispatchers.Unconfined + Job())
+    private val store = ReviewStore(scope) { sessionLost += it }
     private val api by lazy { FrigateApi(httpFailures.observe(buildHttpClient(null, pin = null)), server.url("/").toString()) }
+
+    @After
+    fun cancelStoreWork() {
+        scope.cancel()
+    }
 
     private fun review(id: String, camera: String, severity: String, start: Double, reviewed: Boolean = false) =
         """{"id":"$id","camera":"$camera","start_time":$start,"end_time":${start + 10},
@@ -247,7 +256,7 @@ class ReviewStoreTest {
 
     @Test
     fun aFullResponseIsReportedAsCapped() = runBlocking {
-        val small = ReviewStore(CoroutineScope(Dispatchers.Unconfined), limit = 4) {}
+        val small = ReviewStore(scope, limit = 4) {}
         server.enqueue(MockResponse.Builder().body(sample).build())
         // A legacy proxy repeats its full mixed page even for narrower cursors.
         server.enqueue(MockResponse.Builder().body(sample).build())

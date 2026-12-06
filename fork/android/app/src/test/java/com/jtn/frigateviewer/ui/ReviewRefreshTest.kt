@@ -5,6 +5,7 @@ import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.buildHttpClient
 import com.jtn.frigateviewer.nextRequest
+import com.jtn.frigateviewer.queuedServerRule
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -17,7 +18,6 @@ import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
-import mockwebserver3.junit4.MockWebServerRule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -34,7 +34,7 @@ import org.junit.Test
  */
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class ReviewRefreshTest {
-    @get:Rule val serverRule = MockWebServerRule()
+    @get:Rule val serverRule = queuedServerRule()
     private val server: MockWebServer get() = serverRule.server
 
     private val api by lazy { FrigateApi(buildHttpClient(null, pin = null), server.url("/").toString()) }
