@@ -24,18 +24,20 @@ internal fun views(
 ): RemoteViews = RemoteViews(context.packageName, R.layout.widget_camera).apply {
     val private = content.redacted
     val picture = choice?.let { content.pictureFor(cached) }
-    val message = if (choice == null) {
-        context.getString(R.string.widget_choose_camera)
-    } else {
-        context.emptyMessage(content)
-    }
+    val message = context.emptyMessage(choice, content)
     val label = choice?.label.orEmpty().takeUnless { private }.orEmpty()
     setTextViewText(R.id.widget_label, label)
+    setViewVisibility(R.id.widget_label, if (label.isEmpty()) View.GONE else View.VISIBLE)
     val caption = picture?.let { context.caption(it, now, content) }.orEmpty()
-    val problem = if (picture?.offline == true) caption else context.status(content)
     setTextViewText(R.id.widget_status, caption)
+    val problem = when {
+        picture == null -> message
+        picture.offline -> caption
+        else -> context.status(content)
+    }
     setTextViewText(R.id.widget_problem, problem)
-    setViewVisibility(R.id.widget_problem, if (picture != null && problem.isNotEmpty()) View.VISIBLE else View.GONE)
+    setViewVisibility(R.id.widget_problem, if (problem.isEmpty()) View.GONE else View.VISIBLE)
+    setInt(R.id.widget_problem, "setMaxLines", if (label.isEmpty()) 2 else 1)
     fitCaption(context, id)
     setTextViewText(R.id.widget_message, message)
     setViewVisibility(R.id.widget_message, if (picture == null) View.VISIBLE else View.GONE)
@@ -60,8 +62,9 @@ private fun WidgetContent.pictureFor(cached: WidgetPicture?): WidgetPicture? = w
 internal fun WidgetContent.CameraOffline.newerPreview(cached: WidgetPicture?): WidgetPicture? =
     preview?.takeIf { cached == null || (cached.offline && it.fetchedAt > cached.fetchedAt) }
 
-private fun Context.emptyMessage(content: WidgetContent): String = when (content) {
-    is WidgetContent.CameraOffline, is WidgetContent.Ready -> getString(R.string.widget_no_picture)
+private fun Context.emptyMessage(choice: WidgetChoice?, content: WidgetContent): String = when {
+    choice == null -> getString(R.string.widget_choose_camera)
+    content is WidgetContent.CameraOffline || content is WidgetContent.Ready -> getString(R.string.widget_no_picture)
     else -> status(content)
 }
 
@@ -77,6 +80,7 @@ private fun RemoteViews.fitCaption(context: Context, id: Int) {
     val compact = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH) in 1..COMPACT_WIDTH_DP ||
         options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT) in 1..COMPACT_HEIGHT_DP
     setViewVisibility(R.id.widget_status, if (compact) View.GONE else View.VISIBLE)
+    setViewVisibility(R.id.widget_large_message, if (compact) View.GONE else View.VISIBLE)
     setViewVisibility(R.id.widget_compact_caption, if (compact) View.VISIBLE else View.GONE)
 }
 
@@ -97,8 +101,8 @@ private fun Context.caption(picture: WidgetPicture, now: Long, content: WidgetCo
     val zone = ZoneId.systemDefault()
     val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
     val time = DateFormat.getTimeFormat(this).format(fetched)
-    val day = dayLabel(fetched.toInstant().atZone(zone).toLocalDate(), today).resolve(resources)
-    val stamp = getString(R.string.widget_date_time, day, time)
+    val day = fetched.toInstant().atZone(zone).toLocalDate()
+    val stamp = if (day == today) time else getString(R.string.widget_date_time, dayLabel(day, today).resolve(resources), time)
     return listOfNotNull(
         status(content).takeIf(String::isNotEmpty),
         getString(if (content is WidgetContent.CameraOffline) R.string.widget_last_picture else R.string.widget_updated, stamp),

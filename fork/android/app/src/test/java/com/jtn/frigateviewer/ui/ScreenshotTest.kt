@@ -56,6 +56,7 @@ import com.jtn.frigateviewer.alerts.AlertSection
 import com.jtn.frigateviewer.data.Camera
 import com.jtn.frigateviewer.data.ExportInfo
 import com.jtn.frigateviewer.data.FrigateApi
+import com.jtn.frigateviewer.data.Profile
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ReviewData
 import com.jtn.frigateviewer.data.ReviewItem
@@ -77,6 +78,7 @@ import java.io.File
 import java.io.IOException
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -324,10 +326,12 @@ class ScreenshotTest {
     @Test
     fun cameraStreamSettings() {
         val vm = viewModel()
+        vm.controls.loadRole(CompletableDeferred(Remote.Ready(Profile(role = "admin"))))
         val camera = Camera("driveway", "Driveway", 0, true, emptyMap(), 16, 9)
         compose.setContent {
             FrigateTheme { CameraSettingsSheet(vm, camera, listOf("Main", "Sub"), streamIndex = 1, onStream = {}, onDismiss = {}) }
         }
+        compose.awaitText(ApplicationProvider.getApplicationContext<Context>().getString(R.string.cam_connecting_server))
         compose.onNodeWithText("Sub").assertExists()
         compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
             .captureRoboImage(roborazziOptions = options)
@@ -398,7 +402,7 @@ class ScreenshotTest {
     fun cameraAlerts() = capture {
         Chrome {
             Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                AlertSection(expanded = true, selectedCount = 1, onExpand = {}) {
+                AlertSection(expanded = true, selectedCount = 1, paused = false, onExpand = {}) {
                     AlertCameraRows(
                         mapOf("driveway" to "Driveway", "garden" to "Back garden"),
                         mapOf("driveway" to AlertCursor(0)),
@@ -424,10 +428,18 @@ class ScreenshotTest {
         val at = screenshotMoment() * 1000
         val ready = WidgetContent.Ready(WidgetPicture(frame, at, false), 3)
         val choice = WidgetChoice("driveway", "Driveway")
-        val sizes = listOf(180 to 110, 110 to 80, 300 to 90, 135 to 180)
+        val samples = listOf(
+            (180 to 110) to ready,
+            (110 to 80) to ready,
+            (300 to 90) to ready,
+            (135 to 180) to ready,
+            (110 to 80) to WidgetContent.CameraOffline(),
+            (110 to 80) to WidgetContent.SignedOut,
+        )
         capture {
             Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                sizes.forEachIndexed { id, (width, height) ->
+                samples.forEachIndexed { id, (size, content) ->
+                    val (width, height) = size
                     AndroidView(
                         modifier = Modifier.size(width.dp, height.dp),
                         factory = {
@@ -439,7 +451,7 @@ class ScreenshotTest {
                                     putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, height)
                                 },
                             )
-                            views(context, id + 1, choice, ready, now = at)
+                            views(context, id + 1, choice, content, cached = ready.picture, now = at)
                                 .apply(context, FrameLayout(context))
                         },
                     )

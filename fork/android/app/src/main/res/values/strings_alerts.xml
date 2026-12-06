@@ -1,9 +1,14 @@
 <resources>
     <string name="alert_title">Camera alerts</string>
     <string name="alert_choose">Choose cameras</string>
-    <string name="alert_delay">Alerts can arrive up to about 15 minutes late, or later if Android delays checks or the server is offline. Tap an alert to open its review.</string>
+    <string name="alert_delay">Alerts are silent, one per camera. They can arrive up to about 15 minutes late, or later if Android delays checks or the server is offline. Tap an alert to open its review.</string>
     <string name="alert_channel_detail">Quiet alerts for cameras you turn on.</string>
-    <string name="alert_with_labels">%1$s. %2$s</string>
+    <string name="alert_latest_objects">New alerts. Latest: %1$s.</string>
+    <plurals name="alert_summary_objects">
+        <item quantity="one">%2$s. Tap to review.</item>
+        <item quantity="other">%1$d new alerts. Latest: %2$s.</item>
+    </plurals>
+    <string name="alert_summary_paused">Paused</string>
     <string name="alert_none_on">Off</string>
     <string name="alert_expand">Expand camera alerts</string>
     <string name="alert_collapse">Collapse camera alerts</string>

@@ -127,6 +127,16 @@ class WidgetTest {
     }
 
     @Test
+    fun tappingTheBadgeOpensReviewAndTappingThePictureOpensItsCamera() {
+        val app = org.robolectric.Shadows.shadowOf(ApplicationProvider.getApplicationContext<android.app.Application>())
+        val view = shown(choice, ready(3))
+        assertTrue(view.findViewById<View>(R.id.widget_badge).performClick())
+        assertEquals(com.jtn.frigateviewer.WIDGET_REVIEW_ALERTS, app.nextStartedActivity.action)
+        assertTrue(view.findViewById<View>(android.R.id.background).performClick())
+        assertEquals(choice.camera, app.nextStartedActivity.getStringExtra(CameraWidget.EXTRA_CAMERA))
+    }
+
+    @Test
     fun capsTheBadgeAndHidesItAtZero() {
         val badge = shown(choice, ready(150)).text(R.id.widget_badge)
         assertEquals("99+", badge.text)

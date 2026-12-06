@@ -146,15 +146,14 @@ class WidgetCacheTest {
                         now = date.plusDays(days).toInstant().toEpochMilli(),
                     )
                 manager.updateAppWidget(7, view)
-                val day = when (days) {
-                    0L -> "Today"
-                    1L -> "Yesterday"
-                    else -> com.jtn.frigateviewer.ui.dayLabel(
-                        date.toLocalDate(),
-                        date.plusDays(days).toLocalDate(),
-                    ).resolve(context.resources)
+                val stamp = when (days) {
+                    0L -> time
+                    1L -> "Yesterday $time"
+                    else -> {
+                        val day = com.jtn.frigateviewer.ui.dayLabel(date.toLocalDate(), date.plusDays(days).toLocalDate())
+                        "${day.resolve(context.resources)} $time"
+                    }
                 }
-                val stamp = "$day $time"
                 assertEquals("Updated $stamp", text(7, R.id.widget_status))
             }
         }
@@ -660,6 +659,44 @@ class WidgetCacheTest {
         fetch.await()
         assertNull(image())
         assertNull(pictures.read(owner, "yard"))
+    }
+
+    @Test
+    fun compactWidgetsShowTheProblemWithACachedPictureAndHideRoutineStatus() {
+        val compact = android.os.Bundle().apply {
+            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 110)
+            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 80)
+        }
+        val large = android.os.Bundle().apply {
+            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 300)
+            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 180)
+        }
+        val picture = picture()
+        val choice = requireNotNull(WidgetChoices(context)[7])
+        fun render(size: android.os.Bundle, content: WidgetContent): View {
+            manager.updateAppWidgetOptions(7, size)
+            manager.updateAppWidget(7, views(context, 7, choice, content, cached = picture))
+            return shadowOf(manager).getViewFor(7)
+        }
+        val offline = WidgetContent.CameraOffline()
+        val small = render(compact, offline)
+        assertEquals(View.VISIBLE, small.findViewById<View>(R.id.widget_compact_caption).visibility)
+        val problem = small.findViewById<TextView>(R.id.widget_problem)
+        assertEquals(View.VISIBLE, problem.visibility)
+        assertEquals(context.getString(R.string.widget_camera_offline), problem.text)
+        assertEquals(View.GONE, small.findViewById<View>(R.id.widget_status).visibility)
+        val expanded = render(large, offline)
+        assertEquals(View.GONE, expanded.findViewById<View>(R.id.widget_compact_caption).visibility)
+        assertEquals(View.VISIBLE, expanded.findViewById<View>(R.id.widget_status).visibility)
+        assertTrue(text(7, R.id.widget_status).contains(problem.text))
+        assertEquals(View.VISIBLE, expanded.findViewById<View>(R.id.widget_large_message).visibility)
+        val signedOut = render(compact, WidgetContent.SignedOut)
+        assertEquals(View.GONE, signedOut.findViewById<View>(R.id.widget_label).visibility)
+        assertEquals(View.GONE, signedOut.findViewById<View>(R.id.widget_large_message).visibility)
+        assertEquals(View.VISIBLE, signedOut.findViewById<View>(R.id.widget_problem).visibility)
+        assertEquals(context.getString(R.string.widget_sign_in), text(7, R.id.widget_problem))
+        val ready = render(compact, WidgetContent.Ready(picture))
+        assertEquals(View.GONE, ready.findViewById<View>(R.id.widget_problem).visibility)
     }
 
     @Test

@@ -140,7 +140,7 @@
     <string name="set_health_skipped">" · %1$s skipped"</string>
     <!-- Appended to the frame rates. -->
     <string name="set_health_detection_off">" · detection off"</string>
-    <!-- %1$s is the space used and %2$s the disk's size: "924 GB of 1 TB". -->
+    <!-- %1$s is the space used and %2$s the disk's size: "924 GB used of 1 TB". -->
     <string name="set_health_used_of">%1$s used of %2$s</string>
     <!-- Uptime: %1$d days and %2$d hours, "3d 4h". -->
     <string name="set_uptime_days">%1$dd %2$dh</string>

@@ -134,11 +134,25 @@ class AlertDeliveryTest {
             check.run()
             val posted = manager.activeNotifications.single().notification
             assertEquals(if (confirmed) "Kitchen garden" else "Back yard", posted.extras.getCharSequence("android.title"))
-            assertEquals("Person, Car. 2 new alerts. Tap to review the latest.", posted.extras.getCharSequence("android.text"))
+            assertEquals("2 new alerts. Latest: Person, Car.", posted.extras.getCharSequence("android.text"))
             assertEquals(now, posted.`when`)
             assertTrue(posted.extras.getBoolean("android.showWhen"))
             assertEquals("Quiet alerts for cameras you turn on.", manager.getNotificationChannel(posted.channelId).description)
             now += 301_000
+        }
+    }
+
+    @Test
+    fun notificationTimeUsesThePhoneClockWhenTheServerClockIsAheadOrBehind() {
+        allow()
+        val cursor = AlertCursor(0, enabledServerMs = 0)
+        for (offset in listOf(60_000L, -60_000L)) {
+            val event = yard.copy(startTime = (now + offset) / 1000.0, data = ReviewData(objects = listOf("dog")))
+            val batch = cursor.advance("yard", listOf(event), now, offset)
+            notices.show(1L, "yard", "Yard", batch)
+            val posted = manager.activeNotifications.single().notification
+            assertEquals(now, posted.`when`)
+            assertEquals("Dog. Tap to review.", posted.extras.getCharSequence("android.text"))
         }
     }
 

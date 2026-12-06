@@ -51,7 +51,11 @@ internal fun AlertSettings(session: Session, preferences: AlertPreferences, labe
     val settings by session.settingsFlow.collectAsState()
     key(settings.generation) {
         var expanded by rememberSaveable { mutableStateOf(false) }
-        AlertSection(expanded, settings.cameraAlerts.size, onExpand = { expanded = !expanded }) {
+        val context = LocalContext.current
+        val notifications = remember(context) { AlertNotifications(context) }
+        var permitted by remember { mutableStateOf(notifications.permitted) }
+        LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { permitted = notifications.permitted }
+        AlertSection(expanded, settings.cameraAlerts.size, paused = settings.appLock || !permitted, onExpand = { expanded = !expanded }) {
             val checked = settings.lastAlertCheckMs
             val last = if (checked > 0) {
                 val seconds = checked / 1000.0
@@ -61,17 +65,17 @@ internal fun AlertSettings(session: Session, preferences: AlertPreferences, labe
                 stringResource(R.string.alert_never_checked)
             }
             Text(last, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyMedium, color = Palette.TextSecondary)
-            AlertChoices(session, preferences, label)
+            AlertChoices(session, preferences, label, notifications, permitted) { permitted = it }
         }
     }
 }
 
 @Composable
-internal fun AlertSection(expanded: Boolean, selectedCount: Int, onExpand: () -> Unit, content: @Composable () -> Unit) {
-    val summary = if (selectedCount == 0) {
-        stringResource(R.string.alert_none_on)
-    } else {
-        pluralStringResource(R.plurals.alert_cameras_on, selectedCount, selectedCount)
+internal fun AlertSection(expanded: Boolean, selectedCount: Int, paused: Boolean, onExpand: () -> Unit, content: @Composable () -> Unit) {
+    val summary = when {
+        selectedCount == 0 -> stringResource(R.string.alert_none_on)
+        paused -> stringResource(R.string.alert_summary_paused)
+        else -> pluralStringResource(R.plurals.alert_cameras_on, selectedCount, selectedCount)
     }
     Group(stringResource(R.string.alert_title)) {
         Info(
@@ -90,20 +94,24 @@ internal fun AlertSection(expanded: Boolean, selectedCount: Int, onExpand: () ->
 }
 
 @Composable
-private fun AlertChoices(session: Session, preferences: AlertPreferences, label: (String) -> String) {
+private fun AlertChoices(
+    session: Session,
+    preferences: AlertPreferences,
+    label: (String) -> String,
+    notifications: AlertNotifications,
+    permitted: Boolean,
+    onPermission: (Boolean) -> Unit,
+) {
     val context = LocalContext.current
     val saved by session.settingsFlow.collectAsState()
     val scope = rememberCoroutineScope()
-    val notifications = remember(context) { AlertNotifications(context) }
     var access by remember(session.client) { mutableStateOf<Remote<AlertAccess>>(Remote.Loading) }
     val recorder = (access as? Remote.Ready)?.value
-    var permitted by remember { mutableStateOf(notifications.permitted) }
     var attempt by remember { mutableStateOf(0) }
     var pending by rememberSaveable { mutableStateOf<String?>(null) }
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
     var blocked by rememberSaveable { mutableStateOf(false) }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        permitted = notifications.permitted
+    LaunchedEffect(permitted) {
         if (permitted) blocked = false
     }
     LaunchedEffect(session.client, attempt) {
@@ -115,8 +123,9 @@ private fun AlertChoices(session: Session, preferences: AlertPreferences, label:
         }
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        permitted = granted && notifications.permitted
-        blocked = !permitted
+        val allowed = granted && notifications.permitted
+        onPermission(allowed)
+        blocked = !allowed
         AlertWork.refreshPermission()
         if (!blocked) pending?.let { select(it, true) }
         pending = null
@@ -161,7 +170,7 @@ private fun AlertChoices(session: Session, preferences: AlertPreferences, label:
         }
     }
     if (blocked || (!permitted && saved.cameraAlerts.isNotEmpty())) {
-        TextButton(onClick = {
+        TextButton(modifier = Modifier.padding(start = 4.dp), onClick = {
             val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
             context.startActivity(intent)
         }) { Text(stringResource(R.string.alert_permission_settings)) }
@@ -204,7 +213,9 @@ internal fun AlertCameraRows(
                 enabled = !paused && (enabled || subscribed),
             )
             if (paused) {
-                TextButton(onClick = { select(name, false) }) { Text(stringResource(R.string.alert_unsubscribe, label)) }
+                TextButton(modifier = Modifier.padding(start = 4.dp), onClick = {
+                    select(name, false)
+                }) { Text(stringResource(R.string.alert_unsubscribe, label)) }
             }
             selected[name]?.let { cursor ->
                 TextButton(onClick = { edit(name) }, enabled = enabled, modifier = Modifier.padding(start = 4.dp)) {

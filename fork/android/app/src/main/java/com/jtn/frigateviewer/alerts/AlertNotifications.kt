@@ -67,15 +67,17 @@ internal class AlertNotifications(private val context: Context) {
             .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             .putExtra("camera", camera).putExtra("review", batch.next.latestId).putExtra("generation", generation)
             .putExtra(WidgetLaunch.EXTRA_TOKEN, WidgetLaunch.token(context))
-        val body = if (batch.capped) {
-            context.getString(R.string.alert_open_latest)
-        } else {
-            context.resources.getQuantityString(R.plurals.alert_summary, batch.count, batch.count)
-        }
         val latest = requireNotNull(batch.latest)
         val labels = latest.labels.filter { it.isNotBlank() }.joinToString { it.replace('_', ' ').replaceFirstChar(Char::uppercase) }
-        val text = if (labels.isEmpty()) body else context.getString(R.string.alert_with_labels, labels, body)
-        post(key, intent, label, text, (latest.startTime * MS_PER_SECOND).toLong())
+        val whenMs = (latest.startTime * MS_PER_SECOND).toLong() - batch.serverOffsetMs
+        post(key, intent, label, summary(batch, labels), whenMs)
+    }
+
+    private fun summary(batch: AlertBatch, labels: String): String = when {
+        labels.isEmpty() && batch.capped -> context.getString(R.string.alert_open_latest)
+        labels.isEmpty() -> context.resources.getQuantityString(R.plurals.alert_summary, batch.count, batch.count)
+        batch.capped -> context.getString(R.string.alert_latest_objects, labels)
+        else -> context.resources.getQuantityString(R.plurals.alert_summary_objects, batch.count, batch.count, labels)
     }
 
     private fun ensureChannel() {

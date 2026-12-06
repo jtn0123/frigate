@@ -133,6 +133,13 @@ class AlertSettingsTest {
         toggle.assertIsOn()
         val enabled = runBlocking { store.settings.first().cameraAlerts.getValue("yard") }
         assertTrue(enabled.enabledServerMs!! in 100_000L..160_000L)
+        saveObjectFiltersWithKeyboardAndButton()
+        toggle.performClick()
+        compose.awaitText("Alert notifications off")
+        assertEquals(2, requests)
+    }
+
+    private fun saveObjectFiltersWithKeyboardAndButton() {
         compose.onNodeWithText("Objects: All").performClick()
         compose.onNodeWithText("Object labels").performTextInput("person, car")
         compose.onNodeWithContentDescription("Clear object labels").performClick()
@@ -146,9 +153,12 @@ class AlertSettingsTest {
         val person = yard.copy(startTime = enabledAt / 1000.0 + 1, data = ReviewData(objects = listOf("person-verified")))
         val page = listOf(person, person.copy(id = "dog", data = ReviewData(objects = listOf("dog"))))
         assertEquals(1, cursor.advance("yard", page, enabledAt + 2000, 0).count)
-        toggle.performClick()
-        compose.awaitText("Alert notifications off")
-        assertEquals(2, requests)
+        compose.onNodeWithText("Objects: person, car").performClick()
+        compose.onNodeWithContentDescription("Clear object labels").performClick()
+        compose.onNodeWithText("Object labels").performTextInput("dog")
+        compose.onNodeWithText("Done").performClick()
+        compose.awaitText("Objects: dog")
+        assertEquals(setOf("dog"), runBlocking { store.settings.first().cameraAlerts.getValue("yard").objects })
     }
 
     @Test
@@ -211,12 +221,26 @@ class AlertSettingsTest {
             val settings by store.settings.collectAsState(session.settings)
             AlertSettings(session.apply { applySettings(settings) }, store.alerts, String::uppercase)
         }
+        compose.onNodeWithText("Paused").assertExists()
         compose.onNodeWithText("Choose cameras").performClick()
         compose.awaitText("Paused by Android notification settings")
         compose.onNodeWithText("YARD").assertIsOff()
         compose.onNodeWithText("Allow notifications in Android settings").assertExists()
         compose.onNodeWithText("Turn off alerts for YARD").performClick()
         compose.awaitText("Alert notifications off")
+    }
+
+    @Test
+    fun requireUnlockPausesTheClosedSummaryWhileKeepingTheCameraSelection() {
+        shadowOf(ApplicationProvider.getApplicationContext<Application>()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val session =
+            Session(
+                ServerSettings(baseUrl = server.server.url("/").toString(), appLock = true, cameraAlerts = mapOf("yard" to AlertCursor(0))),
+            )
+        compose.setContent { AlertSettings(session, store.alerts, String::uppercase) }
+        compose.onNodeWithText("Paused").assertExists()
+        compose.runOnIdle { session.applySettings(session.settings.copy(appLock = false)) }
+        compose.onNodeWithText("1 camera on").assertExists()
     }
 
     @Test
