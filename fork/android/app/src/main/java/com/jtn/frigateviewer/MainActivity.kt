@@ -3,7 +3,6 @@ package com.jtn.frigateviewer
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
-import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -21,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.edit
+import androidx.core.graphics.drawable.toDrawable
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.lifecycleScope
@@ -89,7 +89,7 @@ class MainActivity : ComponentActivity() {
         }
         // Only the palette ID is mirrored here so the window and Compose can use it before DataStore returns.
         val launchTheme = AppTheme.byId(getPreferences(MODE_PRIVATE).getString(LAUNCH_THEME, null).orEmpty())
-        window.setBackgroundDrawable(ColorDrawable(launchTheme.colors.background.toArgb()))
+        window.setBackgroundDrawable(launchTheme.colors.background.toArgb().toDrawable())
         setContent {
             ViewerTheme(launchTheme) {
                 // Protected until the settings are read, so no frame is captured before the lock is known.
