@@ -2,7 +2,10 @@ package com.jtn.frigateviewer.ui
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -18,6 +21,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import coil3.compose.asPainter
 import coil3.compose.rememberConstraintsSizeResolver
@@ -72,8 +76,12 @@ internal fun HistoricalPicture(urls: List<String>, loader: ImageLoader, permits:
         when (failure) {
             PictureFailure.Missing -> Text(stringResource(R.string.moment_no_frame), color = Color.White)
             PictureFailure.Denied -> Text(stringResource(R.string.moment_no_access), color = Color.White)
-            PictureFailure.Retry -> TextButton(onClick = { attempt++ }) { Text(stringResource(R.string.retry)) }
-            PictureFailure.ExpiredSession, null -> Unit
+            PictureFailure.Retry -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(stringResource(R.string.camera_picture_failed), color = Color.White)
+                TextButton(onClick = { attempt++ }) { Text(stringResource(R.string.retry)) }
+            }
+            null -> if (picture == null) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+            PictureFailure.ExpiredSession -> Unit
         }
     }
 }

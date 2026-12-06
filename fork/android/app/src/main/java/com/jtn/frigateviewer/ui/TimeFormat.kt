@@ -130,5 +130,10 @@ fun formatDuration(start: Double, end: Double?): UiText {
     if (end == null) return uiText(R.string.duration_live)
     // Round up so a sub-second item reads 0:01 rather than an empty 0:00.
     val seconds = kotlin.math.ceil(end - start).toLong().coerceAtLeast(1)
-    return UiText.Plain("%d:%02d".format(seconds / 60, seconds % 60))
+    val length = if (seconds >= 3600) {
+        "%d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60)
+    } else {
+        "%d:%02d".format(seconds / 60, seconds % 60)
+    }
+    return UiText.Plain(length)
 }

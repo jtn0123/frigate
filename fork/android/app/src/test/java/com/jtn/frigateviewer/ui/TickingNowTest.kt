@@ -77,18 +77,18 @@ class TickingNowTest {
 
         wait(5)
 
-        compose.onNode(hasContentDescription("Person · 5m ago", substring = true)).assertExists()
+        compose.onNode(hasContentDescription("Person · 5 minutes ago", substring = true)).assertExists()
     }
 
     @Test
     fun aCamerasLastActivityMovesOnAsTimePasses() {
         val vm = show()
         compose.runOnIdle { vm.nav.openCamera("driveway") }
-        compose.onNodeWithText("now").assertExists()
+        compose.onNodeWithContentDescription("just now").assertExists()
 
         wait(5)
 
-        compose.onNodeWithText("5m").assertExists()
+        compose.onNodeWithContentDescription("5 minutes ago").assertExists()
     }
 
     @Test

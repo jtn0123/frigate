@@ -134,7 +134,7 @@ class PipTest {
         compose.runOnIdle { second.state(Player.STATE_BUFFERING) }
         compose.waitForIdle()
         compose.mainClock.advanceTimeBy(LiveRetry.REFILL_GRACE_MS + 50)
-        compose.onNodeWithText("Buffering").assertExists()
+        compose.onNodeWithText("BUFFERING").assertExists()
         compose.onNodeWithContentDescription("Buffering video from Driveway").assertExists()
         compose.onNodeWithContentDescription("Snapshot of Driveway").assertDoesNotExist()
         compose.onNodeWithText("LIVE").assertDoesNotExist()
@@ -163,12 +163,12 @@ class PipTest {
 
     private fun checkBufferingInPip(pip: PipController, player: StreamPlayer) {
         compose.onNodeWithContentDescription("Picture in picture").assertExists()
-        fun bufferingRegion() = compose.onNodeWithText("Buffering").fetchSemanticsNode().config.getOrNull(SemanticsProperties.LiveRegion)
+        fun bufferingRegion() = compose.onNodeWithText("BUFFERING").fetchSemanticsNode().config.getOrNull(SemanticsProperties.LiveRegion)
         assertEquals(null, bufferingRegion())
         compose.mainClock.advanceTimeBy(BUFFERING_ANNOUNCEMENT_MS - LiveRetry.REFILL_GRACE_MS + 50)
         assertEquals(LiveRegionMode.Polite, bufferingRegion())
         compose.runOnIdle { pip.inPip = true }
-        compose.onNodeWithText("Buffering").assertExists()
+        compose.onNodeWithText("BUFFERING").assertExists()
         assertEquals(1f, compose.runOnIdle { player.surface!!.alpha })
     }
 
@@ -183,7 +183,7 @@ class PipTest {
         compose.mainClock.advanceTimeBy(LiveRetry.REFILL_GRACE_MS / 2)
         assertTrue(compose.runOnIdle { pip.params().isAutoEnterEnabled })
         assertEquals(1f, compose.runOnIdle { player.surface!!.alpha })
-        compose.onNodeWithText("Buffering").assertDoesNotExist()
+        compose.onNodeWithText("BUFFERING").assertDoesNotExist()
         compose.onNodeWithText("Last available image").assertDoesNotExist()
         compose.runOnIdle { player.state(Player.STATE_READY) }
         compose.mainClock.advanceTimeBy(LiveRetry.STALL_TIMEOUT_MS + 50)

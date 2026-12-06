@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
@@ -114,12 +115,19 @@ class FullscreenControlsTest {
     }
 
     @Test
-    fun backInFullscreenLeavesItBeforeTheCamera() {
+    fun backInFullscreenLeavesItBeforeTheCamera() = checkBackFromCamera(::back)
+
+    @Test
+    fun backArrowInFullscreenLeavesItBeforeTheCamera() = checkBackFromCamera {
+        compose.onNodeWithContentDescription("Back").performClick()
+    }
+
+    private fun checkBackFromCamera(leaveFullscreen: () -> Unit) {
         val vm = show()
         compose.runOnIdle { vm.nav.openCamera("driveway") }
         compose.onNodeWithContentDescription("Exit fullscreen").assertExists()
 
-        back()
+        leaveFullscreen()
         compose.runOnIdle { assertEquals(listOf(Overlay.CameraDetail("driveway")), vm.nav.overlays) }
         assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT, requested())
 
@@ -142,12 +150,19 @@ class FullscreenControlsTest {
     }
 
     @Test
-    fun backInAFullscreenRecordingLeavesItBeforeTheRecording() {
+    fun backInAFullscreenRecordingLeavesItBeforeTheRecording() = checkBackFromRecording(::back)
+
+    @Test
+    fun backArrowInAFullscreenRecordingLeavesItBeforeTheRecording() = checkBackFromRecording {
+        compose.onNodeWithContentDescription("Back").performClick()
+    }
+
+    private fun checkBackFromRecording(leaveFullscreen: () -> Unit) {
         val vm = show()
         compose.runOnIdle { vm.openEvent(vm.reviewById("one")!!) }
         compose.onNodeWithContentDescription("Exit fullscreen").assertExists()
 
-        back()
+        leaveFullscreen()
 
         compose.runOnIdle { assertEquals(Overlay.Event("one"), vm.nav.overlays.last()) }
         assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT, requested())
@@ -165,6 +180,21 @@ class FullscreenControlsTest {
         compose.onNodeWithText("Driveway settings").assertExists()
         compose.runOnIdle { landscape = true }
         compose.onNodeWithText("Driveway settings").assertExists()
+    }
+
+    @Test
+    fun streamChoiceSurvivesClosingAndReopeningTheCamera() {
+        landscape = false
+        val vm = show()
+        compose.runOnIdle { vm.nav.openCamera("driveway") }
+        compose.onNodeWithContentDescription("Camera settings").performClick()
+        compose.onNodeWithText("Sub").performClick()
+        compose.awaitMain { vm.savedSettings.cameraStreams["driveway"] == "driveway_sub" }
+        compose.runOnIdle { vm.nav.back() }
+        compose.onNodeWithContentDescription("Camera settings").assertDoesNotExist()
+        compose.runOnIdle { vm.nav.openCamera("driveway") }
+        compose.onNodeWithContentDescription("Camera settings").performClick()
+        compose.onNodeWithText("Sub").assertIsSelected()
     }
 
     @Test

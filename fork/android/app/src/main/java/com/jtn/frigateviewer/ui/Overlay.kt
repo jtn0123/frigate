@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.ui
 
+import com.jtn.frigateviewer.data.Severity
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -15,6 +16,17 @@ sealed interface Overlay {
     @Serializable
     @SerialName("camera")
     data class CameraDetail(val camera: String) : Overlay
+
+    /** A temporary visit to Review with the previous tab filters saved for Back. */
+    @Serializable
+    @SerialName("camera_reviews")
+    data class CameraReviews(
+        val camera: String,
+        val severity: Severity,
+        val previousCamera: String?,
+        val previousSeverity: Severity,
+        val previousDay: Long?,
+    ) : Overlay
 
     @Serializable
     @SerialName("event")

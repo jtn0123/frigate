@@ -7,6 +7,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
@@ -56,6 +57,10 @@ class MomentGridTest {
                 if (open.value) Box(Modifier.size(350.dp, 460.dp)) { MomentGrid(cameras, 123, api, loader) {} }
             }
             compose.awaitMain { started.size >= 3 }
+            compose.onAllNodes(
+                SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo),
+                useUnmergedTree = true,
+            ).fetchSemanticsNodes().let { assertTrue(it.isNotEmpty()) }
             val tile = compose.onNodeWithText("Camera 0").fetchSemanticsNode().config
             assertEquals(Role.Button, tile[SemanticsProperties.Role])
             assertEquals("Open Camera 0", tile[SemanticsActions.OnClick].label)

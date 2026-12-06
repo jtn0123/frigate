@@ -42,6 +42,7 @@ fun LiveFrame(
     modifier: Modifier = Modifier,
     active: Boolean = true,
     contentScale: ContentScale = ContentScale.Fit,
+    showSpinner: Boolean = true,
 ) {
     val snapshots = LocalSnapshots.current ?: remember { Snapshots() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -69,7 +70,7 @@ fun LiveFrame(
                 contentDescription = stringResource(R.string.cam_unavailable),
                 tint = MaterialTheme.colorScheme.secondary,
             )
-            else -> CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
+            showSpinner -> CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
         }
         // A cached offline frame is labeled even before the first tile measurement.
         snapshot.label?.takeIf { current != null }?.let { label ->
