@@ -187,6 +187,24 @@ class ScreenshotTest {
         }
     }
 
+    @Test
+    fun timelineEmptyDay() {
+        MockWebServer().use { server ->
+            server.start()
+            val vm = compose.showApp(server, temp.root, storeScope, content = { FrigateTheme { App(it) } }) { request ->
+                when (request.url.encodedPath) {
+                    "/api/fork/app/config" -> json("""{"cameras":{"driveway":{"friendly_name":"Driveway"}}}""")
+                    "/api/driveway/recordings/summary" -> json("[]")
+                    else -> null
+                }
+            }
+            val at = LocalDate.of(2023, 2, 14).atStartOfDay(ZoneId.systemDefault()).toEpochSecond()
+            compose.runOnIdle { vm.nav.push(Overlay.Timeline("driveway", at)) }
+            compose.awaitText("No recordings on this day")
+            compose.onRoot().captureRoboImage(roborazziOptions = options)
+        }
+    }
+
     /** Capture the controls themselves so native video surfaces and the buffering indicator cannot change the image. */
     @Test
     @Config(qualifiers = "w891dp-h411dp-land-xxhdpi")

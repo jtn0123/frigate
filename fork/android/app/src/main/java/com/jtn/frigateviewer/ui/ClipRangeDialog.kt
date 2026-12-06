@@ -61,13 +61,13 @@ internal fun EventClipAction(vm: AppViewModel, session: Session, item: ReviewIte
 }
 
 @Composable
-internal fun TimelineClipAction(vm: AppViewModel, session: Session, camera: Camera, position: () -> Long) {
+internal fun TimelineClipAction(vm: AppViewModel, session: Session, camera: Camera, positionReady: Boolean, position: () -> Long) {
     if (!vm.clips.available) return
     var anchor by rememberSaveable(camera.name) { mutableStateOf<Long?>(null) }
     var now by rememberSaveable { mutableStateOf(0L) }
     val requestPermission = rememberClipPermissionRequest()
     val key = timelineClipKey(camera.name)
-    SaveClipButton(enabled = !vm.clips.states[key].busy) {
+    SaveClipButton(enabled = positionReady && !vm.clips.states[key].busy) {
         now = System.currentTimeMillis() / 1000
         anchor = position()
     }

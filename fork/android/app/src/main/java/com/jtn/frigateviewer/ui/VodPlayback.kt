@@ -173,6 +173,7 @@ internal fun rememberVodPlayback(
     timelineCamera: String? = null,
     initialPositionMs: Long = 0,
     exportMp4: Boolean = false,
+    onEnded: (() -> Unit)? = null,
     onPosition: ((Long) -> Unit)? = null,
 ): VodPlayback {
     val context = LocalContext.current
@@ -219,11 +220,18 @@ internal fun rememberVodPlayback(
         }
     }
     StopWhileBackgrounded(player, resume)
+    val latestPosition by rememberUpdatedState(onPosition)
+    val latestEnded by rememberUpdatedState(onEnded)
     if (onPosition != null) {
         // Milliseconds into the playlist, for a timeline to follow while it plays.
         LaunchedEffect(player, url) {
             while (true) {
-                if (player.isPlaying) onPosition(player.currentPosition)
+                if (player.currentMediaItem?.localConfiguration?.uri.toString() == url) {
+                    when {
+                        player.playbackState == Player.STATE_READY -> latestPosition?.invoke(player.currentPosition)
+                        player.finishedPlaying -> latestEnded?.invoke()
+                    }
+                }
                 delay(POSITION_INTERVAL_MS)
             }
         }
@@ -368,6 +376,9 @@ private fun StopWhileBackgrounded(player: Player, intent: VodResume) {
         onDispose { lifecycle.removeObserver(observer) }
     }
 }
+
+/** An automatic handoff is appropriate only when playback reached its end with play still requested. */
+internal val Player.finishedPlaying: Boolean get() = playWhenReady && playbackState == Player.STATE_ENDED
 
 private const val POSITION_INTERVAL_MS = 250L
 

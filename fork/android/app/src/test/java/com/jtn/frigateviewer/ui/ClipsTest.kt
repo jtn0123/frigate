@@ -13,6 +13,8 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -119,6 +121,10 @@ class ClipsTest {
             when {
                 path == "/api/fork/app/config" -> json("""{"cameras": {"driveway": {"friendly_name": "Drive way!"}}}""")
                 path == "/api/review" -> json(reviews)
+                path == "/api/driveway/recordings/coverage" -> {
+                    val start = request.url.queryParameter("after")!!.toLong()
+                    json("""{"timelines":{"auto":[{"start_time":$start,"end_time":${start + 10},"duration":10000}]}}""")
+                }
                 path.startsWith("/api/export/") -> json("""{"export_id": "driveway_abc", "status": "queued"}""", code = exportStatus)
                 path == "/api/jobs/export/driveway_abc" -> {
                     polls++
@@ -205,6 +211,7 @@ class ClipsTest {
         val vm = show()
         val at = System.currentTimeMillis() / 1000 - 900
         compose.runOnIdle { vm.nav.push(Overlay.Timeline("driveway", at)) }
+        compose.awaitMain { compose.onAllNodes(hasContentDescription("Save clip") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithContentDescription("Save clip").performClick()
         compose.onNodeWithContentDescription("Start 30 seconds earlier").performScrollTo().performClick()
         compose.onNodeWithContentDescription("End 1 minute later").performScrollTo().performClick()

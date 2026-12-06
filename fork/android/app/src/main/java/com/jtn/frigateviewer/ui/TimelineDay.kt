@@ -1,14 +1,17 @@
 package com.jtn.frigateviewer.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -21,8 +24,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import com.jtn.frigateviewer.R
 import java.time.Instant
 import java.time.LocalDate
@@ -50,7 +55,13 @@ private const val DAY_SECONDS = 86400L
 internal const val LIVE_EDGE_SECONDS = 30L
 
 @Composable
-internal fun RecordingDayPicker(day: LocalDate, days: List<LocalDate>, rolling: Boolean, onDay: (LocalDate, Boolean) -> Unit) {
+internal fun RecordingDayPicker(
+    day: LocalDate,
+    days: List<LocalDate>,
+    rolling: Boolean,
+    loading: Boolean,
+    onDay: (LocalDate, Boolean) -> Unit,
+) {
     var picking by remember { mutableStateOf(false) }
     val pickLabel = stringResource(R.string.timeline_choose_day)
     val previous = days.lastOrNull { it < day }
@@ -64,8 +75,15 @@ internal fun RecordingDayPicker(day: LocalDate, days: List<LocalDate>, rolling: 
             enabled = days.isNotEmpty(),
             modifier = Modifier.semantics { onClick(label = pickLabel, action = null) },
         ) { Text(if (rolling) stringResource(R.string.rev_last_24_hours) else dayLabel(day).resolve()) }
-        IconButton(onClick = { next?.let { onDay(it, false) } }, enabled = next != null) {
-            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, stringResource(R.string.timeline_next_day))
+        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+            if (loading) {
+                val description = stringResource(R.string.timeline_loading_days)
+                CircularProgressIndicator(Modifier.size(24.dp).semantics { contentDescription = description }, strokeWidth = 2.dp)
+            } else {
+                IconButton(onClick = { next?.let { onDay(it, false) } }, enabled = next != null) {
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, stringResource(R.string.timeline_next_day))
+                }
+            }
         }
     }
     if (picking) {

@@ -5,13 +5,17 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasContentDescription
@@ -27,6 +31,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.unit.dp
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.core.app.ApplicationProvider
 import com.jtn.frigateviewer.data.FrigateApi
@@ -231,6 +236,21 @@ class TimelineScreenTest {
     }
 
     @Test
+    fun tappingTheStripCentersThatTimeAndTheOverviewOffersTimeSteps() {
+        show(now)
+        val strip = compose.onNodeWithContentDescription("Timeline").performScrollTo()
+        strip.performTouchInput { click(Offset(width * 0.75f, centerY)) }
+        awaitAt(now + 1800)
+        val overview = compose.onNodeWithContentDescription("Day overview").performScrollTo()
+        overview.assertHeightIsAtLeast(48.dp)
+        val step = overview.fetchSemanticsNode().config[SemanticsActions.CustomActions].single { it.label == "Forward 1 hour" }
+        compose.runOnIdle { step.action() }
+        awaitAt(now + 5400)
+        overview.performTouchInput { click(Offset(0f, centerY)) }
+        awaitAt(dayStart)
+    }
+
+    @Test
     fun screenReadersCanStepThroughTime() {
         show(now - 7000)
 
@@ -343,6 +363,19 @@ class TimelineScreenTest {
     }
 
     @Test
+    fun retryingCoverageRestoresTheGapAwareClockOnTheSamePlaylist() {
+        var failing = true
+        show(now - 6500) { request -> if (failing) json("{}", 503) else coverage(request) }
+        val message = "Could not load recording times"
+        compose.awaitText(message)
+        failing = false
+        compose.onNode(hasText("Retry") and hasAnySibling(hasText(message))).performScrollTo().performClick()
+        awaitAt(now - 6000)
+        compose.onNodeWithText(message).assertDoesNotExist()
+        assertEquals(1, players.size)
+    }
+
+    @Test
     fun switchingRecordedDaysSkipsGapsAndKeepsThePausedPlayer() {
         show(now - 900)
         val player = compose.runOnIdle { players.single().also { it.pause() } }
@@ -417,10 +450,11 @@ class TimelineScreenTest {
     }
 
     @Test
-    fun anEmptySummaryEndsAtAPlainEmptyState() {
+    fun anEmptySummaryShowsTheSharedEmptyStateHeading() {
         daysReply = json("[]")
         show(now, expectStrip = false)
         compose.awaitText("No recordings on this day")
+        compose.onNode(hasText("No recordings on this day") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)).assertExists()
         compose.onNodeWithContentDescription("Next recorded day").assertIsNotEnabled()
         compose.onNodeWithContentDescription("Previous recorded day").assertIsNotEnabled()
         compose.onNodeWithContentDescription("Timeline").assertDoesNotExist()
@@ -472,7 +506,10 @@ class TimelineScreenTest {
         holdSummary = latch
         try {
             show(now - 7000, recordings = ::coverage)
-            compose.onNodeWithContentDescription("Loading recorded days").assertExists()
+            val loading = compose.onNodeWithContentDescription("Loading recorded days")
+            loading.assertHeightIsEqualTo(24.dp)
+            val previous = compose.onNodeWithContentDescription("Previous recorded day")
+            assertEquals(previous.fetchSemanticsNode().boundsInRoot.center.y, loading.fetchSemanticsNode().boundsInRoot.center.y, 1f)
             compose.awaitMain { asked.isNotEmpty() }
             assertEquals(clock(now - 7000), at())
         } finally {
