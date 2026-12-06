@@ -133,8 +133,7 @@ class WidgetTest {
     }
 
     @Test
-    fun compactLabelEndsBeforeRefreshWithAndWithoutACachedPicture() {
-        val choice = WidgetChoice("back_garden", "Back garden north fence")
+    fun compactNamesUseTheWidthBelowRefreshWithAndWithoutAPicture() {
         val options = android.os.Bundle().apply {
             putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 110)
             putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 80)
@@ -142,28 +141,52 @@ class WidgetTest {
         val manager = AppWidgetManager.getInstance(context)
         shadowOf(manager).addBoundWidget(7, AppWidgetProviderInfo())
         manager.updateAppWidgetOptions(7, options)
+        val frame = ready(3)
+        val states = listOf(
+            Triple(frame, frame.picture, ""),
+            Triple(WidgetContent.CameraOffline(), frame.picture, "Camera offline"),
+            Triple(WidgetContent.CameraOffline(), null, "No picture"),
+        )
+        val longName = "Back garden north fence"
+        for (name in listOf("Driveway", "Back garden", "Front garden", longName)) {
+            for ((state, cached, status) in states) {
+                val widget = views(context, 7, WidgetChoice("camera", name), state, cached)
+                val root = widget.apply(context, FrameLayout(context)) as ViewGroup
+                for (direction in listOf(View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL)) {
+                    root.layoutDirection = direction
+                    assertCompactLayout(root, name == longName, status)
+                }
+                assertTrue(root.contentDescription.contains(name))
+                assertTrue(root.contentDescription.contains(status.ifEmpty { "Updated" }))
+            }
+        }
+    }
+
+    private fun assertCompactLayout(root: ViewGroup, ellipsized: Boolean, status: String) {
         val density = context.resources.displayMetrics.density
         val width = (110 * density).toInt()
         val height = (80 * density).toInt()
-        for (cached in listOf(ready(0).picture, null)) {
-            val root = views(context, 7, choice, WidgetContent.CameraOffline(), cached).apply(context, FrameLayout(context)) as ViewGroup
-            val label = root.findViewById<TextView>(R.id.widget_label)
-            val refresh = root.findViewById<View>(R.id.widget_refresh)
-            for (direction in listOf(View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL)) {
-                root.layoutDirection = direction
-                root.measure(
-                    View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
-                )
-                root.layout(0, 0, width, height)
-                val bounds = Rect(0, 0, label.width, label.height)
-                root.offsetDescendantRectToMyCoords(label, bounds)
-                assertTrue(if (direction == View.LAYOUT_DIRECTION_LTR) bounds.right < refresh.left else bounds.left > refresh.right)
-                assertEquals(1, label.lineCount)
-                assertTrue(label.layout.getEllipsisCount(0) > 0)
-                assertTrue(root.contentDescription.contains(choice.label))
-            }
-            assertEquals(if (cached == null) "No picture" else "Camera offline", root.text(R.id.widget_problem).text)
+        root.measure(
+            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
+        )
+        root.layout(0, 0, width, height)
+        fun bounds(view: View) = Rect(0, 0, view.width, view.height).also { root.offsetDescendantRectToMyCoords(view, it) }
+        val refresh = bounds(root.findViewById(R.id.widget_refresh))
+        val label = root.text(R.id.widget_label)
+        val name = bounds(label)
+        assertTrue("Refresh $refresh must fit above the name $name", !refresh.isEmpty && refresh.bottom < name.top)
+        assertEquals(1, label.lineCount)
+        assertEquals(label.text.toString(), ellipsized, label.layout.getEllipsisCount(0) > 0)
+        val problem = root.text(R.id.widget_problem)
+        if (status.isEmpty()) {
+            assertEquals(View.GONE, problem.visibility)
+        } else {
+            assertEquals(status, problem.text.toString())
+            assertEquals(View.VISIBLE, problem.visibility)
+            assertEquals(0, problem.layout.getEllipsisCount(0))
+            val line = bounds(problem)
+            assertTrue("Status $line must fit beneath $name", line.top >= name.bottom && line.bottom <= height)
         }
     }
 

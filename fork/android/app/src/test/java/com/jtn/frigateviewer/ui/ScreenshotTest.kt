@@ -471,7 +471,7 @@ class ScreenshotTest {
             Sample(110, 80),
             Sample(300, 90),
             Sample(135, 180),
-            Sample(110, 80, WidgetContent.CameraOffline()),
+            Sample(110, 80, WidgetContent.CameraOffline(), camera = WidgetChoice("back_garden", "Back garden")),
             Sample(110, 80, WidgetContent.SignedOut),
             Sample(110, 80, WidgetContent.CameraOffline(), WidgetChoice("back_garden", "Back garden north fence")),
             Sample(110, 80, WidgetContent.CameraOffline(), cached = null),

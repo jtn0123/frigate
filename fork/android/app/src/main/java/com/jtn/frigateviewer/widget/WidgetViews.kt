@@ -3,6 +3,7 @@ package com.jtn.frigateviewer.widget
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.text.format.DateFormat
+import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
 import com.jtn.frigateviewer.R
@@ -70,6 +71,8 @@ private fun Context.emptyMessage(choice: WidgetChoice?, content: WidgetContent):
 
 private const val COMPACT_WIDTH_DP = 150
 private const val COMPACT_HEIGHT_DP = 95
+private const val COMPACT_LABEL_SP = 14f
+private const val LABEL_SP = 15f
 
 internal fun resizedCaption(context: Context, id: Int) = RemoteViews(context.packageName, R.layout.widget_camera).apply {
     fitCaption(context, id)
@@ -81,7 +84,7 @@ private fun RemoteViews.fitCaption(context: Context, id: Int) {
         options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT) in 1..COMPACT_HEIGHT_DP
     setViewVisibility(R.id.widget_status, if (compact) View.GONE else View.VISIBLE)
     setViewVisibility(R.id.widget_large_message, if (compact) View.GONE else View.VISIBLE)
-    setViewVisibility(R.id.widget_refresh_clearance, if (compact) View.VISIBLE else View.GONE)
+    setTextViewTextSize(R.id.widget_label, TypedValue.COMPLEX_UNIT_SP, if (compact) COMPACT_LABEL_SP else LABEL_SP)
     setViewVisibility(R.id.widget_compact_caption, if (compact) View.VISIBLE else View.GONE)
 }
 
