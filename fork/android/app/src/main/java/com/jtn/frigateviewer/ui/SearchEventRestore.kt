@@ -12,7 +12,7 @@ import java.time.LocalDate
 
 /** Save the inputs and cursor with this event screen. Re-read the rows from the current session. */
 @Composable
-internal fun restoreEventSearch(search: ReviewSearch, session: Session, reviewId: String) {
+internal fun RestoreEventSearchEffect(search: ReviewSearch, session: Session, reviewId: String) {
     val generation = session.settings.generation
     val saved = rememberSaveable(
         saver = Saver<Bundle, Bundle>(

@@ -518,6 +518,7 @@ class SearchTest {
         compose.onNode(row("Object 200")).assertIsDisplayed()
         assertEquals(position, list.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value(), 0f)
         compose.runOnIdle {
+            assertFalse(vm.search.refreshing)
             assertTrue(vm.search.staleAt(Instant.now()))
             assertEquals(201, (vm.search.results as Remote.Ready).value.reviews.size)
             assertEquals(count, searches("/api/review").size)

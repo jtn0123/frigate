@@ -11,7 +11,7 @@ import com.jtn.frigateviewer.data.TrackedObject
 @Composable
 internal fun searchEventSteps(vm: AppViewModel, session: Session, item: ReviewItem): Steps {
     val search = vm.search
-    restoreEventSearch(search, session, item.id)
+    RestoreEventSearchEffect(search, session, item.id)
     DisposableEffect(search) { onDispose(search::cancelOpening) }
     val hits = (search.results as? Remote.Ready)?.value ?: return Steps(null, null)
     // A lookup or page may arrive after Back or another step. Only replace the event that requested it.
