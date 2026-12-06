@@ -104,8 +104,13 @@ class WidgetSetupTest {
         val container = setUp()
         place(7)
 
-        ActivityScenario.launch<WidgetSetupActivity>(intent(7)).use {
+        ActivityScenario.launch<WidgetSetupActivity>(intent(7)).use { scenario ->
             awaitText("Yard")
+            scenario.onActivity { activity ->
+                val bars = androidx.core.view.WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+                assertFalse(bars.isAppearanceLightStatusBars)
+                assertFalse(bars.isAppearanceLightNavigationBars)
+            }
             assertEquals(0, compose.onAllNodes(hasText("Forbidden camera")).fetchSemanticsNodes().size)
             assertEquals(0, unlockAsked)
             val saved = runBlocking { container.settingsStore.settings.first { it.token == "renewed" } }

@@ -1,8 +1,22 @@
 <resources>
     <string name="alert_title">Camera alerts</string>
     <string name="alert_choose">Choose cameras</string>
-    <string name="alert_delay">Alerts can arrive up to about 15 minutes late, or later if Android delays checks or the server is offline. Tap an alert to open its review.</string>
-    <string name="alert_scope">Silent by default. One notification per camera.</string>
+    <string name="alert_delay">Alerts are silent, one per camera. They can arrive up to about 15 minutes late, or later if Android delays checks or the server is offline. Tap an alert to open its review.</string>
+    <string name="alert_channel_detail">Quiet alerts for cameras you turn on.</string>
+    <string name="alert_latest_objects">New alerts. Latest: %1$s.</string>
+    <plurals name="alert_summary_objects">
+        <item quantity="one">%2$s. Tap to review.</item>
+        <item quantity="other">%1$d new alerts. Latest: %2$s.</item>
+    </plurals>
+    <string name="alert_summary_paused">Paused</string>
+    <string name="alert_none_on">Off</string>
+    <string name="alert_expand">Expand camera alerts</string>
+    <string name="alert_collapse">Collapse camera alerts</string>
+    <string name="alert_clear_labels">Clear object labels</string>
+    <plurals name="alert_cameras_on">
+        <item quantity="one">%d camera on</item>
+        <item quantity="other">%d cameras on</item>
+    </plurals>
     <string name="alert_all">All</string>
     <string name="alert_objects">Objects: %1$s</string>
     <string name="alert_filter_title">Objects for %1$s</string>
@@ -13,7 +27,7 @@
     <string name="alert_unsubscribe">Turn off alerts for %1$s</string>
     <string name="alert_off">Alert notifications off</string>
     <string name="alert_loading">Checking camera access…</string>
-    <string name="alert_retry">Could not check camera access. Try again</string>
+    <string name="alert_access_failed">Could not check camera access.</string>
     <string name="alert_no_cameras">No cameras available to this account.</string>
     <string name="alert_lock">Camera alerts are paused while Require unlock is on.</string>
     <string name="alert_unsaved">Save your sign-in to enable camera alerts.</string>

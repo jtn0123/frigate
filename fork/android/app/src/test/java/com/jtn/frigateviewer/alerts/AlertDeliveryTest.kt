@@ -13,9 +13,13 @@ import androidx.work.WorkManager
 import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.WorkManagerTestInitHelper
 import com.jtn.frigateviewer.AppContainer
+import com.jtn.frigateviewer.data.Camera
+import com.jtn.frigateviewer.data.ReviewData
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.Session
+import com.jtn.frigateviewer.data.StartupGrid
+import com.jtn.frigateviewer.data.pictureOwner
 import com.jtn.frigateviewer.ui.json
 import com.jtn.frigateviewer.ui.testSettingsStore
 import java.io.File
@@ -104,6 +108,52 @@ class AlertDeliveryTest {
         check.run()
         assertEquals(0, server.server.requestCount)
         assertTrue(manager.activeNotifications.isEmpty())
+    }
+
+    @Test
+    fun alertShowsTheLatestEventsCameraObjectsAndStartTime() = runBlocking {
+        allow()
+        val key = "back_yard"
+        optIn(key)
+        val login = store.settings.first()
+        val camera = Camera(key, "Kitchen garden", 0, true, emptyMap(), 16, 9)
+        val grid = StartupGrid(login.pictureOwner, now, listOf(camera))
+        for (confirmed in listOf(true, false)) {
+            store.startup.save(login, grid.takeIf { confirmed })
+            server.server.enqueue(json("""{"allowed_cameras":["back_yard"]}"""))
+            val seconds = now / 1000.0
+            reviews(
+                yard.copy(
+                    id = "newest-$now",
+                    camera = key,
+                    startTime = seconds,
+                    data = ReviewData(objects = listOf("person-verified", "car")),
+                ),
+                yard.copy(id = "older-$now", camera = key, startTime = seconds - 1, data = ReviewData(objects = listOf("dog"))),
+            )
+            check.run()
+            val posted = manager.activeNotifications.single().notification
+            assertEquals(if (confirmed) "Kitchen garden" else "Back yard", posted.extras.getCharSequence("android.title"))
+            assertEquals("2 new alerts. Latest: Person, Car.", posted.extras.getCharSequence("android.text"))
+            assertEquals(now, posted.`when`)
+            assertTrue(posted.extras.getBoolean("android.showWhen"))
+            assertEquals("Quiet alerts for cameras you turn on.", manager.getNotificationChannel(posted.channelId).description)
+            now += 301_000
+        }
+    }
+
+    @Test
+    fun notificationTimeUsesThePhoneClockWhenTheServerClockIsAheadOrBehind() {
+        allow()
+        val cursor = AlertCursor(0, enabledServerMs = 0)
+        for (offset in listOf(60_000L, -60_000L)) {
+            val event = yard.copy(startTime = (now + offset) / 1000.0, data = ReviewData(objects = listOf("dog")))
+            val batch = cursor.advance("yard", listOf(event), now, offset)
+            notices.show(1L, "yard", "Yard", batch)
+            val posted = manager.activeNotifications.single().notification
+            assertEquals(now, posted.`when`)
+            assertEquals("Dog. Tap to review.", posted.extras.getCharSequence("android.text"))
+        }
     }
 
     @Test

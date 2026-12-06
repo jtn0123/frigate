@@ -1,0 +1,14 @@
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt">
+    <background android:drawable="@color/ic_launcher_background" />
+    <foreground>
+        <aapt:attr name="android:drawable">
+            <vector android:width="108dp" android:height="108dp"
+                android:viewportWidth="48" android:viewportHeight="48">
+                <group android:translateX="12" android:translateY="12">
+                    <path android:fillColor="#FFFFFF" android:pathData="M5,5h14v2H5z M5,11h14v2H5z M5,17h10v2H5z" />
+                </group>
+            </vector>
+        </aapt:attr>
+    </foreground>
+</adaptive-icon>

@@ -42,7 +42,7 @@ fun Toggle(
         if (icon != null) Icon(icon, contentDescription = null, tint = Palette.TextSecondary)
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(description, style = MaterialTheme.typography.bodySmall, color = Palette.TextSecondary)
+            Text(description, style = MaterialTheme.typography.bodyMedium, color = Palette.TextSecondary)
         }
         Switch(checked = checked, onCheckedChange = null, enabled = enabled, colors = switchColors())
     }

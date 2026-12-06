@@ -3,14 +3,18 @@ package com.jtn.frigateviewer.widget
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Intent
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -19,7 +23,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Login
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.VideocamOff
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
@@ -42,7 +45,9 @@ import com.jtn.frigateviewer.ui.AppTheme
 import com.jtn.frigateviewer.ui.EmptyAction
 import com.jtn.frigateviewer.ui.EmptyState
 import com.jtn.frigateviewer.ui.FrigateTheme
+import com.jtn.frigateviewer.ui.Group
 import com.jtn.frigateviewer.ui.LockScreen
+import com.jtn.frigateviewer.ui.Palette
 import com.jtn.frigateviewer.ui.PickerChoice
 import com.jtn.frigateviewer.ui.RemoteContent
 import com.jtn.frigateviewer.ui.ScreenHeader
@@ -76,7 +81,7 @@ class WidgetSetupActivity : ComponentActivity() {
             finish()
             return
         }
-        enableEdgeToEdge()
+        enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         readSettings()
         setContent {
             FrigateTheme(theme) {
@@ -165,7 +170,7 @@ fun WidgetSetupScreen(
     selectedCamera: String? = null,
     onPick: (Camera) -> Unit,
 ) {
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().background(Palette.Chrome)) {
         ScreenHeader(title = stringResource(R.string.widget_setup_title), subtitle = stringResource(R.string.widget_setup_subtitle)) {
             IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.cancel)) }
         }
@@ -185,10 +190,13 @@ fun WidgetSetupScreen(
                     return@RemoteContent
                 }
                 val state = rememberLazyListState(list.indexOfFirst { it.name == selectedCamera }.coerceAtLeast(0))
-                LazyColumn(Modifier.navigationBarsPadding().selectableGroup(), state = state) {
-                    items(list, key = { it.name }) { camera ->
-                        PickerChoice(camera.label, camera.name == selectedCamera, horizontalPadding = 20.dp) { onPick(camera) }
-                        HorizontalDivider()
+                Column(Modifier.navigationBarsPadding().padding(horizontal = 12.dp, vertical = 16.dp)) {
+                    Group(title = null) {
+                        LazyColumn(Modifier.selectableGroup(), state = state) {
+                            items(list, key = { it.name }) { camera ->
+                                PickerChoice(camera.label, camera.name == selectedCamera, horizontalPadding = 8.dp) { onPick(camera) }
+                            }
+                        }
                     }
                 }
             }

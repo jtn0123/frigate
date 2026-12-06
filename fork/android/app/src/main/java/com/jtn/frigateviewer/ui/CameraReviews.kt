@@ -36,8 +36,8 @@ internal fun AppViewModel.resumeCameraReviews() {
     }
 }
 
-/** Leaves any open screens for the Review tab, filtered to one camera and severity. */
-internal fun AppViewModel.openReviewTab(camera: String, severity: Severity) {
+/** Leaves any open screens for the Review tab, filtered to a severity and optionally a camera. */
+internal fun AppViewModel.openReviewTab(camera: String?, severity: Severity) {
     nav.clear()
     reviewStore.calendar.reset()
     cameraFilter = camera

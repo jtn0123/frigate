@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.util.Log
 import com.jtn.frigateviewer.MainActivity
 import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.WIDGET_REVIEW_ALERTS
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.work.WidgetWorker
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -99,6 +100,7 @@ class CameraWidget : AppWidgetProvider() {
             runCatching {
                 val error = views(context, id, null, WidgetContent.Failed(Failure.BadResponse))
                 error.setTextViewText(R.id.widget_message, context.getString(R.string.widget_failed))
+                error.setContentDescription(android.R.id.background, context.getString(R.string.widget_failed))
                 manager.updateAppWidget(id, error)
             }.onFailure { Log.w(LOG_TAG, "Widget $id could not show its error") }
         }
@@ -126,6 +128,14 @@ class CameraWidget : AppWidgetProvider() {
                 .putExtra(com.jtn.frigateviewer.WidgetLaunch.EXTRA_TOKEN, com.jtn.frigateviewer.WidgetLaunch.token(context))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        internal fun reviewIntent(context: Context): PendingIntent = PendingIntent.getActivity(
+            context,
+            0,
+            Intent(context, MainActivity::class.java).setAction(WIDGET_REVIEW_ALERTS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE,
         )
 
         internal fun setupIntent(context: Context, id: Int): PendingIntent = PendingIntent.getActivity(
