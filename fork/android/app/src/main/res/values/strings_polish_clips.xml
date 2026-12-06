@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="clip_length">Clip length %1$s</string>
+    <string name="clip_earlier">Earlier</string>
+    <string name="clip_later">Later</string>
+    <string name="clips_empty_detail">Clips you save from an event or the timeline appear here.</string>
+    <string name="clips_delete_detail">Delete “%1$s” from the server? Copies on your phone stay.</string>
+    <string name="clip_notification_saved">Saved to Movies/Frigate. Tap to play.</string>
+    <string name="clip_permission_title">Show clip notifications?</string>
+    <string name="clip_permission_detail">Get a notification when your clip finishes saving. Camera alerts stay off unless you turn them on.</string>
+    <string name="clip_permission_continue">Continue</string>
+    <string name="clip_permission_skip">Not now</string>
+    <string name="clip_gallery_note">Other apps with media access can see saved clips and frames in your gallery.</string>
+    <string name="clip_title_date">%1$s %2$s</string>
+    <string name="clip_length_parts">%1$s %2$s</string>
+    <plurals name="clip_seconds">
+        <item quantity="one">%1$d s</item>
+        <item quantity="other">%1$d s</item>
+    </plurals>
+    <plurals name="clip_minutes">
+        <item quantity="one">%1$d min</item>
+        <item quantity="other">%1$d min</item>
+    </plurals>
+    <string name="clip_title_parts">%1$s · %2$s</string>
+</resources>

@@ -80,7 +80,7 @@ class ClipWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             } catch (_: UntrustedNetwork) {
                 return if (runAttemptCount < MAX_RETRIES) Result.retry() else Result.failure(Failure.Offline.toData())
             }
-            promote(request, downloading = false)
+            promote(request, downloading = request.existingExportId != null)
             val media = container.mediaFiles ?: return Result.failure()
             coroutineScope {
                 val session = container.resumeSession(saved, this)
@@ -156,18 +156,18 @@ class ClipWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             onStarted = { rememberExport(it) },
         ) {
             setProgress(workDataOf(KEY_STAGE to STAGE_DOWNLOADING, KEY_EXPORT to waitingFor))
-            promote(request, downloading = true)
+            if (request.existingExportId == null) promote(request, downloading = true)
         }
     }
 
     /** Says how it went, and gives the clip's URI, or the failure, to the screens. */
     private fun finished(request: ClipRequest, outcome: Remote<String>): Result = when (outcome) {
         is Remote.Ready -> {
-            notifications.saved(request, outcome.value)
+            if (!request.sharing) notifications.saved(request, outcome.value)
             Result.success(workDataOf(KEY_URI to outcome.value, KEY_EXPORT to waitingFor))
         }
         is Remote.Failed -> {
-            notifications.failed(request, outcome.failure)
+            if (!request.sharing) notifications.failed(request, outcome.failure)
             Result.failure(outcome.failure.toData())
         }
         Remote.Loading -> Result.failure()
@@ -188,7 +188,7 @@ class ClipWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     /** Asked for before Android 12, where expedited work runs as a foreground service. */
     override suspend fun getForegroundInfo(): ForegroundInfo {
         val request = clipRequestOf(inputData) ?: ClipRequest("", "", 0, 0, "")
-        return notifications.progress(request, downloading = false)
+        return notifications.progress(request, downloading = request.existingExportId != null)
     }
 
     internal companion object {
@@ -222,7 +222,7 @@ class WorkClipJobs(private val context: Context) : ClipJobs {
         manager.enqueueUniqueWork(name, ExistingWorkPolicy.KEEP, work).await()
         val followed = manager.getWorkInfosForUniqueWorkFlow(name).mapNotNull { it.lastOrNull() }.transformWhile { info ->
             (info.progress.getString(ClipWorker.KEY_EXPORT) ?: info.outputData.getString(ClipWorker.KEY_EXPORT))?.let(onExport)
-            emit(clipStateOf(info))
+            emit(clipStateOf(info, request.existingExportId != null))
             !info.state.isFinished
         }
         // WorkManager reports each change to the work; the screens need only those of its state.
@@ -237,11 +237,11 @@ class WorkClipJobs(private val context: Context) : ClipJobs {
         fun uniqueName(itemId: String) = "clip-$itemId"
 
         /** How work [info] is going; null once it was cancelled. */
-        fun clipStateOf(info: WorkInfo): ClipState? = when (info.state) {
-            WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> ClipState.Preparing
+        fun clipStateOf(info: WorkInfo, existing: Boolean): ClipState? = when (info.state) {
+            WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> if (existing) ClipState.Downloading else ClipState.Preparing
             WorkInfo.State.RUNNING -> {
                 val downloading = info.progress.getString(ClipWorker.KEY_STAGE) == ClipWorker.STAGE_DOWNLOADING
-                if (downloading) ClipState.Downloading else ClipState.Preparing
+                if (downloading || existing) ClipState.Downloading else ClipState.Preparing
             }
             WorkInfo.State.SUCCEEDED -> ClipState.Saved(info.outputData.getString(ClipWorker.KEY_URI).orEmpty())
             WorkInfo.State.FAILED -> ClipState.Failed(failureOf(info.outputData))
@@ -263,12 +263,30 @@ private const val KEY_END = "end"
 private const val KEY_NAME = "name"
 
 internal fun ClipRequest.toData(): Data =
-    workDataOf(KEY_ITEM to itemId, KEY_CAMERA to camera, KEY_START to start, KEY_END to end, KEY_NAME to name)
+    workDataOf(
+        KEY_ITEM to itemId,
+        KEY_CAMERA to camera,
+        KEY_START to start,
+        KEY_END to end,
+        KEY_NAME to name,
+        "existingExportId" to existingExportId,
+        "cameraLabel" to cameraLabel,
+        "sharing" to sharing,
+    )
 
 internal fun clipRequestOf(data: Data): ClipRequest? {
     val item = data.getString(KEY_ITEM) ?: return null
     val camera = data.getString(KEY_CAMERA) ?: return null
-    return ClipRequest(item, camera, data.getLong(KEY_START, 0), data.getLong(KEY_END, 0), data.getString(KEY_NAME).orEmpty())
+    return ClipRequest(
+        item,
+        camera,
+        data.getLong(KEY_START, 0),
+        data.getLong(KEY_END, 0),
+        data.getString(KEY_NAME).orEmpty(),
+        data.getString("existingExportId"),
+        data.getString("cameraLabel") ?: camera,
+        data.getBoolean("sharing", false),
+    )
 }
 
 private const val KEY_FAILURE = "failure"

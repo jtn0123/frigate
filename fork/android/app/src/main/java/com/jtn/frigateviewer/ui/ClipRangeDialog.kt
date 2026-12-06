@@ -25,11 +25,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -75,7 +78,8 @@ internal fun TimelineClipAction(vm: AppViewModel, session: Session, camera: Came
         ClipRangeDialog(at, at, now, onDismiss = { anchor = null }) { range ->
             anchor = null
             val name = clipName(camera.label, range)
-            val request = ClipRequest("$key/${range.start}/${range.end}", camera.name, range.start, range.end, name)
+            val request =
+                ClipRequest("$key/${range.start}/${range.end}", camera.name, range.start, range.end, name, cameraLabel = camera.label)
             if (vm.clips.save(session.api, key, request) != null) requestPermission()
         }
     }
@@ -128,6 +132,7 @@ internal fun ClipRangeForm(
 ) {
     var from by rememberSaveable(start) { mutableStateOf((-minOf(PADDING_SECONDS, start)).toString()) }
     var to by rememberSaveable(end) { mutableStateOf((if (ongoing) -LIVE_EDGE_SECONDS else PADDING_SECONDS).toString()) }
+    val haptics = LocalHapticFeedback.current
     val range = offsetRange(start, end, from, to)
     val error = range.validationError(now)
     Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
@@ -141,6 +146,12 @@ internal fun ClipRangeForm(
                 if (ongoing) Text(stringResource(R.string.clip_ongoing_hint), style = MaterialTheme.typography.bodyMedium)
                 RangeEdge(start, from, true, error != null) { from = it }
                 RangeEdge(end, to, false, error != null) { to = it }
+                if (error == null && range != null) {
+                    Text(
+                        stringResource(R.string.clip_length, formatDuration(range.start.toDouble(), range.end.toDouble()).resolve()),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
                 if (error != null) {
                     Text(
                         stringResource(error),
@@ -148,10 +159,16 @@ internal fun ClipRangeForm(
                         color = Palette.Alert,
                     )
                 }
+                Text(stringResource(R.string.clip_gallery_note), style = MaterialTheme.typography.bodySmall, color = Palette.TextSecondary)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
-                TextButton(enabled = error == null, onClick = { range?.let(onSave) }) { Text(stringResource(R.string.clip_confirm_save)) }
+                TextButton(enabled = error == null, onClick = {
+                    range?.let {
+                        haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                        onSave(it)
+                    }
+                }) { Text(stringResource(R.string.clip_confirm_save)) }
             }
         }
     }
@@ -168,7 +185,7 @@ private fun RangeEdge(anchor: Long, offset: String, start: Boolean, invalid: Boo
             singleLine = true,
             isError = invalid,
             modifier = Modifier.fillMaxWidth(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, imeAction = if (start) ImeAction.Next else ImeAction.Done),
             supportingText = {
                 offset.toIntOrNull()?.let {
                     val time = (anchor + it).toDouble()
@@ -176,7 +193,11 @@ private fun RangeEdge(anchor: Long, offset: String, start: Boolean, invalid: Boo
                 }
             },
         )
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            itemVerticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+        ) {
+            Text(stringResource(if (start) R.string.clip_earlier else R.string.clip_later), style = MaterialTheme.typography.bodySmall)
             listOf(
                 Triple(30, R.string.clip_30s, R.string.clip_30s_spoken),
                 Triple(60, R.string.clip_1m, R.string.clip_1m_spoken),

@@ -258,7 +258,9 @@ private fun TimelinePlayback(
             PlayheadClock(position, day.date.takeUnless { rolling })
         }
         val clipKey = timelineClipKey(camera.name)
-        vm.clips.states[clipKey]?.let { ClipStatus(it) { vm.clips.shareClip(clipKey) } }
+        vm.clips.states[clipKey]?.let {
+            ClipStatus(it, onSavedClips = { vm.nav.push(Overlay.SavedClips()) }) { vm.clips.shareClip(clipKey) }
+        }
         TimelineStrip(
             compact = compact,
             from = from,

@@ -11,6 +11,8 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import com.jtn.frigateviewer.WAIT_MS
 import com.jtn.frigateviewer.data.ClipRequest
 import com.jtn.frigateviewer.data.EXPORT_POLL_MS
@@ -46,7 +48,7 @@ class SavedClipsScreenTest {
     @get:Rule val temp = TemporaryFolder()
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private val info = """{"id":"clip1","name":"Door opens","camera":"porch","date":10,"video_path":"/media/frigate/exports/door.mp4"}"""
+    private var info = """{"id":"clip1","name":"Door opens","camera":"porch","date":10,"video_path":"/media/frigate/exports/door.mp4"}"""
 
     private val making = info.dropLast(1) + ""","in_progress":true}"""
 
@@ -85,7 +87,7 @@ class SavedClipsScreenTest {
     @After
     fun close() = scope.cancel()
 
-    private fun open(role: String? = "admin", deleteCode: Int = 200): AppViewModel {
+    private fun open(role: String? = "admin", deleteCode: Int = 200, listedName: String = "Door opens"): AppViewModel {
         val vm = compose.showApp(server.server, temp.root, scope, media = media) { request ->
             val path = request.url.encodedPath
             calls += path
@@ -110,7 +112,7 @@ class SavedClipsScreenTest {
         }
         compose.onNodeWithText("Settings").performClick()
         compose.onNodeWithText("Saved clips").performClick()
-        compose.awaitText("Door opens")
+        compose.awaitText(listedName)
         return vm
     }
 
@@ -140,17 +142,39 @@ class SavedClipsScreenTest {
         if (inProgress) """"in_progress":true}""" else """"in_progress":false,"video_path":"/media/frigate/exports/started.mp4"}"""
 
     @Test
+    fun aGeneratedTitleIsTheSameInTheRowDialogPlayerAndItsActions() {
+        val start = java.time.LocalDateTime.of(2020, 10, 28, 15, 30).atZone(java.time.ZoneId.systemDefault()).toEpochSecond()
+        val raw = clipName("Porch", com.jtn.frigateviewer.data.ClipRange(start, start + 300))
+        info = info.replace("Door opens", raw).replace("\"date\":10", "\"date\":$start")
+        val title = "porch · Oct 28, 2020 ${formatTime(start.toDouble())} · 5 min"
+        val vm = open(listedName = title)
+        compose.onNodeWithContentDescription("Delete, $title").performClick()
+        compose.onNodeWithText("Delete “$title” from the server? Copies on your phone stay.").assertExists()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.awaitMain(what = "delete confirmation to close") {
+            compose.onAllNodesWithText("Delete saved clip?").fetchSemanticsNodes().isEmpty()
+        }
+        compose.onNodeWithContentDescription("Play, $title").performClick()
+        compose.awaitMain { vm.nav.overlays.last() == Overlay.SavedClips("clip1") && "/api/exports/clip1" in calls }
+        compose.awaitText(title)
+        compose.onNodeWithContentDescription("Download to phone, $title").assertExists()
+        compose.onNodeWithContentDescription("Save and share, $title").assertExists()
+        compose.onNodeWithText(raw).assertDoesNotExist()
+    }
+
+    @Test
     fun listPlaysAnExportDownloadsAndSharesItThenConfirmsDeletion() {
         val vm = open()
         compose.onNodeWithText("Sorted by recording time").assertExists()
         compose.onNodeWithText("Ready").assertExists()
-        compose.onNodeWithContentDescription("Play, Door opens").performClick()
+        compose.onNodeWithText("Door opens").performClick()
         compose.awaitMain { vm.nav.overlays.last() == Overlay.SavedClips("clip1") && "/api/exports/clip1" in calls }
         compose.awaitMain { "/exports/door.mp4" in calls }
+        compose.onNodeWithContentDescription("Download to phone, Door opens").performClick()
+        compose.awaitText("Saved to Movies/Frigate")
+        compose.onNodeWithContentDescription("Share, Door opens").performClick()
         compose.runOnIdle { vm.nav.back() }
         compose.awaitText("Door opens")
-        compose.onNodeWithContentDescription("Download to phone, Door opens").performClick()
-        compose.awaitText("Saved to Movies/Frigate in your gallery, where other apps with media access can see it.")
         assertEquals(listOf("Door opens.mp4: MP4"), saved)
         compose.onNodeWithContentDescription("Download to phone, Door opens").assertIsNotEnabled()
         compose.runOnIdle { vm.clips.download(vm.session!!.api, ExportInfo("clip1"), sharing = false) }
@@ -158,11 +182,15 @@ class SavedClipsScreenTest {
         compose.runOnIdle { assertEquals(null, vm.clips.share) }
         assertEquals(1, saved.size)
         compose.onNodeWithContentDescription("Delete, Door opens").performClick()
+        compose.onNodeWithText("Delete saved clip?").assertExists()
+        compose.onNodeWithText("Delete “Door opens” from the server? Copies on your phone stay.").assertExists()
         compose.onNodeWithText("Cancel").performClick()
         assertTrue(deletes.isEmpty())
         compose.onNodeWithContentDescription("Delete, Door opens").performClick()
         compose.onNodeWithText("Delete").performClick()
         compose.awaitText("No saved clips")
+        compose.onNodeWithText("Clips you save from an event or the timeline appear here.").assertExists()
+        compose.onNodeWithText("Sorted by recording time").assertDoesNotExist()
         assertEquals(listOf("""POST {"ids":["clip1"]}"""), deletes)
     }
 
@@ -170,10 +198,19 @@ class SavedClipsScreenTest {
     fun sharingFromAnotherPhoneDownloadsTheExistingFileOnce() {
         val vm = open("viewer")
         compose.onNodeWithContentDescription("Save and share, Door opens").performClick()
-        compose.awaitText("Saved to Movies/Frigate in your gallery, where other apps with media access can see it.")
+        compose.awaitText("Saved to Movies/Frigate")
         compose.runOnIdle { assertEquals(null, vm.clips.share) }
         assertEquals(listOf("Door opens.mp4: MP4"), saved)
         assertTrue(calls.none { it.startsWith("/api/export/") })
+    }
+
+    @Test
+    fun pullingDownRereadsTheNewestPage() {
+        open()
+        pending = true
+        compose.onNode(hasScrollToKeyAction()).performTouchInput { swipeDown() }
+        compose.awaitText("In progress")
+        assertEquals(List(2) { "/api/exports?limit=100" }, pages)
     }
 
     @Test
@@ -305,6 +342,8 @@ class SavedClipsScreenTest {
         open(deleteCode = 400)
         confirmDelete()
         compose.awaitText("This clip is still in use. Try deleting it later.")
+        compose.onNodeWithContentDescription("Dismiss").performClick()
+        compose.onNodeWithText("This clip is still in use. Try deleting it later.").assertDoesNotExist()
         compose.onNodeWithText("Door opens").assertExists()
     }
 
