@@ -197,6 +197,12 @@ private fun SignedIn(vm: AppViewModel, session: Session) {
         }
     }
 
+    LaunchedEffect(vm.search.notice) {
+        vm.search.notice?.let { text ->
+            snackbar.showSnackbar(text.resolve(res), duration = SnackbarDuration.Long)
+            vm.search.noticeShown()
+        }
+    }
     LaunchedEffect(vm.clips.notice) {
         vm.clips.notice?.let { text ->
             snackbar.showSnackbar(text.resolve(res), withDismissAction = true, duration = SnackbarDuration.Long)

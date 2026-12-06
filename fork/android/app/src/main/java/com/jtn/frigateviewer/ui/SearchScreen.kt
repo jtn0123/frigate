@@ -7,10 +7,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -22,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SearchOff
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DateRangePicker
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -31,10 +36,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SelectableDates
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberDateRangePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -47,10 +51,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -75,34 +82,32 @@ fun SearchScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
     val search = vm.search
     DisposableEffect(search) { onDispose(search::cancelOpening) }
     val inputs = search.inputs
-    LaunchedEffect(inputs) { search.run(session.api) }
-    LaunchedEffect(Unit) { search.loadLabels(session.api) }
-    val snackbar = remember { SnackbarHostState() }
-    val res = LocalResources.current
-    LaunchedEffect(search.notice) {
-        search.notice?.let {
-            snackbar.showSnackbar(it.resolve(res))
-            search.noticeShown()
-        }
+    // A covered Search keeps its loaded pages and scroll position for Back.
+    var visited by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(inputs) {
+        val now = Instant.now()
+        search.run(session.api, force = !visited && search.staleAt(now), now = now)
+        visited = true
     }
+    LaunchedEffect(Unit) { search.loadLabels(session.api) }
 
-    Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize().background(Palette.Chrome)) {
-            DetailHeader(stringResource(R.string.rev_search), onBack = { vm.nav.back() })
-            if (vm.semanticSearch) DescriptionField(inputs.query) { search.inputs = inputs.copy(query = it) }
-            SearchFilters(vm, search)
-            TabSheet(Modifier.padding(top = 4.dp)) {
-                RemoteContent(search.results, onRetry = { search.run(session.api, force = true) }) { hits ->
+    Column(Modifier.fillMaxSize().background(Palette.Chrome)) {
+        DetailHeader(stringResource(R.string.rev_search), onBack = { vm.nav.back() })
+        if (vm.semanticSearch) DescriptionField(inputs.query) { search.inputs = inputs.copy(query = it) }
+        SearchFilters(vm, search)
+        TabSheet(Modifier.padding(top = 4.dp)) {
+            RemoteContent(search.results, onRetry = { search.run(session.api, force = true) }) { hits ->
+                PullToRefreshBox(isRefreshing = false, onRefresh = { search.run(session.api, force = true) }) {
                     SearchResults(vm, session, imageLoader, hits)
                 }
             }
         }
-        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(16.dp))
     }
 }
 
 @Composable
 private fun DescriptionField(submitted: String, onSearch: (String) -> Unit) {
+    val focus = LocalFocusManager.current
     var text by rememberSaveable { mutableStateOf(submitted) }
     OutlinedTextField(
         value = text,
@@ -120,7 +125,10 @@ private fun DescriptionField(submitted: String, onSearch: (String) -> Unit) {
         },
         singleLine = true,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { onSearch(text) }),
+        keyboardActions = KeyboardActions(onSearch = {
+            focus.clearFocus()
+            onSearch(text)
+        }),
     )
 }
 
@@ -142,12 +150,12 @@ private fun SearchFilters(vm: AppViewModel, search: ReviewSearch) {
         search.inputs = inputs.copy(cameras = inputs.cameras.toggle(camera.name))
     }
     if (search.labels.isNotEmpty()) {
-        ChipRow(search.labels, selected = { it in inputs.labels }, label = { it.replaceFirstChar(Char::uppercase) }) { label ->
+        ChipRow(search.labels, selected = { it in inputs.labels }, label = { displayObjectLabel(it) }) { label ->
             search.inputs = inputs.copy(labels = inputs.labels.toggle(label))
         }
     }
     if (pickingDates) {
-        DatesDialog(onDismiss = { pickingDates = false }) { from, to ->
+        DatesDialog(inputs.from, inputs.to, onDismiss = { pickingDates = false }) { from, to ->
             pickingDates = false
             search.inputs = inputs.copy(range = SearchRange.CUSTOM, from = from, to = to)
         }
@@ -158,6 +166,7 @@ private fun <T> Set<T>.toggle(value: T): Set<T> = if (value in this) this - valu
 
 @Composable
 private fun <T> ChipRow(items: List<T>, selected: (T) -> Boolean, label: @Composable (T) -> String, onClick: (T) -> Unit) {
+    val haptics = LocalHapticFeedback.current
     LazyRow(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -166,7 +175,10 @@ private fun <T> ChipRow(items: List<T>, selected: (T) -> Boolean, label: @Compos
             val on = selected(item)
             FilterChip(
                 selected = on,
-                onClick = { onClick(item) },
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                    onClick(item)
+                },
                 label = { Text(label(item), maxLines = 1) },
                 colors = chipColors(),
                 border = chipBorder(on),
@@ -177,8 +189,10 @@ private fun <T> ChipRow(items: List<T>, selected: (T) -> Boolean, label: @Compos
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DatesDialog(onDismiss: () -> Unit, onPick: (LocalDate, LocalDate) -> Unit) {
+private fun DatesDialog(from: LocalDate?, to: LocalDate?, onDismiss: () -> Unit, onPick: (LocalDate, LocalDate) -> Unit) {
     val state = rememberDateRangePickerState(
+        initialSelectedStartDateMillis = from?.atStartOfDay(ZoneOffset.UTC)?.toInstant()?.toEpochMilli(),
+        initialSelectedEndDateMillis = to?.atStartOfDay(ZoneOffset.UTC)?.toInstant()?.toEpochMilli(),
         selectableDates = object : SelectableDates {
             override fun isSelectableDate(utcTimeMillis: Long) = isPickableDay(utcTimeMillis)
         },
@@ -226,7 +240,8 @@ private fun SearchResults(vm: AppViewModel, session: Session, imageLoader: Image
         )
         return
     }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+    val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp + bottom)) {
         val byDay = hits.reviews.groupBy { localDate(it.startTime) }
         byDay.forEach { (day, items) ->
             item(key = "day-${day.toEpochDay()}") { ResultDay(dayLabel(day).resolve(), items.size) }
@@ -238,7 +253,14 @@ private fun SearchResults(vm: AppViewModel, session: Session, imageLoader: Image
             }
         }
         items(hits.objects, key = { it.id }) { found ->
-            ObjectRow(found, found.title(vm.reviewStore.objectAttributes), vm.cameraLabel(found.camera), session, imageLoader) {
+            ObjectRow(
+                found,
+                found.title(vm.reviewStore.objectAttributes),
+                vm.cameraLabel(found.camera),
+                session,
+                imageLoader,
+                opening = vm.search.openingId == found.id,
+            ) {
                 vm.search.openObject(session.api, found) { item ->
                     if (vm.nav.overlays.lastOrNull() == Overlay.Search) vm.openEvent(item)
                 }
@@ -249,7 +271,12 @@ private fun SearchResults(vm: AppViewModel, session: Session, imageLoader: Image
                 TextButton(onClick = {
                     vm.search.more(session.api)
                 }, enabled = !vm.search.loadingMore, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.search_show_more))
+                    if (vm.search.loadingMore) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text(stringResource(R.string.search_loading_more), Modifier.padding(start = 8.dp))
+                    } else {
+                        Text(stringResource(R.string.search_show_more))
+                    }
                 }
             }
         }
@@ -274,6 +301,7 @@ private fun ObjectRow(
     cameraLabel: String,
     session: Session,
     imageLoader: ImageLoader,
+    opening: Boolean,
     onClick: () -> Unit,
 ) {
     Row(
@@ -283,13 +311,26 @@ private fun ObjectRow(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        AsyncImage(
-            model = session.api.objectThumbnailUrl(found.id),
-            imageLoader = imageLoader,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.width(96.dp).aspectRatio(1f).clip(RoundedCornerShape(10.dp)).background(Palette.SurfaceHigh),
-        )
+        Box(
+            Modifier.width(96.dp).aspectRatio(1f).clip(RoundedCornerShape(10.dp)).background(Palette.SurfaceHigh),
+            contentAlignment = Alignment.Center,
+        ) {
+            AsyncImage(
+                model = session.api.objectThumbnailUrl(found.id),
+                imageLoader = imageLoader,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            if (opening) {
+                val description = stringResource(R.string.search_opening_result)
+                CircularProgressIndicator(
+                    Modifier.background(Palette.Surface, RoundedCornerShape(50)).padding(6.dp).size(20.dp)
+                        .semantics { contentDescription = description },
+                    strokeWidth = 2.dp,
+                )
+            }
+        }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
             found.description?.let {

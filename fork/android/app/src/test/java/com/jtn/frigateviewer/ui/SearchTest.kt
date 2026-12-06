@@ -1,19 +1,35 @@
 package com.jtn.frigateviewer.ui
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotFocused
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.SearchFilter
 import java.time.Instant
 import java.time.LocalDate
@@ -89,16 +105,30 @@ class SearchTest {
     private val foundVan =
         """{"id": "o1", "camera": "yard", "label": "car", "start_time": 1790000000, "sub_label":"Delivery van","data": {"recognized_license_plate":"ABC123","description": "A white van parks"}}"""
 
-    private fun show(semantic: Boolean = false, lookup: () -> Unit = {}): AppViewModel =
-        compose.showApp(serverRule.server, temp.root, scope) { request ->
+    private val ticks = mutableListOf<HapticFeedbackType>()
+    private val feedback = object : HapticFeedback {
+        override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) {
+            ticks += hapticFeedbackType
+        }
+    }
+
+    private fun show(semantic: Boolean = false, secondStatus: Int = 200, lookup: () -> Unit = {}): AppViewModel =
+        compose.showApp(serverRule.server, temp.root, scope, content = { vm ->
+            CompositionLocalProvider(LocalHapticFeedback provides feedback) { App(vm) }
+        }) { request ->
             requests += request
             when (request.url.encodedPath) {
                 "/api/fork/app/config" -> json(
                     """{"cameras": {"front": {"friendly_name": "Front"}, "yard": {}}, "semantic_search": {"enabled": $semantic}}""",
                 )
-                "/api/labels" -> json("""["person", "car"]""")
+                "/api/labels" -> json("""["person", "license_plate"]""")
                 "/api/review" -> if (request.url.queryParameter("after") == null) null else json("[$oldReview]")
-                "/api/events/search" -> json("[$foundVan]")
+                "/api/events/search" -> {
+                    val second = foundVan.replace("o1", "o2").replace("A white van parks", "The van leaves")
+                        .replace("\"car\"", "\"license_plate\"")
+                    json("[$foundVan,$second]")
+                }
+                "/api/review/event/o2" -> json(oldReview, secondStatus)
                 "/api/review/event/o1" -> {
                     lookup()
                     json(oldReview)
@@ -107,6 +137,7 @@ class SearchTest {
             }
         }
 
+    private val resultsList = SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
     private val isChip = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox)
 
     private fun chip(label: String) = hasText(label) and isChip
@@ -133,9 +164,10 @@ class SearchTest {
         awaitRow("Person")
         compose.onNode(chip("Front")).performClick()
         awaitSearch("cameras", "front")
-        compose.awaitMain { compose.onAllNodes(chip("Car")).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNode(chip("Car")).performClick()
-        awaitSearch("labels", "car")
+        compose.awaitMain { compose.onAllNodes(chip("License plate")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(chip("License plate")).performClick()
+        awaitSearch("labels", "license_plate")
+        assertEquals(listOf(HapticFeedbackType.SegmentTick, HapticFeedbackType.SegmentTick), ticks)
         awaitRow("Person")
 
         // Each day of results is a heading, for moving through them with a screen reader.
@@ -165,6 +197,7 @@ class SearchTest {
         try {
             compose.onNode(row("A white van parks")).performClick()
             compose.awaitMain { requests.any { it.url.encodedPath == "/api/review/event/o1" } }
+            compose.onNodeWithContentDescription("Opening result…", useUnmergedTree = true).assertExists()
             compose.onNodeWithContentDescription("Back").performClick()
         } finally {
             reply.countDown()
@@ -181,35 +214,186 @@ class SearchTest {
         compose.onNode(hasSetTextAction()).performTextInput("white van")
         compose.onNode(hasSetTextAction()).performImeAction()
         compose.awaitText("A white van parks")
+        compose.onNode(hasSetTextAction()).assertIsNotFocused()
         assertTrue(searches("/api/events/search").any { it.url.queryParameter("query") == "white van" })
 
         compose.onNode(row("A white van parks")).performClick()
         compose.awaitMain { vm.nav.overlays.last() == Overlay.Event("r1") }
         compose.onNodeWithText("Car: Delivery van, ABC123").assertExists()
         compose.onNodeWithText("A white van parks").assertExists()
+        compose.onNodeWithText("Newer").assertIsNotEnabled()
+        compose.onNodeWithText("Older").performClick()
+        compose.awaitText("The van leaves")
+        compose.onNodeWithText("License plate: Delivery van, ABC123").assertExists()
+        compose.onNodeWithText("Older").assertIsNotEnabled()
+        compose.onNodeWithText("Newer").performClick()
+        compose.awaitText("A white van parks")
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNode(hasSetTextAction() and hasText("white van")).assertExists()
+        compose.onNode(row("The van leaves")).assertExists()
+    }
+
+    @Test
+    fun aFailedDescriptionStepShowsANoticeOnTheOpenEvent() {
+        val vm = show(semantic = true, secondStatus = 404)
+        compose.runOnIdle {
+            vm.search.inputs = SearchInputs(query = "van")
+            vm.nav.push(Overlay.Search)
+        }
+        compose.awaitText("A white van parks")
+        compose.onNode(row("A white van parks")).performClick()
+        compose.awaitMain { vm.nav.overlays.last() == Overlay.Event("r1") }
+        compose.onNodeWithText("Older").performClick()
+        compose.awaitText("Could not open it", substring = true)
+        compose.onNodeWithText("Newer").assertIsNotEnabled()
+        compose.runOnIdle { assertEquals(null, vm.search.openingId) }
+    }
+
+    @Test
+    fun reopeningDatesCanSubmitThePreviousRangeWithoutPickingAgain() {
+        val vm = show()
+        val previous = SearchInputs(range = SearchRange.CUSTOM, from = LocalDate.of(2025, 3, 8), to = LocalDate.of(2025, 3, 10))
+        compose.runOnIdle {
+            vm.search.inputs = previous
+            vm.nav.push(Overlay.Search)
+        }
+        awaitRow("Person")
+        val dateChip = isChip and hasText("Mar", substring = true)
+        compose.onNode(hasScrollToIndexAction() and hasAnyDescendant(chip("Today")))
+            .performScrollToIndex(SearchRange.CUSTOM.ordinal)
+        compose.onNode(dateChip).performClick()
+        compose.onNode(hasText("Search") and hasAnyAncestor(isDialog())).performClick()
+        compose.onNode(isDialog()).assertDoesNotExist()
+        compose.runOnIdle { assertEquals(previous, vm.search.inputs) }
+    }
+
+    @Test
+    fun pullToRefreshAndReopeningOldResultsRepeatTheCurrentFilters() {
+        val vm = show()
+        compose.runOnIdle {
+            vm.search.inputs = SearchInputs(labels = setOf("person"))
+            vm.nav.push(Overlay.Search)
+        }
+        awaitRow("Person")
+        val count = searches("/api/review").size
+        compose.onNode(resultsList).performTouchInput { swipeDown() }
+        compose.awaitMain { searches("/api/review").size > count }
+        awaitRow("Person")
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.runOnIdle {
+            val old = Instant.now().minusSeconds(120)
+            vm.search.run(vm.session!!.api, force = true, now = old)
+            assertFalse(vm.search.staleAt(old.plusSeconds(59)))
+            assertTrue(vm.search.staleAt(old.plusSeconds(60)))
+        }
+        compose.awaitMain { vm.search.results is Remote.Ready }
+        val previousCount = searches("/api/review").size
+        compose.runOnIdle { vm.nav.push(Overlay.Search) }
+        compose.awaitMain { searches("/api/review").size > previousCount }
+        awaitRow("Person")
+        assertTrue(searches("/api/review").all { it.url.queryParameter("labels") == "person" })
+        val before = searches("/api/review").map { it.url.queryParameter("before")!!.toLong() }
+        assertTrue(before.last() > before[before.lastIndex - 1])
     }
 
     @Test
     fun showMoreAppendsToTheReviewListOnScreen() {
-        val rows = (0..200).map { index ->
-            oldReview.replace("r1", "r$index").replace("1790000000", (1790000000 - index).toString())
+        val reply = CountDownLatch(1)
+        val vm = pagedResults { check(reply.await(10, TimeUnit.SECONDS)) }
+        compose.runOnIdle { vm.nav.push(Overlay.Search) }
+        awaitRow("Object 0")
+        val results = compose.onNode(resultsList)
+        results.performScrollToNode(hasText("Show more"))
+        try {
+            compose.onNodeWithText("Show more").performClick()
+            compose.awaitText("Loading more…")
+        } finally {
+            reply.countDown()
         }
-        val vm = compose.showApp(serverRule.server, temp.root, scope) { request ->
+        compose.awaitMain { (vm.search.results as? Remote.Ready)?.value?.reviews?.size == 201 }
+        compose.onNodeWithText("Show more").assertDoesNotExist()
+    }
+
+    private fun pagedResults(rowCount: Int = 201, page: () -> Unit = {}): AppViewModel {
+        val rows = (0 until rowCount).map { index ->
+            oldReview.replace("r1", "r$index").replace("person", "object_$index").replace("1790000000", (1790000000 - index).toString())
+        }
+        return compose.showApp(serverRule.server, temp.root, scope) { request ->
             val url = request.url
             when {
                 url.encodedPath == "/api/labels" -> json("[]")
                 url.encodedPath != "/api/review" || url.queryParameter("before") == null -> null
                 url.queryParameter("severity") == "detection" -> json("[]")
                 url.queryParameter("limit") == "200" -> json(rows.take(200).joinToString(",", "[", "]"))
-                else -> json(rows.takeLast(2).joinToString(",", "[", "]"))
+                else -> {
+                    page()
+                    json(rows.drop(199).joinToString(",", "[", "]"))
+                }
             }
         }
+    }
+
+    @Test
+    fun stepsAcrossTheLastLoadedRowAndBackReturnsToTheSamePosition() {
+        val vm = pagedResults()
+        val inputs = SearchInputs(cameras = setOf("front"), range = SearchRange.MONTH)
+        compose.runOnIdle {
+            vm.search.inputs = inputs
+            vm.nav.push(Overlay.Search)
+        }
+        awaitRow("Object 0")
+        compose.onNode(row("Object 0")).performClick()
+        compose.onNodeWithText("Newer").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Back").performClick()
+        val list = compose.onNode(resultsList)
+        list.performScrollToKey("r199")
+        val last = row("Object 199")
+        compose.onNode(last).assertIsDisplayed()
+        val position = list.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
+        compose.onNode(last).performClick()
+        compose.onNodeWithText("Older").performClick()
+        compose.awaitMain { vm.nav.overlays.last() == Overlay.Event("r200") }
+        compose.onNodeWithText("Older").assertIsNotEnabled()
+        compose.onNodeWithText("Newer").performClick()
+        compose.awaitMain { vm.nav.overlays.last() == Overlay.Event("r199") }
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNode(last).assertIsDisplayed()
+        assertEquals(position, list.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value(), 0f)
+        compose.runOnIdle {
+            assertEquals(listOf(Overlay.Search), vm.nav.overlays)
+            assertEquals(inputs, vm.search.inputs)
+        }
+    }
+
+    @Test
+    fun anEmptyContinuationStopsAtTheEndOfSearch() {
+        val vm = pagedResults(rowCount = 200)
         compose.runOnIdle { vm.nav.push(Overlay.Search) }
-        awaitRow("Person")
-        val results = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
-        results.performScrollToNode(hasText("Show more"))
-        compose.onNodeWithText("Show more").performClick()
-        compose.awaitMain { (vm.search.results as? com.jtn.frigateviewer.data.Remote.Ready)?.value?.reviews?.size == 201 }
-        compose.onNodeWithText("Show more").assertDoesNotExist()
+        awaitRow("Object 0")
+        compose.onNode(resultsList).performScrollToKey("r199")
+        compose.onNode(row("Object 199")).performClick()
+        compose.onNodeWithText("Older").performClick()
+        compose.awaitMain { (vm.search.results as? Remote.Ready)?.value?.hasMore == false }
+        compose.onNodeWithText("Older").assertIsNotEnabled()
+        compose.runOnIdle { assertEquals(Overlay.Event("r199"), vm.nav.overlays.last()) }
+    }
+
+    @Test
+    fun backingOutWhileTheNextPageLoadsKeepsSearchOpen() {
+        val reply = CountDownLatch(1)
+        val vm = pagedResults { check(reply.await(10, TimeUnit.SECONDS)) }
+        compose.runOnIdle { vm.nav.push(Overlay.Search) }
+        awaitRow("Object 0")
+        compose.onNode(resultsList).performScrollToKey("r199")
+        compose.onNode(row("Object 199")).performClick()
+        try {
+            compose.onNodeWithText("Older").performClick()
+            compose.runOnIdle { assertTrue(vm.search.loadingMore) }
+            compose.onNodeWithContentDescription("Back").performClick()
+        } finally {
+            reply.countDown()
+        }
+        compose.awaitMain { (vm.search.results as? Remote.Ready)?.value?.reviews?.size == 201 }
+        compose.runOnIdle { assertEquals(listOf(Overlay.Search), vm.nav.overlays) }
     }
 }

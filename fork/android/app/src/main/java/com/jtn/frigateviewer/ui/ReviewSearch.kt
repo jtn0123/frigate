@@ -87,6 +87,7 @@ class ReviewSearch(private val scope: CoroutineScope, private val onSessionLost:
         private set
 
     private var searched: SearchInputs? = null
+    private var searchedAt: Instant? = null
     private var activeFilter: SearchFilter? = null
     var loadingMore by mutableStateOf(false)
         private set
@@ -98,10 +99,14 @@ class ReviewSearch(private val scope: CoroutineScope, private val onSessionLost:
 
     private var running: Job? = null
 
+    fun staleAt(now: Instant) = searchedAt?.plusSeconds(60)?.let { !now.isBefore(it) } ?: true
+
     /** Searches for the current [inputs], unless their results are already shown. */
     fun run(api: FrigateApi, force: Boolean = false, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): Job? {
         val current = inputs
         if (!force && current == searched && results !is Remote.Failed) return null
+        cancelOpening()
+        searchedAt = now
         searched = current
         running?.cancel()
         results = Remote.Loading
@@ -113,7 +118,7 @@ class ReviewSearch(private val scope: CoroutineScope, private val onSessionLost:
         }.also { running = it }
     }
 
-    fun more(api: FrigateApi): Job? {
+    fun more(api: FrigateApi, onAppended: (ReviewItem) -> Unit = {}): Job? {
         val prior = (results as? Remote.Ready)?.value ?: return null
         val filter = activeFilter?.takeIf { searched == inputs }
         if (filter == null || !prior.hasMore || loadingMore) return null
@@ -122,6 +127,7 @@ class ReviewSearch(private val scope: CoroutineScope, private val onSessionLost:
             val result = loadRemote(onSessionLost) { page(api, filter, prior) }
             if (result is Remote.Failed && result.failure.canKeepCached) notice = result.text else results = result
             loadingMore = false
+            if (result is Remote.Ready) result.value.reviews.getOrNull(prior.reviews.size)?.let(onAppended)
         }.also { running = it }
     }
 
@@ -143,11 +149,17 @@ class ReviewSearch(private val scope: CoroutineScope, private val onSessionLost:
     /** The [openObject] still asking the server, so a second tap meanwhile does not open the item twice. */
     private var opening: Job? = null
 
+    var openingId by mutableStateOf<String?>(null)
+        private set
+
     /** Finds the review item [found] belongs to and hands it to [open]; null while another is still being found. */
     fun openObject(api: FrigateApi, found: TrackedObject, open: (ReviewItem) -> Unit): Job? {
-        if (opening?.isActive == true) return null
+        if (openingId != null) return null
+        openingId = found.id
         return scope.launch {
-            when (val review = loadRemote(onSessionLost) { api.reviewForObject(found.id) }) {
+            val review = loadRemote(onSessionLost) { api.reviewForObject(found.id) }
+            openingId = null
+            when (review) {
                 is Remote.Ready -> {
                     opened = review.value.id to found
                     open(review.value)
@@ -161,6 +173,7 @@ class ReviewSearch(private val scope: CoroutineScope, private val onSessionLost:
     fun cancelOpening() {
         opening?.cancel()
         opening = null
+        openingId = null
     }
 
     fun noticeShown() {
@@ -169,11 +182,12 @@ class ReviewSearch(private val scope: CoroutineScope, private val onSessionLost:
 
     fun reset() {
         running?.cancel()
-        opening?.cancel()
+        cancelOpening()
         inputs = SearchInputs()
         results = Remote.Loading
         labels = emptyList()
         searched = null
+        searchedAt = null
         activeFilter = null
         loadingMore = false
         clearOpened()

@@ -82,15 +82,11 @@ import com.jtn.frigateviewer.data.vodUrl
 /** A review item's recording, with what happened and previous/next navigation. */
 @Composable
 fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem, imageLoader: ImageLoader) {
-    val found = if (Overlay.Search in vm.nav.overlays) vm.search.objectFor(item.id) else null
+    val source = vm.nav.overlays.lastOrNull { it is Overlay.CameraDetail || it is Overlay.CameraReviews || it == Overlay.Search }
+    val found = if (source == Overlay.Search) vm.search.objectFor(item.id) else null
     val title = item.title(vm.reviewStore.objectAttributes)
     val details = eventObjects(session.api, item, found)
     val camera = vm.cameraByName(item.camera)
-    // Navigate within whatever list the user came from: the camera's activity
-    // when opened from a camera, otherwise the current review filter.
-    val source = vm.nav.overlays.lastOrNull { it is Overlay.CameraDetail || it is Overlay.CameraReviews }
-    val list = if (source is Overlay.CameraDetail) vm.reviewsFor(item.camera) else vm.filteredReviews
-    val (older, newer) = adjacentReviews(list, item)
     val clock = LocalClock.current
     val openTimeline = {
         vm.nav.push(Overlay.Timeline(item.camera, item.startTime.toLong(), eventEnd = item.endTime?.toLong() ?: clock() / 1000))
@@ -137,7 +133,13 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem, imageLoade
                 }
             }
         },
-        steps = Steps(older = older?.let { item -> { vm.showEvent(item) } }, newer = newer?.let { item -> { vm.showEvent(item) } }),
+        steps = if (source == Overlay.Search) {
+            searchEventSteps(vm, session, item)
+        } else {
+            val list = if (source is Overlay.CameraDetail) vm.reviewsFor(item.camera) else vm.filteredReviews
+            val (older, newer) = adjacentReviews(list, item)
+            Steps(older = older?.let { { vm.showEvent(it) } }, newer = newer?.let { { vm.showEvent(it) } })
+        },
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))

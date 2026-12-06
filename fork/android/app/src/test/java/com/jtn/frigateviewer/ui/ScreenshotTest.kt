@@ -559,7 +559,7 @@ class ScreenshotTest {
                     )
                     "/api/recordings/summary" -> json("""{"$day":true,"${day.minusDays(1)}":true}""")
                     "/api/review/summary" -> json("""{"$day":{"total_alert":1,"total_detection":0}}""")
-                    "/api/labels" -> json("""["person"]""")
+                    "/api/labels" -> json("""["person","license_plate"]""")
                     else -> if (request.url.encodedPath.endsWith(".webp")) {
                         MockResponse.Builder().body(Buffer().write(driveway)).build()
                     } else {
@@ -610,7 +610,7 @@ class ScreenshotTest {
     fun searchByDay() = historyScreen {
         compose.onNodeWithContentDescription("Search older").performClick()
         compose.awaitMain { compose.onAllNodes(hasContentDescription("Person: Alex", substring = true)).fetchSemanticsNodes().isNotEmpty() }
-        compose.awaitText("Person")
+        compose.awaitText("License plate")
         compose.onRoot().captureRoboImage(roborazziOptions = options)
     }
 
