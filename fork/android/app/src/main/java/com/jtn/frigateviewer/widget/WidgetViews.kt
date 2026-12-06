@@ -109,7 +109,7 @@ private fun RemoteViews.showBadge(context: Context, count: Int): String {
     val number = if (count > MAX_BADGE) context.getString(R.string.widget_badge_more, MAX_BADGE) else count.toString()
     setTextViewText(R.id.widget_badge, number)
     val description = when {
-        count > MAX_BADGE -> context.getString(R.string.widget_many_alerts, MAX_BADGE)
+        count > MAX_BADGE -> context.resources.getQuantityString(R.plurals.widget_many_alerts, MAX_BADGE, MAX_BADGE)
         count > 0 -> context.resources.getQuantityString(R.plurals.widget_account_alerts, count, count)
         else -> ""
     }

@@ -1,3 +1,6 @@
 <resources>
-    <string name="widget_many_alerts">More than %1$d alerts to review across all cameras</string>
+    <plurals name="widget_many_alerts">
+        <item quantity="one">More than %1$d alert to review across all cameras</item>
+        <item quantity="other">More than %1$d alerts to review across all cameras</item>
+    </plurals>
 </resources>
