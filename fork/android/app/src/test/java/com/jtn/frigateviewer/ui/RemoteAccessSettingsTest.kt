@@ -365,7 +365,7 @@ class RemoteAccessSettingsTest {
         var attempts = 0
         compose.setContent {
             CompositionLocalProvider(LocalLifecycleOwner provides owner) {
-                RouteHelp(remote) { attempts++ }
+                RouteHelp(remote, centered = false) { attempts++ }
             }
         }
         compose.awaitText("Frigate is unreachable.", substring = true)

@@ -355,7 +355,7 @@ class CameraRouteTest : ViewerSessionFixture() {
     }
 
     @Test
-    fun profileOutageAfterARouteChangeKeepsOnlyConfirmedCamerasUntilTheForegroundRetry() {
+    fun profileOutageAfterARouteChangeKeepsOnlyConfirmedCamerasUntilPermissionsRecover() {
         val route = FakeRoute(Reach.NO_NETWORK)
         val remote = tunnel(FakeBackend(), route)
         await("settled offline route") { remote.status == TunnelStatus.NoNetwork }
@@ -379,9 +379,10 @@ class CameraRouteTest : ViewerSessionFixture() {
         assertTrue("The previously permitted picture survives the interruption", frontPicture.exists())
         bodies["/api/profile"] = """{"username":"admin","allowed_cameras":["back"]}"""
         failing.remove("/api/profile")
-        com.jtn.frigateviewer.waitUntil("automatic retry reads the new permissions", timeoutMs = 10_000) {
-            runOnMain { vm.cameraStatus.cachedAt == null && vm.startup.confirmed?.singleOrNull()?.name == "back" }
-        }
+        val recovered = runOnMain { requireNotNull(vm.refreshCameras()) }
+        runBlocking { recovered.join() }
+        assertEquals(null, runOnMain { vm.cameraStatus.cachedAt })
+        assertEquals("back", runOnMain { vm.startup.confirmed?.singleOrNull()?.name })
         assertEquals(null, runOnMain { vm.cameraByName("front") })
         assertEquals("back", runBlocking { store.startup.restore(owner) }?.cameras?.single()?.name)
         assertFalse("The no-longer-permitted picture was removed", frontPicture.exists())

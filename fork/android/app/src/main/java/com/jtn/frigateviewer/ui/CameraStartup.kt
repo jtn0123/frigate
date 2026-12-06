@@ -24,6 +24,8 @@ internal class CameraStartup(private val cache: StartupCache, initial: Snapshots
     var confirmed by mutableStateOf<List<Camera>?>(null)
         private set
     val status = RefreshStatus()
+    var reading = false
+        private set
     var cameras by mutableStateOf<Remote<List<Camera>>>(Remote.Loading)
         private set
     private var scope: CoroutineScope? = null
@@ -50,14 +52,16 @@ internal class CameraStartup(private val cache: StartupCache, initial: Snapshots
         snapshots = Snapshots()
         cancelRetry()
         scope = null
+        reading = false
         status.reset()
         cameras = Remote.Loading
         retryDelay = FIRST_RETRY_MS
     }
 
-    fun readStarted() {
+    fun readStarted(silent: Boolean) {
         cancelRetry()
-        status.begin()
+        reading = true
+        if (!silent) status.begin()
         if (cameras !is Remote.Ready) cameras = Remote.Loading
     }
 
@@ -74,6 +78,7 @@ internal class CameraStartup(private val cache: StartupCache, initial: Snapshots
         config is Remote.Ready || (config is Remote.Failed && config.failure.canKeepCached && cameras is Remote.Ready)
 
     suspend fun update(owner: ServerSettings, config: Remote<ServerConfig>, profile: Remote<Profile>?, foreground: Boolean) {
+        reading = false
         val previous = cameras
         val result = cameraList(config, profile)
         val retained = if (result is Remote.Failed && result.failure.canKeepCached) restrict(config, profile) else previous

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -33,6 +34,7 @@ import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.data.Camera
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.tunnel.OriginAnswer
@@ -50,9 +52,52 @@ private val NETWORK_FAILURES = setOf(Failure.Offline, Failure.Timeout, Failure.S
 
 @Composable
 internal fun showCameraRemoteHelp(vm: AppViewModel): Boolean {
-    val remote = vm.remoteAccess ?: return false
-    val generation = remote.routeGeneration
+    val remote = vm.remoteAccess
     val cameras = (vm.cameras as? Remote.Ready)?.value
+    if (remote != null) ObserveCameraPictures(vm, remote, cameras)
+    val failure = (vm.cameras as? Remote.Failed)?.takeIf { it.failure in NETWORK_FAILURES || remote?.unreachable == true }
+    val cachedAt = vm.cameraStatus.cachedAt
+    val message = if (vm.cameraStatus.refreshing) R.string.status_saved_cameras else R.string.status_cameras_cached
+    val restored = cachedAt != null && vm.startup.confirmed == null
+    val routeBlocked = remote?.unreachable == true && (vm.cameras == Remote.Loading || restored)
+    if (remote != null && (failure != null || routeBlocked)) {
+        Column(
+            (if (cameras == null) Modifier.fillMaxSize() else Modifier.fillMaxWidth()).padding(horizontal = 20.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+        ) {
+            if (failure != null) Text(failure.text.resolve(), textAlign = TextAlign.Center)
+            if (cachedAt != null) CachedCameraText(message, cachedAt, TextAlign.Center)
+            RouteHelp(remote, centered = true)
+        }
+        return cameras == null
+    }
+    if (cachedAt != null) {
+        if (remote?.unreachable == true) {
+            Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp)) {
+                CachedCameraText(message, cachedAt, TextAlign.Start)
+                RouteActions(remote, Alignment.Start, onCheck = vm.cameraStatus::begin)
+            }
+        } else {
+            CachedUpdateLine(message, cachedAt, vm::refreshCameras)
+        }
+    }
+    return false
+}
+
+@Composable
+private fun CachedCameraText(message: Int, updatedAt: Long, align: TextAlign) {
+    Text(
+        stringResource(message, timeAgo(updatedAt / 1000.0, LocalNow.current).resolve()),
+        style = MaterialTheme.typography.bodySmall,
+        color = Palette.TextSecondary,
+        textAlign = align,
+    )
+}
+
+@Composable
+private fun ObserveCameraPictures(vm: AppViewModel, remote: RemoteAccess, cameras: List<Camera>?) {
+    val generation = remote.routeGeneration
     LaunchedEffect(generation, cameras, remote.routeReady) {
         if (cameras != null && remote.routeReady) {
             val previous = cameras.associate { it.name to vm.snapshots[it.name].frame }
@@ -66,22 +111,6 @@ internal fun showCameraRemoteHelp(vm: AppViewModel): Boolean {
             remote.observations.picture(generation)
         }
     }
-    val failure = (vm.cameras as? Remote.Failed)?.takeIf {
-        it.failure in NETWORK_FAILURES || remote.unreachable
-    }
-    // A roster restored at launch still needs the route actions. A confirmed grid has its own quiet retry line.
-    val restored = vm.cameraStatus.cachedAt != null && vm.startup.confirmed == null
-    val routeBlocked = remote.unreachable && (vm.cameras == Remote.Loading || restored)
-    if (failure == null && !routeBlocked) return false
-    Column(
-        (if (cameras == null) Modifier.fillMaxSize() else Modifier.fillMaxWidth()).padding(horizontal = 20.dp, vertical = 16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
-    ) {
-        if (failure != null) Text(failure.text.resolve(), textAlign = TextAlign.Center)
-        RouteHelp(remote)
-    }
-    return cameras == null
 }
 
 @Composable
@@ -96,7 +125,7 @@ internal fun LoginRemoteHelp(vm: AppViewModel, retry: () -> Unit) {
     }
     val pending = NETWORK_FAILURES.any { vm.loginError == it.text } || (remote.unreachable && vm.loginError is UiText.Plain)
     if (pending || remote.unreachable) {
-        RouteHelp(remote) { if (pending) retry() }
+        RouteHelp(remote, centered = false) { if (pending) retry() }
     }
 }
 
@@ -105,7 +134,19 @@ private val RemoteAccess.unreachable get() = status == TunnelStatus.ExternalUnav
     status is TunnelStatus.Failed
 
 @Composable
-internal fun RouteHelp(remote: RemoteAccess, retryLogin: (() -> Unit)? = null) {
+internal fun RouteHelp(remote: RemoteAccess, centered: Boolean, retryLogin: (() -> Unit)? = null) {
+    Text(statusText(remote.status).resolve(), textAlign = if (centered) TextAlign.Center else TextAlign.Start)
+    if (remote.status == TunnelStatus.NeedsPermission || remote.status == TunnelStatus.OtherVpnInTheWay) ConsentAction(remote)
+    RouteActions(remote, if (centered) Alignment.CenterHorizontally else Alignment.Start, retryLogin)
+}
+
+@Composable
+private fun RouteActions(
+    remote: RemoteAccess,
+    alignment: Alignment.Horizontal,
+    retryLogin: (() -> Unit)? = null,
+    onCheck: () -> Unit = {},
+) {
     val context = LocalContext.current
     var unavailable by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -114,6 +155,7 @@ internal fun RouteHelp(remote: RemoteAccess, retryLogin: (() -> Unit)? = null) {
     fun retryRoute() {
         if (checking) return
         checking = true
+        onCheck()
         scope.launch {
             try {
                 remote.check(reusePending = true).join()
@@ -130,11 +172,7 @@ internal fun RouteHelp(remote: RemoteAccess, retryLogin: (() -> Unit)? = null) {
             retryRoute()
         }
     }
-    Text(statusText(remote.status).resolve(), textAlign = TextAlign.Center)
-    if (remote.status == TunnelStatus.NeedsPermission || remote.status == TunnelStatus.OtherVpnInTheWay) {
-        ConsentAction(remote)
-    }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, alignment)) {
         TextButton(onClick = ::retryRoute, enabled = !checking) { Text(stringResource(R.string.retry)) }
         TextButton(onClick = {
             try {

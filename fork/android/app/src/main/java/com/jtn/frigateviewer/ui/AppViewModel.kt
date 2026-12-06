@@ -129,7 +129,7 @@ class AppViewModel(
     val savedSettings get() = viewerSettings.saved
     internal val alertPreferences get() = store.alerts
 
-    internal val startup = CameraStartup(store.startup, snapshots) { refreshCameras() }
+    internal val startup = CameraStartup(store.startup, snapshots) { refreshCameras(null, silent = true) }
     val snapshots get() = startup.snapshots
 
     val nav = Navigator(saved) { if (it is Overlay.CameraReviews) restoreReviewFilters(it) }
@@ -295,7 +295,7 @@ class AppViewModel(
             protectedRequests?.reset()
             feed.newVisit()
             retriedPlayback = false
-            if (!wasActive && cameraStatus.cachedAt != null && !cameraStatus.refreshing) refreshCameras()
+            if (!wasActive && cameraStatus.cachedAt != null && !startup.reading) refreshCameras(null, silent = true)
             renewal?.retry(onForeground = !wasActive)
             if (clearOutstanding) clearExplicitly()
             if (pendingEnd != null || authState == AuthState.STORAGE_RETRY || authState == AuthState.RECONNECT) retryAuth("FOREGROUND")
@@ -580,23 +580,28 @@ class AppViewModel(
 
     fun refreshCameras(): Job? = refreshCameras(null)
 
-    private fun refreshCameras(verified: LoginConfig?): Job? {
+    private fun resumeCameraRead() = refreshCameras(null, silent = startup.confirmed != null && !cameraStatus.refreshing)
+
+    private fun refreshCameras(verified: LoginConfig?, silent: Boolean = false): Job? {
         val api = session?.api
         val path = checks.route()
         if (api == null || path.status == TunnelStatus.Inactive) return null
         val waitingOnRoute = remoteAccess?.routeReady == false && path == cameraPath
         // Joins a read still waiting for its answer. One that has shown its answer can still be
         // saving it for the next start, and a retry then has to ask again.
-        val answerPending = cameraStatus.refreshing && cameraLoad?.isActive == true
-        if (waitingOnRoute && authState == AuthState.READY && answerPending) return cameraLoad
+        val answerPending = !cameraRefreshPending && startup.reading && cameraLoad?.isActive == true
+        if (waitingOnRoute && authState == AuthState.READY && answerPending) {
+            if (!silent) cameraStatus.begin()
+            return cameraLoad
+        }
         if (path != cameraPath) cameraLoad?.cancel()
         cameraPath = path
-        return startCameraRead(api, path, verified)?.also { cameraLoad = it }
+        return startCameraRead(api, path, verified, silent)?.also { cameraLoad = it }
     }
 
-    private fun startCameraRead(api: FrigateApi, path: RouteDecision, verified: LoginConfig?): Job? {
+    private fun startCameraRead(api: FrigateApi, path: RouteDecision, verified: LoginConfig?, silent: Boolean): Job? {
         val read = ++cameraRead
-        startup.readStarted()
+        startup.readStarted(silent)
         cameraRefreshPending = !path.isSettled || authState != AuthState.READY
         if (cameraRefreshPending) return null
         return sessionScope.launch {
@@ -605,7 +610,7 @@ class AppViewModel(
             val profile = if (startup.needsProfile(config)) profiles.load(api).await() else null
             if (read != cameraRead) return@launch
             if (path != checks.route()) {
-                refreshCameras()
+                refreshCameras(null, silent)
                 return@launch
             }
             if (config is Remote.Failed && config.failure.endsSession) sessionLost(config.failure.signInReason)
@@ -754,7 +759,7 @@ class AppViewModel(
                 authState = AuthState.READY
                 retryDelay = INITIAL_RETRY_MS
                 renewal?.retry()
-                if (cameraRefreshPending) refreshCameras()
+                if (cameraRefreshPending) resumeCameraRead()
             }
             ProbeResult.CERT_CHANGED -> endSession(SignOutReason.CERTIFICATE_CHANGED)
             ProbeResult.CERT_UNTRUSTED -> endSession(SignOutReason.CERTIFICATE_UNTRUSTED)
@@ -786,7 +791,7 @@ class AppViewModel(
                     }
                     session?.client?.connectionPool?.evictAll()
                     if (foreground && path.status is TunnelStatus.ServerRoute && authState == AuthState.RECONNECT) retryAuth("ROUTE")
-                    refreshCameras()
+                    resumeCameraRead()
                     if (!path.isSettled || authState != AuthState.READY) return@observeCameraRoutes
                     if (serverVersion is Remote.Failed) loadVersion()
                     refreshRecentReviews()

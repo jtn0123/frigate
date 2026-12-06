@@ -186,26 +186,6 @@ class ScreenshotTest {
         Chrome { EmptyState(Icons.Outlined.NightsStay, "All quiet", detail = "Nothing happened in the last 24 hours.") }
     }
 
-    /** Flat sky, lawn and pavement keep the snapshot and its high-contrast overlay deterministic. */
-    private val driveway: ByteArray by lazy {
-        val frame = Bitmap.createBitmap(96, 54, Bitmap.Config.ARGB_8888)
-        for (y in 0 until frame.height) {
-            for (x in 0 until frame.width) {
-                val color = when {
-                    y < 19 -> 0xffc7dce6
-                    y < 29 - (x / 12 % 3) -> 0xff658078
-                    x in (48 - y / 2)..(49 + y / 2) -> 0xffb4b1a8
-                    else -> 0xff81946e
-                }
-                frame.setPixel(x, y, color.toInt())
-            }
-        }
-        ByteArrayOutputStream().use { sink ->
-            frame.compress(Bitmap.CompressFormat.PNG, 100, sink)
-            sink.toByteArray()
-        }
-    }
-
     @Test
     fun offlineCamera() {
         // The tile holds an offline preview while this fake transport rejects every refresh.
@@ -681,7 +661,27 @@ class ScreenshotTest {
         Box(Modifier.fillMaxSize().background(Palette.Chrome)) { content() }
     }
 
-    private companion object {
+    internal companion object {
+        /** Flat sky, lawn and pavement keep the snapshot and its high-contrast overlay deterministic. */
+        val driveway: ByteArray by lazy {
+            val frame = Bitmap.createBitmap(96, 54, Bitmap.Config.ARGB_8888)
+            for (y in 0 until frame.height) {
+                for (x in 0 until frame.width) {
+                    val color = when {
+                        y < 19 -> 0xffc7dce6
+                        y < 29 - (x / 12 % 3) -> 0xff658078
+                        x in (48 - y / 2)..(49 + y / 2) -> 0xffb4b1a8
+                        else -> 0xff81946e
+                    }
+                    frame.setPixel(x, y, color.toInt())
+                }
+            }
+            ByteArrayOutputStream().use { sink ->
+                frame.compress(Bitmap.CompressFormat.PNG, 100, sink)
+                sink.toByteArray()
+            }
+        }
+
         /**
          * Text is drawn by the host's native graphics, which can differ by a few
          * antialiased pixels between macOS and Linux CI; a real change moves far more.
