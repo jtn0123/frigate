@@ -67,6 +67,7 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,15 +83,11 @@ import com.jtn.frigateviewer.data.vodUrl
 /** A review item's recording, with what happened and previous/next navigation. */
 @Composable
 fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem, imageLoader: ImageLoader) {
-    val found = if (Overlay.Search in vm.nav.overlays) vm.search.objectFor(item.id) else null
+    val source = vm.nav.overlays.lastOrNull { it is Overlay.CameraDetail || it is Overlay.CameraReviews || it == Overlay.Search }
+    val found = if (source == Overlay.Search) vm.search.objectFor(item.id) else null
     val title = item.title(vm.reviewStore.objectAttributes)
     val details = eventObjects(session.api, item, found)
     val camera = vm.cameraByName(item.camera)
-    // Navigate within whatever list the user came from: the camera's activity
-    // when opened from a camera, otherwise the current review filter.
-    val source = vm.nav.overlays.lastOrNull { it is Overlay.CameraDetail || it is Overlay.CameraReviews }
-    val list = if (source is Overlay.CameraDetail) vm.reviewsFor(item.camera) else vm.filteredReviews
-    val (older, newer) = adjacentReviews(list, item)
     val clock = LocalClock.current
     val openTimeline = {
         vm.nav.push(Overlay.Timeline(item.camera, item.startTime.toLong(), eventEnd = item.endTime?.toLong() ?: clock() / 1000))
@@ -137,7 +134,13 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem, imageLoade
                 }
             }
         },
-        steps = Steps(older = older?.let { item -> { vm.showEvent(item) } }, newer = newer?.let { item -> { vm.showEvent(item) } }),
+        steps = if (source == Overlay.Search) {
+            searchEventSteps(vm, session, item)
+        } else {
+            val list = if (source is Overlay.CameraDetail) vm.reviewsFor(item.camera) else vm.filteredReviews
+            val (older, newer) = adjacentReviews(list, item)
+            Steps(previous = older?.let { { vm.showEvent(it) } }, next = newer?.let { { vm.showEvent(it) } })
+        },
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
@@ -221,9 +224,6 @@ fun RecordingScreen(vm: AppViewModel, session: Session, camera: Camera, minutes:
     }
 }
 
-/** Stepping to the items either side of the one playing; null at an end of the list. */
-internal class Steps(val older: (() -> Unit)?, val newer: (() -> Unit)?)
-
 /**
  * Video on top and details below in portrait; video alone, fullscreen, in landscape,
  * with the [actions] and [steps] laid over it so neither is lost there.
@@ -290,11 +290,18 @@ internal fun PlaybackLayout(
                 steps?.let {
                     StepButton(
                         Icons.Outlined.SkipPrevious,
-                        stringResource(R.string.rev_older),
-                        it.older,
+                        stringResource(it.previousLabel),
+                        it.previous,
+                        it.loadingPrevious,
                         Modifier.align(Alignment.CenterStart),
                     )
-                    StepButton(Icons.Outlined.SkipNext, stringResource(R.string.rev_newer), it.newer, Modifier.align(Alignment.CenterEnd))
+                    StepButton(
+                        Icons.Outlined.SkipNext,
+                        stringResource(it.nextLabel),
+                        it.next,
+                        it.loadingNext,
+                        Modifier.align(Alignment.CenterEnd),
+                    )
                 }
             }
             if (fullscreenDetails && showDetails) {
@@ -347,39 +354,37 @@ internal fun PlaybackLayout(
 @Composable
 private fun RowScope.StepBar(steps: Steps) {
     OutlinedButton(
-        onClick = { steps.older?.invoke() },
-        enabled = steps.older != null,
+        onClick = { steps.previous?.invoke() },
+        enabled = steps.previous != null,
         colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.TextPrimary),
         modifier = Modifier.weight(1f),
     ) {
-        Icon(Icons.Outlined.SkipPrevious, contentDescription = null)
-        Text(stringResource(R.string.rev_older))
+        StepIcon(Icons.Outlined.SkipPrevious, steps.loadingPrevious)
+        Text(stringResource(steps.previousLabel))
     }
     OutlinedButton(
-        onClick = { steps.newer?.invoke() },
-        enabled = steps.newer != null,
+        onClick = { steps.next?.invoke() },
+        enabled = steps.next != null,
         colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.TextPrimary),
         modifier = Modifier.weight(1f),
     ) {
-        Text(stringResource(R.string.rev_newer))
-        Icon(Icons.Outlined.SkipNext, contentDescription = null)
+        Text(stringResource(steps.nextLabel))
+        StepIcon(Icons.Outlined.SkipNext, steps.loadingNext)
     }
 }
 
 /** A step over fullscreen video, at an edge: a 48dp target, dimmed at an end of the list. */
 @Composable
-private fun StepButton(icon: ImageVector, description: String, onClick: (() -> Unit)?, modifier: Modifier) {
+private fun StepButton(icon: ImageVector, description: String, onClick: (() -> Unit)?, loading: Boolean, modifier: Modifier) {
     IconButton(
         onClick = { onClick?.invoke() },
         enabled = onClick != null,
         colors = IconButtonDefaults.iconButtonColors(contentColor = Color.White),
-        modifier = modifier.safeDrawingPadding().padding(8.dp),
+        modifier = modifier.safeDrawingPadding().padding(8.dp).semantics { contentDescription = description },
     ) {
-        Icon(
-            icon,
-            contentDescription = description,
-            modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Color(0x99000000)).padding(5.dp),
-        )
+        Box(Modifier.clip(RoundedCornerShape(8.dp)).background(Color(0x99000000)).padding(5.dp)) {
+            StepIcon(icon, loading)
+        }
     }
 }
 
