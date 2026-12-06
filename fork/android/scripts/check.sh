@@ -26,7 +26,7 @@ if [[ -z "${JAVA_HOME:-}" && -x /usr/libexec/java_home ]]; then
     export JAVA_HOME
 fi
 
-# The scripts' tests take seconds: release.sh and install.sh against a fake build.
+# The scripts' tests take seconds and use a fake build.
 python3 -m unittest discover -s scripts -p 'test_*.py'
 
 if $quick; then
@@ -41,13 +41,13 @@ fi
 ./gradlew "${tasks[@]}"
 $quick && exit 0
 
-# AGP builds instrumentation for one target build type per invocation.
-./gradlew -Pfrigate.testBuildType=minified :app:assembleMinifiedAndroidTest
-
 # The minified device tests need keep rules for the app code they call. Local CI
 # runs those tests only when device files change, so an app change that alters
 # such code would otherwise go unnoticed until the next device run.
 scripts/device-test-keep-rules.sh --check
+
+# AGP builds instrumentation for one target build type per invocation.
+./gradlew -Pfrigate.testBuildType=minified :app:assembleMinifiedAndroidTest
 
 # The report's last LINE counter is the whole app's; the HTML report has the detail
 # (./gradlew :app:koverHtmlReportDebug). koverVerifyDebug above holds it to the floor

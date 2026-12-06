@@ -106,10 +106,10 @@ while read -r source; do args+=(--source "$source"); done < <(comm -13 <(sort "$
 
 rules=app/proguard-device-tests.pro
 if $check; then
-    if ! diff -u "$rules" "$work/generated.pro" >"$work/rules.diff"; then
+    if ! diff -u -L "$rules (committed)" -L "$rules (needed now)" "$rules" "$work/generated.pro" >"$work/rules.diff"; then
         cat "$work/rules.diff" >&2
-        echo "$rules is stale: the device tests call app code it does not keep, or it keeps" >&2
-        echo "code that is gone. Run scripts/device-test-keep-rules.sh and commit the result." >&2
+        echo "fork/android/$rules is stale: the device tests, the dependencies, or app code the tests call changed." >&2
+        echo "Run fork/android/scripts/device-test-keep-rules.sh and commit the result." >&2
         exit 1
     fi
     echo "$rules is up to date ($(grep -c '^-keep' "$rules") rules)"
