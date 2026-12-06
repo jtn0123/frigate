@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
 import android.graphics.drawable.Icon
+import android.os.PersistableBundle
 import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -12,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalContext
 import com.jtn.frigateviewer.data.Remote
+import com.jtn.frigateviewer.data.Severity
 import com.jtn.frigateviewer.data.pictureOwner
 import com.jtn.frigateviewer.ui.AppViewModel
 import com.jtn.frigateviewer.ui.Navigator
@@ -26,6 +28,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+internal const val WIDGET_REVIEW_ALERTS = "com.jtn.frigateviewer.WIDGET_REVIEW_ALERTS"
 private const val REVIEW = "com.jtn.frigateviewer.REVIEW"
 private const val SEARCH = "com.jtn.frigateviewer.SEARCH"
 private const val TIMELINE = "com.jtn.frigateviewer.RECENT_TIMELINE"
@@ -38,7 +41,7 @@ internal data class ShortcutTarget(val action: String, val key: String? = null) 
         fun from(intent: Intent?): ShortcutTarget? {
             if (intent == null || intent.fromHistory) return null
             return when (val action = intent.action) {
-                REVIEW, SEARCH -> ShortcutTarget(action)
+                REVIEW, SEARCH, WIDGET_REVIEW_ALERTS -> ShortcutTarget(action)
                 TIMELINE -> intent.identifier?.let { ShortcutTarget(action, it) }
                 else -> null
             }
@@ -75,13 +78,16 @@ internal class RecentTimeline(private val context: Context) {
 
     private fun update(viewed: String?, cameras: Set<String>?) {
         val previous = published
-        if (viewed != null && viewed in cameras.orEmpty()) {
-            if (previous?.intent?.identifier == viewed) return
+        val priorCamera = previous?.intent?.identifier
+        val camera = (viewed ?: priorCamera)?.takeIf { it in cameras.orEmpty() }
+        if (camera != null) {
+            if (camera == priorCamera && previous.extras?.getBoolean(CLOCK_ICON) == true) return
             val shortcut = ShortcutInfo.Builder(context, RECENT_ID)
+                .setExtras(PersistableBundle().apply { putBoolean(CLOCK_ICON, true) })
                 .setShortLabel(context.getString(R.string.shortcut_recent_timeline))
-                .setIcon(Icon.createWithResource(context, R.drawable.ic_notification_camera))
+                .setIcon(Icon.createWithResource(context, R.drawable.shortcut_recent_timeline))
                 .setIntent(
-                    Intent(context, MainActivity::class.java).setAction(TIMELINE).setIdentifier(viewed)
+                    Intent(context, MainActivity::class.java).setAction(TIMELINE).setIdentifier(camera)
                         .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 ).build()
             launcher.addDynamicShortcuts(listOf(shortcut))
@@ -91,6 +97,7 @@ internal class RecentTimeline(private val context: Context) {
     }
 
     private companion object {
+        const val CLOCK_ICON = "clock_icon"
         val publications = Mutex()
     }
 }
@@ -123,6 +130,9 @@ internal fun ViewerShortcuts(vm: AppViewModel, target: ShortcutTarget?, consumed
         if (target == null || !allowed) return@LaunchedEffect
         val notice = if (target.needsCameras) {
             openTimelineShortcut(vm, target, owner.orEmpty(), revision)
+        } else if (target.action == WIDGET_REVIEW_ALERTS) {
+            vm.showReviews(null, Severity.ALERT)
+            null
         } else {
             target.open(vm.nav, emptyMap(), Instant.now().epochSecond)
             null

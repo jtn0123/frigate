@@ -1,8 +1,14 @@
 package com.jtn.frigateviewer.widget
 
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProviderInfo
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Rect
+import android.graphics.drawable.LayerDrawable
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
@@ -22,6 +28,7 @@ import com.jtn.frigateviewer.data.buildHttpClient
 import com.jtn.frigateviewer.ui.json
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.math.roundToInt
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
@@ -37,6 +44,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
@@ -117,6 +127,9 @@ class WidgetTest {
     @Test
     fun showsTheCameraAndItsBadge() {
         val view = shown(choice, ready(3))
+        assertEquals(ImageView.ScaleType.CENTER_CROP, view.findViewById<ImageView>(R.id.widget_frame).scaleType)
+        assertEquals(android.view.ViewGroup.LayoutParams.WRAP_CONTENT, view.text(R.id.widget_badge).layoutParams.height)
+        assertTrue(view.text(R.id.widget_badge).minimumHeight > 0)
         assertEquals("Front door", view.text(R.id.widget_label).text)
         assertEquals("3", view.text(R.id.widget_badge).text)
         assertEquals(View.VISIBLE, view.text(R.id.widget_badge).visibility)
@@ -125,8 +138,185 @@ class WidgetTest {
     }
 
     @Test
+    fun compactNamesUseTheWidthBelowRefreshWithAndWithoutAPicture() {
+        setWidgetSize(110, 80)
+        val frame = ready(3)
+        val states = listOf(
+            Triple(frame, frame.picture, ""),
+            Triple(WidgetContent.CameraOffline(), frame.picture, "Camera offline"),
+            Triple(WidgetContent.CameraOffline(), null, "No picture"),
+        )
+        val longName = "Back garden north fence"
+        for (name in listOf("Driveway", "Back garden", "Front garden", longName)) {
+            for ((state, cached, status) in states) {
+                val widget = views(context, 7, WidgetChoice("camera", name), state, cached)
+                val root = widget.apply(context, FrameLayout(context)) as ViewGroup
+                for (direction in listOf(View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL)) {
+                    root.layoutDirection = direction
+                    assertCompactLayout(root, name == longName, status)
+                }
+                assertTrue(root.contentDescription.contains(name))
+                assertTrue(root.contentDescription.contains(status.ifEmpty { "Updated" }))
+            }
+        }
+    }
+
+    private fun assertCompactLayout(root: ViewGroup, ellipsized: Boolean, status: String) {
+        root.layoutAt(110, 80)
+        val label = root.text(R.id.widget_label)
+        val name = root.bounds(label)
+        val refresh = root.refreshAbove(name)
+        val available = minOf(dp(48), name.top - 2 * dp(1))
+        assertEquals(available, refresh.width())
+        assertEquals(available, refresh.height())
+        assertEquals(1, label.lineCount)
+        assertEquals(label.text.toString(), ellipsized, label.layout.getEllipsisCount(0) > 0)
+        val problem = root.text(R.id.widget_problem)
+        if (status.isEmpty()) {
+            assertEquals(View.GONE, problem.visibility)
+        } else {
+            assertEquals(status, problem.text.toString())
+            assertEquals(View.VISIBLE, problem.visibility)
+            assertEquals(0, problem.layout.getEllipsisCount(0))
+            val line = root.bounds(problem)
+            assertTrue("Status $line must fit beneath $name", line.top >= name.bottom && line.bottom <= root.height)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "200dpi")
+    fun cachedFailureKeepsTheFullRefreshTargetAndSpokenStatusAtEveryNonCompactSize() {
+        assertFailureLayouts(
+            listOf(
+                Triple(151, 96, 1),
+                Triple(180, 109, 1),
+                Triple(180, 110, 2),
+                Triple(180, 129, 2),
+                Triple(180, 130, 3),
+                Triple(220, 180, 3),
+            ),
+        )
+    }
+
+    @Test
+    @Config(qualifiers = "200dpi")
+    fun largeTextDropsWholeStatusLinesOnShortWidgets() {
+        RuntimeEnvironment.setFontScale(1.3f)
+        assertFailureLayouts(listOf(Triple(151, 96, 1), Triple(180, 110, 1)))
+    }
+
+    @Test
+    fun theSpokenStatusSurvivesWhenNoWholeLineFits() {
+        RuntimeEnvironment.setFontScale(2f)
+        setWidgetSize(151, 96)
+        val root = shown(choice, ready(0)) as ViewGroup
+        root.layoutAt(151, 96)
+        val status = root.text(R.id.widget_status)
+        assertEquals(0, status.maxLines)
+        assertEquals(0, status.height)
+        assertEquals("${choice.label}, ${status.text}", root.contentDescription)
+    }
+
+    @Test
+    fun noSizeOptionsUseTheDefaultWidgetHeight() {
+        assertEquals(2, shown(choice, ready(0)).text(R.id.widget_status).maxLines)
+    }
+
+    @Test
+    fun largeReadyWidgetDimsOnlyTheCaptionAndItsFade() {
+        setWidgetSize(220, 180)
+        val root = shown(choice, ready(0)) as ViewGroup
+        root.layoutAt(220, 180)
+        val label = root.bounds(root.text(R.id.widget_label))
+        val scrim = root.bounds(root.findViewById<View>(R.id.widget_scrim))
+        assertEquals(label.top - dp(24), scrim.top)
+        assertEquals(root.height, scrim.bottom)
+        assertTrue(scrim.top > root.height / 2)
+    }
+
+    private fun assertFailureLayouts(sizes: List<Triple<Int, Int, Int>>) {
+        val picture = ready(0).picture
+        val failure = WidgetContent.Failed(Failure.CertificateRejected)
+        val reason = context.getString(R.string.failure_certificate_rejected)
+        for ((width, height, lines) in sizes) {
+            setWidgetSize(width, height)
+            val widget = views(context, 7, choice, failure, picture, now = picture.fetchedAt)
+            val root = widget.apply(context, FrameLayout(context)) as ViewGroup
+            for (direction in listOf(View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL)) {
+                root.layoutDirection = direction
+                root.layoutAt(width, height)
+                val label = root.bounds(root.text(R.id.widget_label))
+                val refresh = root.refreshAbove(label)
+                assertEquals(dp(48), refresh.width())
+                assertEquals(dp(48), refresh.height())
+                val status = root.text(R.id.widget_status)
+                assertEquals(lines, status.lineCount)
+                if (lines < 3) assertTrue("Expected truncation at ${width}x$height", status.layout.getEllipsisCount(lines - 1) > 0)
+                val bounds = root.bounds(status)
+                assertTrue(bounds.top >= label.bottom && bounds.bottom <= root.height)
+                val textHeight = status.layout.getLineBottom(lines - 1)
+                assertTrue(
+                    "All $lines lines need $textHeight px in ${status.height} px at ${width}x$height",
+                    textHeight <= status.height - status.totalPaddingBottom,
+                )
+                if (context.resources.configuration.fontScale == 1f) assertTrue(root.height - bounds.bottom >= dp(6))
+                assertTrue(status.text.startsWith("$reason · Updated "))
+                assertEquals("${choice.label}, ${status.text}", root.contentDescription)
+            }
+        }
+    }
+
+    private fun setWidgetSize(width: Int, height: Int) {
+        val manager = AppWidgetManager.getInstance(context)
+        shadowOf(manager).addBoundWidget(7, AppWidgetProviderInfo())
+        manager.updateAppWidgetOptions(
+            7,
+            android.os.Bundle().apply {
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, width)
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, height)
+            },
+        )
+    }
+
+    private fun dp(value: Int) = (value * context.resources.displayMetrics.density).roundToInt()
+
+    private fun ViewGroup.layoutAt(width: Int, height: Int) {
+        measure(
+            View.MeasureSpec.makeMeasureSpec(dp(width), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(dp(height), View.MeasureSpec.EXACTLY),
+        )
+        layout(0, 0, dp(width), dp(height))
+    }
+
+    private fun ViewGroup.bounds(view: View) = Rect(0, 0, view.width, view.height).also { offsetDescendantRectToMyCoords(view, it) }
+
+    private fun ViewGroup.refreshAbove(name: Rect): Rect {
+        val button = findViewById<ImageView>(R.id.widget_refresh)
+        val target = bounds(button)
+        assertTrue("Refresh $target must fit above the name $name", target.bottom < name.top)
+        button.draw(Canvas(Bitmap.createBitmap(button.width, button.height, Bitmap.Config.ARGB_8888)))
+        val disc = (button.background as LayerDrawable).getDrawable(0).bounds
+        assertEquals(dp(36), disc.width())
+        assertEquals(dp(36), disc.height())
+        assertTrue(Rect(0, 0, button.width, button.height).contains(disc))
+        return target
+    }
+
+    @Test
+    fun tappingTheBadgeOpensReviewAndTappingThePictureOpensItsCamera() {
+        val app = org.robolectric.Shadows.shadowOf(ApplicationProvider.getApplicationContext<android.app.Application>())
+        val view = shown(choice, ready(3))
+        assertTrue(view.findViewById<View>(R.id.widget_badge).performClick())
+        assertEquals(com.jtn.frigateviewer.WIDGET_REVIEW_ALERTS, app.nextStartedActivity.action)
+        assertTrue(view.findViewById<View>(android.R.id.background).performClick())
+        assertEquals(choice.camera, app.nextStartedActivity.getStringExtra(CameraWidget.EXTRA_CAMERA))
+    }
+
+    @Test
     fun capsTheBadgeAndHidesItAtZero() {
-        assertEquals("99+", shown(choice, ready(150)).text(R.id.widget_badge).text)
+        val badge = shown(choice, ready(150)).text(R.id.widget_badge)
+        assertEquals("99+", badge.text)
+        assertEquals("More than 99 alerts to review across all cameras", badge.contentDescription)
         assertEquals(View.GONE, shown(choice, ready(0)).text(R.id.widget_badge).visibility)
     }
 
@@ -167,6 +357,7 @@ class WidgetTest {
         assertNotNull(image.drawable)
         for (state in listOf(WidgetContent.SignedOut, WidgetContent.Locked)) {
             views(context, 7, choice, state).reapply(context, view)
+            assertEquals(view.text(R.id.widget_message).text, view.contentDescription)
             assertNull(image.drawable)
             assertEquals(View.GONE, view.text(R.id.widget_badge).visibility)
             assertEquals("", view.text(R.id.widget_label).text)

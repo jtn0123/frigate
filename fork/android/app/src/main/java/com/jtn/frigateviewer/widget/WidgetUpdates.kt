@@ -7,9 +7,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.util.Log
-import android.widget.RemoteViews
 import androidx.core.content.ContextCompat
-import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.container
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.Profile
@@ -114,12 +112,7 @@ internal class WidgetUpdates(private val context: Context, private val frameBudg
     private fun resize(id: Int, choice: WidgetChoice, cached: WidgetPicture) = CameraWidget.guarded(context, manager, id) {
         if (choices.hasPublished(id)) {
             // Keep the last badge, failure and click actions when only the launcher bounds changed.
-            manager.partiallyUpdateAppWidget(
-                id,
-                RemoteViews(context.packageName, R.layout.widget_camera).apply {
-                    fitLabel(context, id, choice.label)
-                },
-            )
+            manager.partiallyUpdateAppWidget(id, resizedCaption(context, id))
         } else {
             manager.updateAppWidget(id, views(context, id, choice, WidgetContent.Ready(cached)))
         }

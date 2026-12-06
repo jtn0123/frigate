@@ -39,13 +39,19 @@ data class AlertCursor(
             postedAtMs = if (latest != null) startedMs + offsetMs else postedAtMs,
             latestId = latest?.id ?: latestId,
         )
-        return AlertBatch(next, fresh.size, page.size >= PAGE_SIZE)
+        return AlertBatch(next, fresh.size, page.size >= PAGE_SIZE, latest, offsetMs)
     }
 }
 
-internal data class AlertBatch(val next: AlertCursor, val count: Int, val capped: Boolean)
+internal data class AlertBatch(
+    val next: AlertCursor,
+    val count: Int,
+    val capped: Boolean,
+    val latest: ReviewItem?,
+    val serverOffsetMs: Long,
+)
 internal const val PAGE_SIZE = 100
-private const val MS_PER_SECOND = 1000L
+internal const val MS_PER_SECOND = 1000L
 private const val COOLDOWN_MS = 5 * 60 * MS_PER_SECOND
 private val selections = stringPreferencesKey("camera_alerts")
 

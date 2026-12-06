@@ -51,6 +51,11 @@ class HealthScreenTest {
         }
         compose.runOnIdle { vm.nav.tab = Tab.SETTINGS }
 
+        val build = "${com.jtn.frigateviewer.BuildConfig.VERSION_NAME} (build ${com.jtn.frigateviewer.BuildConfig.VERSION_CODE})"
+        compose.onNode(
+            androidx.compose.ui.test.hasText("App version") and androidx.compose.ui.test.hasText(build),
+        ).performScrollTo().assertExists()
+        compose.onNodeWithText("Live video from Frigate, with still pictures as a fallback").assertExists()
         compose.onNodeWithText("Server health").performScrollTo().performClick()
         compose.awaitText("3d 4h")
 
@@ -61,7 +66,7 @@ class HealthScreenTest {
         compose.onNodeWithText("Driveway").performScrollTo()
         compose.onNodeWithText("5.1 fps in · 5 processed").assertExists()
         compose.onNodeWithText("No frames coming in").performScrollTo().assertExists()
-        compose.onNodeWithText("924 GB of 1 TB").performScrollTo().assertExists()
+        compose.onNodeWithText("924 GB used of 1 TB").performScrollTo().assertExists()
     }
 
     @Test

@@ -77,7 +77,7 @@ fun HealthScreen(
 @Composable
 private fun HealthContent(cameraLabel: (String) -> String, stats: ServerStats) {
     // A few dozen rows at most, so one scrolling column rather than a lazy list.
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding()) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp)) {
         StatRow(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 6.dp)) {
             Stat(
                 stringResource(R.string.set_health_uptime),
@@ -196,7 +196,7 @@ private fun CameraRow(label: String, camera: CameraStats) {
 @Composable
 private fun StorageRow(storage: StorageStats) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(storage.mount, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
             Text(
                 stringResource(R.string.set_health_used_of, size(storage.usedMb).resolve(), size(storage.totalMb).resolve()),

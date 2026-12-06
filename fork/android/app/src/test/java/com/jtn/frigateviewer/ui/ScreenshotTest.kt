@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.ui
 
+import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.NightsStay
 import androidx.compose.material.icons.outlined.Storage
@@ -49,16 +51,19 @@ import com.jtn.frigateviewer.alerts.AlertSection
 import com.jtn.frigateviewer.data.Camera
 import com.jtn.frigateviewer.data.ExportInfo
 import com.jtn.frigateviewer.data.FrigateApi
+import com.jtn.frigateviewer.data.Profile
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ReviewData
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.data.Severity
+import com.jtn.frigateviewer.data.parseStats
 import com.jtn.frigateviewer.tunnel.FakeBackend
 import com.jtn.frigateviewer.tunnel.FakeRoute
 import com.jtn.frigateviewer.tunnel.Reach
 import com.jtn.frigateviewer.tunnel.RemoteAccess
+import com.jtn.frigateviewer.widget.WidgetSetupScreen
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -66,6 +71,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -372,10 +378,12 @@ class ScreenshotTest {
     @Test
     fun cameraStreamSettings() {
         val vm = viewModel()
+        vm.controls.loadRole(CompletableDeferred(Remote.Ready(Profile(role = "admin"))))
         val camera = Camera("driveway", "Driveway", 0, true, emptyMap(), 16, 9)
         compose.setContent {
             FrigateTheme { CameraSettingsSheet(vm, camera, listOf("Main", "Sub"), streamIndex = 1, onStream = {}, onDismiss = {}) }
         }
+        compose.awaitText(ApplicationProvider.getApplicationContext<Context>().getString(R.string.cam_connecting_server))
         compose.onNodeWithText("Sub").assertExists()
         compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
             .captureRoboImage(roborazziOptions = options)
@@ -438,15 +446,11 @@ class ScreenshotTest {
         }
     }
 
-    /** Keep the displayed date and clock identical across host time zones. */
-    private fun screenshotMoment() = java.time.LocalDateTime.of(2020, 1, 3, 12, 30)
-        .atZone(java.time.ZoneId.systemDefault()).toEpochSecond()
-
     @Test
     fun cameraAlerts() = capture {
         Chrome {
             Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                AlertSection(expanded = true, onExpand = {}) {
+                AlertSection(expanded = true, selectedCount = 1, paused = false, onExpand = {}) {
                     AlertCameraRows(
                         mapOf("driveway" to "Driveway", "garden" to "Back garden"),
                         mapOf("driveway" to AlertCursor(0)),
@@ -456,6 +460,27 @@ class ScreenshotTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun widgetCameraPicker() = capture {
+        val cameras = listOf("Driveway", "Back garden").map { Camera(it, it, 0, true, emptyMap(), 16, 9) }
+        WidgetSetupScreen(Remote.Ready(cameras), {}, {}) {}
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h1100dp-xxhdpi")
+    fun cameraWidgetSizes() = capture { WidgetScreenshotSamples(failed = false, at = screenshotMoment() * 1000) }
+
+    @Test
+    fun cameraWidgetFailures() = capture { WidgetScreenshotSamples(failed = true, at = screenshotMoment() * 1000) }
+
+    @Test
+    fun serverHealthStorage() = capture {
+        val stats = parseStats(
+            """{"service":{"storage":{"/media/frigate/recordings/archive":{"total":1048576,"used":946176}}}}""",
+        )
+        HealthScreen(Remote.Ready(stats), { it }, {}, {})
     }
 
     @Test
@@ -720,32 +745,8 @@ class ScreenshotTest {
         compose.onRoot().captureRoboImage(roborazziOptions = options)
     }
 
-    /** The app's backdrop behind the tabs, as `App` draws it. */
-    @Composable
-    private fun Chrome(content: @Composable () -> Unit) {
-        Box(Modifier.fillMaxSize().background(Palette.Chrome)) { content() }
-    }
-
     internal companion object {
-        /** Flat sky, lawn and pavement keep the snapshot and its high-contrast overlay deterministic. */
-        val driveway: ByteArray by lazy {
-            val frame = Bitmap.createBitmap(96, 54, Bitmap.Config.ARGB_8888)
-            for (y in 0 until frame.height) {
-                for (x in 0 until frame.width) {
-                    val color = when {
-                        y < 19 -> 0xffc7dce6
-                        y < 29 - (x / 12 % 3) -> 0xff658078
-                        x in (48 - y / 2)..(49 + y / 2) -> 0xffb4b1a8
-                        else -> 0xff81946e
-                    }
-                    frame.setPixel(x, y, color.toInt())
-                }
-            }
-            ByteArrayOutputStream().use { sink ->
-                frame.compress(Bitmap.CompressFormat.PNG, 100, sink)
-                sink.toByteArray()
-            }
-        }
+        val driveway: ByteArray by lazy(::drivewayPicture)
 
         /**
          * Text is drawn by the host's native graphics, which can differ by a few
@@ -753,4 +754,34 @@ class ScreenshotTest {
          */
         val options = RoborazziOptions(compareOptions = RoborazziOptions.CompareOptions(changeThreshold = 0.01f))
     }
+}
+
+/** Flat sky, lawn and pavement keep the snapshot and its high-contrast overlay deterministic. */
+private fun drivewayPicture(): ByteArray {
+    val frame = Bitmap.createBitmap(96, 54, Bitmap.Config.ARGB_8888)
+    for (y in 0 until frame.height) {
+        for (x in 0 until frame.width) {
+            val color = when {
+                y < 19 -> 0xffc7dce6
+                y < 29 - (x / 12 % 3) -> 0xff658078
+                x in (48 - y / 2)..(49 + y / 2) -> 0xffb4b1a8
+                else -> 0xff81946e
+            }
+            frame.setPixel(x, y, color.toInt())
+        }
+    }
+    return ByteArrayOutputStream().use { sink ->
+        frame.compress(Bitmap.CompressFormat.PNG, 100, sink)
+        sink.toByteArray()
+    }
+}
+
+/** Keep the displayed date and clock identical across host time zones. */
+private fun screenshotMoment() = java.time.LocalDateTime.of(2020, 1, 3, 12, 30)
+    .atZone(java.time.ZoneId.systemDefault()).toEpochSecond()
+
+/** The app's backdrop behind the tabs, as `App` draws it. */
+@Composable
+private fun Chrome(content: @Composable () -> Unit) {
+    Box(Modifier.fillMaxSize().background(Palette.Chrome)) { content() }
 }

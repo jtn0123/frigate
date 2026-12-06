@@ -93,7 +93,7 @@ fun CameraControls(vm: AppViewModel, camera: Camera) {
         if (control.commands == null || shown.isEmpty()) {
             Text(
                 stringResource(R.string.cam_connecting_server),
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodyMedium,
                 color = Palette.TextSecondary,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
             )

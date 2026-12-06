@@ -689,7 +689,7 @@ class AppViewModel(
         session?.api?.let { reviewStore.undo(it, notice) }
     }
 
-    fun showReviews(camera: String, severity: Severity) = openReviewTab(camera, severity)
+    fun showReviews(camera: String?, severity: Severity) = openReviewTab(camera, severity)
 
     private fun startSession(settings: ServerSettings, verified: LoginConfig? = null, cached: StartupGrid? = null) {
         sessionJob.cancel()
