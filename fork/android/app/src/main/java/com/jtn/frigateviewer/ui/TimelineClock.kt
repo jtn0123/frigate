@@ -131,3 +131,23 @@ internal class TimelineClock(val from: Long, val to: Long, spans: List<Recording
         const val MIN_CLIP_MS = 100L
     }
 }
+
+// At the recorder's usual ten-second segment length this requests 720 of nginx-vod's 1080 allowed clips.
+internal fun playlistEnd(start: Long, dayEnd: Long): Long = minOf(start + 2 * 3600, dayEnd)
+
+/** Look past empty windows on sparse days. Never mistake an unavailable coverage reply for a gap. */
+internal suspend fun firstPlayableWindow(
+    start: Long,
+    end: Long,
+    recordings: suspend (Long, Long) -> List<RecordingSpan>?,
+): TimelineClock? {
+    var from = start
+    while (from < end) {
+        val to = playlistEnd(from, end)
+        val spans = recordings(from, to)
+        val clock = TimelineClock(from, to, spans.orEmpty())
+        if (spans == null || !clock.isLinear) return clock
+        from = to
+    }
+    return null
+}

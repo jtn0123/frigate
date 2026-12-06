@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -220,6 +221,34 @@ class ScreenshotTest {
         }
     }
 
+    @Test
+    fun timelineEmptyDay() = emptyTimeline(stillRecording = false)
+
+    @Test
+    fun timelineStillRecording() = emptyTimeline(stillRecording = true)
+
+    private fun emptyTimeline(stillRecording: Boolean) {
+        val at = LocalDate.of(2023, 2, 14).atStartOfDay(ZoneId.systemDefault()).toEpochSecond()
+        val now = at + if (stillRecording) 5 else 86400
+
+        MockWebServer().use { server ->
+            server.start()
+            val vm = compose.showApp(server, temp.root, storeScope, content = { model ->
+                CompositionLocalProvider(LocalClock provides { now * 1000 }) { FrigateTheme(AppTheme.T3_CHAT) { App(model) } }
+            }) { request ->
+                when (request.url.encodedPath) {
+                    "/api/fork/app/config" -> json("""{"cameras":{"driveway":{"friendly_name":"Driveway"}}}""")
+                    "/api/driveway/recordings/summary" -> json("[]")
+                    else -> null
+                }
+            }
+            compose.runOnIdle { vm.nav.push(Overlay.Timeline("driveway", at)) }
+            compose.awaitText(if (stillRecording) "Recordings for this day are still being written" else "No recordings on this day")
+            compose.awaitMain { compose.onAllNodes(hasContentDescription("Loading recorded days")).fetchSemanticsNodes().isEmpty() }
+            compose.onRoot().captureRoboImage(roborazziOptions = options)
+        }
+    }
+
     /** Capture the controls themselves so native video surfaces and the buffering indicator cannot change the image. */
     @Test
     @Config(qualifiers = "w891dp-h411dp-land-xxhdpi")
@@ -240,9 +269,11 @@ class ScreenshotTest {
             compose.awaitMain { compose.onAllNodes(hasContentDescription("Show timeline controls")).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithContentDescription("Show timeline controls").performClick()
             compose.awaitMain { compose.onAllNodes(hasContentDescription("Loading recorded days")).fetchSemanticsNodes().isEmpty() }
-            compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)).captureRoboImage(
-                roborazziOptions = options,
-            )
+            val pane = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+            val scroll = pane.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
+            org.junit.Assert.assertEquals(0f, scroll.maxValue(), 0f)
+            compose.onNodeWithContentDescription("Day overview").assertHeightIsAtLeast(48.dp)
+            pane.captureRoboImage(roborazziOptions = options)
         }
     }
 
