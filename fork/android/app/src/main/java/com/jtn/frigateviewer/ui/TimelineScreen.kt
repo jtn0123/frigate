@@ -32,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,7 +57,9 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.Camera
+import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.MotionBucket
+import com.jtn.frigateviewer.data.RecordingSpan
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.Session
@@ -68,6 +71,10 @@ import com.jtn.frigateviewer.data.vodUrl
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+
+internal val LocalRecordingSpans = staticCompositionLocalOf<suspend (FrigateApi, String, Long, Long) -> List<RecordingSpan>> {
+    FrigateApi::recordingSpans
+}
 
 /** Open on the requested moment, including an event on a day whose footage has expired. */
 @Composable
@@ -190,10 +197,11 @@ private fun TimelinePlayback(
     ) { ms ->
         if (!scrubbing && playFrom == windowStart) at.longValue = displayClock.wallAt(ms).toLong().coerceAtMost(latest)
     }
+    val readSpans = LocalRecordingSpans.current
     LaunchedEffect(session.api, camera.name, day, windowStart, lookup, coverageAttempt) {
         if (clock?.from == lookup && clock?.isLinear == false) return@LaunchedEffect
         val next = firstPlayableWindow(lookup, end) { after, before ->
-            val reply = loadRemote({ sessionLost() }) { session.api.recordingSpans(camera.name, after, before) }
+            val reply = loadRemote({ sessionLost() }) { readSpans(session.api, camera.name, after, before) }
             (reply as? Remote.Ready)?.value
         }
         if (playFrom != windowStart || following != advance) return@LaunchedEffect

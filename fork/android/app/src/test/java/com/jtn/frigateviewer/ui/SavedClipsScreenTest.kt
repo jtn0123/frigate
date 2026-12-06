@@ -144,6 +144,17 @@ class SavedClipsScreenTest {
         if (inProgress) """"in_progress":true}""" else """"in_progress":false,"video_path":"/media/frigate/exports/started.mp4"}"""
 
     @Test
+    fun anUnnamedClipShowsOneCameraAndItsRecordingTimeInTheRowAndDeleteDialog() {
+        val start = java.time.LocalDateTime.of(2020, 10, 28, 15, 30, 12).atZone(java.time.ZoneId.systemDefault()).toEpochSecond()
+        info = info.replace("Door opens", "").replace("\"date\":10", "\"date\":$start")
+        val title = "porch · Oct 28, 2020 ${formatClock(start.toDouble())}"
+        open(listedName = title)
+        compose.onNodeWithText("porch", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithContentDescription("Delete, $title").performClick()
+        compose.onNodeWithText("Delete “$title” from the server? Copies on your phone stay.").assertExists()
+    }
+
+    @Test
     fun aGeneratedTitleIsTheSameInTheRowDialogPlayerAndItsActions() {
         val start = java.time.LocalDateTime.of(2020, 10, 28, 15, 30).atZone(java.time.ZoneId.systemDefault()).toEpochSecond()
         val raw = clipName("Porch", com.jtn.frigateviewer.data.ClipRange(start, start + 300))

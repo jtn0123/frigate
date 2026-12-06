@@ -1,6 +1,5 @@
 package com.jtn.frigateviewer.data
 
-import com.jtn.frigateviewer.runWithDeadline
 import com.jtn.frigateviewer.ui.ReviewSearch
 import com.jtn.frigateviewer.ui.ReviewStore
 import com.jtn.frigateviewer.ui.SearchInputs
@@ -69,7 +68,7 @@ class ReviewCalendarTest {
     }
 
     @Test
-    fun reconnectAfterFiveMinutesKeepsExpandedRollingRowsUntilManualRefresh() = runWithDeadline("expanded rolling review") {
+    fun reconnectAfterFiveMinutesKeepsExpandedRollingRowsUntilManualRefresh() = runBlocking {
         var elapsed = 0L
         val now = 200_000L
         val rows = (1..50).map { ReviewItem("r$it", "yard", now - it.toDouble(), severity = "alert", thumbPath = "t") }
@@ -80,17 +79,17 @@ class ReviewCalendarTest {
             json(Json.encodeToString(matches.take(query.queryParameter("limit")!!.toInt())))
         }
         val store = ReviewStore(this, limit = 2, clock = { now * 1000 + elapsed }, elapsed = { elapsed }) {}
-        store.refresh(api)!!.join()
+        withinDeadline("refresh review page") { store.refresh(api)!!.join() }
         val initial = store.filtered
-        store.listFetches.showOlder(api)!!.join()
+        withinDeadline("showOlder review page") { store.listFetches.showOlder(api)!!.join() }
         val expanded = store.filtered
         assertTrue(expanded.size > initial.size)
         elapsed += com.jtn.frigateviewer.ui.FULL_EVERY_MS + 1
-        store.refreshRecent(api)!!.join()
+        withinDeadline("refreshRecent review page") { store.refreshRecent(api)!!.join() }
         assertEquals(expanded, store.filtered)
-        store.listFetches.showOlder(api)!!.join()
+        withinDeadline("showOlder review page") { store.listFetches.showOlder(api)!!.join() }
         assertTrue(store.filtered.size > expanded.size)
-        store.refresh(api)!!.join()
+        withinDeadline("refresh review page") { store.refresh(api)!!.join() }
         assertEquals(initial, store.filtered)
     }
 

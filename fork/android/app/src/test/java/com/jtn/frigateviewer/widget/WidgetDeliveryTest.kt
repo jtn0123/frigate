@@ -23,6 +23,7 @@ import com.jtn.frigateviewer.container
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.TunnelSettings
 import com.jtn.frigateviewer.installTestContainer
+import com.jtn.frigateviewer.nextRequest
 import com.jtn.frigateviewer.tunnel.DirectRoute
 import com.jtn.frigateviewer.tunnel.FakeBackend
 import com.jtn.frigateviewer.tunnel.FakeRoute
@@ -32,6 +33,7 @@ import com.jtn.frigateviewer.tunnel.RemoteAccess
 import com.jtn.frigateviewer.tunnel.TunnelStatus
 import com.jtn.frigateviewer.tunnel.elapse
 import com.jtn.frigateviewer.tunnel.tunnelFile
+import com.jtn.frigateviewer.withinDeadline
 import com.jtn.frigateviewer.work.WidgetWorker
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -124,7 +126,7 @@ class WidgetDeliveryTest {
             assertEquals(expected, worker.doWork())
         }
         assertEquals(4, server.server.requestCount)
-        val cameras = (1..4).map { server.server.takeRequest().url.pathSegments[1] }
+        val cameras = (1..4).map { server.server.nextRequest().url.pathSegments[1] }
         assertEquals(1, cameras.count { it == "camera2" })
         assertEquals(3, cameras.count { it == "camera1" })
     }
@@ -141,7 +143,7 @@ class WidgetDeliveryTest {
         val handoff = timed.async { refreshOnForeground(context, access) }
         timed.testScheduler.runCurrent()
         val jobs = manager.getWorkInfosByTagFlow(WidgetWorker::class.java.name)
-        assertEquals(emptyList<WorkInfo>(), jobs.first())
+        assertEquals(emptyList<WorkInfo>(), withinDeadline("scheduled widget jobs") { jobs.first() })
         route.reach = Reach.DIRECT
         access.check()
         timed.testScheduler.awaitIo("ready VPN route") { access.status == TunnelStatus.OtherVpn && access.routeReady }
@@ -199,7 +201,7 @@ class WidgetDeliveryTest {
         assertFalse(access.routeReady)
         val handoff = async(start = CoroutineStart.UNDISPATCHED) { refreshOnForeground(context, access) }
         val jobs = manager.getWorkInfosByTagFlow(WidgetWorker::class.java.name)
-        assertTrue(jobs.first().isEmpty())
+        assertTrue(withinDeadline("scheduled widget jobs") { jobs.first() }.isEmpty())
         answer.complete(Unit)
         timed.testScheduler.awaitIo("ready route") { access.routeReady }
         Snapshot.sendApplyNotifications()
@@ -254,13 +256,13 @@ class WidgetDeliveryTest {
         updates.refresh(intArrayOf(1))
         repeat(3) { CameraWidget.prepare(context, intArrayOf(1), onlyMissing = true) }
         val jobs = manager.getWorkInfosByTagFlow(WidgetWorker::class.java.name)
-        assertTrue(jobs.first().isEmpty())
+        assertTrue(withinDeadline("scheduled widget jobs") { jobs.first() }.isEmpty())
         val cached = shadowOf(widgetManager).getViewFor(1)
         assertNotNull(cached.findViewById<ImageView>(R.id.widget_frame).drawable)
         assertTrue(cached.findViewById<TextView>(R.id.widget_status).text.startsWith("Updated"))
         assertEquals(1, server.server.requestCount)
         CameraWidget.prepare(context, intArrayOf(2), onlyMissing = true)
-        assertEquals(WorkInfo.State.ENQUEUED, jobs.first().single().state)
+        assertEquals(WorkInfo.State.ENQUEUED, withinDeadline("scheduled widget jobs") { jobs.first() }.single().state)
     }
 
     @Test
@@ -270,7 +272,7 @@ class WidgetDeliveryTest {
         val queued = withTimeout(5_000) { jobs.first { it.isNotEmpty() }.single() }
         CameraWidget.prepare(context, intArrayOf(1))
         CameraWidget.prepare(context, intArrayOf(1))
-        assertEquals(queued.id, jobs.first().single().id)
+        assertEquals(queued.id, withinDeadline("scheduled widget jobs") { jobs.first() }.single().id)
         val network = requireNotNull(queued.constraints.requiredNetworkRequest)
         assertFalse(network.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
         assertFalse(network.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))
@@ -284,7 +286,7 @@ class WidgetDeliveryTest {
         val done = withTimeout(10_000) { jobs.first { it.single().state.isFinished }.single() }
         assertEquals(WorkInfo.State.SUCCEEDED, done.state)
         assertEquals(2, server.server.requestCount)
-        assertEquals(setOf("camera1", "camera2"), (1..2).map { server.server.takeRequest().url.pathSegments[1] }.toSet())
+        assertEquals(setOf("camera1", "camera2"), (1..2).map { server.server.nextRequest().url.pathSegments[1] }.toSet())
         for (id in 1..2) assertNotNull(shadowOf(widgetManager).getViewFor(id).findViewById<ImageView>(R.id.widget_frame).drawable)
     }
 }

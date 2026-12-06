@@ -5,6 +5,7 @@ import com.jtn.frigateviewer.data.reviewVodUrl
 import com.jtn.frigateviewer.data.reviews
 import com.jtn.frigateviewer.data.searchReviews
 import com.jtn.frigateviewer.data.thumbnailUrl
+import com.jtn.frigateviewer.nextRequest
 import com.jtn.frigateviewer.ui.testRoutes
 import com.jtn.frigateviewer.ui.title
 import java.util.concurrent.TimeUnit
@@ -51,7 +52,7 @@ class FrigateApiTest {
                 .build(),
         )
         assertEquals(LoginToken("frigate_token", "abc.def.ghi"), api().login("admin", "pw"))
-        val request = server.takeRequest()
+        val request = server.nextRequest()
         assertEquals("/api/login", request.url.encodedPath)
         assertEquals("1", request.headers["X-CSRF-TOKEN"])
         assertEquals("""{"user":"admin","password":"pw"}""", request.body?.utf8())
@@ -77,7 +78,7 @@ class FrigateApiTest {
         var renewed: String? = null
         api(AuthToken(server.url("/").toString(), "frigate_token", "jwt1") { renewed = it }).logout()
 
-        val request = server.takeRequest()
+        val request = server.nextRequest()
         assertEquals("/api/logout", request.url.encodedPath)
         assertEquals("frigate_token=jwt1", request.headers["Cookie"])
         assertEquals("The redirect is not followed", 1, server.requestCount)
@@ -170,7 +171,7 @@ class FrigateApiTest {
     fun sendsTokenAsCookie() = runTest {
         server.enqueue(MockResponse.Builder().body("0.17.0").build())
         assertEquals("0.17.0", api(AuthToken(server.url("/").toString(), "frigate_token", "tok")).version())
-        val request = server.takeRequest()
+        val request = server.nextRequest()
         assertEquals("frigate_token=tok", request.headers["Cookie"])
         assertNull(request.headers["Authorization"])
     }
@@ -191,8 +192,8 @@ class FrigateApiTest {
         api.version()
         api.version()
 
-        assertEquals("frigate_token=old", server.takeRequest().headers["Cookie"])
-        assertEquals("frigate_token=new", server.takeRequest().headers["Cookie"])
+        assertEquals("frigate_token=old", server.nextRequest().headers["Cookie"])
+        assertEquals("frigate_token=new", server.nextRequest().headers["Cookie"])
         assertEquals(listOf("new"), renewed)
         assertEquals("new", auth.current)
     }
@@ -290,7 +291,7 @@ class FrigateApiTest {
         )
         val api = api()
         val reviews = api.reviews(Severity.ALERT, camera = "front_door")
-        val query = server.takeRequest().url
+        val query = server.nextRequest().url
         assertEquals("alert", query.queryParameter("severity"))
         assertEquals("front_door", query.queryParameter("cameras"))
 

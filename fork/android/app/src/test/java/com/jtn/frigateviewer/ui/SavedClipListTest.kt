@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.ui
 
+import com.jtn.frigateviewer.HttpFailureRule
 import com.jtn.frigateviewer.WAIT_MS
 import com.jtn.frigateviewer.data.ExportStatus
 import com.jtn.frigateviewer.data.FrigateApi
@@ -28,7 +29,9 @@ import org.junit.Test
 class SavedClipListTest {
     @get:Rule val serverRule = MockWebServerRule()
 
-    private val api by lazy { FrigateApi(buildHttpClient(null, null), serverRule.server.url("/").toString()) }
+    @get:Rule val httpFailures = HttpFailureRule()
+
+    private val api by lazy { FrigateApi(httpFailures.observe(buildHttpClient(null, null)), serverRule.server.url("/").toString()) }
     private val list = SavedClipList(onSessionLost = {})
 
     /** The list's requests, as sent. */
@@ -314,7 +317,7 @@ class SavedClipListTest {
     @Test
     fun anotherSessionStartsAfreshAndAFailedFirstPageIsShown() = runTest {
         list.load(api, replace = true)
-        val other = FrigateApi(buildHttpClient(null, null), serverRule.server.url("/other/").toString())
+        val other = FrigateApi(httpFailures.observe(buildHttpClient(null, null)), serverRule.server.url("/other/").toString())
 
         list.load(other, replace = false)
         assertTrue("Another server's list is not shown", list.pages is Remote.Failed)

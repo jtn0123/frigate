@@ -35,7 +35,10 @@ class ClipNotificationsTest {
     fun blankExportNameUsesTheCameraLabel() {
         val clip = request.copy(name = " ", existingExportId = "export-id")
         val notification = notifications.progress(clip, false).notification
-        assertEquals("Driveway", notification.extras.getCharSequence(Notification.EXTRA_TITLE))
+        val title = notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString()
+        org.junit.Assert.assertTrue(title.contains("2023") && title.endsWith(" · Driveway"))
+        val later = notifications.progress(clip.copy(start = clip.start + 1), false).notification
+        org.junit.Assert.assertNotEquals(title, later.extras.getCharSequence(Notification.EXTRA_TITLE))
     }
 
     @Before

@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.data
 
+import com.jtn.frigateviewer.nextRequest
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -29,7 +30,7 @@ class RecordingSpanTest {
         val spans = api().recordingSpans("driveway", 100, 300)
 
         assertEquals(listOf(RecordingSpan(100.0, 110.0, 10_500), RecordingSpan(200.0, 210.0, 0)), spans)
-        val request = server.takeRequest()
+        val request = server.nextRequest()
         assertEquals("/api/driveway/recordings/coverage", request.url.encodedPath)
         assertEquals("100", request.url.queryParameter("after"))
         assertEquals("300", request.url.queryParameter("before"))
@@ -45,8 +46,8 @@ class RecordingSpanTest {
         val spans = api().recordingSpans("driveway", 100, 300)
 
         assertEquals(listOf(RecordingSpan(95.0, 105.0, 9_750)), spans)
-        server.takeRequest()
-        val request = server.takeRequest()
+        server.nextRequest()
+        val request = server.nextRequest()
         assertEquals("/api/driveway/recordings", request.url.encodedPath)
         assertEquals("100", request.url.queryParameter("after"))
         assertEquals("300", request.url.queryParameter("before"))

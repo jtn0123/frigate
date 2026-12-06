@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.ui
 
+import com.jtn.frigateviewer.HttpFailureRule
 import com.jtn.frigateviewer.data.CertificateChangedException
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
@@ -7,6 +8,7 @@ import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.Severity
 import com.jtn.frigateviewer.data.buildHttpClient
+import com.jtn.frigateviewer.nextRequest
 import com.jtn.frigateviewer.runWithDeadline
 import java.io.IOException
 import java.util.concurrent.TimeUnit
@@ -17,7 +19,6 @@ import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.SocketEffect
 import mockwebserver3.junit4.MockWebServerRule
-import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -31,11 +32,13 @@ import org.robolectric.RobolectricTestRunner
 @RunWith(RobolectricTestRunner::class)
 class ReviewStoreTest {
     @get:Rule val serverRule = MockWebServerRule()
+
+    @get:Rule val httpFailures = HttpFailureRule()
     private val server: MockWebServer get() = serverRule.server
 
     private val sessionLost = mutableListOf<UiText?>()
     private val store = ReviewStore(CoroutineScope(Dispatchers.Unconfined)) { sessionLost += it }
-    private val api by lazy { FrigateApi(buildHttpClient(null, pin = null), server.url("/").toString()) }
+    private val api by lazy { FrigateApi(httpFailures.observe(buildHttpClient(null, pin = null)), server.url("/").toString()) }
 
     private fun review(id: String, camera: String, severity: String, start: Double, reviewed: Boolean = false) =
         """{"id":"$id","camera":"$camera","start_time":$start,"end_time":${start + 10},
@@ -52,7 +55,7 @@ class ReviewStoreTest {
     private fun loadSample() = runBlocking {
         server.enqueue(MockResponse.Builder().body(sample).build())
         store.refresh(api)!!.join()
-        server.takeRequest()
+        server.nextRequest()
     }
 
     private fun ids() = store.filtered.map { it.id }
@@ -134,7 +137,7 @@ class ReviewStoreTest {
         loadSample()
         server.enqueue(MockResponse.Builder().body("{}").build())
         store.markReviewed(api, store.filtered.take(1), undoable = true)!!.join()
-        server.takeRequest()
+        server.nextRequest()
         val release = java.util.concurrent.CountDownLatch(1)
         server.dispatcher = object : mockwebserver3.Dispatcher() {
             override fun dispatch(request: mockwebserver3.RecordedRequest): MockResponse {
@@ -202,15 +205,12 @@ class ReviewStoreTest {
     }
 
     @Test
-    fun anExpiredSessionSignsOut() = runWithDeadline("review session expiry") {
-        val unauthorized = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
-            assertEquals("/api/review", chain.request().url.encodedPath)
-            okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
-                .code(401).message("Unauthorized").body("".toResponseBody()).build()
-        }.build()
-        store.refresh(FrigateApi(unauthorized, "http://localhost/"))!!.join()
+    fun anExpiredSessionSignsOut() {
+        server.enqueue(MockResponse.Builder().code(401).build())
+        runWithDeadline("review session expiry") { store.refresh(api)!!.join() }
+        assertEquals(Remote.Failed(Failure.SessionExpired), store.reviews)
         assertEquals(listOf<UiText?>(null), sessionLost)
-        assertTrue(store.reviews is Remote.Failed)
+        assertEquals("/api/review", server.nextRequest().url.encodedPath)
     }
 
     @Test
@@ -254,10 +254,10 @@ class ReviewStoreTest {
         small.refresh(api)!!.join()
         assertTrue("4 of at most 4 may leave some out", small.capped)
         assertNull(small.activityNotice)
-        assertEquals("Partial day", small.pageLimitNotice?.english())
+        assertEquals("Partial\u00a0day", small.pageLimitNotice?.english())
         assertFalse(small.needsPoll(feedConnected = true))
         assertTrue(small.needsPoll(feedConnected = false))
-        assertEquals("4", server.takeRequest().url.queryParameter("limit"))
+        assertEquals("4", server.nextRequest().url.queryParameter("limit"))
 
         loadSample()
         assertFalse("4 of at most 1,000 is everything", store.capped)
@@ -290,7 +290,7 @@ class ReviewStoreTest {
         server.enqueue(MockResponse.Builder().onResponseStart(SocketEffect.Stall).build())
         server.enqueue(MockResponse.Builder().body("[${review("n1", "front", "alert", 4000.0)}]").build())
         val old = store.refresh(api)!!
-        server.takeRequest()
+        server.nextRequest()
 
         store.reset()
         assertFalse("The new session is not left waiting on the old refresh", store.refreshing)

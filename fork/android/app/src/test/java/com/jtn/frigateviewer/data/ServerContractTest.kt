@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.data
 
+import com.jtn.frigateviewer.nextRequest
 import java.time.LocalDate
 import java.time.ZoneOffset
 import kotlinx.coroutines.test.runTest
@@ -48,7 +49,7 @@ class ServerContractTest {
         api.reviewDay(limit = 12, window = calendar, rollingAfter = { error("Expected calendar bounds") }) {}
 
         val expected = listOf("rolling", "cursor", "after", "calendar").map(paths::getValue)
-        assertEquals(expected, List(server.requestCount) { server.takeRequest().target })
+        assertEquals(expected, List(server.requestCount) { server.nextRequest().target })
     }
 
     @Test
@@ -105,19 +106,19 @@ class ServerContractTest {
         reply("start_export")
         val id = api.startExport(camera, start, start + 20, "Entrance")
         assertEquals("export-id", id)
-        server.takeRequest()
+        server.nextRequest()
         val paths = requests.getValue("exports")
         val expected = ExportInfo(id, "Entrance", camera, start.toDouble(), true, "/tmp/contract/export.mp4")
         reply("exports")
         assertEquals(listOf(expected), api.exportPage())
-        assertEquals(paths.getValue("saved"), server.takeRequest().target)
+        assertEquals(paths.getValue("saved"), server.nextRequest().target)
         // The next page starts after the last row read; the server replays this request.
         reply("exports")
         api.exportPage(after = expected)
-        assertEquals(paths.getValue("older"), server.takeRequest().target)
+        assertEquals(paths.getValue("older"), server.nextRequest().target)
         reply("export")
         assertEquals(expected, api.exportInfo(id))
-        assertEquals(paths.getValue("single"), server.takeRequest().target)
+        assertEquals(paths.getValue("single"), server.nextRequest().target)
         reply("job")
         assertEquals(ExportJob("failed", "No frames", start.toDouble(), (start + 20).toDouble()), api.exportJob(id))
         reply("delete_export")
@@ -130,11 +131,11 @@ class ServerContractTest {
         reply("reviews_timeline")
         val marks = api.timelineEvents(camera, start - 10, start + 40)
         assertEquals(listOf("review-id", "detection-id", "new-detection"), marks.map { it.id })
-        assertEquals(paths.getValue("timeline"), server.takeRequest().target)
+        assertEquals(paths.getValue("timeline"), server.nextRequest().target)
         // A day page asks for the limit plus the rows tied where the last page ended, so this is the most it asks for.
         reply("reviews_largest")
         api.reviewPage(limit = FrigateApi.REVIEW_LIMIT * DAY_PAGE_LIMIT, after = 0)
-        assertEquals(paths.getValue("largest"), server.takeRequest().target)
+        assertEquals(paths.getValue("largest"), server.nextRequest().target)
     }
 
     @Test

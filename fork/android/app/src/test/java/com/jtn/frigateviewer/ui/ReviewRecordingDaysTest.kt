@@ -2,6 +2,7 @@ package com.jtn.frigateviewer.ui
 
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.buildHttpClient
+import com.jtn.frigateviewer.nextRequest
 import java.time.LocalDate
 import java.time.ZoneOffset
 import kotlinx.coroutines.test.runTest
@@ -39,8 +40,8 @@ class ReviewRecordingDaysTest {
         days.load(api, camera)!!.join()
         assertEquals(listOf(today), days[all])
         assertEquals(emptyList<LocalDate>(), days[camera])
-        server.server.takeRequest()
-        assertEquals("front", server.server.takeRequest().url.queryParameter("cameras"))
+        server.server.nextRequest()
+        assertEquals("front", server.server.nextRequest().url.queryParameter("cameras"))
         elapsed += FULL_EVERY_MS
         server.server.enqueue(json("""{"$today":true}"""))
         days.load(api, camera)!!.join()

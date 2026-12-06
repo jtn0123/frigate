@@ -2,6 +2,8 @@ package com.jtn.frigateviewer
 
 import android.app.Application
 import android.content.Context
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.util.Log
 import androidx.annotation.VisibleForTesting
 import com.jtn.frigateviewer.alerts.AlertWork
@@ -14,6 +16,7 @@ import com.jtn.frigateviewer.tunnel.TunnelLog
 import com.jtn.frigateviewer.tunnel.WireGuardBackend
 import com.jtn.frigateviewer.ui.AUTH_HISTORY_ENTRIES
 import com.jtn.frigateviewer.widget.WidgetUpdates
+import com.jtn.frigateviewer.widget.refreshWidgetCaptions
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
@@ -21,9 +24,20 @@ import kotlinx.coroutines.launch
 
 /** Holds what outlives an activity, in its [container]: the tunnel, which the widget's requests use too while it is up. */
 class FrigateApp : Application() {
+    private val lastConfiguration = Configuration()
+
     override fun onCreate() {
         super.onCreate()
+        lastConfiguration.setTo(resources.configuration)
+        // The launcher can retain our RemoteViews across process death and a change in text size.
+        refreshWidgetCaptions(this)
         requestWarning = { Log.w("FrigateRequest", it) }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val changes = lastConfiguration.updateFrom(newConfig)
+        if (changes and (ActivityInfo.CONFIG_FONT_SCALE or ActivityInfo.CONFIG_DENSITY) != 0) refreshWidgetCaptions(this)
     }
 
     @Volatile private var built: AppContainer? = null

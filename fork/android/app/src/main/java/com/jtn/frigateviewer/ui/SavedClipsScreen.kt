@@ -257,7 +257,7 @@ internal fun SavedClipRow(
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text(name, style = MaterialTheme.typography.titleMedium)
-        if (name == clip.name || clip.name.isBlank() || clip.date == null) {
+        if (clip.name.isNotBlank() && name == clip.name) {
             Text(cameraLabel, style = MaterialTheme.typography.bodyMedium)
             clip.date?.let { date ->
                 Text(

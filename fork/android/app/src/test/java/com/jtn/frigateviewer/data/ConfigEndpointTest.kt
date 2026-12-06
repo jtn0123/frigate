@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.data
 
+import com.jtn.frigateviewer.nextRequest
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.junit4.MockWebServerRule
@@ -26,7 +27,7 @@ class ConfigEndpointTest {
         assertEquals(expected, api().config())
         assertEquals(
             listOf("/api/fork/app/config", "/api/fork/app/config", "/api/config"),
-            List(server.requestCount) { server.takeRequest().url.encodedPath },
+            List(server.requestCount) { server.nextRequest().url.encodedPath },
         )
     }
 

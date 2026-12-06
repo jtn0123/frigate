@@ -189,7 +189,8 @@ class ClipsTest {
         assertTrue(clip.displayTitle("Porch", start + 45.0, clock = clock).english().endsWith(" · 45 s"))
         assertTrue(clip.displayTitle("Porch", start + 95.0, clock = clock).english().endsWith(" · 1 min 35 s"))
         assertEquals("Delivery", clip.copy(name = "Delivery").displayTitle("Porch").english())
-        assertEquals("Porch", clip.copy(name = "").displayTitle("Porch").english())
+        assertEquals("Porch · Today ${formatClock(start.toDouble())}", clip.copy(name = "").displayTitle("Porch", clock = clock).english())
+        assertEquals("Porch · clip1", clip.copy(name = "", date = null).displayTitle("Porch").english())
     }
 
     @Test

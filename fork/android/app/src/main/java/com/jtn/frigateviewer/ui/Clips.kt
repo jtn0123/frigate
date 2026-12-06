@@ -259,12 +259,16 @@ internal fun ExportInfo.displayTitle(
 ): UiText {
     val match = generatedName.matchEntire(name)
     val start = date
-    if (match == null || start == null) return UiText.Plain(name.ifBlank { cameraLabel.ifBlank { id } })
+    if (name.isNotBlank() && (match == null || start == null)) return UiText.Plain(name)
+    val label = cameraLabel.ifBlank { camera.ifBlank { id } }
+    if (start == null) {
+        return if (label == id) UiText.Plain(id) else uiText(R.string.clip_title_parts, label, id)
+    }
     val patterns = timePatterns(notificationClock24 ?: use24HourClock)
     val at = Instant.ofEpochSecond(start.toLong()).atZone(clock.zone)
     val day = clipDay(at.toLocalDate(), patterns, relative = notificationClock24 == null, clock = clock)
-    val dateTime = uiText(R.string.clip_title_date, day, at.format(patterns.time))
-    val storedEnd = match.groups[2]?.value?.let { stamp ->
+    val dateTime = uiText(R.string.clip_title_date, day, at.format(if (name.isBlank()) patterns.clock else patterns.time))
+    val storedEnd = match?.groups?.get(2)?.value?.let { stamp ->
         try {
             java.time.LocalDateTime.parse(stamp, nameFormat).toEpochSecond(java.time.ZoneOffset.of(match.groupValues[3])).toDouble()
         } catch (_: java.time.DateTimeException) {
@@ -278,9 +282,9 @@ internal fun ExportInfo.displayTitle(
         dateTime
     }
     return if (notificationClock24 == null) {
-        uiText(R.string.clip_title_parts, cameraLabel, whenAndLength)
+        uiText(R.string.clip_title_parts, label, whenAndLength)
     } else {
-        uiText(R.string.clip_title_parts, whenAndLength, cameraLabel)
+        uiText(R.string.clip_title_parts, whenAndLength, label)
     }
 }
 

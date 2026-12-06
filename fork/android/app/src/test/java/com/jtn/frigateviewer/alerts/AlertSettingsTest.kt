@@ -13,22 +13,26 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertLeftPositionInRootIsEqualTo
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityOptionsCompat
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
+import com.jtn.frigateviewer.awaitValue
 import com.jtn.frigateviewer.data.ReviewData
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.data.Severity
 import com.jtn.frigateviewer.installTestContainer
+import com.jtn.frigateviewer.runMainLooper
 import com.jtn.frigateviewer.ui.AppViewModel
 import com.jtn.frigateviewer.ui.Overlay
 import com.jtn.frigateviewer.ui.Tab
@@ -42,7 +46,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -132,13 +135,15 @@ class AlertSettingsTest {
         compose.runOnIdle { registry.dispatchResult(code, true) }
         compose.awaitText("Alert notifications on")
         toggle.assertIsOn()
-        val enabled = runBlocking { store.settings.first().cameraAlerts.getValue("yard") }
+        val enabled = savedSettings().cameraAlerts.getValue("yard")
         assertTrue(enabled.enabledServerMs!! in 100_000L..160_000L)
         saveObjectFiltersWithKeyboardAndButton()
         toggle.performClick()
         compose.awaitText("Alert notifications off")
         assertEquals(2, requests)
     }
+
+    private fun savedSettings() = store.settings.awaitValue("saved alert settings", between = { runMainLooper() })
 
     private fun saveObjectFiltersWithKeyboardAndButton() {
         compose.onNodeWithText("Objects: All").performClick()
@@ -148,7 +153,7 @@ class AlertSettingsTest {
         compose.onNodeWithText("Object labels").performImeAction()
         compose.awaitText("Objects: person, car")
         compose.onNodeWithText("1 camera on").assertExists()
-        val cursor = runBlocking { store.settings.first().cameraAlerts.getValue("yard") }
+        val cursor = savedSettings().cameraAlerts.getValue("yard")
         assertEquals(setOf("person", "car"), cursor.objects)
         val enabledAt = requireNotNull(cursor.enabledServerMs)
         val person = yard.copy(startTime = enabledAt / 1000.0 + 1, data = ReviewData(objects = listOf("person-verified")))
@@ -159,7 +164,7 @@ class AlertSettingsTest {
         compose.onNodeWithText("Object labels").performTextInput("dog")
         compose.onNodeWithText("Done").performClick()
         compose.awaitText("Objects: dog")
-        assertEquals(setOf("dog"), runBlocking { store.settings.first().cameraAlerts.getValue("yard").objects })
+        assertEquals(setOf("dog"), savedSettings().cameraAlerts.getValue("yard").objects)
     }
 
     @Test
@@ -181,7 +186,7 @@ class AlertSettingsTest {
         row().performClick()
         compose.onNodeWithText("YARD").assertDoesNotExist()
         compose.onNodeWithText("Off").assertExists()
-        assertTrue(runBlocking { store.settings.first().cameraAlerts.isEmpty() })
+        assertTrue(savedSettings().cameraAlerts.isEmpty())
     }
 
     @Test
@@ -212,11 +217,11 @@ class AlertSettingsTest {
         manager.createNotificationChannel(
             android.app.NotificationChannel("camera_alerts", "Alerts", android.app.NotificationManager.IMPORTANCE_NONE),
         )
-        val session = runBlocking {
+        runBlocking {
             val saved = store.save(ServerSettings(baseUrl = server.server.url("/").toString()))
             store.alerts.setEnabled(saved, "yard", true, 100_000)
-            Session(store.settings.first())
         }
+        val session = Session(savedSettings())
         server.server.enqueue(json("""{"allowed_cameras":["yard"]}"""))
         compose.setContent {
             val settings by store.settings.collectAsState(session.settings)
@@ -226,7 +231,9 @@ class AlertSettingsTest {
         compose.onNodeWithText("Choose cameras").performClick()
         compose.awaitText("Paused by Android notification settings")
         compose.onNodeWithText("YARD").assertIsOff()
-        compose.onNodeWithText("Allow notifications in Android settings").assertExists()
+        for (action in listOf("Allow notifications in Android settings", "Turn off alerts for YARD")) {
+            compose.onNodeWithText(action).assertLeftPositionInRootIsEqualTo(4.dp)
+        }
         compose.onNodeWithText("Turn off alerts for YARD").performClick()
         compose.awaitText("Alert notifications off")
     }
@@ -269,7 +276,7 @@ class AlertSettingsTest {
         scope.launch {
             store.update {
                 writing.countDown()
-                release.await()
+                check(release.await(10, TimeUnit.SECONDS)) { "Startup settings write was never released" }
                 it
             }
         }

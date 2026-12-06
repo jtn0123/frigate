@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.data
 
+import com.jtn.frigateviewer.nextRequest
 import com.jtn.frigateviewer.ui.testRoutes
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
@@ -38,8 +39,8 @@ class AuthCookieTest {
 
         assertEquals("0.17.0", FrigateApi(buildHttpClient(auth, pin = null, testRoutes), frigate.url("/").toString()).version())
 
-        assertEquals("frigate_token=tok", frigate.takeRequest().headers["Cookie"])
-        assertNull("The other server got the token", other.takeRequest().headers["Cookie"])
+        assertEquals("frigate_token=tok", frigate.nextRequest().headers["Cookie"])
+        assertNull("The other server got the token", other.nextRequest().headers["Cookie"])
     }
 
     @Test
@@ -86,8 +87,8 @@ class AuthCookieTest {
 
         FrigateApi(buildHttpClient(auth, pin = null, testRoutes), frigate.url("/").toString()).version()
 
-        assertEquals("frigate_token=tok", frigate.takeRequest().headers["Cookie"])
-        assertEquals("frigate_token=tok", frigate.takeRequest().headers["Cookie"])
+        assertEquals("frigate_token=tok", frigate.nextRequest().headers["Cookie"])
+        assertEquals("frigate_token=tok", frigate.nextRequest().headers["Cookie"])
     }
 
     @Test

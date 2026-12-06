@@ -33,12 +33,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.jtn.frigateviewer.R
@@ -50,7 +50,6 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
-import kotlinx.coroutines.launch
 
 internal fun previousReviewDate(days: List<LocalDate>?, picked: LocalDate?, today: LocalDate): LocalDate? =
     if (days == null) {
@@ -74,31 +73,21 @@ internal fun ReviewDayPicker(store: ReviewStore, api: FrigateApi, today: LocalDa
     val days = store.recordingDays[key]
     val picked = store.calendar.pickedDay
     LaunchedEffect(api, key, picked, choosing, LocalNow.current / FULL_EVERY_MS) { store.recordingDays.load(api, key) }
-    val actions = rememberCoroutineScope()
     val previous = previousReviewDate(days, picked, today)
     val next = when (days) {
         null -> picked?.plusDays(1)?.takeIf { it <= today }
         else -> days.firstOrNull { picked != null && it > picked && it <= today }
     }
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = {
-            val refresh = if (days == null) null else store.recordingDays.load(api, key)
-            if (refresh == null) {
-                previous?.let(choose)
-            } else {
-                actions.launch {
-                    refresh.join()
-                    if (store.calendar.pickedDay == picked && store.cameraFilter == camera) {
-                        previousReviewDate(store.recordingDays[key], picked, today)?.let(choose)
-                    }
-                }
-            }
-        }, enabled = previous != null) {
+        IconButton(onClick = { previous?.let(choose) }, enabled = previous != null) {
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, stringResource(R.string.timeline_previous_day))
         }
         TextButton(onClick = { choosing = true }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(0.dp)) {
             Icon(Icons.Outlined.CalendarMonth, stringResource(R.string.review_pick_day))
-            Text(status, Modifier.padding(start = 6.dp))
+            Column(Modifier.padding(start = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(status, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (store.listNotice == null) store.listFetches.limitNotice?.let { Text(it.resolve(), softWrap = false) }
+            }
         }
         IconButton(onClick = { if (next != null) choose(next) else store.calendar.reset() }, enabled = picked != null) {
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, stringResource(R.string.timeline_next_day))

@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.data
 
+import com.jtn.frigateviewer.nextRequest
 import com.jtn.frigateviewer.ui.offsetRange
 import com.jtn.frigateviewer.ui.validationError
 import kotlinx.coroutines.test.runTest
@@ -55,11 +56,11 @@ class SavedExportsTest {
         assertTrue(pages.more)
         assertEquals("Door_Clip.mp4", pages.rows.first().fileName)
         assertEquals("/nvr/exports/Door%20Clip.mp4", api.exportUrl(pages.rows.first()).encodedPath)
-        assertEquals("/nvr/api/exports?limit=2", server.server.takeRequest().target)
+        assertEquals("/nvr/api/exports?limit=2", server.server.nextRequest().target)
 
         server.server.enqueue(MockResponse.Builder().body("[]").build())
         val last = pages.plus(api.exportPage(pages.cursor, limit = 2), limit = 2)
-        assertEquals("/nvr/api/exports?limit=2&before=10.0&before_id=old", server.server.takeRequest().target)
+        assertEquals("/nvr/api/exports?limit=2&before=10.0&before_id=old", server.server.nextRequest().target)
         assertFalse(last.more)
         assertEquals("An empty page keeps the cursor", "old", last.cursor?.id)
     }
@@ -106,7 +107,7 @@ class SavedExportsTest {
                 "/nvr/api/jobs/export/dropped",
                 "/nvr/api/exports/making",
             ),
-            List(5) { server.server.takeRequest().url.encodedPath },
+            List(5) { server.server.nextRequest().url.encodedPath },
         )
     }
 

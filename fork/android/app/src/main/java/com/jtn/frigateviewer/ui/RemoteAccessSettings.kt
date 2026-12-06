@@ -11,7 +11,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
@@ -21,6 +23,7 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.VpnKey
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -177,7 +180,7 @@ fun RemoteAccessSettings(remote: RemoteAccess, onShowLog: () -> Unit) {
 }
 
 @Composable
-internal fun ConsentAction(remote: RemoteAccess, offerManualStart: Boolean = false) {
+internal fun ConsentAction(remote: RemoteAccess, offerManualStart: Boolean = false, compact: Boolean = false) {
     val context = LocalContext.current
     var consentUnavailable by rememberSaveable { mutableStateOf(false) }
     var takeoverRequested by rememberSaveable { mutableStateOf(false) }
@@ -208,27 +211,33 @@ internal fun ConsentAction(remote: RemoteAccess, offerManualStart: Boolean = fal
         }
     }
 
-    if (remote.status == TunnelStatus.NeedsPermission) {
-        Info(
-            Icons.Outlined.Shield,
-            stringResource(R.string.set_wg_allow_vpn),
-            stringResource(R.string.set_wg_allow_vpn_detail),
-            onClick = { askForPermission() },
-            actionLabel = stringResource(R.string.set_wg_allow_vpn),
-        )
-    }
-    if (remote.status == TunnelStatus.OtherVpnInTheWay) {
-        Info(
-            Icons.Outlined.VpnKey,
-            stringResource(R.string.set_wg_use_app_tunnel),
-            stringResource(R.string.set_wg_use_app_tunnel_detail),
-            onClick = { askForPermission(takeOver = true) },
-            actionLabel = stringResource(R.string.set_wg_use_app_tunnel),
-        )
+    val takeover = remote.status == TunnelStatus.OtherVpnInTheWay
+    if (takeover || remote.status == TunnelStatus.NeedsPermission) {
+        val label = stringResource(if (takeover) R.string.set_wg_use_app_tunnel else R.string.set_wg_allow_vpn)
+        val detail = stringResource(if (takeover) R.string.set_wg_use_app_tunnel_detail else R.string.set_wg_allow_vpn_detail)
+        if (compact) {
+            TextButton(onClick = { askForPermission(takeOver = takeover) }, contentPadding = PaddingValues(vertical = 8.dp)) {
+                Column(Modifier.fillMaxWidth()) {
+                    Text(label)
+                    Text(detail, style = MaterialTheme.typography.bodySmall, color = Palette.TextSecondary)
+                }
+            }
+        } else {
+            Info(
+                if (takeover) Icons.Outlined.VpnKey else Icons.Outlined.Shield,
+                label,
+                detail,
+                onClick = { askForPermission(takeOver = takeover) },
+                actionLabel = label,
+            )
+        }
     }
     val otherBlocksPermission = remote.status == TunnelStatus.NeedsPermission && remote.otherVpnOn
     if (consentUnavailable || remote.status == TunnelStatus.OtherVpnInTheWay || otherBlocksPermission) {
-        TextButton(onClick = { context.startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS)) }) {
+        TextButton(
+            onClick = { context.startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS)) },
+            contentPadding = if (compact) PaddingValues(vertical = 8.dp) else ButtonDefaults.TextButtonContentPadding,
+        ) {
             Text(stringResource(R.string.wg_android_settings))
         }
     }

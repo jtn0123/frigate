@@ -88,6 +88,16 @@ class StartupScreenshotTest {
         val text = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>().getString(label)
         compose.awaitText(text)
         compose.onNodeWithText(text).assertHasClickAction()
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val fullStatus = if (otherVpn) R.string.set_status_other_vpn_in_the_way else R.string.set_status_needs_permission
+        compose.onNodeWithText(context.getString(fullStatus)).assertDoesNotExist()
+        val notice = compose.onNodeWithText("Camera list update failed", substring = true).fetchSemanticsNode().boundsInRoot
+        val labels = listOfNotNull(text, if (otherVpn) context.getString(R.string.wg_android_settings) else null, "Retry")
+        for (action in labels) {
+            val bounds = compose.onNodeWithText(action, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            org.junit.Assert.assertEquals(action, notice.left, bounds.left, 1f)
+        }
+        if (otherVpn) compose.onRoot().captureRoboImage(roborazziOptions = ScreenshotTest.options)
     }
 
     private fun cameraRouteOutage(restored: Boolean, otherVpn: Boolean? = null) {

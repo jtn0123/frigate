@@ -4,6 +4,7 @@ import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.buildHttpClient
+import com.jtn.frigateviewer.nextRequest
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -51,10 +52,6 @@ class ReviewRefreshTest {
         review("a1", "front", "alert", BASE - 400),
     )
 
-    private fun nextRequest() = checkNotNull(server.takeRequest(com.jtn.frigateviewer.WAIT_MS, TimeUnit.MILLISECONDS)) {
-        "Review request did not arrive"
-    }
-
     private fun reply(body: String) = server.enqueue(MockResponse.Builder().body(body).build())
 
     private fun TestScope.newStore(recentLimit: Int = RECENT_LIMIT) =
@@ -68,7 +65,7 @@ class ReviewRefreshTest {
         reply(sample)
         store.refresh(api)!!.join()
         assertTrue("Initial review fetch: ${store.reviews}", store.reviews is Remote.Ready)
-        nextRequest()
+        server.nextRequest()
         return store
     }
 
@@ -84,7 +81,7 @@ class ReviewRefreshTest {
         delay(MIN_GAP_MS)
         store.refreshRecent(api)!!.join()
 
-        val request = nextRequest()
+        val request = server.nextRequest()
         assertEquals("From the newest held, less the overlap", "${BASE - 100 - OVERLAP_SECONDS}", request.param("after"))
         assertEquals("$RECENT_LIMIT", request.param("limit"))
         assertEquals("New first, the rest kept in order", listOf("n4", "a3", "d2", "a2", "a1"), store.ids())
@@ -114,7 +111,7 @@ class ReviewRefreshTest {
 
         val job = store.refreshRecent(api)!!
         runCurrent()
-        nextRequest()
+        server.nextRequest()
         // Something may have changed after that request was sent.
         assertNull(store.refreshRecent(api))
         job.join()
@@ -131,7 +128,7 @@ class ReviewRefreshTest {
         delay(FULL_EVERY_MS)
         store.refreshRecent(api)!!.join()
 
-        assertEquals("${FrigateApi.REVIEW_LIMIT}", nextRequest().param("limit"))
+        assertEquals("${FrigateApi.REVIEW_LIMIT}", server.nextRequest().param("limit"))
         assertEquals("What the server no longer has is gone", listOf("a1"), store.ids())
     }
 
@@ -155,7 +152,7 @@ class ReviewRefreshTest {
         server.enqueue(MockResponse.Builder().headersDelay(300, TimeUnit.MILLISECONDS).body("[]").build())
         val fetch = store.refresh(api)!!
         runCurrent()
-        nextRequest()
+        server.nextRequest()
         store.upsert(ReviewItem("incoming", "front", BASE.toDouble(), severity = "alert", thumbPath = "/t.webp"))
         fetch.join()
         assertEquals(listOf("incoming"), store.ids())
@@ -182,8 +179,8 @@ class ReviewRefreshTest {
         delay(MIN_GAP_MS)
         store.refreshRecent(api)!!.join()
 
-        nextRequest()
-        assertEquals("${FrigateApi.REVIEW_LIMIT}", nextRequest().param("limit"))
+        server.nextRequest()
+        assertEquals("${FrigateApi.REVIEW_LIMIT}", server.nextRequest().param("limit"))
         assertEquals(listOf("n5", "n4", "n3"), store.ids())
     }
 
@@ -192,7 +189,7 @@ class ReviewRefreshTest {
         val store = newStore()
         reply(sample)
         store.refreshRecent(api)!!.join()
-        assertEquals("${FrigateApi.REVIEW_LIMIT}", nextRequest().param("limit"))
+        assertEquals("${FrigateApi.REVIEW_LIMIT}", server.nextRequest().param("limit"))
         assertEquals(4, store.ids().size)
     }
 
@@ -236,7 +233,7 @@ class ReviewRefreshTest {
 
         val marking = store.markReviewed(api, listOf(store.byId("a1")!!))!!
         runCurrent()
-        nextRequest()
+        server.nextRequest()
         // The server answers with the list from before the mark landed.
         store.refresh(api)!!.join()
         assertTrue("Still shown as marked", store.byId("a1")!!.reviewed)
@@ -276,7 +273,7 @@ class ReviewRefreshTest {
             val body = list(review("ending", "front", "alert", start = end - 60, end = end))
             server.enqueue(MockResponse.Builder().addHeader("Date", httpDate(serverStart)).body(body).build())
             store.refresh(datedApi)!!.join()
-            assertNull("The server selects the full day", nextRequest().param("after"))
+            assertNull("The server selects the full day", server.nextRequest().param("after"))
             val item = store.byId("ending")!!
             store.upsert(item.copy(id = "pushed"))
             val ticker = backgroundScope.launch { store.followExpiry() }
@@ -300,7 +297,7 @@ class ReviewRefreshTest {
         val held = list(review("ending", "front", "alert", end - 10, end), review("ongoing", "front", "alert", end, null))
         server.enqueue(MockResponse.Builder().addHeader("Date", httpDate(BASE)).body(held).build())
         store.refresh(datedApi)!!.join()
-        nextRequest()
+        server.nextRequest()
         delay(4_000)
         phoneOffset = 0
         store.expire()
@@ -308,7 +305,7 @@ class ReviewRefreshTest {
         // The one-item probe provides only the clock. It must never replace or merge review rows.
         server.enqueue(MockResponse.Builder().addHeader("Date", httpDate(BASE + 6)).body("[]").build())
         store.fetches.recheckClock(datedApi)
-        assertEquals("1", nextRequest().param("limit"))
+        assertEquals("1", server.nextRequest().param("limit"))
         val ticker = backgroundScope.launch { store.followExpiry() }
         delay(3_999)
         assertEquals(2, store.unreviewedAlerts)

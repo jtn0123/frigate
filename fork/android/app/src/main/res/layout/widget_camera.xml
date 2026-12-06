@@ -147,7 +147,7 @@
             android:layout_height="wrap_content"
             android:layout_gravity="top|end"
             android:layout_marginEnd="2dp"
-            android:layout_marginVertical="1dp"
+            android:layout_marginBottom="1dp"
             android:maxHeight="48dp"
             android:maxWidth="48dp"
             android:adjustViewBounds="true"

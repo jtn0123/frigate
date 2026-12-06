@@ -20,6 +20,7 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.core.app.ApplicationProvider
 import com.jtn.frigateviewer.data.AndroidMediaFiles
+import com.jtn.frigateviewer.data.recordingSpans
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.concurrent.CopyOnWriteArrayList
@@ -30,6 +31,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import mockwebserver3.MockResponse
 import mockwebserver3.RecordedRequest
 import mockwebserver3.junit4.MockWebServerRule
@@ -62,6 +65,7 @@ class TimelineHistoryTripTest {
     private val playlistStarts = CopyOnWriteArrayList<Long>()
     private val nextCoverageRequested = CountDownLatch(1)
     private val releaseCoverage = CountDownLatch(1)
+    private val coverageConsumed = CountDownLatch(1)
 
     // Ten seconds of synthetic blue H.264 video at 2 fps in an MPEG transport stream.
     private val segment = checkNotNull(javaClass.getResource("/timeline/segment.ts")).readBytes()
@@ -134,7 +138,13 @@ class TimelineHistoryTripTest {
             media = AndroidMediaFiles(ApplicationProvider.getApplicationContext()),
             content = { vm ->
                 root = LocalView.current
-                CompositionLocalProvider(LocalPlayerFactory provides { it.build().also { opened -> player = opened } }) { App(vm) }
+                CompositionLocalProvider(
+                    LocalPlayerFactory provides { it.build().also { opened -> player = opened } },
+                    LocalRecordingSpans provides { api, camera, after, before ->
+                        if (after == edge) currentCoroutineContext().job.invokeOnCompletion { coverageConsumed.countDown() }
+                        api.recordingSpans(camera, after, before)
+                    },
+                ) { App(vm) }
             },
             routes = ::answer,
         )
@@ -171,8 +181,7 @@ class TimelineHistoryTripTest {
             player.currentPosition
         }
         releaseCoverage.countDown()
-        val client = checkNotNull(vm.session).client
-        compose.awaitMain { client.dispatcher.runningCalls().none { it.request().url.encodedPath.endsWith("/coverage") } }
+        awaitCoverageConsumed()
         compose.runOnIdle {
             assertEquals(Player.STATE_ENDED, player.playbackState)
             assertEquals(pausedAt, player.currentPosition)
@@ -189,7 +198,7 @@ class TimelineHistoryTripTest {
         playToWindowBoundary()
         compose.runOnIdle { player.seekTo(90_000) }
         releaseCoverage.countDown()
-        awaitCoverageIdle()
+        awaitCoverageConsumed()
         assertEquals(midnight, FrameWindow.fromPlaylist(player.currentMediaItem?.localConfiguration?.uri.toString())?.start)
         assertTrue(player.currentPosition in 90_000L until 120_000L)
     }
@@ -204,17 +213,15 @@ class TimelineHistoryTripTest {
             moveTo(center.copy(x = width * 0.25f))
         }
         releaseCoverage.countDown()
-        awaitCoverageIdle()
+        awaitCoverageConsumed()
         assertEquals(midnight, FrameWindow.fromPlaylist(player.currentMediaItem?.localConfiguration?.uri.toString())?.start)
         strip.performTouchInput { up() }
         assertTrue(edge !in playlistStarts)
     }
 
-    private fun awaitCoverageIdle() {
-        val client = checkNotNull(vm.session).client
-        compose.awaitMain(what = "next recording lookup to finish") {
-            client.dispatcher.runningCalls().none { it.request().url.encodedPath.endsWith("/coverage") }
-        }
+    private fun awaitCoverageConsumed() {
+        compose.awaitMain(what = "timeline to consume the held coverage result") { coverageConsumed.count == 0L }
+        compose.waitForIdle()
     }
 
     @Test

@@ -2,6 +2,7 @@ package com.jtn.frigateviewer
 
 import android.os.Looper
 import java.time.Duration
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -12,6 +13,8 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.withTimeout
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
 import org.robolectric.Shadows.shadowOf
 
 // How the tests wait for work on real threads: OkHttp and MockWebServer,
@@ -89,3 +92,8 @@ suspend fun <T> withinDeadline(what: String, block: suspend CoroutineScope.() ->
     } catch (error: TimeoutCancellationException) {
         throw AssertionError("Timed out after $WAIT_MS ms waiting for $what", error)
     }
+
+/** A missing request names the fixture and fails on a real-time deadline. */
+fun MockWebServer.nextRequest(): RecordedRequest = checkNotNull(takeRequest(WAIT_MS, TimeUnit.MILLISECONDS)) {
+    "No request reached MockWebServer on port $port within $WAIT_MS ms"
+}

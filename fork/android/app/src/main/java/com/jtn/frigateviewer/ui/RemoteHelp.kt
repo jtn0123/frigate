@@ -79,7 +79,7 @@ internal fun showCameraRemoteHelp(vm: AppViewModel): Boolean {
         if (remote?.unreachable == true) {
             Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp)) {
                 CachedCameraText(message, cachedAt, TextAlign.Start)
-                RouteConsent(remote)
+                RouteConsent(remote, compact = true)
                 RouteActions(remote, Alignment.Start, compact = true, onCheck = vm.cameraStatus::begin)
             }
         } else {
@@ -149,8 +149,10 @@ internal fun RouteHelp(remote: RemoteAccess, centered: Boolean, retryLogin: (() 
 }
 
 @Composable
-private fun RouteConsent(remote: RemoteAccess) {
-    if (remote.status == TunnelStatus.NeedsPermission || remote.status == TunnelStatus.OtherVpnInTheWay) ConsentAction(remote)
+private fun RouteConsent(remote: RemoteAccess, compact: Boolean = false) {
+    if (remote.status == TunnelStatus.NeedsPermission || remote.status == TunnelStatus.OtherVpnInTheWay) {
+        ConsentAction(remote, compact = compact)
+    }
 }
 
 private val RouteActionPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)

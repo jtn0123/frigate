@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.data
 
+import com.jtn.frigateviewer.nextRequest
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -36,7 +37,7 @@ class SignInTest {
     }
 
     /** Paths the server was asked for, in order. */
-    private fun paths() = List(server.requestCount) { server.takeRequest().url.encodedPath }
+    private fun paths() = List(server.requestCount) { server.nextRequest().url.encodedPath }
 
     @Test
     fun anUnknownCertificateIsShownBeforeAnythingIsSent() = runTest {
@@ -70,7 +71,7 @@ class SignInTest {
 
         signIn.signIn(ServerSettings(), url(), "admin", "secret", selfSignedCert = true, trustedFingerprint = fingerprint)
 
-        val requests = List(server.requestCount) { server.takeRequest() }
+        val requests = List(server.requestCount) { server.nextRequest() }
         assertEquals("The login and the config share one connection", setOf(0), requests.map { it.connectionIndex }.toSet())
         assertEquals(listOf(0, 1), requests.map { it.exchangeIndex })
     }

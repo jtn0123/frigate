@@ -19,6 +19,14 @@ private const val REFRESH_SPACE_DP = 50
 private const val CAPTION_ROW_SP = 20
 private const val MAX_STATUS_LINES = 3
 
+/** Update launcher layout without replacing the current picture, status or click actions. */
+internal fun refreshWidgetCaptions(context: Context) {
+    val manager = AppWidgetManager.getInstance(context)
+    for (id in CameraWidget.ids(context)) {
+        CameraWidget.guarded(context, manager, id) { manager.partiallyUpdateAppWidget(id, resizedCaption(context, id)) }
+    }
+}
+
 internal fun resizedCaption(context: Context, id: Int) = RemoteViews(context.packageName, R.layout.widget_camera).apply {
     fitCaption(context, id)
 }

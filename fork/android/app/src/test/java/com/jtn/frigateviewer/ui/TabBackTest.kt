@@ -67,7 +67,7 @@ class TabBackTest {
     private fun back() = compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
 
     @Test
-    fun sharedHeaderBackActionHasANeutralNavigationLabel() {
+    fun theSharedHeaderBackActionInvokesItsCallback() {
         var backs = 0
         compose.setContent { ScreenHeader("Cameras", null, onBack = { backs++ }) }
         val back = compose.activity.getString(com.jtn.frigateviewer.R.string.navigate_back)
