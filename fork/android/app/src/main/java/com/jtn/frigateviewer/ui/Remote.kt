@@ -1,6 +1,7 @@
 package com.jtn.frigateviewer.ui
 
 import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.data.AppIssue
 import com.jtn.frigateviewer.data.AuthResource
 import com.jtn.frigateviewer.data.ExportIssue
 import com.jtn.frigateviewer.data.Failure
@@ -52,7 +53,12 @@ val Failure.text: UiText
             ExportIssue.UNCONFIRMED -> uiText(R.string.clip_export_unconfirmed)
             ExportIssue.FAILED -> reason?.let { uiText(R.string.clip_export_reason, it) } ?: uiText(R.string.clips_export_error)
         }
-        is Failure.Other -> uiText(R.string.failure_unknown)
+        AppIssue.MISSING_LOGIN_TOKEN -> uiText(R.string.login_missing_token)
+        AppIssue.MISSING_CERTIFICATE -> uiText(R.string.login_missing_certificate)
+        AppIssue.MEDIA_CREATE -> uiText(R.string.media_create_failed)
+        AppIssue.MEDIA_WRITE -> uiText(R.string.media_write_failed)
+        AppIssue.MEDIA_PUBLISH -> uiText(R.string.media_publish_failed)
+        Failure.Other -> uiText(R.string.failure_unknown)
     }
 
 /** A short, user-facing reason for a failed request. */

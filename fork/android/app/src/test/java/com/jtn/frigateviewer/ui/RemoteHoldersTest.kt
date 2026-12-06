@@ -70,7 +70,7 @@ class RemoteHoldersTest {
         val health = polled(answers)
         val following = launch { health.follow(api, intervalMs = 60_000) }
         runCurrent()
-        assertEquals(Remote.Failed("down"), health.value)
+        assertEquals(Remote.Failed(Failure.Other), health.value)
 
         health.retry(api)
         assertEquals(Remote.Loading, health.value)
@@ -153,7 +153,7 @@ class RemoteHoldersTest {
         val motion = cache(answers)
         motion.load(api, "yard")
         runCurrent()
-        assertEquals(Remote.Failed("down"), motion["yard"])
+        assertEquals(Remote.Failed(Failure.Other), motion["yard"])
 
         motion.retry(api, "yard")
         assertEquals(Remote.Loading, motion["yard"])
