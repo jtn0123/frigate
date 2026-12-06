@@ -4,6 +4,7 @@ import com.jtn.frigateviewer.nextRequest
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import mockwebserver3.QueueDispatcher
 import mockwebserver3.junit4.MockWebServerRule
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
@@ -11,6 +12,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 
@@ -26,6 +28,12 @@ class SignInTest {
     private val signIn = SignIn()
     private fun url() = server.url("/").toString()
     private fun base() = FrigateApi.normalizeBaseUrl(url())
+
+    @Before
+    fun rejectUnexpectedRequests() {
+        // An extra request must return an error instead of waiting for a response nobody will enqueue.
+        (server.dispatcher as QueueDispatcher).setFailFast(MockResponse.Builder().code(500).build())
+    }
 
     private fun useTls() {
         server.useHttps(HandshakeCertificates.Builder().heldCertificate(serverCert).build().sslSocketFactory())
@@ -226,7 +234,12 @@ class SignInTest {
         server.enqueue(MockResponse.Builder().body("""{"cameras": {}}""").build())
         val signedOut = ServerSettings(baseUrl = base(), signedOut = true)
 
-        val result = signIn.signIn(signedOut, url(), "", "", selfSignedCert = false)
+        val result = try {
+            signIn.signIn(signedOut, url(), "", "", selfSignedCert = false)
+        } catch (e: java.io.IOException) {
+            throw AssertionError("Sign-in fixture received ${paths()}", e)
+        }
+        assertEquals(listOf("/api/fork/app/config"), paths())
 
         val settings = (result as SignInResult.SignedIn).settings
         assertFalse(settings.signedOut)

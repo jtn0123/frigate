@@ -89,7 +89,7 @@ class SavedClipsScreenTest {
     fun close() = scope.cancel()
 
     private fun open(role: String? = "admin", deleteCode: Int = 200, listedName: String = "Door opens"): AppViewModel {
-        val vm = compose.showApp(server.server, temp.root, scope, media = media) { request ->
+        val vm = compose.showApp(server.server, temp.root, scope, media = media, waitForReviews = false) { request ->
             val path = request.url.encodedPath
             calls += path
             when (path) {
@@ -111,6 +111,7 @@ class SavedClipsScreenTest {
                 else -> olderClip(path) ?: startedClip(path)
             }
         }
+        compose.awaitText("Settings")
         compose.onNodeWithText("Settings").performClick()
         compose.awaitText("Saved clips")
         compose.onNodeWithText("Saved clips").performClick()
