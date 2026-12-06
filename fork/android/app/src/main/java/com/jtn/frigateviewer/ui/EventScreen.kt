@@ -412,7 +412,7 @@ private fun Chip(text: String) {
 
 /** A rounded tag in [color], with a dot when it names a severity. */
 @Composable
-private fun Pill(text: String, color: Color, dot: Boolean = false, modifier: Modifier = Modifier) {
+private fun Pill(text: String, color: Color, modifier: Modifier = Modifier, dot: Boolean = false) {
     Row(
         modifier.clip(CircleShape).background(color.copy(alpha = PILL_TINT)).padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
