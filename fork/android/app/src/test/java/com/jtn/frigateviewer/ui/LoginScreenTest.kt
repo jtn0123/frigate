@@ -21,8 +21,10 @@ import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.SavedStateHandle
+import com.jtn.frigateviewer.awaitValue
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.SignOutReason
+import com.jtn.frigateviewer.runMainLooper
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -259,10 +261,11 @@ class LoginScreenTest {
             compose.onNodeWithText("Connect anyway").performClick()
 
             compose.awaitMain { vm.session != null }
-            assertTrue(FrigateApi.normalizeBaseUrl(url) in runBlocking { store.settings.first() }.noLoginConfirmed)
+            assertTrue(FrigateApi.normalizeBaseUrl(url) in store.settings.awaitValue("saved settings").noLoginConfirmed)
 
             compose.runOnIdle { vm.logout() }
-            compose.awaitMain { vm.session == null && runBlocking { store.settings.first() }.signedOut }
+            compose.awaitMain { vm.session == null }
+            store.settings.awaitValue("persisted sign-out", between = { runMainLooper() }) { it.signedOut }
 
             val restarted = AppViewModel(SavedStateHandle(), store)
             compose.runOnIdle { current = restarted }

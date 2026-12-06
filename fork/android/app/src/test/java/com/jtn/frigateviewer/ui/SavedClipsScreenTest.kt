@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.ui
 
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasScrollToKeyAction
@@ -111,6 +112,7 @@ class SavedClipsScreenTest {
             }
         }
         compose.onNodeWithText("Settings").performClick()
+        compose.awaitText("Saved clips")
         compose.onNodeWithText("Saved clips").performClick()
         compose.awaitText(listedName)
         return vm
@@ -232,7 +234,7 @@ class SavedClipsScreenTest {
         paged = true
         olderFails = true
         holdOlder = CountDownLatch(1)
-        val vm = open()
+        open()
         val list = compose.onNode(hasScrollToKeyAction())
         list.performScrollToKey("old99")
         // The row after the last clip says the next page is on its way.
@@ -245,7 +247,10 @@ class SavedClipsScreenTest {
 
         olderFails = false
         compose.onNode(hasText("Retry") and hasAnySibling(hasText("Could not load older clips"))).performClick()
-        compose.awaitMain { vm.clips.savedList.rows.any { it.id == "old104" } }
+        compose.awaitMain(what = "older clip in the list layout") {
+            list.fetchSemanticsNode().config[SemanticsProperties.IndexForKey]("old104") >=
+                0
+        }
         list.performScrollToKey("old104")
         compose.awaitText("Older 104")
         compose.onNodeWithText("Could not load older clips").assertDoesNotExist()
@@ -261,10 +266,13 @@ class SavedClipsScreenTest {
     fun aClipInProgressOnAnOlderPageIsFollowedUntilReady() {
         paged = true
         olderMaking = true
-        val vm = open()
+        open()
         val list = compose.onNode(hasScrollToKeyAction())
         list.performScrollToKey("old99")
-        compose.awaitMain { vm.clips.savedList.rows.any { it.id == "old$MAKING_OLDER" } }
+        compose.awaitMain(what = "older clip in the list layout") {
+            list.fetchSemanticsNode().config[SemanticsProperties.IndexForKey]("old$MAKING_OLDER") >=
+                0
+        }
         list.performScrollToKey("old$MAKING_OLDER")
         compose.awaitText("Older $MAKING_OLDER")
         compose.onNodeWithContentDescription("Play, Older $MAKING_OLDER").assertDoesNotExist()
@@ -282,7 +290,10 @@ class SavedClipsScreenTest {
         val vm = open()
         val list = compose.onNode(hasScrollToKeyAction())
         list.performScrollToKey("old99")
-        compose.awaitMain { vm.clips.savedList.rows.any { it.id == "old104" } }
+        compose.awaitMain(what = "older clip in the list layout") {
+            list.fetchSemanticsNode().config[SemanticsProperties.IndexForKey]("old104") >=
+                0
+        }
         list.performScrollToKey("old104")
         compose.awaitText("Older 104")
         compose.onNodeWithContentDescription("Play, Older 104").performClick()

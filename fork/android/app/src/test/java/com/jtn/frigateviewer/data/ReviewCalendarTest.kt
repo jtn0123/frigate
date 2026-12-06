@@ -1,10 +1,12 @@
 package com.jtn.frigateviewer.data
 
+import com.jtn.frigateviewer.runWithDeadline
 import com.jtn.frigateviewer.ui.ReviewSearch
 import com.jtn.frigateviewer.ui.ReviewStore
 import com.jtn.frigateviewer.ui.SearchInputs
 import com.jtn.frigateviewer.ui.json
 import com.jtn.frigateviewer.ui.title
+import com.jtn.frigateviewer.withinDeadline
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.concurrent.CopyOnWriteArrayList
@@ -67,6 +69,32 @@ class ReviewCalendarTest {
     }
 
     @Test
+    fun reconnectAfterFiveMinutesKeepsExpandedRollingRowsUntilManualRefresh() = runWithDeadline("expanded rolling review") {
+        var elapsed = 0L
+        val now = 200_000L
+        val rows = (1..50).map { ReviewItem("r$it", "yard", now - it.toDouble(), severity = "alert", thumbPath = "t") }
+        respond { req ->
+            val query = req.url
+            val before = query.queryParameter("before")?.toDouble() ?: Double.POSITIVE_INFINITY
+            val matches = rows.filter { it.startTime < before && query.queryParameter("severity") != "detection" }
+            json(Json.encodeToString(matches.take(query.queryParameter("limit")!!.toInt())))
+        }
+        val store = ReviewStore(this, limit = 2, clock = { now * 1000 + elapsed }, elapsed = { elapsed }) {}
+        store.refresh(api)!!.join()
+        val initial = store.filtered
+        store.listFetches.showOlder(api)!!.join()
+        val expanded = store.filtered
+        assertTrue(expanded.size > initial.size)
+        elapsed += com.jtn.frigateviewer.ui.FULL_EVERY_MS + 1
+        store.refreshRecent(api)!!.join()
+        assertEquals(expanded, store.filtered)
+        store.listFetches.showOlder(api)!!.join()
+        assertTrue(store.filtered.size > expanded.size)
+        store.refresh(api)!!.join()
+        assertEquals(initial, store.filtered)
+    }
+
+    @Test
     fun countsAreCalendarDaysInTheSameZoneAndCameraAsThePicker() = runBlocking {
         respond { json("""{"last24Hours":{"total_alert":99},"other":{},"$day":{"total_alert":2,"total_detection":3}}""") }
         assertEquals(23 * 3600L, window.before - window.after)
@@ -113,7 +141,7 @@ class ReviewCalendarTest {
         } finally {
             release.countDown()
         }
-        while (store.listFetches.refreshing) yield()
+        withinDeadline("selected day refresh") { while (store.listFetches.refreshing) yield() }
         assertTrue(store.filtered.all { it.reviewed })
         assertEquals(listOf("first", "second"), store.filtered.map { it.id })
         assertEquals(1, store.counts.detections)
@@ -153,7 +181,7 @@ class ReviewCalendarTest {
         }
         val store = ReviewStore(this, limit = 2) {}
         store.calendar.selectDay(api, fall, fall, zone)
-        while (store.listFetches.refreshing) yield()
+        withinDeadline("selected day refresh") { while (store.listFetches.refreshing) yield() }
         assertEquals(DAY_PAGE_LIMIT, requests.size)
         assertTrue(store.listFetches.capped)
         assertTrue(store.filtered.size > 2)
@@ -166,7 +194,7 @@ class ReviewCalendarTest {
         store.listFetches.showOlder(api)!!.join()
         assertTrue(requests[nextRequest].url.queryParameter("before")!!.toDouble() < DayWindow.of(fall, zone).before)
         assertTrue(store.filtered.map { it.id }.containsAll(firstBatch))
-        while (store.listFetches.pageLimitReached) store.listFetches.showOlder(api)!!.join()
+        withinDeadline("last review page") { while (store.listFetches.pageLimitReached) store.listFetches.showOlder(api)!!.join() }
         assertEquals(rows.map { it.id }.toSet() + "live", store.filtered.map { it.id }.toSet())
         assertNull(store.listFetches.showOlder(api))
         store.calendar.denied(Remote.Failed(Failure.Forbidden))
@@ -199,7 +227,7 @@ class ReviewCalendarTest {
         val api = api
         store.calendar.selectDay(api, day, day, zone)
         val source = store.listFetches
-        while (source.refreshing) yield()
+        withinDeadline("selected day refresh") { while (source.refreshing) yield() }
         val first = store.filtered
         status = 503
         source.showOlder(api)!!.join()
@@ -209,7 +237,7 @@ class ReviewCalendarTest {
         val retry = requests.size
         source.showOlder(api)!!.join()
         assertEquals(retryAt, requests[retry].url)
-        while (source.pageLimitReached) source.showOlder(api)!!.join()
+        withinDeadline("last review page") { while (source.pageLimitReached) source.showOlder(api)!!.join() }
         assertEquals(rows.size, store.filtered.size)
         assertEquals(rows.map { it.id }.toSet(), store.filtered.map { it.id }.toSet())
         assertEquals(1, requests.count { it.url.queryParameter("severity") == null })

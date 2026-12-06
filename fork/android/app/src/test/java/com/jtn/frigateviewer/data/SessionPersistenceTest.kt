@@ -4,6 +4,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.jtn.frigateviewer.runWithDeadline
 import com.jtn.frigateviewer.ui.testSessionMarker
 import java.io.File
 import java.io.IOException
@@ -37,7 +38,7 @@ class SessionPersistenceTest {
     private fun db(scope: CoroutineScope) = PreferenceDataStoreFactory.create(scope = scope) { File(temp.root, "saved.preferences_pb") }
 
     @Test
-    fun aFailedClearOrReplacementCannotResumeTheOldAccountAfterProcessDeath() = runBlocking {
+    fun aFailedClearOrReplacementCannotResumeTheOldAccountAfterProcessDeath() = runWithDeadline("session persistence after process death") {
         for (replace in listOf(false, true)) {
             val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
             val primary = db(scope)

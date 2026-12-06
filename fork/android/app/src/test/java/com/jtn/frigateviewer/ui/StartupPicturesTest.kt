@@ -10,6 +10,7 @@ import com.jtn.frigateviewer.data.SettingsStore
 import com.jtn.frigateviewer.data.SignOutReason
 import com.jtn.frigateviewer.data.StartupGrid
 import com.jtn.frigateviewer.data.pictureOwner
+import com.jtn.frigateviewer.runWithDeadline
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -99,7 +100,7 @@ class StartupPicturesTest {
     }
 
     @Test
-    fun productionPicturesUseNoBackupStorageAndLockRetiresFramesWhileKeepingTheList() = runBlocking {
+    fun productionPicturesUseNoBackupStorageAndLockRetiresFramesWhileKeepingTheList() = runWithDeadline("locked startup cache") {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val production = SettingsStore.create(context)
         val saved = production.save(ServerSettings(baseUrl = "http://first", gridColumns = 2))
@@ -128,7 +129,9 @@ class StartupPicturesTest {
     }
 
     @Test
-    fun diskPictureIsSmallLabeledAndReplacedOnlyAfterTheLiveFrameArrives() = runBlocking {
+    fun diskPictureIsSmallLabeledAndReplacedOnlyAfterTheLiveFrameArrives() = runWithDeadline(
+        "first live camera frame",
+    ) {
         store.startup.frames.directory = temp.newFolder()
         val saved = store.save(ServerSettings(baseUrl = "http://first"))
         store.startup.save(saved, StartupGrid(saved.pictureOwner, 1, listOf(camera)))
@@ -163,7 +166,7 @@ class StartupPicturesTest {
     }
 
     @Test
-    fun changingRecorderOrUserOrSigningOutDeletesPicturesAndRejectsLateWrites() = runBlocking {
+    fun changingRecorderOrUserOrSigningOutDeletesPicturesAndRejectsLateWrites() = runWithDeadline("cache cleanup after account change") {
         val dir = temp.newFolder()
         store.startup.frames.directory = dir
         var saved = store.save(ServerSettings(baseUrl = "http://first"))

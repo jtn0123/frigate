@@ -120,6 +120,7 @@ class SavedClipListTest {
     fun anOlderServerThatSendsTheFirstPageAgainStopsThePaging() = runTest {
         ignoresCursor = true
         list.load(api, replace = true)
+        assertEquals("First page from the recorder: ${list.pages}", (0 until SAVED_CLIP_PAGE).map(::idOf), ids)
         list.loadOlder(api)
 
         assertEquals("No row twice", (0 until SAVED_CLIP_PAGE).map(::idOf), ids)

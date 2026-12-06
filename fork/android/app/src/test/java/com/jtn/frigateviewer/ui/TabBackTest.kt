@@ -7,6 +7,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performClick
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -63,6 +65,15 @@ class TabBackTest {
     )
 
     private fun back() = compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+
+    @Test
+    fun sharedHeaderBackActionHasANeutralNavigationLabel() {
+        var backs = 0
+        compose.setContent { ScreenHeader("Cameras", null, onBack = { backs++ }) }
+        val back = compose.activity.getString(com.jtn.frigateviewer.R.string.navigate_back)
+        compose.onNodeWithContentDescription(back).performClick()
+        assertEquals(1, backs)
+    }
 
     @Test
     fun backOnAnotherTabReturnsToCameras() {

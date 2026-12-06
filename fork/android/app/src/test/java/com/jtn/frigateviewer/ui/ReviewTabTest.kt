@@ -24,6 +24,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.jtn.frigateviewer.awaitValue
 import com.jtn.frigateviewer.data.Severity
 import java.io.File
 import java.time.LocalDate
@@ -168,7 +169,7 @@ class ReviewTabTest {
         compose.runOnIdle { vm.nav.tab = Tab.REVIEW }
         compose.onNodeWithText("Detections 0").performClick()
         compose.awaitMain { vm.savedSettings.reviewSeverity == Severity.DETECTION }
-        assertEquals(Severity.DETECTION, runBlocking { settings.settings.first().reviewSeverity })
+        assertEquals(Severity.DETECTION, settings.settings.awaitValue("saved settings").reviewSeverity)
         compose.runOnIdle { vm.visitCameraReviews("front", Severity.ALERT) }
         compose.onNodeWithText("All 0").performClick()
         compose.runOnIdle {
@@ -178,10 +179,10 @@ class ReviewTabTest {
         compose.awaitMain { !vm.savedSettings.trackReviews }
         compose.onNodeWithContentDescription("Back").performClick()
         assertEquals(Severity.DETECTION, compose.runOnIdle { vm.severity })
-        assertEquals(Severity.DETECTION, runBlocking { settings.settings.first().reviewSeverity })
+        assertEquals(Severity.DETECTION, settings.settings.awaitValue("saved settings").reviewSeverity)
         compose.onNodeWithText("Show everything").performScrollTo().assertIsDisplayed().performClick()
         compose.awaitMain { vm.savedSettings.reviewSeverity == Severity.ALL }
-        assertEquals(Severity.ALL, runBlocking { settings.settings.first().reviewSeverity })
+        assertEquals(Severity.ALL, settings.settings.awaitValue("saved settings").reviewSeverity)
     }
 
     @Test

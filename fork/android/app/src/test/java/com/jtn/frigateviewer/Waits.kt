@@ -2,7 +2,16 @@ package com.jtn.frigateviewer
 
 import android.os.Looper
 import java.time.Duration
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestCoroutineScheduler
+import kotlinx.coroutines.withTimeout
 import org.robolectric.Shadows.shadowOf
 
 // How the tests wait for work on real threads: OkHttp and MockWebServer,
@@ -58,3 +67,25 @@ fun runMainLooper(ms: Long = 0) {
  */
 fun waitOnMain(what: String = "the condition", timeoutMs: Long = WAIT_MS, stepMs: Long = POLL_MS, condition: () -> Boolean) =
     waitUntil(what, timeoutMs, between = { runMainLooper(stepMs) }, condition = condition)
+
+/** Collect once on IO while the test remains free to drive its main dispatcher. */
+fun <T> Flow<T>.awaitValue(what: String, timeoutMs: Long = WAIT_MS, between: () -> Unit = {}, predicate: (T) -> Boolean = { true }): T {
+    val scope = CoroutineScope(Dispatchers.IO)
+    val result = scope.async { first(predicate) }
+    try {
+        waitUntil(what, timeoutMs, between) { result.isCompleted }
+        return runBlocking { result.await() }
+    } finally {
+        scope.cancel()
+    }
+}
+
+/** A real-time bound for suspending test work that does not need Android's looper. */
+fun <T> runWithDeadline(what: String, block: suspend CoroutineScope.() -> T): T = runBlocking { withinDeadline(what, block) }
+
+suspend fun <T> withinDeadline(what: String, block: suspend CoroutineScope.() -> T): T =
+    try {
+        withTimeout(WAIT_MS) { block() }
+    } catch (error: TimeoutCancellationException) {
+        throw AssertionError("Timed out after $WAIT_MS ms waiting for $what", error)
+    }

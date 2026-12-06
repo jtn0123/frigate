@@ -24,6 +24,7 @@ import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.ui.clipFailureText
 import com.jtn.frigateviewer.ui.clipMessage
 import com.jtn.frigateviewer.ui.displayTitle
+import java.time.Clock
 
 /**
  * The notifications of a clip saving in the background: one while it saves,
@@ -31,7 +32,7 @@ import com.jtn.frigateviewer.ui.displayTitle
  * permission to post them (Android 13 and later), only the progress shown by
  * the foreground service remains, and the app's screens still say how it went.
  */
-internal class ClipNotifications(private val context: Context) {
+internal class ClipNotifications(private val context: Context, private val clock: Clock = Clock.systemDefaultZone()) {
     private val manager = NotificationManagerCompat.from(context)
 
     /** The ongoing notification of [request] being prepared or [downloading], as a data sync foreground service's. */
@@ -96,7 +97,7 @@ internal class ClipNotifications(private val context: Context) {
         val start = request.start.takeIf { it >= 0 }?.toDouble()
         val end = request.end.takeIf { request.existingExportId == null }?.toDouble()
         val clip = ExportInfo(request.existingExportId ?: request.itemId, request.name, request.camera, start)
-        val title = clip.displayTitle(request.cameraLabel, end, notificationClock24 = DateFormat.is24HourFormat(context))
+        val title = clip.displayTitle(request.cameraLabel, end, notificationClock24 = DateFormat.is24HourFormat(context), clock = clock)
         return NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification_clip)
             .setContentTitle(title.resolve(context.resources))

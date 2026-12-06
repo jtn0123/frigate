@@ -8,6 +8,10 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.jtn.frigateviewer.data.ClipRequest
 import com.jtn.frigateviewer.data.Failure
+import java.time.Clock
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -21,10 +25,18 @@ import org.robolectric.Shadows.shadowOf
 @RunWith(RobolectricTestRunner::class)
 class ClipNotificationsTest {
     private val context: Context = ApplicationProvider.getApplicationContext()
-    private val notifications by lazy { ClipNotifications(context) }
+    private val clock = Clock.fixed(Instant.parse("2025-07-08T12:00:00Z"), ZoneId.systemDefault())
+    private val notifications by lazy { ClipNotifications(context, clock) }
     private val manager by lazy { context.getSystemService(NotificationManager::class.java) }
     private val request =
         ClipRequest("r1", "driveway", 1_699_999_995, 1_700_000_025, "Driveway 2023-11-14 22.13.20", cameraLabel = "Driveway")
+
+    @Test
+    fun blankExportNameUsesTheCameraLabel() {
+        val clip = request.copy(name = " ", existingExportId = "export-id")
+        val notification = notifications.progress(clip, false).notification
+        assertEquals("Driveway", notification.extras.getCharSequence(Notification.EXTRA_TITLE))
+    }
 
     @Before
     fun allowNotifications() {
@@ -43,16 +55,20 @@ class ClipNotificationsTest {
 
     @Test
     fun aWorkerUsesThePhoneClockAndAnAbsoluteDayEvenForTodaysClip() {
-        val at = java.time.LocalDate.now().atTime(15, 30).atZone(java.time.ZoneId.systemDefault()).toEpochSecond()
+        val at = LocalDate.now(clock).atTime(15, 30).atZone(java.time.ZoneId.systemDefault()).toEpochSecond()
         val clip = request.copy(start = at, end = at + 300)
         val setting = android.provider.Settings.System.TIME_12_24
         val resolver = context.contentResolver
         val previous = android.provider.Settings.System.getString(resolver, setting)
         try {
-            listOf("24" to "15:30", "12" to "3:30").forEach { (clock, time) ->
-                android.provider.Settings.System.putString(resolver, setting, clock)
+            listOf("24" to "15:30", "12" to "3:30").forEach { (settingValue, time) ->
+                android.provider.Settings.System.putString(resolver, setting, settingValue)
                 val title = notifications.progress(clip, false).notification.extras.getCharSequence(Notification.EXTRA_TITLE).toString()
-                val day = com.jtn.frigateviewer.ui.clipDay(java.time.LocalDate.now(), relative = false).resolve(context.resources)
+                val day = com.jtn.frigateviewer.ui.clipDay(
+                    LocalDate.now(clock),
+                    relative = false,
+                    clock = clock,
+                ).resolve(context.resources)
                 org.junit.Assert.assertTrue(title.startsWith("$day $time"))
                 org.junit.Assert.assertTrue(title.endsWith(" · 5 min · Driveway"))
             }

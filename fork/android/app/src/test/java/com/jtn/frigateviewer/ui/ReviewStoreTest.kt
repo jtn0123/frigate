@@ -7,6 +7,7 @@ import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.Severity
 import com.jtn.frigateviewer.data.buildHttpClient
+import com.jtn.frigateviewer.runWithDeadline
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
@@ -16,6 +17,7 @@ import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.SocketEffect
 import mockwebserver3.junit4.MockWebServerRule
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -200,9 +202,13 @@ class ReviewStoreTest {
     }
 
     @Test
-    fun anExpiredSessionSignsOut() = runBlocking {
-        server.enqueue(MockResponse.Builder().code(401).build())
-        store.refresh(api)!!.join()
+    fun anExpiredSessionSignsOut() = runWithDeadline("review session expiry") {
+        val unauthorized = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            assertEquals("/api/review", chain.request().url.encodedPath)
+            okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(401).message("Unauthorized").body("".toResponseBody()).build()
+        }.build()
+        store.refresh(FrigateApi(unauthorized, "http://localhost/"))!!.join()
         assertEquals(listOf<UiText?>(null), sessionLost)
         assertTrue(store.reviews is Remote.Failed)
     }

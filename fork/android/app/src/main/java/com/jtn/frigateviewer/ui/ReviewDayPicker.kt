@@ -2,6 +2,7 @@ package com.jtn.frigateviewer.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -32,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,6 +50,14 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
+import kotlinx.coroutines.launch
+
+internal fun previousReviewDate(days: List<LocalDate>?, picked: LocalDate?, today: LocalDate): LocalDate? =
+    if (days == null) {
+        (picked?.minusDays(1) ?: today).takeUnless { it < today.minusDays(30) }
+    } else {
+        days.lastOrNull { it <= today && (picked == null || it < picked) }
+    }
 
 @Composable
 internal fun ReviewDayPicker(store: ReviewStore, api: FrigateApi, today: LocalDate, zone: ZoneId, status: String) {
@@ -63,20 +73,30 @@ internal fun ReviewDayPicker(store: ReviewStore, api: FrigateApi, today: LocalDa
     val key = ReviewDayScope(camera, today, zone)
     val days = store.recordingDays[key]
     val picked = store.calendar.pickedDay
-    LaunchedEffect(api, key, picked, choosing) { store.recordingDays.load(api, key) }
-    val previous = when (days) {
-        null -> picked?.minusDays(1) ?: today
-        else -> days.lastOrNull { it <= today && (picked == null || it < picked) }
-    }
+    LaunchedEffect(api, key, picked, choosing, LocalNow.current / FULL_EVERY_MS) { store.recordingDays.load(api, key) }
+    val actions = rememberCoroutineScope()
+    val previous = previousReviewDate(days, picked, today)
     val next = when (days) {
         null -> picked?.plusDays(1)?.takeIf { it <= today }
         else -> days.firstOrNull { picked != null && it > picked && it <= today }
     }
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = { previous?.let(choose) }, enabled = previous != null) {
+        IconButton(onClick = {
+            val refresh = if (days == null) null else store.recordingDays.load(api, key)
+            if (refresh == null) {
+                previous?.let(choose)
+            } else {
+                actions.launch {
+                    refresh.join()
+                    if (store.calendar.pickedDay == picked && store.cameraFilter == camera) {
+                        previousReviewDate(store.recordingDays[key], picked, today)?.let(choose)
+                    }
+                }
+            }
+        }, enabled = previous != null) {
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, stringResource(R.string.timeline_previous_day))
         }
-        TextButton(onClick = { choosing = true }, modifier = Modifier.weight(1f)) {
+        TextButton(onClick = { choosing = true }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(0.dp)) {
             Icon(Icons.Outlined.CalendarMonth, stringResource(R.string.review_pick_day))
             Text(status, Modifier.padding(start = 6.dp))
         }

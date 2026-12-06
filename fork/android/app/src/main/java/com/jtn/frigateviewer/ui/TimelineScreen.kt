@@ -173,13 +173,21 @@ private fun TimelinePlayback(
     val displayClock = remember(clock, windowStart, windowEnd) { clockFor(clock, windowStart, windowEnd) }
     val known = displayClock.takeUnless { it.isLinear }
     var noLaterFootage by remember(day, windowStart) { mutableStateOf(false) }
+    var rewindRequested by remember(day, windowStart) { mutableStateOf(false) }
     val canContinue = windowEnd < end && !noLaterFootage
-    val playback = rememberVodPlayback(session, url, timelineCamera = camera.name, continueAtEnd = canContinue, onEnded = {
-        if (!scrubbing && playFrom == windowStart) {
-            known?.let { at.longValue = it.wallAt(it.totalMs).toLong().coerceAtMost(latest) }
-            if (canContinue) advance = true
-        }
-    }) { ms ->
+    val playback = rememberVodPlayback(
+        session,
+        url,
+        timelineCamera = camera.name,
+        continueAtEnd = canContinue,
+        onDeferredRewind = { rewindRequested = true },
+        onEnded = {
+            if (!scrubbing && playFrom == windowStart) {
+                known?.let { at.longValue = it.wallAt(it.totalMs).toLong().coerceAtMost(latest) }
+                if (canContinue) advance = true
+            }
+        },
+    ) { ms ->
         if (!scrubbing && playFrom == windowStart) at.longValue = displayClock.wallAt(ms).toLong().coerceAtMost(latest)
     }
     LaunchedEffect(session.api, camera.name, day, windowStart, lookup, coverageAttempt) {
@@ -189,8 +197,15 @@ private fun TimelinePlayback(
             (reply as? Remote.Ready)?.value
         }
         if (playFrom != windowStart || following != advance) return@LaunchedEffect
+        if (advance && (!playback.player.finishedPlaying || scrubbing)) {
+            rewindRequested = false
+            advance = false
+            return@LaunchedEffect
+        }
         if (next == null) {
             if (following) {
+                if (rewindRequested) playback.player.seekToDefaultPosition()
+                rewindRequested = false
                 noLaterFootage = true
                 advance = false
             } else {
@@ -198,15 +213,12 @@ private fun TimelinePlayback(
             }
             return@LaunchedEffect
         }
-        if (advance && (!playback.player.finishedPlaying || scrubbing)) {
-            advance = false
-            return@LaunchedEffect
-        }
         clock = next
         if (!scrubbing && (next.from != playFrom || at.longValue == playFrom)) at.longValue = next.wallAt(0).toLong()
         playFrom = next.from
     }
     val play: (Long) -> Unit = { time ->
+        rewindRequested = false
         scrubbing = false
         at.longValue = time.coerceIn(from, latest)
         advance = false

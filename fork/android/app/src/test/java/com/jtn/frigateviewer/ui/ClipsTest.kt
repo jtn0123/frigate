@@ -36,6 +36,10 @@ import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.buildHttpClient
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
+import java.time.Clock
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -173,18 +177,19 @@ class ClipsTest {
 
     @Test
     fun clipTitlesUseShortDaysAndExplicitDurationsWhileKeepingCustomAndUnnamedClips() {
-        val today = java.time.LocalDate.now()
-        assertEquals("Today", clipDay(today).english())
-        assertEquals("Yesterday", clipDay(today.minusDays(1)).english())
+        val clock = Clock.fixed(Instant.parse("2025-07-08T12:00:00Z"), ZoneId.systemDefault())
+        val today = LocalDate.now(clock)
+        assertEquals("Today", clipDay(today, clock = clock).english())
+        assertEquals("Yesterday", clipDay(today.minusDays(1), clock = clock).english())
         // Always choose a day in this year outside Today and Yesterday.
         val older = if (today.monthValue == 1) today.withMonth(10).withDayOfMonth(1) else today.withDayOfYear(1)
-        assertTrue(!clipDay(older).english().contains(today.year.toString()))
+        assertTrue(!clipDay(older, clock = clock).english().contains(today.year.toString()))
         val start = today.atStartOfDay(java.time.ZoneId.systemDefault()).toEpochSecond()
         val clip = ExportInfo("clip1", clipName("Porch", start.toDouble()), date = start.toDouble())
-        assertTrue(clip.displayTitle("Porch", start + 45.0).english().endsWith(" · 45 s"))
-        assertTrue(clip.displayTitle("Porch", start + 95.0).english().endsWith(" · 1 min 35 s"))
+        assertTrue(clip.displayTitle("Porch", start + 45.0, clock = clock).english().endsWith(" · 45 s"))
+        assertTrue(clip.displayTitle("Porch", start + 95.0, clock = clock).english().endsWith(" · 1 min 35 s"))
         assertEquals("Delivery", clip.copy(name = "Delivery").displayTitle("Porch").english())
-        assertEquals("clip1", clip.copy(name = "").displayTitle("Porch").english())
+        assertEquals("Porch", clip.copy(name = "").displayTitle("Porch").english())
     }
 
     @Test
@@ -196,7 +201,7 @@ class ClipsTest {
         compose.onNodeWithContentDescription("Start 1 minute earlier").performScrollTo().performClick()
         compose.onNodeWithContentDescription("End 5 minutes later").performScrollTo().performClick()
         compose.onNodeWithText("End").performTextReplacement("302")
-        compose.onNodeWithText("Clip length 6:22").assertExists()
+        compose.onNodeWithText("Clip length 6 min 22 s").assertExists()
         compose.onNodeWithText("Save").performClick()
         compose.awaitMain(timeoutMs = 15_000) { vm.clips.states["r1"] is ClipState.Saved }
         assertTrue(requests.contains("POST /api/export/driveway/start/1699999940/end/1700000322"))

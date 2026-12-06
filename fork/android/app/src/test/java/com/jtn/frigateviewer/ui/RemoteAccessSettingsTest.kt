@@ -19,6 +19,7 @@ import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
+import com.jtn.frigateviewer.awaitValue
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.TunnelSettings
 import com.jtn.frigateviewer.tunnel.FakeBackend
@@ -128,7 +129,7 @@ class RemoteAccessSettingsTest {
 
         compose.awaitText("Off. The app only connects directly.")
         compose.onNodeWithText("Use away from home").assertIsOff()
-        assertFalse(runBlocking { store.tunnel.first() }!!.enabled)
+        assertFalse(store.tunnel.awaitValue("saved tunnel")!!.enabled)
     }
 
     @Test
@@ -162,10 +163,10 @@ class RemoteAccessSettingsTest {
         compose.onNodeWithText("Remove").performClick()
         // It deletes the private key, so it asks first.
         compose.onNodeWithText("Remove the tunnel file?").assertExists()
-        assertTrue(runBlocking { store.tunnel.first() } != null)
+        assertTrue(store.tunnel.awaitValue("saved tunnel") != null)
         compose.onNodeWithText("Remove").performClick()
         compose.awaitText("Set up WireGuard")
-        assertNull(runBlocking { store.tunnel.first() })
+        assertNull(store.tunnel.awaitValue("saved tunnel"))
     }
 
     @Test
@@ -183,7 +184,7 @@ class RemoteAccessSettingsTest {
 
         compose.onNodeWithText("Remove the tunnel file?").assertDoesNotExist()
         compose.onNodeWithText("Tunnel file").assertExists()
-        assertEquals("home", runBlocking { store.tunnel.first() }?.name)
+        assertEquals("home", store.tunnel.awaitValue("saved tunnel")?.name)
     }
 
     @Test
@@ -263,7 +264,7 @@ class RemoteAccessSettingsTest {
         compose.onNodeWithText("Start the tunnel anyway").performClick()
         compose.awaitText("Away from home, connected through the tunnel.")
         assertEquals(1, backend.ups.size)
-        assertFalse(runBlocking { store.tunnel.first() }!!.enabled)
+        assertFalse(store.tunnel.awaitValue("saved tunnel")!!.enabled)
         compose.onNodeWithText("Start the tunnel anyway").assertDoesNotExist()
         compose.runOnIdle {
             remote.background()
@@ -345,7 +346,7 @@ class RemoteAccessSettingsTest {
         compose.onNodeWithText("Keep the tunnel open after leaving", substring = true).performClick()
         compose.onNodeWithText("15 minutes").performClick()
         compose.awaitText("Keep the tunnel open after leaving: 15 minutes")
-        assertEquals(15, runBlocking { store.tunnelPreferences.idleMinutes.first() })
+        assertEquals(15, store.tunnelPreferences.idleMinutes.awaitValue("saved idle timeout"))
     }
 
     @Test

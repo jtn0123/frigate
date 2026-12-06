@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.data
 
+import com.jtn.frigateviewer.runWithDeadline
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -40,7 +41,7 @@ class EventFeedTest {
             }).build(),
         )
         val received = mutableListOf<FeedEvent>()
-        runBlocking {
+        runWithDeadline("the recovery stop and snapshot") {
             eventFeed(OkHttpClient(), server.url("/ws").toString()).take(2).collect { event ->
                 if (event is FeedEvent.Connected) {
                     event.commands.onState = { received += it }
@@ -76,7 +77,7 @@ class EventFeedTest {
         var received = 0
 
         val failure = runCatching {
-            runBlocking {
+            runWithDeadline("the slow feed to close") {
                 eventFeed(client, serverRule.server.url("/ws").toString()).flowOn(Dispatchers.IO).collect {
                     // Busy until the feed gives up on it, which it should rather than drop events.
                     if (received++ == 0) assertTrue("The feed was not closed", closed.await(10, TimeUnit.SECONDS))

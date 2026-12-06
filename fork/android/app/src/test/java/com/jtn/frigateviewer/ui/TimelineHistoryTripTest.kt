@@ -13,6 +13,8 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
@@ -179,6 +181,53 @@ class TimelineHistoryTripTest {
         }
         awaitSecondWindow()
         assertEquals("Play requests fresh coverage after the interrupted handoff", 2, edgeCoverageReads.get())
+    }
+
+    @Test
+    fun seekingBackDuringCoverageKeepsTheSelectedPositionInTheFirstWindow() {
+        openOlderDay()
+        playToWindowBoundary()
+        compose.runOnIdle { player.seekTo(90_000) }
+        releaseCoverage.countDown()
+        awaitCoverageIdle()
+        assertEquals(midnight, FrameWindow.fromPlaylist(player.currentMediaItem?.localConfiguration?.uri.toString())?.start)
+        assertTrue(player.currentPosition in 90_000L until 120_000L)
+    }
+
+    @Test
+    fun holdingAScrubDuringCoverageKeepsTheFirstWindowUntilRelease() {
+        openOlderDay()
+        playToWindowBoundary()
+        val strip = compose.onNodeWithContentDescription("Timeline").performScrollTo()
+        strip.performTouchInput {
+            down(center)
+            moveTo(center.copy(x = width * 0.25f))
+        }
+        releaseCoverage.countDown()
+        awaitCoverageIdle()
+        assertEquals(midnight, FrameWindow.fromPlaylist(player.currentMediaItem?.localConfiguration?.uri.toString())?.start)
+        strip.performTouchInput { up() }
+        assertTrue(edge !in playlistStarts)
+    }
+
+    private fun awaitCoverageIdle() {
+        val client = checkNotNull(vm.session).client
+        compose.awaitMain(what = "next recording lookup to finish") {
+            client.dispatcher.runningCalls().none { it.request().url.encodedPath.endsWith("/coverage") }
+        }
+    }
+
+    @Test
+    fun playDuringTheLastLookupRewindsWhenThereAreNoLaterRecordings() {
+        firstWindowOnly = true
+        openOlderDay()
+        playToWindowBoundary()
+        compose.runOnIdle { tapPlayerPlay() }
+        releaseCoverage.countDown()
+        compose.awaitMain(what = "requested replay in the first playlist") {
+            lastWindowRequested.count == 0L && player.currentPosition < 30_000 && player.playWhenReady
+        }
+        assertEquals(midnight, FrameWindow.fromPlaylist(player.currentMediaItem?.localConfiguration?.uri.toString())?.start)
     }
 
     @Test
