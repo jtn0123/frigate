@@ -30,6 +30,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import com.jtn.frigateviewer.MainActivity
 import com.jtn.frigateviewer.R
@@ -186,7 +187,7 @@ fun WidgetSetupScreen(
                 val state = rememberLazyListState(list.indexOfFirst { it.name == selectedCamera }.coerceAtLeast(0))
                 LazyColumn(Modifier.navigationBarsPadding().selectableGroup(), state = state) {
                     items(list, key = { it.name }) { camera ->
-                        PickerChoice(camera.label, camera.name == selectedCamera) { onPick(camera) }
+                        PickerChoice(camera.label, camera.name == selectedCamera, horizontalPadding = 20.dp) { onPick(camera) }
                         HorizontalDivider()
                     }
                 }

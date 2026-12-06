@@ -44,6 +44,7 @@ fun ComposeContentTestRule.showApp(
     content: @Composable (AppViewModel) -> Unit = { App(it) },
     restoration: StateRestorationTester? = null,
     waitForReviews: Boolean = true,
+    settingsStore: com.jtn.frigateviewer.data.SettingsStore = testSettingsStore(File(folder, "server.preferences_pb"), scope),
     routes: (RecordedRequest) -> MockResponse? = { null },
 ): AppViewModel {
     server.dispatcher = object : Dispatcher() {
@@ -55,7 +56,6 @@ fun ComposeContentTestRule.showApp(
         }
     }
     useDefaultNetwork(networkCapabilities(metered = false))
-    val settingsStore = testSettingsStore(File(folder, "server.preferences_pb"), scope)
     runBlocking { settingsStore.save(settings(ServerSettings(baseUrl = server.url("/").toString()))) }
     val vm = AppViewModel(saved, settingsStore, media = media, snapshots = snapshots)
     if (restoration == null) setContent { content(vm) } else restoration.setContent { content(vm) }

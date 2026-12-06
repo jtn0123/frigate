@@ -49,12 +49,14 @@ class Navigator(private val saved: SavedStateHandle, private val onPop: (Overlay
             return
         }
         if (previous != null && previous.getLong("generation") == generation) {
-            store.cameraFilter = previous.getString("camera")
             Severity.entries.firstOrNull { it.name == previous.getString("severity") }?.let { store.severity = it }
-            if (previous.containsKey("day")) {
-                val zone = ZoneId.systemDefault()
-                val day = LocalDate.ofEpochDay(previous.getLong("day"))
-                store.calendar.selectDay(session.api, day, store.today(System.currentTimeMillis(), zone), zone)
+            val zone = ZoneId.systemDefault()
+            val today = store.today(System.currentTimeMillis(), zone)
+            if (previous.containsKey("selectedOn") && previous.getLong("selectedOn") == today.toEpochDay()) {
+                store.cameraFilter = previous.getString("camera")
+                if (previous.containsKey("day")) {
+                    store.calendar.selectDay(session.api, LocalDate.ofEpochDay(previous.getLong("day")), today, zone)
+                }
             }
         }
         saved.setSavedStateProvider(REVIEW_KEY) {
@@ -62,6 +64,7 @@ class Navigator(private val saved: SavedStateHandle, private val onPop: (Overlay
                 putLong("generation", generation)
                 putString("severity", store.severity.name)
                 putString("camera", store.cameraFilter)
+                putLong("selectedOn", (store.calendar.selectedOn ?: store.today(System.currentTimeMillis())).toEpochDay())
                 store.calendar.pickedDay?.let { putLong("day", it.toEpochDay()) }
             }
         }

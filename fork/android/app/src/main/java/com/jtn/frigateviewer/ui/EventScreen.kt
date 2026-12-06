@@ -45,6 +45,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -144,11 +145,11 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem, imageLoade
                 Pill(
                     stringResource(R.string.rev_reviewed),
                     Palette.TextSecondary,
-                    modifier = Modifier.clickable(
+                    modifier = Modifier.clip(CircleShape).clickable(
                         role = Role.Button,
                         onClickLabel = unmark,
                         enabled = item.id !in vm.reviewStore.pendingMarks,
-                    ) { vm.reviewStore.markReviewed(session.api, listOf(item), reviewed = false) },
+                    ) { vm.reviewStore.markReviewed(session.api, listOf(item), reviewed = false) }.minimumInteractiveComponentSize(),
                 )
             }
         }

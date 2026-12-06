@@ -74,7 +74,12 @@ import java.time.ZoneId
 fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
     val store = vm.reviewStore
     val source = store.listFetches
-    val refresh: () -> Unit = { source.refresh(session.api) }
+    val zone = ZoneId.systemDefault()
+    val today = store.today(LocalNow.current, zone)
+    val refresh: () -> Unit = {
+        store.recordingDays.load(session.api, ReviewDayScope(store.cameraFilter, today, zone), refresh = true)
+        source.refresh(session.api)
+    }
     val items = vm.filteredReviews
     // Counted once per change of the list or filters, not each minute as the times move on.
     val counts = vm.reviewCounts
@@ -168,48 +173,49 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
             }
             RemoteContent(store.listReviews, onRetry = refresh, placeholder = { ReviewListSkeleton() }) {
                 PullToRefreshBox(isRefreshing = source.refreshing, onRefresh = refresh, modifier = Modifier.weight(1f)) {
-                    if (items.isEmpty()) {
-                        if (store.listNotice == null) ReviewEmpty(vm)
-                    } else {
-                        val byDay = remember(items) { items.groupBy { localDate(it.startTime) } }
-                        val list = rememberLazyListState()
-                        LaunchedEffect(list) { vm.nav.tabReselected.collect { if (it == Tab.REVIEW) list.scrollToItem(0) } }
-                        LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 16.dp)) {
-                            byDay.forEach { (date, dayItems) ->
-                                val day = date.toEpochDay()
-                                val folded = day in collapsedDays
-                                stickyHeader(key = "day-$day") {
-                                    // Read here, so the minute's tick draws the day labels again, not the whole tab.
-                                    DayHeader(
-                                        dayLabel(date, store.today(LocalNow.current)).resolve(),
-                                        dayItems.size,
-                                        collapsed = folded,
-                                        onToggle = { collapsedDays = if (folded) collapsedDays - day else collapsedDays + day },
-                                        modifier = Modifier.background(MaterialTheme.colorScheme.background),
-                                    )
-                                }
-                                if (folded) return@forEach
-                                items(dayItems, key = { it.id }) { item ->
-                                    ReviewRow(
-                                        item,
-                                        vm.cameraLabel(item.camera),
-                                        session,
-                                        imageLoader,
-                                        trackReviews = vm.trackReviews,
-                                        onSwipe = { vm.swipeReviewed(item) },
-                                    ) {
-                                        vm.openEvent(item)
-                                    }
+                    val byDay = remember(items) { items.groupBy { localDate(it.startTime) } }
+                    val list = rememberLazyListState()
+                    LaunchedEffect(list) { vm.nav.tabReselected.collect { if (it == Tab.REVIEW) list.scrollToItem(0) } }
+                    LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 16.dp)) {
+                        if (items.isEmpty() && store.listNotice == null) {
+                            item { ReviewEmpty(vm, if (source.pageLimitReached) Modifier else Modifier.fillParentMaxSize()) }
+                        }
+                        byDay.forEach { (date, dayItems) ->
+                            val day = date.toEpochDay()
+                            val folded = day in collapsedDays
+                            stickyHeader(key = "day-$day") {
+                                // Read here, so the minute's tick draws the day labels again, not the whole tab.
+                                DayHeader(
+                                    dayLabel(date, store.today(LocalNow.current)).resolve(),
+                                    dayItems.size,
+                                    collapsed = folded,
+                                    onToggle = { collapsedDays = if (folded) collapsedDays - day else collapsedDays + day },
+                                    modifier = Modifier.background(MaterialTheme.colorScheme.background),
+                                )
+                            }
+                            if (folded) return@forEach
+                            items(dayItems, key = { it.id }) { item ->
+                                ReviewRow(
+                                    item,
+                                    vm.cameraLabel(item.camera),
+                                    session,
+                                    imageLoader,
+                                    trackReviews = vm.trackReviews,
+                                    onSwipe = { vm.swipeReviewed(item) },
+                                ) {
+                                    vm.openEvent(item)
                                 }
                             }
                         }
-                    }
-                }
-                if (source.pageLimitReached) {
-                    TextButton(onClick = {
-                        source.showOlder(session.api)
-                    }, enabled = !source.refreshing, modifier = Modifier.fillMaxWidth()) {
-                        Text(stringResource(R.string.review_show_older))
+                        if (source.pageLimitReached) {
+                            item {
+                                TextButton(
+                                    onClick = { source.showOlder(session.api) },
+                                    enabled = !source.refreshing,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) { Text(stringResource(R.string.review_show_older)) }
+                            }
+                        }
                     }
                 }
             }
@@ -239,17 +245,13 @@ private fun ReviewHeader(vm: AppViewModel, session: Session, unreviewed: Int, re
     val zone = ZoneId.systemDefault()
     val today = store.today(LocalNow.current, zone)
     val selectedDay = store.calendar.pickedDay?.let { dayLabel(it, today).resolve() } ?: stringResource(R.string.rev_last_24_hours)
-    val status = store.listNotice?.resolve() ?: store.qualifyDayCounts(
-        when {
-            !vm.trackReviews || (source.capped && unreviewed == 0) -> selectedDay
-            unreviewed > 0 -> stringResource(
-                R.string.review_day_status,
-                selectedDay,
-                uiPlural(R.plurals.rev_subtitle_to_review, unreviewed).resolve(),
-            )
-            else -> stringResource(R.string.review_day_status, selectedDay, stringResource(R.string.rev_subtitle_caught_up))
-        },
-    )
+    val detail = when {
+        store.listNotice != null -> store.listNotice?.resolve()
+        !vm.trackReviews || (source.capped && unreviewed == 0) -> null
+        unreviewed > 0 -> uiPlural(R.plurals.rev_subtitle_to_review, unreviewed).resolve()
+        else -> stringResource(R.string.rev_subtitle_caught_up)
+    }
+    val status = store.qualifyDayCounts(detail?.let { stringResource(R.string.review_day_status, selectedDay, it) } ?: selectedDay)
     ScreenHeader(
         title = stringResource(R.string.rev_tab_review),
         onBack = if (vm.nav.overlays.lastOrNull() is Overlay.CameraReviews) ({ vm.nav.back() }) else null,
@@ -325,7 +327,7 @@ private fun DayHeader(day: String, count: Int, collapsed: Boolean, onToggle: () 
 
 /** An empty list, offering to widen the filters that emptied it. */
 @Composable
-private fun ReviewEmpty(vm: AppViewModel) {
+private fun ReviewEmpty(vm: AppViewModel, modifier: Modifier) {
     val source = vm.reviewStore.listFetches
     val what = when (vm.severity) {
         Severity.ALERT -> stringResource(R.string.rev_empty_alerts)
@@ -342,6 +344,7 @@ private fun ReviewEmpty(vm: AppViewModel) {
         } else {
             what
         },
+        modifier = modifier,
         detail = source.limitNotice?.resolve() ?: stringResource(
             if (vm.reviewStore.calendar.bounded) R.string.rev_empty_detail else R.string.review_empty_rolling,
         ),

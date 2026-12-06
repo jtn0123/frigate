@@ -3,7 +3,6 @@ package com.jtn.frigateviewer.ui
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -53,6 +52,7 @@ class ReviewStore(
         get() = (reviews as? Remote.Ready)?.value.orEmpty()
 
     internal val calendar = ReviewCalendar(scope, limit, recentLimit, clock, elapsed, onSessionLost) { marking }
+    internal val recordingDays = ReviewRecordingDays(scope, onSessionLost)
     internal val listFetches get() = if (!calendar.bounded) fetches else calendar.history
     val listReviews get() = if (!calendar.bounded) reviews else calendar.historical
     private val dayRows get() = (listReviews as? Remote.Ready)?.value.orEmpty()
@@ -93,11 +93,9 @@ class ReviewStore(
     fun forCamera(camera: String): List<ReviewItem> = byCamera[camera].orEmpty()
 
     /** Marks sent to the server and not yet answered: a fetch meanwhile may still have the old state. */
-    private val marking = mutableStateMapOf<String, Boolean>()
+    private val writes = ReviewMarkWrites(scope)
+    private val marking get() = writes.pending
     internal val pendingMarks: Set<String> get() = marking.keys
-
-    /** Counts [reset]s, so a mark from before one leaves the new session's alone. */
-    private var generation = 0
 
     // A live update can arrive after the server sampled an in-flight full response.
     private val marksDuringRefresh = mutableMapOf<String, Boolean>()
@@ -160,11 +158,11 @@ class ReviewStore(
 
     /** Forgets the list and its filters and stops a refresh still running, for a new session. */
     fun reset(defaultSeverity: Severity = Severity.ALERT) {
-        generation++
         fetches.reset()
+        recordingDays.clear()
         calendar.reset()
         expiryDuringRefresh = null
-        marking.clear()
+        writes.clear()
         message = null
         marksDuringRefresh.clear()
         pushedDuringRefresh.clear()
@@ -206,7 +204,7 @@ class ReviewStore(
      * unreviewed again and [message] says so.
      */
     fun markReviewed(api: FrigateApi, items: List<ReviewItem>, undoable: Boolean = false, reviewed: Boolean = true): Job? {
-        val ids = items.filter { it.reviewed != reviewed && it.id !in marking }.map { it.id }.toSet()
+        val ids = items.filter { (marking[it.id] ?: it.reviewed) != reviewed }.map { it.id }.toSet()
         if (ids.isEmpty()) return null
         return mark(api, ids, reviewed = reviewed, undoable = undoable)
     }
@@ -225,30 +223,21 @@ class ReviewStore(
         onMark(ids, reviewed)
         calendar.mark(ids, reviewed)
         reviews = reviews.map { it.withReviewed(ids, reviewed) }
-        ids.forEach { marking[it] = reviewed }
-        val started = generation
-        return scope.launch {
-            val result = loadRemote(onSessionLost) { api.markReviewed(ids.toList(), reviewed) }
-            // Only this mark's own entries: an undo sent meanwhile keeps its own.
-            if (started != generation) return@launch
-            ids.forEach {
-                if (marking[it] == reviewed) {
-                    marking.remove(it)
-                    if (result is Remote.Ready) {
-                        if (refreshing) marksDuringRefresh[it] = reviewed
-                        calendar.confirm(it, reviewed)
-                    }
-                }
+        return writes.enqueue(ids, reviewed, send = { changed ->
+            loadRemote(onSessionLost) { api.markReviewed(changed.toList(), reviewed) }
+        }) { changed, failure ->
+            val confirmed = if (failure == null) reviewed else !reviewed
+            changed.forEach {
+                if (refreshing) marksDuringRefresh[it] = confirmed
+                calendar.confirm(it, confirmed)
             }
-            message = when {
-                result is Remote.Failed -> {
-                    onMark(ids, !reviewed)
-                    calendar.mark(ids, !reviewed)
-                    reviews = reviews.map { it.withReviewed(ids, !reviewed) }
-                    ReviewNotice(markFailed(ids.size, reviewed, result.text))
-                }
-                undoable -> ReviewNotice(markedReviewed(ids.size), undoIds = ids)
-                else -> message
+            if (failure == null) {
+                if (undoable && changed.isNotEmpty()) message = ReviewNotice(markedReviewed(changed.size), undoIds = changed)
+            } else {
+                onMark(changed, !reviewed)
+                calendar.mark(changed, !reviewed)
+                reviews = reviews.map { it.withReviewed(changed, !reviewed) }
+                if (changed.isNotEmpty()) message = ReviewNotice(markFailed(changed.size, reviewed, failure.text))
             }
         }
     }

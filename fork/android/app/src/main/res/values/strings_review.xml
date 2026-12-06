@@ -32,10 +32,6 @@
     </plurals>
     <string name="rev_subtitle_caught_up">All caught up</string>
     <string name="rev_partial_day">Partial day</string>
-    <plurals name="rev_subtitle_capped">
-        <item quantity="one">Partial day (up to %1$d page per refresh)</item>
-        <item quantity="other">Partial day (up to %1$d pages per refresh)</item>
-    </plurals>
     <string name="rev_search_older">Search older</string>
     <string name="rev_mark_all">Mark all as reviewed</string>
     <!-- Severity filters with their counts: "Alerts 3". -->

@@ -184,6 +184,9 @@ class WidgetTest {
                     it
             }
         }
+        val title = compose.onNodeWithText("Widget camera", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val name = compose.onNodeWithText("Yard", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertEquals(title.left, name.left, 1f)
         compose.onNodeWithText("Yard").assertIsSelected().performClick()
         assertEquals(yard, picked)
     }

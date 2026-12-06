@@ -7,6 +7,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasContentDescription
@@ -127,12 +128,13 @@ class EventScreenTest {
         compose.runOnIdle { vm.openEvent(old) }
         compose.onNodeWithContentDescription("Mark reviewed").performClick()
         compose.awaitText("Undo")
-        compose.onNodeWithText("Reviewed").assertHasClickAction()
+        compose.onNodeWithText("Reviewed").assertHasClickAction().assertHeightIsAtLeast(48.dp)
         compose.onNodeWithText("Undo").performClick()
         compose.awaitMain { vm.reviewStore.pendingMarks.isEmpty() && vm.reviewById(old.id)?.reviewed == false }
         compose.onNodeWithContentDescription("Mark reviewed").performClick()
         compose.awaitText("Undo")
-        compose.onNodeWithText("Reviewed").performClick()
+        compose.awaitMain { vm.reviewStore.pendingMarks.isEmpty() && vm.reviewById(old.id)?.reviewed == true }
+        compose.onNodeWithText("Reviewed").performScrollTo().assertIsEnabled().performClick()
         compose.awaitMain { vm.reviewStore.pendingMarks.isEmpty() && vm.reviewById(old.id)?.reviewed == false }
     }
 

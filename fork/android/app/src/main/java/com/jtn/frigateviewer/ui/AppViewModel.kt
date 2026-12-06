@@ -668,7 +668,7 @@ class AppViewModel(
 
     fun chooseReviewSeverity(value: Severity) {
         severity = value
-        updateSettings { it.copy(reviewSeverity = value) }
+        if (nav.overlays.lastOrNull() !is Overlay.CameraReviews) updateSettings { it.copy(reviewSeverity = value) }
     }
 
     fun markAllReviewed() {

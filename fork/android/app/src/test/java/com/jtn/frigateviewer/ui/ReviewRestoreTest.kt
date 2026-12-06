@@ -26,7 +26,12 @@ class ReviewRestoreTest : ViewerSessionFixture() {
     class TaskState(val saved: SavedStateHandle) : ViewModel()
 
     @Test
-    fun backFromRestoredEventReloadsItsDayAndFiltersWhileAFreshTaskUsesOnlyTheSeverityPreference() {
+    fun sameDayRestoreReloadsDayAndCamera() = restoreTask(sameDay = true)
+
+    @Test
+    fun nextMorningRestoreKeepsOnlySeverity() = restoreTask(sameDay = false)
+
+    private fun restoreTask(sameDay: Boolean) {
         val zone = ZoneId.systemDefault()
         val today = LocalDate.now(zone)
         val selected = today.minusDays(8)
@@ -43,7 +48,7 @@ class ReviewRestoreTest : ViewerSessionFixture() {
             original.nav.tab = Tab.REVIEW
             original.chooseReviewSeverity(Severity.DETECTION)
             original.cameraFilter = "yard"
-            original.reviewStore.calendar.selectDay(original.session!!.api, selected, today.minusDays(1), zone)
+            original.reviewStore.calendar.selectDay(original.session!!.api, selected, if (sameDay) today else today.minusDays(1), zone)
         }
         await("selected day") { original.filteredReviews.singleOrNull()?.id == "old" }
         runBlocking { store.settings.first { it.reviewSeverity == Severity.DETECTION } }
@@ -56,13 +61,13 @@ class ReviewRestoreTest : ViewerSessionFixture() {
             ComponentActivity::class.java,
         ).create(state).start().restoreInstanceState(state).resume()
         val restored = viewModel(ViewModelProvider(restoredActivity.get())[TaskState::class.java].saved)
-        await("restored day's rows") { restored.filteredReviews.singleOrNull()?.id == "old" }
+        if (sameDay) await("restored day's rows") { restored.filteredReviews.singleOrNull()?.id == "old" }
         runOnMain {
             assertEquals(Overlay.Event("old"), restored.nav.overlays.single())
             restored.nav.back()
             assertEquals(Tab.REVIEW, restored.nav.tab)
-            assertEquals(selected, restored.reviewStore.calendar.pickedDay)
-            assertEquals("yard", restored.cameraFilter)
+            assertEquals(selected.takeIf { sameDay }, restored.reviewStore.calendar.pickedDay)
+            assertEquals("yard".takeIf { sameDay }, restored.cameraFilter)
             assertEquals(Severity.DETECTION, restored.severity)
         }
         restoredActivity.pause().stop().destroy()

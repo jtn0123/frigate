@@ -4,7 +4,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.jtn.frigateviewer.R
-import com.jtn.frigateviewer.data.DAY_PAGE_LIMIT
 import com.jtn.frigateviewer.data.DayWindow
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Remote
@@ -57,11 +56,8 @@ internal class ReviewFetches(
     private var continuation by mutableStateOf<ReviewContinuation?>(null)
     val pageLimitReached get() = continuation != null
 
-    val limitNotice get() = when {
-        pageLimitReached -> uiPlural(R.plurals.rev_subtitle_capped, DAY_PAGE_LIMIT)
-        capped -> uiText(R.string.rev_partial_day)
-        else -> null
-    }
+    val limitNotice get() = if (capped) uiText(R.string.rev_partial_day) else null
+    private var expanded = false
 
     // A wall-clock correction cannot change elapsed time or advance yesterday's items into expiry.
     private var epochAtBoot by mutableStateOf<Long?>(null)
@@ -121,6 +117,7 @@ internal class ReviewFetches(
         lastFullAt = null
         clockGeneration++
         epochAtBoot = null
+        expanded = false
         capped = false
         continuation = null
         status.reset()
@@ -141,6 +138,7 @@ internal class ReviewFetches(
                 if (started != generation) return@launch
                 val previous = held()
                 val rows = result.map { page ->
+                    expanded = true
                     continuation = page.continuation
                     capped = page.unreadBefore.isNotEmpty()
                     val retained = (previous as? Remote.Ready)?.value.orEmpty().filter { row ->
@@ -242,7 +240,6 @@ internal class ReviewFetches(
             val at = elapsed()
             lastFetchAt = at
             val hadCompleteDay = held() is Remote.Ready && !capped
-            continuation = null
             val initialClock = clockGeneration
             val result = read {
                 api.reviewDay(limit, window(), rollingAfter = { serverNow() / 1000 - REVIEW_DAY_SECONDS }) { page ->
@@ -258,10 +255,16 @@ internal class ReviewFetches(
             }
             if (started != generation) return
             val previous = held()
+            if (result is Remote.Failed && !result.failure.canKeepCached) continuation = null
             val rows = result.map { page ->
                 lastFullAt = at
                 capped = page.unreadBefore.isNotEmpty()
                 continuation = page.continuation
+                // A successful refresh starts pagination again. Drop appended rows along with their cursor.
+                if (expanded) {
+                    expanded = false
+                    return@map page.items
+                }
                 val older = (previous as? Remote.Ready)?.value.orEmpty().filter {
                     it.startTime < (page.unreadBefore[it.severity] ?: Double.NEGATIVE_INFINITY)
                 }
