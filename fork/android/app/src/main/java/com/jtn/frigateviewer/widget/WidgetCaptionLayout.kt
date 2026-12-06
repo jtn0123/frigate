@@ -4,6 +4,7 @@ import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.util.Log
 import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
@@ -23,7 +24,11 @@ private const val MAX_STATUS_LINES = 3
 internal fun refreshWidgetCaptions(context: Context) {
     val manager = AppWidgetManager.getInstance(context)
     for (id in CameraWidget.ids(context)) {
-        CameraWidget.guarded(context, manager, id) { manager.partiallyUpdateAppWidget(id, resizedCaption(context, id)) }
+        runCatching {
+            manager.partiallyUpdateAppWidget(id, resizedCaption(context, id))
+        }.onFailure { error ->
+            Log.w("FrigateWidget", "Widget $id could not be shown: ${error.javaClass.simpleName}")
+        }
     }
 }
 

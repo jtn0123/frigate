@@ -55,6 +55,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import mockwebserver3.Dispatcher
@@ -124,14 +125,18 @@ class MainActivityTest {
      */
     private fun saveServer(url: String) {
         val job = Job()
-        val store = PreferenceDataStoreFactory.create(scope = CoroutineScope(Dispatchers.IO + job)) {
+        val writer = CoroutineScope(Dispatchers.IO + job)
+        val store = PreferenceDataStoreFactory.create(scope = writer) {
             context.preferencesDataStoreFile("server")
         }
-        runBlocking {
-            store.edit { it[stringPreferencesKey("base_url")] = url }
+        val baseUrl = stringPreferencesKey("base_url")
+        try {
+            writer.launch { store.edit { it[baseUrl] = url } }
+            store.data.awaitValue("saved server URL", between = { runMainLooper() }) { it[baseUrl] == url }
+        } finally {
             // One file may only have one store open, and the app opens its own.
             job.cancel()
-            job.join()
+            waitOnMain("settings file released") { job.isCompleted }
         }
     }
 
@@ -151,10 +156,10 @@ class MainActivityTest {
     fun consumedAlertIsClearedAndRecentsCannotDeliverTheOriginalIntentAgain() {
         useServer()
         val store = context.container.settingsStore
-        val generation = runBlocking {
-            store.update { it.copy(cameraAlerts = mapOf("driveway" to AlertCursor(0, latestId = "event"))) }
-            store.settings.first().generation
-        }
+        scope.launch { store.update { it.copy(cameraAlerts = mapOf("driveway" to AlertCursor(0, latestId = "event"))) } }
+        val generation = store.settings.awaitValue("saved driveway alert", between = { runMainLooper() }) {
+            it.cameraAlerts["driveway"]?.latestId == "event"
+        }.generation
         val tap = Intent(context, MainActivity::class.java).setAction("com.jtn.frigateviewer.OPEN_CAMERA_ALERT")
             .putExtra("camera", "driveway").putExtra("review", "event").putExtra("generation", generation)
             .putExtra(WidgetLaunch.EXTRA_TOKEN, WidgetLaunch.token(context))

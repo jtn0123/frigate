@@ -97,7 +97,7 @@ class StartupScreenshotTest {
             val bounds = compose.onNodeWithText(action, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
             org.junit.Assert.assertEquals(action, notice.left, bounds.left, 1f)
         }
-        if (otherVpn) compose.onRoot().captureRoboImage(roborazziOptions = ScreenshotTest.options)
+        compose.onRoot().captureRoboImage(roborazziOptions = ScreenshotTest.options)
     }
 
     private fun cameraRouteOutage(restored: Boolean, otherVpn: Boolean? = null) {

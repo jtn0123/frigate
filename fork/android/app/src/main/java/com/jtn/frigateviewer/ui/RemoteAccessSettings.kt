@@ -36,6 +36,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -216,7 +217,11 @@ internal fun ConsentAction(remote: RemoteAccess, offerManualStart: Boolean = fal
         val label = stringResource(if (takeover) R.string.set_wg_use_app_tunnel else R.string.set_wg_allow_vpn)
         val detail = stringResource(if (takeover) R.string.set_wg_use_app_tunnel_detail else R.string.set_wg_allow_vpn_detail)
         if (compact) {
-            TextButton(onClick = { askForPermission(takeOver = takeover) }, contentPadding = PaddingValues(vertical = 8.dp)) {
+            TextButton(
+                onClick = { askForPermission(takeOver = takeover) },
+                shape = RectangleShape,
+                contentPadding = PaddingValues(vertical = 8.dp),
+            ) {
                 Column(Modifier.fillMaxWidth()) {
                     Text(label)
                     Text(detail, style = MaterialTheme.typography.bodySmall, color = Palette.TextSecondary)
