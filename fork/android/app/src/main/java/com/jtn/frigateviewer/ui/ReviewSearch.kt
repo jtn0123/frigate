@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ReviewItem
@@ -15,6 +16,7 @@ import com.jtn.frigateviewer.data.labels
 import com.jtn.frigateviewer.data.reviewForObject
 import com.jtn.frigateviewer.data.searchDescriptions
 import com.jtn.frigateviewer.data.searchReviews
+import java.net.HttpURLConnection.HTTP_NOT_FOUND
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -189,11 +191,11 @@ class ReviewSearch(private val scope: CoroutineScope, private val onSessionLost:
                         break
                     }
                     is Remote.Failed -> {
-                        if (review.failure.endsSession) {
+                        if (!review.failure.endsSession && !notified) notice = uiText(R.string.search_open_failed, review.text)
+                        if ((review.failure as? Failure.Http)?.code != HTTP_NOT_FOUND) {
                             openingId = null
                             return@launch
                         }
-                        if (!notified) notice = uiText(R.string.search_open_failed, review.text)
                         notified = true
                         skippedIds += found.id
                     }

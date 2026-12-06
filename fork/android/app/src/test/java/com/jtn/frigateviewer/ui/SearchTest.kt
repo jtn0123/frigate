@@ -49,7 +49,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import mockwebserver3.MockResponse
 import mockwebserver3.RecordedRequest
+import mockwebserver3.SocketEffect
 import mockwebserver3.junit4.MockWebServerRule
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -127,7 +129,7 @@ class SearchTest {
 
     private fun show(
         semantic: Boolean = false,
-        secondStatus: Int = 200,
+        secondReply: () -> MockResponse = { json(oldReview) },
         third: (() -> Unit)? = null,
         restore: StateRestorationTester? = null,
         lookup: () -> Unit = {},
@@ -164,7 +166,7 @@ class SearchTest {
                     third?.invoke()
                     json(oldReview.replace("r1", "r3"))
                 }
-                "/api/review/event/o2" -> json(oldReview, secondStatus)
+                "/api/review/event/o2" -> secondReply()
                 "/api/review/event/o1" -> {
                     lookup()
                     json(oldReview)
@@ -273,7 +275,7 @@ class SearchTest {
 
     @Test
     fun aFailedDescriptionStepShowsANoticeOnTheOpenEvent() {
-        val vm = show(semantic = true, secondStatus = 404)
+        val vm = show(semantic = true, secondReply = { json("{}", 404) })
         compose.runOnIdle {
             vm.search.inputs = SearchInputs(query = "van")
             vm.nav.push(Overlay.Search)
@@ -458,9 +460,26 @@ class SearchTest {
         hasAnyAncestor(hasClickAction() and hasAnyDescendant(hasText(label)))
 
     @Test
-    fun steppingSkipsAPurgedMatchInBothDirections() {
-        val gate = CountDownLatch(1)
-        val vm = show(semantic = true, secondStatus = 404, third = { check(gate.await(10, TimeUnit.SECONDS)) })
+    fun nextRetriesTheSameMatchAfterServiceUnavailable() {
+        assertRankedRetry(json("{}", 503), "The server reported HTTP error 503")
+    }
+
+    @Test
+    fun nextRetriesTheSameMatchAfterLosingTheConnection() {
+        val interrupted = MockResponse.Builder().body(oldReview).onResponseBody(SocketEffect.CloseSocket()).build()
+        assertRankedRetry(interrupted, "Could not connect to the server")
+    }
+
+    private fun assertRankedRetry(firstReply: MockResponse, reason: String) {
+        val replies = java.util.concurrent.atomic.AtomicInteger()
+        val vm = show(
+            semantic = true,
+            secondReply = { if (replies.getAndIncrement() == 0) firstReply else json(oldReview) },
+            third = {},
+        )
+        fun lookups() = requests.map {
+            it.url.encodedPath
+        }.filter { it.startsWith("/api/review/event/") }.map { it.substringAfterLast('/') }
         compose.runOnIdle {
             vm.search.inputs = SearchInputs(query = "van")
             vm.nav.push(Overlay.Search)
@@ -468,10 +487,35 @@ class SearchTest {
         compose.awaitText("A white van parks")
         compose.onNode(row("A white van parks")).performClick()
         compose.awaitMain { vm.nav.overlays.last() == Overlay.Event("r1") }
+        compose.onNodeWithText("Next").performClick()
+        compose.awaitText("Could not open it ($reason)")
+        compose.awaitMain { vm.search.openingId == null }
+        assertEquals(listOf("o1", "o2"), lookups())
+        compose.onNodeWithText("Next").assertIsEnabled()
+        compose.onNodeWithContentDescription("Dismiss").performClick()
+        compose.onNodeWithText("Next").performClick()
+        compose.awaitText("The van leaves")
+        assertEquals(listOf("o1", "o2", "o2"), lookups())
+    }
+
+    @Test
+    fun steppingSkipsAPurgedMatchInBothDirections() {
+        val gate = CountDownLatch(1)
+        val vm = show(semantic = true, secondReply = { json("{}", 404) }, third = { check(gate.await(10, TimeUnit.SECONDS)) })
+        compose.runOnIdle {
+            vm.search.inputs = SearchInputs(query = "van")
+            vm.nav.push(Overlay.Search)
+        }
+        compose.awaitText("A white van parks")
+        compose.onNode(row("A white van parks")).performClick()
+        compose.awaitMain { vm.nav.overlays.last() == Overlay.Event("r1") }
+        val label = compose.onNodeWithText("Next", useUnmergedTree = true)
+        val labelBounds = label.fetchSemanticsNode().boundsInRoot
         try {
             compose.onNodeWithText("Next").performClick()
             compose.awaitMain { requests.any { it.url.encodedPath == "/api/review/event/o3" } }
             compose.onNode(progressInside("Next"), useUnmergedTree = true).assertExists()
+            assertEquals(labelBounds, label.fetchSemanticsNode().boundsInRoot)
         } finally {
             gate.countDown()
         }
