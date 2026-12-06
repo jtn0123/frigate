@@ -9,12 +9,17 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ShortcutManager
+import android.graphics.drawable.ColorDrawable
 import android.view.WindowManager
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.toPixelMap
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.core.view.WindowCompat
@@ -34,6 +39,7 @@ import androidx.work.testing.WorkManagerTestInitHelper
 import com.jtn.frigateviewer.alerts.AlertCursor
 import com.jtn.frigateviewer.alerts.AlertTarget
 import com.jtn.frigateviewer.data.ServerSettings
+import com.jtn.frigateviewer.ui.AppTheme
 import com.jtn.frigateviewer.ui.AppViewModel
 import com.jtn.frigateviewer.ui.json
 import com.jtn.frigateviewer.widget.CameraWidget
@@ -66,6 +72,7 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowToast
 
@@ -357,6 +364,33 @@ class MainActivityTest {
                 val bars = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
                 assertFalse(bars.isAppearanceLightStatusBars)
                 assertFalse(bars.isAppearanceLightNavigationBars)
+            }
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "notnight")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun coldLaunchShowsTheSavedPaletteInSystemLightMode() = assertColdLaunchPalette()
+
+    @Test
+    @Config(qualifiers = "night")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun coldLaunchShowsTheSavedPaletteInSystemDarkMode() = assertColdLaunchPalette()
+
+    private fun assertColdLaunchPalette() {
+        val container = installTestContainer(temp.root, scope)
+        runBlocking { container.settingsStore.update { it.copy(theme = AppTheme.OCEAN.id) } }
+        ActivityScenario.launch(MainActivity::class.java).use {
+            awaitText("Connect")
+            val pixels = compose.onRoot().captureToImage().toPixelMap()
+            assertEquals(AppTheme.OCEAN.colors.background, pixels[4, pixels.height / 2])
+        }
+        // The next launch paints the window before its new view model can read the saved session.
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity {
+                val background = it.window.decorView.background as ColorDrawable
+                assertEquals(AppTheme.OCEAN.colors.background.toArgb(), background.color)
             }
         }
     }

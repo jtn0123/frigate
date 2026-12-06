@@ -137,6 +137,55 @@ class ScreenshotTest {
     }
 
     @Test
+    fun cameraRemoteHelp() {
+        MockWebServer().use { server ->
+            server.dispatcher = object : mockwebserver3.Dispatcher() {
+                override fun dispatch(request: mockwebserver3.RecordedRequest) = json("{}", code = 503)
+            }
+            server.start()
+            val store = testSettingsStore(File(temp.root, "away.preferences_pb"), storeScope)
+            runBlocking {
+                store.save(ServerSettings(baseUrl = server.url("/").toString()))
+                store.tunnelPreferences.setExternalVpn(true)
+            }
+            val remote = RemoteAccess(storeScope, store, FakeBackend(), FakeRoute(Reach.NOT_DIRECT), "test.viewer")
+            remote.foreground()
+            val vm = AppViewModel(SavedStateHandle(), store, remoteAccess = remote)
+            compose.setContent { FrigateTheme { App(vm) } }
+            compose.awaitText("The server reported HTTP error 503")
+            compose.awaitText("Open WiFiman")
+            val retry = compose.onNodeWithText("Retry").fetchSemanticsNode().boundsInRoot
+            val open = compose.onNodeWithText("Open WiFiman").fetchSemanticsNode().boundsInRoot
+            org.junit.Assert.assertEquals(retry.center.y, open.center.y, 1f)
+            org.junit.Assert.assertTrue(retry.left > 0 && open.left > retry.right)
+            compose.onRoot().captureRoboImage(roborazziOptions = options)
+        }
+    }
+
+    @Test
+    fun reconnect() {
+        MockWebServer().use { server ->
+            server.start()
+            val vm = compose.showApp(
+                server,
+                temp.root,
+                storeScope,
+                settings = { it.copy(username = "admin", token = "fixture") },
+                content = { FrigateTheme { App(it) } },
+            ) { request ->
+                if (request.url.encodedPath == "/api/profile") json("{}", code = 503) else null
+            }
+            compose.runOnIdle { vm.sessionRefused(requireNotNull(vm.session)) }
+            compose.awaitText("Sign out")
+            compose.onNode(
+                SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, androidx.compose.ui.semantics.LiveRegionMode.Polite)
+                    .and(androidx.compose.ui.test.hasText("Reconnecting to your saved session…")),
+            ).assertExists()
+            compose.onRoot().captureRoboImage(roborazziOptions = options)
+        }
+    }
+
+    @Test
     fun enabledConnect() {
         val vm = viewModel()
         compose.setContent { FrigateTheme(AppTheme.T3_CHAT) { LoginScreen(vm) } }
@@ -153,26 +202,6 @@ class ScreenshotTest {
     @Test
     fun emptyState() = capture {
         Chrome { EmptyState(Icons.Outlined.NightsStay, "All quiet", detail = "Nothing happened in the last 24 hours.") }
-    }
-
-    /** Flat sky, lawn and pavement keep the snapshot and its high-contrast overlay deterministic. */
-    private val driveway: ByteArray by lazy {
-        val frame = Bitmap.createBitmap(96, 54, Bitmap.Config.ARGB_8888)
-        for (y in 0 until frame.height) {
-            for (x in 0 until frame.width) {
-                val color = when {
-                    y < 19 -> 0xffc7dce6
-                    y < 29 - (x / 12 % 3) -> 0xff658078
-                    x in (48 - y / 2)..(49 + y / 2) -> 0xffb4b1a8
-                    else -> 0xff81946e
-                }
-                frame.setPixel(x, y, color.toInt())
-            }
-        }
-        ByteArrayOutputStream().use { sink ->
-            frame.compress(Bitmap.CompressFormat.PNG, 100, sink)
-            sink.toByteArray()
-        }
     }
 
     @Test
@@ -634,6 +663,7 @@ class ScreenshotTest {
             }) { request ->
                 when (request.url.encodedPath) {
                     "/api/fork/app/config" -> json("""{"cameras":{"driveway":{"friendly_name":"Driveway"}}}""")
+                    "/api/profile" -> json("""{"username":"viewer","allowed_cameras":["driveway"]}""")
                     "/api/review" -> if (partial) busy.page(request) else json(review)
                     "/api/events/visitor" -> json(
                         """{"id":"visitor","camera":"driveway","label":"person","start_time":$noon,
@@ -713,7 +743,27 @@ class ScreenshotTest {
         Box(Modifier.fillMaxSize().background(Palette.Chrome)) { content() }
     }
 
-    private companion object {
+    internal companion object {
+        /** Flat sky, lawn and pavement keep the snapshot and its high-contrast overlay deterministic. */
+        val driveway: ByteArray by lazy {
+            val frame = Bitmap.createBitmap(96, 54, Bitmap.Config.ARGB_8888)
+            for (y in 0 until frame.height) {
+                for (x in 0 until frame.width) {
+                    val color = when {
+                        y < 19 -> 0xffc7dce6
+                        y < 29 - (x / 12 % 3) -> 0xff658078
+                        x in (48 - y / 2)..(49 + y / 2) -> 0xffb4b1a8
+                        else -> 0xff81946e
+                    }
+                    frame.setPixel(x, y, color.toInt())
+                }
+            }
+            ByteArrayOutputStream().use { sink ->
+                frame.compress(Bitmap.CompressFormat.PNG, 100, sink)
+                sink.toByteArray()
+            }
+        }
+
         /**
          * Text is drawn by the host's native graphics, which can differ by a few
          * antialiased pixels between macOS and Linux CI; a real change moves far more.
