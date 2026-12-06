@@ -217,12 +217,12 @@ internal class CameraProfile(
     private val read: suspend (FrigateApi) -> Remote<Profile>,
 ) {
     private var pending: Deferred<Remote<Profile>>? = null
-    private var unreached = false
+    private var retryable = false
 
     fun load(api: FrigateApi): Deferred<Remote<Profile>> {
-        pending?.takeUnless { unreached }?.let { return it }
-        unreached = false
-        return scope.async { read(api).also { unreached = it.unreached } }.also {
+        pending?.takeUnless { retryable }?.let { return it }
+        retryable = false
+        return scope.async { read(api).also { retryable = it is Remote.Failed } }.also {
             pending = it
             loadRole(it)
         }
@@ -233,10 +233,3 @@ internal class CameraProfile(
         pending = null
     }
 }
-
-/** A read that never got an answer from the server, so asking again may work. */
-private val Remote<*>.unreached: Boolean
-    get() = this is Remote.Failed && when (failure) {
-        Failure.Cancelled, Failure.Offline, Failure.Timeout, Failure.ServerNotFound, Failure.Other -> true
-        else -> false
-    }

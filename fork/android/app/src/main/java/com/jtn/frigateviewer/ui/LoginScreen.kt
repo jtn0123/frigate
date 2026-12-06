@@ -24,10 +24,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -50,6 +53,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.FrigateApi
@@ -62,6 +66,7 @@ fun LoginScreen(vm: AppViewModel) {
     var user by rememberSaveable { mutableStateOf(saved.username) }
     // Not saveable: saved instance state is written outside the app's encrypted settings.
     var password by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
     var selfSigned by rememberSaveable { mutableStateOf(saved.selfSignedCert) }
     var confirmNoLogin by rememberSaveable { mutableStateOf<String?>(null) }
     var acceptedNoLogin by rememberSaveable { mutableStateOf<String?>(null) }
@@ -147,7 +152,15 @@ fun LoginScreen(vm: AppViewModel) {
                         },
                         label = { Text(stringResource(R.string.set_login_password)) },
                         singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
+                        visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                Icon(
+                                    if (passwordVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                    stringResource(if (passwordVisible) R.string.hide_password else R.string.show_password),
+                                )
+                            }
+                        },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
                         // Done connects, as the button below would.
                         keyboardActions = KeyboardActions(onDone = {

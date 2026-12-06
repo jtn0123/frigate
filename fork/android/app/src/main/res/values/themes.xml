@@ -3,4 +3,8 @@
     <style name="Theme.FrigateViewer" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">#FF0A0A0A</item>
     </style>
+    <!-- Older Android versions cannot remember a per-app splash theme. -->
+    <style name="Theme.FrigateViewer.Launch">
+        <item name="android:windowDisablePreview">true</item>
+    </style>
 </resources>
