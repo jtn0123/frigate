@@ -98,11 +98,12 @@ class EventScreenTest {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
                 "/api/fork/app/config" -> MockResponse.Builder().body(config).build()
                 "/api/review" -> MockResponse.Builder().body(rows).build()
-                else -> if (request.url.encodedPath.endsWith("/coverage")) {
-                    json("""{"timelines":{"auto":[]}}""")
-                } else {
-                    json("{}")
+                "/api/driveway/recordings/coverage" -> {
+                    val start = request.url.queryParameter("after")!!.toLong()
+                    json("""{"timelines":{"auto":[{"start_time":$start,"end_time":${start + 10},"duration":10000}]}}""")
                 }
+                "/api/garden/recordings/coverage" -> json("""{"timelines":{"auto":[]}}""")
+                else -> json("{}")
             }
         }
         val store = testSettingsStore(File(temp.root, "server.preferences_pb"), storeScope)

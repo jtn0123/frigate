@@ -1,6 +1,7 @@
 package com.jtn.frigateviewer.ui
 
 import com.jtn.frigateviewer.data.RecordingSpan
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -13,6 +14,19 @@ class TimelineClockTest {
         RecordingSpan(start, end, durationMs)
 
     private fun assertWall(expected: Double, actual: Double, message: String = "") = assertEquals(message, expected, actual, 0.001)
+
+    @Test
+    fun aSparseDaySkipsEmptyWindowsAndTrimsTheLastOne() = runBlocking {
+        val requests = mutableListOf<Pair<Long, Long>>()
+        val found = firstPlayableWindow(10, 15000) { from, to ->
+            requests += from to to
+            if (to == 15000L) listOf(span(14900.0, 15000.0)) else emptyList()
+        }
+        assertEquals(listOf(10L to 7210L, 7210L to 14410L, 14410L to 15000L), requests)
+        assertEquals(14900.0, checkNotNull(found).wallAt(0), 0.0)
+        assertNull(firstPlayableWindow(10, 15000) { _, _ -> emptyList() })
+        assertEquals(10L, firstPlayableWindow(10, 15000) { _, _ -> null }?.from)
+    }
 
     @Test
     fun withoutGapsPlaylistTimeIsWallTime() {

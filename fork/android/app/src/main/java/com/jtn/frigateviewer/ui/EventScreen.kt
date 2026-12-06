@@ -48,6 +48,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -241,6 +242,7 @@ internal fun PlaybackLayout(
     detailsKey: String = url,
     missingVideo: (@Composable () -> Unit)? = null,
     fullscreenDetails: Boolean = false,
+    revealDetails: Boolean = false,
     details: @Composable () -> Unit,
 ) {
     val landscape = isLandscape()
@@ -250,6 +252,9 @@ internal fun PlaybackLayout(
     FullscreenBackHandler(landscape, setFullscreen)
 
     var showDetails by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(landscape, revealDetails) {
+        if (landscape && revealDetails) showDetails = true
+    }
     if (landscape) {
         Column(Modifier.fillMaxSize().background(Color.Black)) {
             Box(Modifier.fillMaxWidth().weight(1f)) {
@@ -297,7 +302,6 @@ internal fun PlaybackLayout(
                     Modifier.fillMaxWidth()
                         .heightIn(max = LocalWindowInfo.current.containerDpSize.height * 0.5f)
                         .background(Palette.Chrome).safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) { details() }
             }
         }
