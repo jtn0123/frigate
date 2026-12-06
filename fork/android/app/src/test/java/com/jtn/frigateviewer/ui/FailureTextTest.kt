@@ -1,5 +1,7 @@
 package com.jtn.frigateviewer.ui
 
+import com.jtn.frigateviewer.data.AppIOException
+import com.jtn.frigateviewer.data.AppIssue
 import com.jtn.frigateviewer.data.AuthException
 import com.jtn.frigateviewer.data.AuthResource
 import com.jtn.frigateviewer.data.CertificateUntrustedException
@@ -57,14 +59,26 @@ class FailureTextTest {
     }
 
     @Test
+    fun signInAndLocalStorageFailuresKeepTheirSpecificReasons() {
+        val reasons = mapOf(
+            AppIssue.MISSING_LOGIN_TOKEN to "Sign-in succeeded, but the server did not return a session token",
+            AppIssue.MISSING_CERTIFICATE to "The server did not present a certificate",
+            AppIssue.MEDIA_CREATE to "Could not create the file on this phone",
+            AppIssue.MEDIA_WRITE to "Could not write the file on this phone. Check the available storage",
+            AppIssue.MEDIA_PUBLISH to "Could not add the file to the gallery",
+        )
+        reasons.forEach { (issue, expected) -> assertEquals(expected, describeError(AppIOException(issue)).english()) }
+    }
+
+    @Test
     fun exportFailuresKeepTheirKnownReasons() {
         assertEquals("The server did not start the export", Failure.Export(ExportIssue.NOT_STARTED).text.english())
         assertEquals("The server stopped making the clip", Failure.Export(ExportIssue.STOPPED).text.english())
         assertEquals(
-            "The export took too long. It may still appear in Frigate’s Exports.",
+            "The export took too long. It may still appear in Frigate’s Exports",
             Failure.Export(ExportIssue.TIMED_OUT).text.english(),
         )
-        assertEquals("Check Frigate’s Exports for this clip.", Failure.Export(ExportIssue.UNCONFIRMED).text.english())
+        assertEquals("Check Frigate’s Exports for this clip", Failure.Export(ExportIssue.UNCONFIRMED).text.english())
     }
 
     @Test

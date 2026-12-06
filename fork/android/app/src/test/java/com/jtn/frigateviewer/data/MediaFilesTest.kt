@@ -9,7 +9,10 @@ import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.IOException
+import java.io.OutputStream
+import java.net.SocketException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
@@ -79,10 +82,27 @@ class MediaFilesTest {
     }
 
     @Test
+    fun aRefusedInsertReportsThatTheFileCouldNotBeCreated() {
+        media.allowInsert = false
+        val result = runCatching { runBlocking { files.saveVideo("clip.mp4") { it.write(1) } } }
+        assertEquals(AppIssue.MEDIA_CREATE, failureOf(result.exceptionOrNull() as Exception))
+        assertTrue(media.inserted.isEmpty())
+    }
+
+    @Test
+    fun aFileThatCannotBeOpenedForWritingIsRemoved() {
+        media.allowOpen = false
+        val result = runCatching { runBlocking { files.saveVideo("clip.mp4") { it.write(1) } } }
+        assertEquals(AppIssue.MEDIA_WRITE, failureOf(result.exceptionOrNull() as Exception))
+        assertEquals(media.inserted, media.deleted)
+        assertTrue(media.published.isEmpty())
+    }
+
+    @Test
     fun failingToPublishAlsoRemovesThePendingEntry() {
         media.allowPublish = false
         val result = runCatching { runBlocking { files.saveVideo("clip.mp4") { it.write(1) } } }
-        assertTrue(result.exceptionOrNull() is IOException)
+        assertEquals(AppIssue.MEDIA_PUBLISH, failureOf(result.exceptionOrNull() as Exception))
         assertEquals(media.inserted, media.deleted)
         assertTrue(media.published.isEmpty())
     }
@@ -104,8 +124,19 @@ class MediaFilesTest {
     }
 
     @Test
+    fun aLocalWriteFailureTellsTheUserToCheckPhoneStorage() {
+        val stream = MediaOutput(object : OutputStream() {
+            override fun write(b: Int) = throw IOException("disk full")
+        })
+        val error = runCatching { stream.write(byteArrayOf(1)) }.exceptionOrNull() as AppIOException
+        assertEquals(AppIssue.MEDIA_WRITE, failureOf(error))
+    }
+
+    @Test
     fun aFailedDownloadIsDeleted() {
-        assertTrue(failedSave(IOException("dropped")) is IOException)
+        val error = failedSave(SocketException("dropped"))
+        assertTrue(error is SocketException)
+        assertEquals(Failure.Offline, failureOf(error as SocketException))
         assertEquals(media.inserted, media.deleted)
     }
 
@@ -123,6 +154,8 @@ class MediaFilesTest {
 class FakeMediaStore : ContentProvider() {
     lateinit var file: File
     lateinit var values: ContentValues
+    var allowInsert = true
+    var allowOpen = true
     var allowPublish = true
     val inserted = mutableListOf<Uri>()
     val deleted = mutableListOf<Uri>()
@@ -132,13 +165,16 @@ class FakeMediaStore : ContentProvider() {
 
     override fun onCreate() = true
 
-    override fun insert(uri: Uri, values: ContentValues?): Uri =
-        Uri.withAppendedPath(uri, "${inserted.size + 1}").also {
+    override fun insert(uri: Uri, values: ContentValues?): Uri? {
+        if (!allowInsert) return null
+        return Uri.withAppendedPath(uri, "${inserted.size + 1}").also {
             this.values = ContentValues(values)
             inserted += it
         }
+    }
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+        if (!allowOpen) throw FileNotFoundException()
         file = File.createTempFile("video", ".mp4").apply { deleteOnExit() }
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.parseMode(mode))
     }

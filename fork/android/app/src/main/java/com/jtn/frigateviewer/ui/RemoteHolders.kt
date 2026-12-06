@@ -55,7 +55,7 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
 
 internal val Failure.canKeepCached get() = when (this) {
     // A request cut short by a route change says nothing about the data, so keep what is showing.
-    Failure.Offline, Failure.Timeout, Failure.Cancelled, Failure.ServerNotFound, Failure.BadResponse, is Failure.Other -> true
+    Failure.Offline, Failure.Timeout, Failure.Cancelled, Failure.ServerNotFound, Failure.BadResponse, Failure.Other -> true
     is Failure.Http -> code >= 500 || code == 429
     else -> false
 }
@@ -237,6 +237,6 @@ internal class CameraProfile(
 /** A read that never got an answer from the server, so asking again may work. */
 private val Remote<*>.unreached: Boolean
     get() = this is Remote.Failed && when (failure) {
-        Failure.Cancelled, Failure.Offline, Failure.Timeout, Failure.ServerNotFound, is Failure.Other -> true
+        Failure.Cancelled, Failure.Offline, Failure.Timeout, Failure.ServerNotFound, Failure.Other -> true
         else -> false
     }
