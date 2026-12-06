@@ -1,6 +1,7 @@
 package com.jtn.frigateviewer.ui
 
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.Remote
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +55,6 @@ class ServerVersionTest {
     fun theTextForEachState() {
         assertEquals("Checking…", versionText(Remote.Loading).english())
         assertEquals("0.17.0", versionText(Remote.Ready("0.17.0")).english())
-        assertEquals("Unknown: Server not found", versionText(Remote.Failed("Server not found")).english())
+        assertEquals("Unknown: Server not found", versionText(Remote.Failed(Failure.ServerNotFound)).english())
     }
 }

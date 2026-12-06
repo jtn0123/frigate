@@ -203,15 +203,15 @@ class SavedClipsScreenTest {
         list.performScrollToKey("older")
         compose.awaitText("Loading older clips")
         holdOlder?.countDown()
-        compose.awaitText("Couldn’t load older clips")
+        compose.awaitText("Could not load older clips")
         assertEquals("A failed page is not asked for again until Retry", 2, pages.size)
 
         olderFails = false
-        compose.onNode(hasText("Retry") and hasAnySibling(hasText("Couldn’t load older clips"))).performClick()
+        compose.onNode(hasText("Retry") and hasAnySibling(hasText("Could not load older clips"))).performClick()
         compose.awaitMain { pages.size == 3 }
         list.performScrollToKey("old104")
         compose.awaitText("Older 104")
-        compose.onNodeWithText("Couldn’t load older clips").assertDoesNotExist()
+        compose.onNodeWithText("Could not load older clips").assertDoesNotExist()
         compose.onNodeWithText("Loading older clips").assertDoesNotExist()
         assertEquals(
             "Each page starts after the last row read, and a short page is the last",

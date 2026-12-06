@@ -106,7 +106,13 @@ class ClipsTest {
         }
     }
 
-    private fun show(exportStatus: Int = 202, content: @Composable (AppViewModel) -> Unit = { App(it) }): AppViewModel {
+    private fun show(
+        exportStatus: Int = 202,
+        snapshotStatus: Int = 200,
+        content: @Composable (AppViewModel) -> Unit = {
+            App(it)
+        },
+    ): AppViewModel {
         val vm = compose.showApp(serverRule.server, temp.root, scope, media = media, content = content) { request ->
             val path = request.url.encodedPath
             requests += "${request.method} $path"
@@ -123,7 +129,7 @@ class ClipsTest {
                     "video_path": "/media/frigate/exports/driveway_abc.mp4"}""",
                 )
                 path == "/exports/driveway_abc.mp4" -> MockResponse.Builder().body(Buffer().write(clip)).build()
-                path == "/api/events/ev1/snapshot.jpg" -> MockResponse.Builder().body(Buffer().write(jpeg)).build()
+                path == "/api/events/ev1/snapshot.jpg" -> MockResponse.Builder().code(snapshotStatus).body(Buffer().write(jpeg)).build()
                 else -> null
             }
         }
@@ -263,6 +269,21 @@ class ClipsTest {
 
         assertArrayEquals(jpeg, media.saved.single().second)
         assertTrue(media.saved.single().first.endsWith(".jpg"))
+    }
+
+    @Test
+    fun aFailedShareKeepsItsNoticeUntilTheSnackbarIsDismissed() {
+        val vm = show(snapshotStatus = 500)
+        compose.onNodeWithContentDescription("Share snapshot").performClick()
+        val message = "Could not get the snapshot (The server reported HTTP error 500)"
+        compose.awaitText(message)
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.onNodeWithText(message).assertExists()
+        compose.runOnIdle { assertEquals(message, vm.clips.notice?.english()) }
+
+        compose.onNodeWithContentDescription("Dismiss").performClick()
+        compose.awaitMain { vm.clips.notice == null }
+        compose.onNodeWithText(message).assertDoesNotExist()
     }
 
     @Test

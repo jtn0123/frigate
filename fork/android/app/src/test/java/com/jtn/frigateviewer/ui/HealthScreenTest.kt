@@ -71,7 +71,7 @@ class HealthScreenTest {
             if (request.url.encodedPath == "/api/stats") (if (fail.get()) json("{}", code = 500) else json(stats)) else null
         }
         compose.runOnIdle { vm.nav.push(Overlay.Health) }
-        compose.awaitText("Couldn't load this")
+        compose.awaitText("Could not load this")
 
         fail.set(false)
         compose.onNodeWithText("Retry").performScrollTo().performClick()

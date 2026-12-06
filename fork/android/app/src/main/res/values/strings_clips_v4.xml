@@ -7,7 +7,7 @@
     <string name="clip_invalid_offset">Enter a whole number of seconds for each offset.</string>
     <string name="clip_too_long">Choose a clip of 1 hour or less.</string>
     <string name="clip_future_end">Choose an end within 3 minutes of your phone clock or earlier.</string>
-    <string name="clip_ongoing_hint">For this ongoing event, the end defaults to 30 seconds ago so the footage has time to reach the recorder.</string>
+    <string name="clip_ongoing_hint">For this ongoing event, the end defaults to 30 seconds ago so the footage has time to reach the server.</string>
     <string name="clip_start_earlier">Start %1$s earlier</string>
     <string name="clip_end_later">End %1$s later</string>
     <string name="clip_30s_spoken">30 seconds</string>
@@ -24,7 +24,7 @@
     <string name="clips_unavailable">This clip is no longer available.</string>
     <string name="clips_sort_order">Sorted by recording time</string>
     <string name="clips_loading_older">Loading older clips</string>
-    <string name="clips_older_failed">Couldn’t load older clips</string>
+    <string name="clips_older_failed">Could not load older clips</string>
     <string name="clips_named_action">%1$s, %2$s</string>
     <string name="clips_delete_in_use">This clip is still in use. Try deleting it later.</string>
     <string name="clips_export_error">The server could not complete the clip.</string>

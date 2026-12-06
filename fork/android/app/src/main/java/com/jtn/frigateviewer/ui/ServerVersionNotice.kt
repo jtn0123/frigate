@@ -44,9 +44,11 @@ internal fun ServerVersionNotice(client: OkHttpClient, version: Remote<String>) 
     if (version !is Remote.Ready) return
     val state = remember(client, version) { notices.getOrPut(client) { ServerVersionNoticeState(version.value) } }
     state.warning?.let { warning ->
-        Column(Modifier.padding(horizontal = 16.dp)) {
-            Text(stringResource(warning, TESTED_SERVER_SERIES))
-            TextButton(onClick = { state.warning = null }) { Text(stringResource(R.string.server_notice_dismiss)) }
+        Column {
+            InfoNotice(stringResource(warning, TESTED_SERVER_SERIES))
+            TextButton(onClick = {
+                state.warning = null
+            }, modifier = Modifier.padding(horizontal = 16.dp)) { Text(stringResource(R.string.server_notice_dismiss)) }
         }
     }
 }

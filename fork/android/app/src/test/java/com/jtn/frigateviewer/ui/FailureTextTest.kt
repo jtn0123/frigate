@@ -3,6 +3,7 @@ package com.jtn.frigateviewer.ui
 import com.jtn.frigateviewer.data.AuthException
 import com.jtn.frigateviewer.data.AuthResource
 import com.jtn.frigateviewer.data.CertificateUntrustedException
+import com.jtn.frigateviewer.data.ExportIssue
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.InvalidAddressException
@@ -41,8 +42,8 @@ class FailureTextTest {
         assertEquals("Could not connect to the server", Failure.Offline.text.english())
         assertEquals("The server did not answer in time", Failure.Timeout.text.english())
         assertEquals("The data layer's own 403 text reads the same", FrigateApi.NOT_ALLOWED, Failure.Forbidden.text.english())
-        assertEquals("HTTP 500 for /api/review", Failure.Http(500, "/api/review").text.english())
-        assertEquals("HTTP 502", Failure.Http(502, null).text.english())
+        assertEquals("The server reported HTTP error 500", Failure.Http(500, "/api/review").text.english())
+        assertEquals("The server reported HTTP error 502", Failure.Http(502, null).text.english())
         assertEquals(
             "The server's certificate changed. Sign in again to check the new one before trusting it.",
             Failure.CertificateChanged.text.english(),
@@ -52,7 +53,18 @@ class FailureTextTest {
             Failure.CertificateUntrusted.text.english(),
         )
         assertEquals(true, Failure.CertificateRejected.text.english().startsWith("Certificate not trusted"))
-        assertEquals("odd", Remote.Failed("odd").text.english())
+        assertEquals("Something went wrong", describeError(java.io.IOException("Unexpected bytes at /api/example")).english())
+    }
+
+    @Test
+    fun exportFailuresKeepTheirKnownReasons() {
+        assertEquals("The server did not start the export", Failure.Export(ExportIssue.NOT_STARTED).text.english())
+        assertEquals("The server stopped making the clip", Failure.Export(ExportIssue.STOPPED).text.english())
+        assertEquals(
+            "The export took too long. It may still appear in Frigate’s Exports.",
+            Failure.Export(ExportIssue.TIMED_OUT).text.english(),
+        )
+        assertEquals("Check Frigate’s Exports for this clip.", Failure.Export(ExportIssue.UNCONFIRMED).text.english())
     }
 
     @Test

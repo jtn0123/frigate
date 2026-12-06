@@ -45,7 +45,6 @@ sealed interface ClipState {
 
 internal val Failure.clipMessage: UiText
     get() = when {
-        this is Failure.Other && ("://" in detail || "/api/" in detail) -> uiText(R.string.clips_export_error)
         this !is Failure.Http -> text
         reason != null -> UiText.Plain(reason)
         code == 400 && path?.contains("/api/export/") == true -> uiText(R.string.clips_no_recordings)

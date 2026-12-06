@@ -45,7 +45,7 @@ fun CameraGridSkeleton(columns: Int) {
             repeat(if (columns == 1) 3 else 4) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     repeat(columns) {
-                        Box(Modifier.weight(1f).aspectRatio(16f / 9f).clip(RoundedCornerShape(14.dp)).background(Palette.Surface))
+                        Box(Modifier.weight(1f).aspectRatio(16f / 9f).clip(RoundedCornerShape(14.dp)).background(Palette.Outline))
                     }
                 }
             }
@@ -57,13 +57,16 @@ fun CameraGridSkeleton(columns: Int) {
 @Composable
 fun ReviewListSkeleton() {
     Skeleton {
-        Column(Modifier.padding(top = 8.dp)) {
+        Column {
+            Box(Modifier.fillMaxWidth().height(48.dp).padding(start = 20.dp, top = 8.dp), contentAlignment = Alignment.CenterStart) {
+                Bar(width = 0.24f, height = 12.dp)
+            }
             repeat(6) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp).height(68.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Box(Modifier.size(width = 121.dp, height = 68.dp).clip(RoundedCornerShape(12.dp)).background(Palette.Surface))
+                    Box(Modifier.size(width = 121.dp, height = 68.dp).clip(RoundedCornerShape(12.dp)).background(Palette.Outline))
                     Column(Modifier.weight(1f).padding(start = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Bar(width = 0.6f, height = 14.dp)
                         Bar(width = 0.4f, height = 12.dp)
@@ -76,7 +79,7 @@ fun ReviewListSkeleton() {
 
 @Composable
 private fun Bar(width: Float, height: Dp) {
-    Box(Modifier.fillMaxWidth(width).height(height).clip(RoundedCornerShape(4.dp)).background(Palette.Surface))
+    Box(Modifier.fillMaxWidth(width).height(height).clip(RoundedCornerShape(4.dp)).background(Palette.Outline))
 }
 
 /** Fades the shapes gently in and out, and reads as one "Loading" to a screen reader. */
@@ -84,7 +87,7 @@ private fun Bar(width: Float, height: Dp) {
 private fun Skeleton(content: @Composable () -> Unit) {
     val pulse by rememberInfiniteTransition(label = "skeleton").animateFloat(
         initialValue = 1f,
-        targetValue = 0.5f,
+        targetValue = 0.65f,
         animationSpec = infiniteRepeatable(tween(800), RepeatMode.Reverse),
         label = "pulse",
     )

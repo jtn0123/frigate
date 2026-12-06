@@ -1,10 +1,12 @@
 package com.jtn.frigateviewer.data
 
+import com.jtn.frigateviewer.BuildConfig
 import java.io.IOException
 import java.net.ConnectException
 import java.net.HttpURLConnection.HTTP_FORBIDDEN
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.logging.Logger
 import javax.net.ssl.SSLHandshakeException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -63,6 +65,8 @@ sealed interface Failure {
     /** The server's certificate is not one the phone trusts, and self-signed is off. */
     data object CertificateRejected : Failure
 
+    data class Export(val issue: ExportIssue, val reason: String? = null) : Failure
+
     /** Anything else, with what is known of it. */
     data class Other(val detail: String) : Failure
 
@@ -74,17 +78,28 @@ sealed interface Failure {
 class InvalidAddressException : IllegalArgumentException("Invalid server address")
 
 /** What [e], thrown by a request, means. */
-fun failureOf(e: Exception): Failure = foregroundFailure(e) ?: certificateFailure(e) ?: when {
-    e is AuthException -> Failure.SessionExpired
-    e is UnknownHostException -> Failure.ServerNotFound
-    e is ConnectException -> Failure.Offline
-    e is SocketTimeoutException -> Failure.Timeout
-    e is HttpException && e.code == HTTP_FORBIDDEN -> Failure.Forbidden
-    e is HttpException -> Failure.Http(e.code, e.path, e.reason)
-    e is InvalidAddressException -> Failure.InvalidAddress
+fun failureOf(e: Exception): Failure = foregroundFailure(e) ?: certificateFailure(e) ?: requestFailure(e)
+
+private fun requestFailure(e: Exception): Failure = when (e) {
+    is AuthException -> Failure.SessionExpired
+    is UnknownHostException -> Failure.ServerNotFound
+    is ConnectException -> Failure.Offline
+    is SocketTimeoutException -> Failure.Timeout
+    is HttpException -> if (e.code == HTTP_FORBIDDEN) Failure.Forbidden else Failure.Http(e.code, e.path, e.reason)
+    is ExportException -> e.failure
+    is InvalidAddressException -> Failure.InvalidAddress
     // Includes SerializationException: a reply that is not what Frigate sends.
-    e is IllegalArgumentException -> Failure.BadResponse
+    is IllegalArgumentException -> Failure.BadResponse
     else -> Failure.Other(e.message ?: e.javaClass.simpleName)
+}.also { logRequestFailure(e, it) }
+
+private fun logRequestFailure(e: Exception, failure: Failure) {
+    if (BuildConfig.DEBUG && (failure is Failure.Http || failure is Failure.Other)) {
+        // Request URLs, exception messages and response bodies can contain private data.
+        val kind = if (failure is Failure.Http) "HTTP ${failure.code}" else e.javaClass.simpleName
+        val source = e.stackTrace.firstOrNull { it.className.startsWith("com.jtn.frigateviewer.") }
+        Logger.getLogger("FrigateRequest").info("$kind at $source")
+    }
 }
 
 private fun foregroundFailure(e: Exception): Failure? = when (e) {

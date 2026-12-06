@@ -17,10 +17,11 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.await
 import androidx.work.workDataOf
-import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.container
 import com.jtn.frigateviewer.data.ClipRequest
+import com.jtn.frigateviewer.data.ExportException
 import com.jtn.frigateviewer.data.ExportExpired
+import com.jtn.frigateviewer.data.ExportIssue
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.MediaFiles
@@ -120,7 +121,7 @@ class ClipWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         // whose reply was lost. Any other earlier attempt is safe to start afresh.
         val export = if (checkpoint == null && exports.getBoolean(postingKey, false)) {
             // save() makes it the checkpoint before anything else.
-            api.recoverExport(request) ?: throw IOException(applicationContext.getString(R.string.clip_export_unconfirmed))
+            api.recoverExport(request) ?: throw ExportException(ExportIssue.UNCONFIRMED)
         } else {
             checkpoint
         }
@@ -298,6 +299,7 @@ private val plainFailures: Map<String, Failure> = listOf(
 /** [Failure] as work output, for the screen following the work to say what happened. */
 internal fun Failure.toData(): Data = when (this) {
     is Failure.Http -> workDataOf(KEY_FAILURE to "Http", KEY_CODE to code, KEY_PATH to path, KEY_DETAIL to reason)
+    is Failure.Export -> workDataOf(KEY_FAILURE to issue.name, KEY_DETAIL to reason)
     is Failure.Other -> workDataOf(KEY_FAILURE to "Other", KEY_DETAIL to detail)
     else -> workDataOf(KEY_FAILURE to toString())
 }
@@ -305,5 +307,6 @@ internal fun Failure.toData(): Data = when (this) {
 internal fun failureOf(data: Data): Failure = when (val kind = data.getString(KEY_FAILURE)) {
     "Http" -> Failure.Http(data.getInt(KEY_CODE, 0), data.getString(KEY_PATH), data.getString(KEY_DETAIL))
     "Other" -> Failure.Other(data.getString(KEY_DETAIL).orEmpty())
-    else -> plainFailures[kind] ?: Failure.Other("")
+    else -> plainFailures[kind] ?: ExportIssue.entries.find { it.name == kind }?.let { Failure.Export(it, data.getString(KEY_DETAIL)) }
+        ?: Failure.Other("")
 }

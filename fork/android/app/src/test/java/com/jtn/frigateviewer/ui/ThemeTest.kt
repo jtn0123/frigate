@@ -31,6 +31,19 @@ class ThemeTest {
     }
 
     @Test
+    fun accentLabelsAreReadableOnButtonsSheetsAndDialogsInEveryTheme() {
+        for (theme in AppTheme.entries) {
+            val c = theme.colors
+            val scheme = colorScheme(c)
+            for (surface in listOf(c.background, c.surface, c.surfaceHigh, c.chrome)) {
+                assertTrue("${theme.id} text button", contrast(scheme.primary, surface) >= AA)
+            }
+            assertTrue("${theme.id} checked control", contrast(scheme.onPrimary, scheme.primary) >= AA)
+            assertTrue("${theme.id} filled button", contrast(c.onAccent, c.accent) >= AA)
+        }
+    }
+
+    @Test
     fun secondaryTextIsReadableInEveryTheme() {
         // Reviewed rows show their text in this grey rather than faded, which would fall below it.
         AppTheme.entries.forEach { theme ->

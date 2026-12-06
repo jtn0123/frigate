@@ -60,7 +60,7 @@ suspend fun FrigateApi.startExport(camera: String, start: Long, end: Long, name:
     }
     val request = Request.Builder().url(url("api/export/$camera/start/$start/end/$end")).post(once).build()
     val id = call(request) { frigateJson.decodeFromString<StartedExport>(it.body.string()).exportId }
-    return id ?: throw IOException("The server did not start the export")
+    return id ?: throw ExportException(ExportIssue.NOT_STARTED)
 }
 
 /** Export [id] as Frigate has it now, from `/api/exports/<id>`; null when there is none. */
@@ -121,23 +121,26 @@ suspend fun FrigateApi.awaitExport(
             }
             // A finished job is dropped a few seconds after it ends, so its export says how it went.
             job == null || job.succeeded -> return finishedExport(id)
-            job.failed -> throw IOException(exportFailure(job))
+            job.failed -> throw ExportException(ExportIssue.FAILED, job.errorMessage?.displayReason())
         }
         jobSeen = jobSeen || job != null
         delay(intervalMs)
     }
-    throw IOException("The export took too long; it may still appear in Frigate's Exports")
+    throw ExportException(ExportIssue.TIMED_OUT)
 }
 
 /** Export [id], read once its job has ended; one that is not there, or not finished, did not work. */
 private suspend fun FrigateApi.finishedExport(
     id: String,
-): ExportInfo = requireExport(id).takeIf { it.isDone() } ?: throw IOException(EXPORT_GONE)
+): ExportInfo = requireExport(id).takeIf { it.isDone() } ?: throw ExportException(ExportIssue.STOPPED)
 
-internal class ExportExpired : IOException(EXPORT_GONE)
+enum class ExportIssue { NOT_STARTED, STOPPED, TIMED_OUT, FAILED, UNCONFIRMED }
 
-private fun exportFailure(job: ExportJob) =
-    "The server could not make the clip" + (job.errorMessage?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: "")
+internal open class ExportException(issue: ExportIssue, reason: String? = null) : IOException(issue.name) {
+    val failure = Failure.Export(issue, reason)
+}
+
+internal class ExportExpired : ExportException(ExportIssue.STOPPED)
 
 /** Copies a finished export into [out]. Frigate serves exports from `/exports/`, not their path on disk. */
 suspend fun FrigateApi.downloadExport(info: ExportInfo, out: OutputStream) {
@@ -158,6 +161,5 @@ suspend fun FrigateApi.reviewSnapshot(item: ReviewItem): ByteArray {
     return call(Request.Builder().url(url(path)).build()) { it.body.bytes() }
 }
 
-private const val EXPORT_GONE = "The server stopped making the clip"
 internal const val EXPORT_POLL_MS = 2_000L
 internal const val EXPORT_TIMEOUT_MS = 10 * 60_000L

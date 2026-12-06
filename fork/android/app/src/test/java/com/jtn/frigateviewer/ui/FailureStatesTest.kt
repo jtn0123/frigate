@@ -88,7 +88,7 @@ class FailureStatesTest {
             if (request.url.encodedPath == "/api/fork/app/config") (if (fail.get()) json("{}", code = 500) else json(config)) else null
         }
         compose.runOnIdle { vm.nav.push(Overlay.LiveGrid()) }
-        compose.awaitText("Couldn't load this")
+        compose.awaitText("Could not load this")
 
         fail.set(false)
         compose.onNodeWithText("Retry").performClick()

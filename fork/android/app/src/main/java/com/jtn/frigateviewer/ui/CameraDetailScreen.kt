@@ -336,7 +336,7 @@ private fun CameraActivity(vm: AppViewModel, session: Session, camera: Camera, i
         if (vm.reviewStore.activityNotice != null) {
             item { ActivityNotice(vm) }
         } else if (pageLimit != null) {
-            item { Text(pageLimit.resolve(), Modifier.padding(horizontal = 20.dp)) }
+            item { InfoNotice(pageLimit.resolve()) }
         } else if (events.isEmpty()) {
             item {
                 EmptyState(

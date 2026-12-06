@@ -56,6 +56,7 @@ class ServerErrorTest {
         assertEquals(fallback, failure("{"))
         assertEquals(fallback, failure("""{"message":" ","detail":[{"msg":"field error"}]}"""))
         assertEquals(fallback, failure("""{"message":"Cannot read /api/example"}"""))
+        assertEquals(fallback, failure("""{"message":"Could not read /exports/private.mp4"}"""))
         assertEquals(UiText.Plain("x".repeat(200)), failure("""{"message":"${"x".repeat(201)}"}""").clipMessage)
         assertEquals(Failure.SessionExpired, failure("""{"detail":"private"}""", code = 401))
         assertEquals(Failure.Forbidden, failure("""{"detail":"private"}""", code = 403))

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="failure_unknown">Something went wrong</string>
+    <string name="clip_export_not_started">The server did not start the export</string>
+    <string name="clip_export_stopped">The server stopped making the clip</string>
+    <string name="clip_export_timed_out">The export took too long. It may still appear in Frigate’s Exports.</string>
+    <string name="clip_export_reason">The server could not make the clip (%1$s)</string>
+</resources>

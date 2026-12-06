@@ -69,7 +69,7 @@ class ReviewTabTest {
         compose.onNodeWithText("Alerts 1").assertExists()
         compose.onNodeWithText("Detections 0").assertExists()
         compose.onNodeWithContentDescription("Mark all as reviewed").performClick()
-        compose.onNodeWithText("Mark 1 item as reviewed?").assertExists()
+        compose.onNodeWithText("Mark 1 event as reviewed?").assertExists()
     }
 
     @Test

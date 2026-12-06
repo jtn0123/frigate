@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -98,6 +99,15 @@ fun RetryLine(text: String, modifier: Modifier = Modifier, onRetry: () -> Unit) 
     }
 }
 
+/** A short informational notice on a sheet or above the signed-in screens. */
+@Composable
+internal fun InfoNotice(text: String, modifier: Modifier = Modifier) {
+    Row(modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Icon(Icons.Outlined.Info, contentDescription = null, tint = Palette.TextSecondary, modifier = Modifier.size(20.dp))
+        Text(text, style = MaterialTheme.typography.bodyMedium, color = Palette.TextSecondary)
+    }
+}
+
 /** A button offered by an [EmptyState], such as Retry. */
 class EmptyAction(val label: String, val onClick: () -> Unit)
 
@@ -156,23 +166,6 @@ fun EmptyState(
 }
 
 private const val EMPTY_TINT = 0.14f
-
-/** Large left-aligned screen title with a status line and trailing actions. */
-@Composable
-fun ScreenHeader(title: String, subtitle: String?, actions: @Composable RowScope.() -> Unit = {}) {
-    Row(
-        Modifier.fillMaxWidth().statusBarsPadding().padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.headlineMedium)
-            if (subtitle != null) {
-                Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = Palette.TextSecondary)
-            }
-        }
-        actions()
-    }
-}
 
 /** A tab's content on a sheet with rounded top corners, set into the header's band of color. */
 @Composable

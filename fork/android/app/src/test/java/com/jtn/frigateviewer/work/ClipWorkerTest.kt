@@ -16,6 +16,7 @@ import androidx.work.workDataOf
 import com.jtn.frigateviewer.AppContainer
 import com.jtn.frigateviewer.FrigateApp
 import com.jtn.frigateviewer.data.ClipRequest
+import com.jtn.frigateviewer.data.ExportIssue
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.MediaFiles
@@ -194,7 +195,7 @@ class ClipWorkerTest {
 
         assertTrue(result is ListenableWorker.Result.Failure)
         val failure = failureOf((result as ListenableWorker.Result.Failure).outputData)
-        assertEquals(Failure.Other("The server could not make the clip (No recordings found)"), failure)
+        assertEquals(Failure.Export(ExportIssue.FAILED, "No recordings found"), failure)
         assertEquals(listOf("Could not save the clip (The server could not make the clip (No recordings found))"), posted())
         assertTrue("Nothing saved", saved.isEmpty())
     }

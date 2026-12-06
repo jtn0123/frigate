@@ -100,7 +100,10 @@ class ReviewStoreTest {
 
         assertEquals("Both alerts are unreviewed again", 2, store.unreviewedAlerts)
         assertTrue("The one reviewed before stays reviewed", store.forCamera("back").first { it.id == "a2" }.reviewed)
-        assertEquals("Could not mark 2 items reviewed (HTTP 500 for /api/reviews/viewed)", store.message?.text?.english())
+        assertEquals(
+            "Could not mark 2 events reviewed (The server reported HTTP error 500)",
+            store.message?.text?.english(),
+        )
         assertTrue(sessionLost.isEmpty())
         store.messageShown()
         assertNull(store.message)
@@ -134,7 +137,10 @@ class ReviewStoreTest {
         store.undo(api, store.message!!)!!.join()
 
         assertEquals(1, store.unreviewedAlerts)
-        assertEquals("Could not mark this item unreviewed (HTTP 500 for /api/reviews/viewed)", store.message?.text?.english())
+        assertEquals(
+            "Could not mark this event unreviewed (The server reported HTTP error 500)",
+            store.message?.text?.english(),
+        )
     }
 
     @Test
@@ -143,7 +149,7 @@ class ReviewStoreTest {
         server.enqueue(MockResponse.Builder().code(401).build())
         store.markReviewed(api, store.filtered.take(1))!!.join()
         assertEquals(listOf<UiText?>(null), sessionLost)
-        assertEquals("Could not mark this item reviewed (Session expired, please sign in again)", store.message?.text?.english())
+        assertEquals("Could not mark this event reviewed (Session expired, please sign in again)", store.message?.text?.english())
     }
 
     @Test

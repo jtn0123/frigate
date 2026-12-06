@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.ui
 
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Typography
@@ -12,9 +13,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-private fun colorScheme(c: ThemeColors) = darkColorScheme(
-    primary = c.accent,
-    onPrimary = c.onAccent,
+internal fun colorScheme(c: ThemeColors) = darkColorScheme(
+    primary = c.accentText,
+    onPrimary = c.background,
     primaryContainer = c.accentSurface,
     onPrimaryContainer = c.accentText,
     secondary = c.textMuted,
@@ -55,9 +56,17 @@ val MonoSmall = TextStyle(fontFamily = Mono, fontSize = 12.sp, fontWeight = Font
 /** Durations and clocks over video and at the end of list rows. */
 val DigitsSmall = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium, fontFeatureSettings = "tnum")
 
+@Composable
+internal fun accentButtonColors() = ButtonDefaults.buttonColors(
+    containerColor = Palette.Accent,
+    contentColor = LocalThemeColors.current.onAccent,
+)
+
 /** Material's default "off" switch nearly vanishes on this background. */
 @Composable
 fun switchColors() = SwitchDefaults.colors(
+    checkedTrackColor = Palette.Accent,
+    checkedThumbColor = LocalThemeColors.current.onAccent,
     uncheckedThumbColor = Palette.TextSecondary,
     uncheckedTrackColor = Palette.SurfaceHigh,
     uncheckedBorderColor = Palette.TextSecondary,
