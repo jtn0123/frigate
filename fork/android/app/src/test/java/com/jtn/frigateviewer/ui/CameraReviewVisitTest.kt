@@ -11,12 +11,25 @@ import org.junit.Test
 
 class CameraReviewVisitTest : ViewerSessionFixture() {
     @Test
-    fun startingASessionResumesTheVisitAndClearingItsStackRestoresThePreviousReviewDay() {
+    fun sameDayBackRestoresThePreviousReviewDay() = restore(previousNight = false)
+
+    @Test
+    fun nextMorningBackKeepsOnlyThePreviousSeverity() = restore(previousNight = true)
+
+    private fun restore(previousNight: Boolean) {
         runBlocking { store.save(ServerSettings(baseUrl = url(), username = "admin", token = "jwt1")) }
         val previousDay = LocalDate.now().minusDays(2)
+        val selectedOn = LocalDate.now().minusDays(if (previousNight) 1 else 0)
         val stack = listOf(
             Overlay.CameraDetail("driveway"),
-            Overlay.CameraReviews("driveway", Severity.DETECTION, "garden", Severity.ALL, previousDay.toEpochDay()),
+            Overlay.CameraReviews(
+                "driveway",
+                Severity.DETECTION,
+                "garden",
+                Severity.ALL,
+                previousDay.toEpochDay(),
+                selectedOn.toEpochDay(),
+            ),
         )
         val saved = SavedStateHandle(mapOf("overlays" to encodeOverlays(stack)))
         val vm = viewModel(saved)
@@ -31,9 +44,9 @@ class CameraReviewVisitTest : ViewerSessionFixture() {
             vm.visitCameraReviews("side", Severity.ALERT)
             vm.nav.clear()
             assertEquals(emptyList<Overlay>(), Navigator(saved).overlays)
-            assertEquals("garden", vm.cameraFilter)
+            assertEquals("garden".takeUnless { previousNight }, vm.cameraFilter)
             assertEquals(Severity.ALL, vm.severity)
-            assertEquals(previousDay, vm.reviewStore.calendar.pickedDay)
+            assertEquals(previousDay.takeUnless { previousNight }, vm.reviewStore.calendar.pickedDay)
         }
     }
 }

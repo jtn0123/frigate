@@ -28,7 +28,8 @@ internal class ReviewCalendar(
     var historical by mutableStateOf<Remote<List<ReviewItem>>>(Remote.Loading)
         private set
     val bounded get() = window != null
-    private var selectedOn: LocalDate? = null
+    var selectedOn: LocalDate? = null
+        private set
     private val pushed = mutableMapOf<String, ReviewItem>()
     private val dayMarks = mutableMapOf<String, Boolean>()
     val history = ReviewFetches(

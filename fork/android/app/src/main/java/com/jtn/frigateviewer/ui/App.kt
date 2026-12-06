@@ -337,7 +337,7 @@ private fun Tabs(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
                     val selected = vm.nav.tab == tab
                     NavigationBarItem(
                         selected = selected,
-                        onClick = { vm.nav.tab = tab },
+                        onClick = { vm.nav.selectTab(tab) },
                         icon = {
                             val badge = if (tab == Tab.REVIEW && vm.trackReviews) vm.unreviewedAlerts else 0
                             val badgeText = when {

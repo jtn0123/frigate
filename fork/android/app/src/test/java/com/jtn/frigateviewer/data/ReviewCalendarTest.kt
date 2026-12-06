@@ -161,8 +161,59 @@ class ReviewCalendarTest {
         assertTrue(store.filtered.any { it.id == "live" })
         store.upsert(rows.first().copy(id = "yesterday", startTime = start - 1.0))
         assertFalse(store.filtered.any { it.id == "yesterday" })
+        val firstBatch = store.filtered.map { it.id }.toSet()
+        val nextRequest = requests.size
+        store.listFetches.showOlder(api)!!.join()
+        assertTrue(requests[nextRequest].url.queryParameter("before")!!.toDouble() < DayWindow.of(fall, zone).before)
+        assertTrue(store.filtered.map { it.id }.containsAll(firstBatch))
+        while (store.listFetches.pageLimitReached) store.listFetches.showOlder(api)!!.join()
+        assertEquals(rows.map { it.id }.toSet() + "live", store.filtered.map { it.id }.toSet())
+        assertNull(store.listFetches.showOlder(api))
         store.calendar.denied(Remote.Failed(Failure.Forbidden))
         assertEquals(Remote.Failed(Failure.Forbidden), store.listReviews)
+    }
+
+    @Test
+    fun olderRetriesBothSeverityCursorsAcrossTiesWithoutRepeatingTheFirstPage() = runBlocking {
+        val rows = (0 until 70).map {
+            ReviewItem(
+                "r$it",
+                "yard",
+                window.after + (it / 6).toDouble(),
+                severity = if (it % 2 == 0) "alert" else "detection",
+                thumbPath = "t",
+            )
+        }
+        var status = 200
+        respond { req ->
+            val query = req.url
+            val before = query.queryParameter("before")!!.toDouble()
+            val severity = query.queryParameter("severity")
+            val page = rows.filter { it.startTime < before && (severity == null || it.severity == severity) }
+                .sortedWith(compareBy<ReviewItem> { it.severity }.thenByDescending { it.startTime })
+                .take(query.queryParameter("limit")!!.toInt())
+            if (status == 200) json(Json.encodeToString(page)) else json("{}", status)
+        }
+        val store = ReviewStore(this, limit = 2) {}
+        store.severity = Severity.ALL
+        val api = api
+        store.calendar.selectDay(api, day, day, zone)
+        val source = store.listFetches
+        while (source.refreshing) yield()
+        val first = store.filtered
+        status = 503
+        source.showOlder(api)!!.join()
+        assertEquals(first, store.filtered)
+        val retryAt = requests.last().url
+        status = 200
+        val retry = requests.size
+        source.showOlder(api)!!.join()
+        assertEquals(retryAt, requests[retry].url)
+        while (source.pageLimitReached) source.showOlder(api)!!.join()
+        assertEquals(rows.size, store.filtered.size)
+        assertEquals(rows.map { it.id }.toSet(), store.filtered.map { it.id }.toSet())
+        assertEquals(1, requests.count { it.url.queryParameter("severity") == null })
+        assertTrue(requests.all { it.url.queryParameter("after") == window.after.toString() })
     }
 
     @Test

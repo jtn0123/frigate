@@ -36,7 +36,7 @@ internal data class ReviewPage(
     val items: List<ReviewItem>,
     val serverOffsetMs: Long?,
     val unreadBefore: Map<String, Double> = emptyMap(),
-    val pageLimitReached: Boolean = false,
+    val continuation: ReviewContinuation? = null,
 )
 
 /** Omitting [after] lets Frigate select its own 24-hour window, even on the first request. */
@@ -55,25 +55,49 @@ internal suspend fun FrigateApi.reviewDay(
     rollingAfter: () -> Long,
     onPartial: suspend (ReviewPage) -> Unit,
 ): ReviewPage {
-    val url = reviewUrl(after = window?.after).newBuilder().apply {
-        window?.let { addQueryParameter("before", it.before.toString()) }
-    }.build()
+    val url = dayUrl(window)
     val first = readReviewPage(url, limit)
     if (first.items.size < limit) return first
-    val byId = first.items.associateByTo(mutableMapOf()) { it.id }
     val cursors = mutableListOf<ReviewCursor>()
     val alerts = first.items.filter { it.isAlert }
     if (alerts.size == limit) cursors += ReviewCursor(Severity.ALERT, alerts)
     cursors += ReviewCursor(Severity.DETECTION, first.items.filterNot { it.isAlert })
-    val refused = mutableListOf<ReviewCursor>()
+    onPartial(first)
+    return readDayPages(url, first, ReviewContinuation(cursors, emptyList()), DAY_PAGE_LIMIT - 1, limit, rollingAfter, onPartial)
+}
+
+internal data class ReviewContinuation(val pending: List<ReviewCursor>, val refused: List<ReviewCursor>)
+
+private fun FrigateApi.dayUrl(window: DayWindow?) = reviewUrl(after = window?.after).newBuilder().apply {
+    window?.let { addQueryParameter("before", it.before.toString()) }
+}.build()
+
+internal suspend fun FrigateApi.olderReviews(
+    window: DayWindow?,
+    continuation: ReviewContinuation,
+    limit: Int,
+    rollingAfter: () -> Long,
+): ReviewPage = readDayPages(dayUrl(window), ReviewPage(emptyList(), null), continuation, DAY_PAGE_LIMIT, limit, rollingAfter) {}
+
+private suspend fun FrigateApi.readDayPages(
+    url: HttpUrl,
+    first: ReviewPage,
+    continuation: ReviewContinuation,
+    budget: Int,
+    limit: Int,
+    rollingAfter: () -> Long,
+    onPartial: suspend (ReviewPage) -> Unit,
+): ReviewPage {
+    val byId = first.items.associateByTo(mutableMapOf()) { it.id }
+    val cursors = continuation.pending.toMutableList()
+    val refused = continuation.refused.toMutableList()
     var page = first
-    repeat(DAY_PAGE_LIMIT - 1) {
-        onPartial(page)
+    repeat(budget) { index ->
         // Follow whichever severity can still have the newest unread item.
         val cursor = cursors.maxBy { it.before ?: Double.POSITIVE_INFINITY }
         val requested = limit + cursor.overlap
         // A before-only query has no lower bound. Keep the rolling day on cursor pages.
-        val base = if (window == null && cursor.before != null) {
+        val base = if (url.queryParameter("after") == null && cursor.before != null) {
             url.newBuilder().setQueryParameter("after", rollingAfter().toString()).build()
         } else {
             url
@@ -93,14 +117,15 @@ internal suspend fun FrigateApi.reviewDay(
             )
         }
         if (cursors.isEmpty()) return page
+        if (index + 1 < budget) onPartial(page)
     }
-    return page.copy(pageLimitReached = true)
+    return page.copy(continuation = ReviewContinuation(cursors, refused))
 }
 
 internal const val DAY_PAGE_LIMIT = 8
 
 /** Repeat the boundary timestamp, making room for all ties already seen plus a new page. */
-private class ReviewCursor(val severity: Severity, rows: List<ReviewItem>) {
+internal class ReviewCursor(val severity: Severity, rows: List<ReviewItem>) {
     private val oldest = rows.lastOrNull()?.startTime
     val before = oldest?.let(Math::nextUp)
     val overlap = rows.count { it.startTime == oldest }

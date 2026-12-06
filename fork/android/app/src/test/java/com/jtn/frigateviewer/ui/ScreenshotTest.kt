@@ -587,11 +587,12 @@ class ScreenshotTest {
     }
 
     /** A fixed local date and clock keep day headings and relative times stable in every time zone. */
-    private fun historyScreen(show: (AppViewModel) -> Unit) {
+    private fun historyScreen(partial: Boolean = false, show: (AppViewModel) -> Unit) {
         MockWebServer().use { server ->
             server.start()
             val day = LocalDate.of(2020, 10, 14)
             val noon = day.atTime(12, 0).atZone(ZoneId.systemDefault()).toEpochSecond()
+            val busy = BusyReviewDay(noon, recentVisitor = true)
             val review = """[{"id":"r1","camera":"driveway","start_time":${noon - 120},"end_time":${noon - 100},
                 "severity":"alert","thumb_path":"/media/frigate/clips/review/r1.webp","data":{"objects":["person"],
                 "detections":["visitor"],"sub_labels":["Alex"],"metadata":{"shortSummary":"A visitor leaves a parcel by the door."}}}]"""
@@ -601,11 +602,12 @@ class ScreenshotTest {
                 when (request.url.encodedPath) {
                     "/api/fork/app/config" -> json("""{"cameras":{"driveway":{"friendly_name":"Driveway"}}}""")
                     "/api/profile" -> json("""{"username":"viewer","allowed_cameras":["driveway"]}""")
-                    "/api/review" -> json(review)
+                    "/api/review" -> if (partial) busy.page(request) else json(review)
                     "/api/events/visitor" -> json(
                         """{"id":"visitor","camera":"driveway","label":"person","start_time":$noon,
                         "sub_label":"Alex","data":{"description":"Alex is carrying a cardboard box."}}""",
                     )
+                    "/api/recordings/summary" -> json("""{"$day":true,"${day.minusDays(1)}":true}""")
                     "/api/review/summary" -> json("""{"$day":{"total_alert":1,"total_detection":0}}""")
                     "/api/labels" -> json("""["person"]""")
                     else -> if (request.url.encodedPath.endsWith(".webp")) {
@@ -636,6 +638,14 @@ class ScreenshotTest {
     @Test
     fun reviewDay() = historyScreen {
         compose.awaitText("Last 24 hours · 1 to review")
+        compose.onRoot().captureRoboImage(roborazziOptions = options)
+    }
+
+    @Test
+    fun partialReviewDay() = historyScreen(partial = true) { vm ->
+        compose.runOnIdle { vm.cameraFilter = "driveway" }
+        compose.awaitMain { vm.reviewStore.listFetches.pageLimitReached && !vm.refreshingReviews }
+        compose.awaitText("Show older")
         compose.onRoot().captureRoboImage(roborazziOptions = options)
     }
 

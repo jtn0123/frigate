@@ -2,7 +2,7 @@ package com.jtn.frigateviewer.data
 
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.ui.ReviewStore
-import com.jtn.frigateviewer.ui.uiPlural
+import com.jtn.frigateviewer.ui.uiText
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -94,7 +94,32 @@ class BusyHistoryTest {
         assertTrue(store.filtered.first().reviewed)
         assertEquals("push", store.forCamera("side").single().id)
         assertTrue(store.capped && store.counts.all > 10)
-        assertEquals(uiPlural(R.plurals.rev_subtitle_capped, DAY_PAGE_LIMIT), store.pageLimitNotice)
+        assertEquals(uiText(R.string.rev_partial_day), store.pageLimitNotice)
+    }
+
+    @Test
+    fun fullRefreshKeepsTheDeeperCursorOnFailureAndRestartsRowsAndCursorTogetherOnSuccess() = runTest {
+        val store = ReviewStore(backgroundScope, limit = 10) {}
+        val api = api()
+        store.refresh(api)!!.join()
+        val first = store.filtered.map { it.id }
+        store.fetches.showOlder(api)!!.join()
+        val second = store.filtered.map { it.id }
+        assertTrue(second.size > first.size)
+        server.server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = MockResponse.Builder().code(503).build()
+        }
+        store.refresh(api)!!.join()
+        assertEquals(second, store.filtered.map { it.id })
+        val cursors = mutableListOf<Double>()
+        val recovered = api { req -> req.url.queryParameter("before")?.toDouble()?.let(cursors::add) }
+        store.fetches.showOlder(recovered)!!.join()
+        assertEquals(Math.nextUp(alerts.single { it.id == second.last() }.startTime), cursors.first(), 0.0)
+        assertTrue(store.filtered.size > second.size)
+        store.refresh(recovered)!!.join()
+        assertEquals(first, store.filtered.map { it.id })
+        store.fetches.showOlder(recovered)!!.join()
+        assertEquals(second, store.filtered.map { it.id })
     }
 
     @Test
