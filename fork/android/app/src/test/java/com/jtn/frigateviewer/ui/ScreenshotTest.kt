@@ -449,6 +449,7 @@ class ScreenshotTest {
                         """{"id":"visitor","camera":"driveway","label":"person","start_time":$noon,
                         "sub_label":"Alex","data":{"description":"Alex is carrying a cardboard box."}}""",
                     )
+                    "/api/recordings/summary" -> json("""{"$day":true,"${day.minusDays(1)}":true}""")
                     "/api/review/summary" -> json("""{"$day":{"total_alert":1,"total_detection":0}}""")
                     "/api/labels" -> json("""["person"]""")
                     else -> if (request.url.encodedPath.endsWith(".webp")) {

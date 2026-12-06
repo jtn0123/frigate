@@ -8,9 +8,11 @@ import com.jtn.frigateviewer.data.DAY_PAGE_LIMIT
 import com.jtn.frigateviewer.data.DayWindow
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Remote
+import com.jtn.frigateviewer.data.ReviewContinuation
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.ReviewPage
 import com.jtn.frigateviewer.data.map
+import com.jtn.frigateviewer.data.olderReviews
 import com.jtn.frigateviewer.data.reviewDay
 import com.jtn.frigateviewer.data.reviewPage
 import kotlinx.coroutines.CoroutineScope
@@ -52,8 +54,8 @@ internal class ReviewFetches(
     var capped by mutableStateOf(false)
         private set
 
-    var pageLimitReached by mutableStateOf(false)
-        private set
+    private var continuation by mutableStateOf<ReviewContinuation?>(null)
+    val pageLimitReached get() = continuation != null
 
     val limitNotice get() = when {
         pageLimitReached -> uiPlural(R.plurals.rev_subtitle_capped, DAY_PAGE_LIMIT)
@@ -120,9 +122,40 @@ internal class ReviewFetches(
         clockGeneration++
         epochAtBoot = null
         capped = false
-        pageLimitReached = false
+        continuation = null
         status.reset()
         refreshing = false
+    }
+
+    /** A bounded batch starting at the saved per-severity boundaries. A failed read can retry the same batch. */
+    fun showOlder(api: FrigateApi): Job? {
+        val next = continuation ?: return null
+        if (refreshing || held() !is Remote.Ready) return null
+        catchingUp?.cancel()
+        catchingUp = null
+        refreshing = true
+        val started = generation
+        return scope.launch {
+            try {
+                val result = read { api.olderReviews(window(), next, limit) { serverNow() / 1000 - REVIEW_DAY_SECONDS } }
+                if (started != generation) return@launch
+                val previous = held()
+                val rows = result.map { page ->
+                    continuation = page.continuation
+                    capped = page.unreadBefore.isNotEmpty()
+                    val retained = (previous as? Remote.Ready)?.value.orEmpty().filter { row ->
+                        val cursor = next.pending.firstOrNull { it.severity.apiValue == row.severity }
+                        cursor == null || row.startTime >= (cursor.before ?: Double.POSITIVE_INFINITY) ||
+                            row.startTime < (page.unreadBefore[row.severity] ?: Double.NEGATIVE_INFINITY)
+                    }
+                    page.withCached(retained)
+                }
+                if (result is Remote.Failed && !result.failure.canKeepCached) continuation = null
+                show(status.finish(previous, rows), true)
+            } finally {
+                if (started == generation) refreshing = false
+            }
+        }.also { running = it }
     }
 
     /** Fetches the whole list; null when a whole fetch is already running. */
@@ -180,7 +213,19 @@ internal class ReviewFetches(
                 }
             }
             // A failure keeps the list as it is; the next catch-up or poll tries again.
-            fresh is Remote.Ready -> show(status.finish(held(), held().map { merge(it, fresh.value) }), true)
+            fresh is Remote.Ready -> show(
+                status.finish(
+                    held(),
+                    held().map {
+                        merge(
+                            it,
+                            fresh.value,
+                            serverNow() / 1000.0 - REVIEW_DAY_SECONDS,
+                        )
+                    },
+                ),
+                true,
+            )
             fresh is Remote.Failed -> show(status.finish(held(), fresh), true)
         }
     }
@@ -191,22 +236,13 @@ internal class ReviewFetches(
         return read { api.reviewPage(recentLimit, after) }.map { it.items }
     }
 
-    /** [current] with [fresh] put in by ID, the server's copy winning, and items gone past the 24 hours dropped. */
-    private fun merge(current: List<ReviewItem>, fresh: List<ReviewItem>): List<ReviewItem> {
-        val freshById = fresh.associateBy { it.id }
-        val heldIds = current.mapTo(HashSet()) { it.id }
-        val cutoff = serverNow() / 1000.0 - REVIEW_DAY_SECONDS
-        return (current.map { freshById[it.id] ?: it } + fresh.filter { it.id !in heldIds })
-            .filter { item -> item.endTime.let { it == null || it > cutoff } }
-            .sortedByDescending { it.startTime }
-    }
-
     /** Runs a whole fetch; [refreshing] is already set. */
     private suspend fun fetchAll(api: FrigateApi, started: Int) {
         try {
             val at = elapsed()
             lastFetchAt = at
             val hadCompleteDay = held() is Remote.Ready && !capped
+            continuation = null
             val initialClock = clockGeneration
             val result = read {
                 api.reviewDay(limit, window(), rollingAfter = { serverNow() / 1000 - REVIEW_DAY_SECONDS }) { page ->
@@ -225,7 +261,7 @@ internal class ReviewFetches(
             val rows = result.map { page ->
                 lastFullAt = at
                 capped = page.unreadBefore.isNotEmpty()
-                pageLimitReached = page.pageLimitReached
+                continuation = page.continuation
                 val older = (previous as? Remote.Ready)?.value.orEmpty().filter {
                     it.startTime < (page.unreadBefore[it.severity] ?: Double.NEGATIVE_INFINITY)
                 }
@@ -258,3 +294,12 @@ internal const val REVIEW_DAY_SECONDS = 86_400L
 
 /** Accommodate a mis-set handset while ignoring dates many days away. */
 private const val MAX_CLOCK_SKEW_MS = 7L * REVIEW_DAY_SECONDS * 1_000
+
+/** [current] with [fresh] put in by ID, the server's copy winning, and items gone past the 24 hours dropped. */
+private fun merge(current: List<ReviewItem>, fresh: List<ReviewItem>, cutoff: Double): List<ReviewItem> {
+    val freshById = fresh.associateBy { it.id }
+    val heldIds = current.mapTo(HashSet()) { it.id }
+    return (current.map { freshById[it.id] ?: it } + fresh.filter { it.id !in heldIds })
+        .filter { item -> item.endTime.let { it == null || it > cutoff } }
+        .sortedByDescending { it.startTime }
+}

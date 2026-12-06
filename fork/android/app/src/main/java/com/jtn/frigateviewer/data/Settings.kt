@@ -70,6 +70,7 @@ data class ServerSettings(
     /** Servers the user confirmed connecting to without a login. */
     val noLoginConfirmed: Set<String> = emptySet(),
     val cameraAlerts: Map<String, AlertCursor> = emptyMap(),
+    val reviewSeverity: Severity = Severity.ALERT,
 ) {
     val isConfigured: Boolean get() = baseUrl.isNotBlank()
 
@@ -146,6 +147,7 @@ class SettingsStore(
         val gridColumns = intPreferencesKey("grid_columns")
         val markReviewed = booleanPreferencesKey("mark_reviewed_on_open")
         val trackReviews = booleanPreferencesKey("track_reviews")
+        val reviewSeverity = stringPreferencesKey("review_severity")
         val theme = stringPreferencesKey("theme")
         val appLock = booleanPreferencesKey("app_lock")
         val tunnelConfig = stringPreferencesKey("tunnel_config")
@@ -170,6 +172,7 @@ class SettingsStore(
             markReviewedOnOpen = p[markReviewed] ?: true,
             trackReviews = p[trackReviews] ?: true,
             theme = p[theme].orEmpty(),
+            reviewSeverity = Severity.entries.firstOrNull { it.name == p[reviewSeverity] } ?: Severity.ALERT,
             appLock = p[appLock] ?: false,
             signedOut = p[signedOut] ?: false,
             cameraAlerts = p.cameraAlerts(),
@@ -326,6 +329,7 @@ class SettingsStore(
         p[Keys.gridColumns] = settings.gridColumns
         p[Keys.markReviewed] = settings.markReviewedOnOpen
         p[Keys.trackReviews] = settings.trackReviews
+        p[Keys.reviewSeverity] = settings.reviewSeverity.name
         p[Keys.theme] = settings.theme
         p[Keys.lastAlertCheckMs] = settings.lastAlertCheckMs
         p[Keys.alertExpiryNotified] = !token && settings.alertExpiryNotified

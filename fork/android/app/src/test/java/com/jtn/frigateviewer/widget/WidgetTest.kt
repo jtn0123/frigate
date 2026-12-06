@@ -6,6 +6,7 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -177,8 +178,13 @@ class WidgetTest {
     fun setupListsTheCamerasToPickFrom() {
         var picked: Camera? = null
         val yard = Camera("yard", "Yard", 0, true, emptyMap(), 0, 0)
-        compose.setContent { WidgetSetupScreen(Remote.Ready(listOf(yard)), onRetry = {}, onClose = {}) { picked = it } }
-        compose.onNodeWithText("Yard").performClick()
+        compose.setContent {
+            WidgetSetupScreen(Remote.Ready(listOf(yard)), onRetry = {}, onClose = {}, selectedCamera = "yard") {
+                picked =
+                    it
+            }
+        }
+        compose.onNodeWithText("Yard").assertIsSelected().performClick()
         assertEquals(yard, picked)
     }
 

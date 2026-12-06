@@ -59,6 +59,7 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import com.jtn.frigateviewer.R
@@ -111,7 +112,7 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
                     selected = vm.severity == severity,
                     onClick = {
                         if (vm.severity != severity) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                        vm.severity = severity
+                        vm.chooseReviewSeverity(severity)
                     },
                     shape = SegmentedButtonDefaults.itemShape(index, options.size),
                     colors = SegmentedButtonDefaults.colors(
@@ -123,7 +124,7 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
                         if (vm.severity == severity) Palette.AccentText else MaterialTheme.colorScheme.outline,
                     ),
                     icon = {},
-                ) { Text(label, maxLines = 1) }
+                ) { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             }
         }
 
@@ -166,12 +167,14 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
                 if (cachedAt != null) CachedUpdateLine(R.string.status_activity_cached, cachedAt, refresh)
             }
             RemoteContent(store.listReviews, onRetry = refresh, placeholder = { ReviewListSkeleton() }) {
-                PullToRefreshBox(isRefreshing = source.refreshing, onRefresh = refresh) {
+                PullToRefreshBox(isRefreshing = source.refreshing, onRefresh = refresh, modifier = Modifier.weight(1f)) {
                     if (items.isEmpty()) {
                         if (store.listNotice == null) ReviewEmpty(vm)
                     } else {
                         val byDay = remember(items) { items.groupBy { localDate(it.startTime) } }
-                        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+                        val list = rememberLazyListState()
+                        LaunchedEffect(list) { vm.nav.tabReselected.collect { if (it == Tab.REVIEW) list.scrollToItem(0) } }
+                        LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 16.dp)) {
                             byDay.forEach { (date, dayItems) ->
                                 val day = date.toEpochDay()
                                 val folded = day in collapsedDays
@@ -202,6 +205,13 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
                         }
                     }
                 }
+                if (source.pageLimitReached) {
+                    TextButton(onClick = {
+                        source.showOlder(session.api)
+                    }, enabled = !source.refreshing, modifier = Modifier.fillMaxWidth()) {
+                        Text(stringResource(R.string.review_show_older))
+                    }
+                }
             }
         }
     }
@@ -229,21 +239,21 @@ private fun ReviewHeader(vm: AppViewModel, session: Session, unreviewed: Int, re
     val zone = ZoneId.systemDefault()
     val today = store.today(LocalNow.current, zone)
     val selectedDay = store.calendar.pickedDay?.let { dayLabel(it, today).resolve() } ?: stringResource(R.string.rev_last_24_hours)
+    val status = store.listNotice?.resolve() ?: store.qualifyDayCounts(
+        when {
+            !vm.trackReviews || (source.capped && unreviewed == 0) -> selectedDay
+            unreviewed > 0 -> stringResource(
+                R.string.review_day_status,
+                selectedDay,
+                uiPlural(R.plurals.rev_subtitle_to_review, unreviewed).resolve(),
+            )
+            else -> stringResource(R.string.review_day_status, selectedDay, stringResource(R.string.rev_subtitle_caught_up))
+        },
+    )
     ScreenHeader(
         title = stringResource(R.string.rev_tab_review),
-        subtitle = store.listNotice?.resolve() ?: store.qualifyDayCounts(
-            when {
-                !vm.trackReviews || (source.capped && unreviewed == 0) -> selectedDay
-                unreviewed > 0 -> stringResource(
-                    R.string.review_day_status,
-                    selectedDay,
-                    uiPlural(R.plurals.rev_subtitle_to_review, unreviewed).resolve(),
-                )
-                else -> stringResource(R.string.review_day_status, selectedDay, stringResource(R.string.rev_subtitle_caught_up))
-            },
-        ),
+        subtitle = null,
     ) {
-        ReviewDayPicker(store, session.api, today, zone)
         IconButton(onClick = { vm.nav.push(Overlay.Search) }) {
             Icon(Icons.Outlined.Search, contentDescription = stringResource(R.string.rev_search_older))
         }
@@ -253,6 +263,7 @@ private fun ReviewHeader(vm: AppViewModel, session: Session, unreviewed: Int, re
             }
         }
     }
+    ReviewDayPicker(store, session.api, today, zone, status)
 }
 
 internal fun ReviewStore.today(now: Long, zone: ZoneId = ZoneId.systemDefault()) =
@@ -330,11 +341,15 @@ private fun ReviewEmpty(vm: AppViewModel) {
         } else {
             what
         },
-        detail = source.limitNotice?.resolve() ?: stringResource(R.string.rev_empty_detail),
+        detail = source.limitNotice?.resolve() ?: stringResource(
+            if (vm.reviewStore.calendar.bounded) R.string.rev_empty_detail else R.string.review_empty_rolling,
+        ),
         tint = Palette.Ok,
         action = when {
             camera != null -> EmptyAction(stringResource(R.string.rev_show_all_cameras)) { vm.cameraFilter = null }
-            vm.severity != Severity.ALL -> EmptyAction(stringResource(R.string.rev_show_everything)) { vm.severity = Severity.ALL }
+            vm.severity != Severity.ALL -> EmptyAction(stringResource(R.string.rev_show_everything)) {
+                vm.chooseReviewSeverity(Severity.ALL)
+            }
             else -> null
         },
     )

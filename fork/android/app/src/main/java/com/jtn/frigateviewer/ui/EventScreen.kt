@@ -1,6 +1,7 @@
 package com.jtn.frigateviewer.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,6 +61,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -120,7 +122,7 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem, imageLoade
             }
             // With "mark reviewed when opened" on, it already is; otherwise this is the way to.
             if (vm.trackReviews && !item.reviewed) {
-                IconButton(onClick = { vm.markReviewed(item) }) {
+                IconButton(onClick = { vm.markReviewed(item) }, enabled = item.id !in vm.reviewStore.pendingMarks) {
                     Icon(Icons.Outlined.Done, contentDescription = stringResource(R.string.rev_mark_reviewed))
                 }
             }
@@ -130,7 +132,16 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem, imageLoade
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(title, style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
             if (vm.trackReviews && item.reviewed) {
-                Pill(stringResource(R.string.rev_reviewed), Palette.TextSecondary)
+                val unmark = stringResource(R.string.review_mark_unreviewed)
+                Pill(
+                    stringResource(R.string.rev_reviewed),
+                    Palette.TextSecondary,
+                    modifier = Modifier.clickable(
+                        role = Role.Button,
+                        onClickLabel = unmark,
+                        enabled = item.id !in vm.reviewStore.pendingMarks,
+                    ) { vm.reviewStore.markReviewed(session.api, listOf(item), reviewed = false) },
+                )
             }
         }
         details.filter { it.subLabels.isNotEmpty() || it.plates.isNotEmpty() }.map { it.title(vm.reviewStore.objectAttributes) }
@@ -401,9 +412,9 @@ private fun Chip(text: String) {
 
 /** A rounded tag in [color], with a dot when it names a severity. */
 @Composable
-private fun Pill(text: String, color: Color, dot: Boolean = false) {
+private fun Pill(text: String, color: Color, dot: Boolean = false, modifier: Modifier = Modifier) {
     Row(
-        Modifier.clip(CircleShape).background(color.copy(alpha = PILL_TINT)).padding(horizontal = 10.dp, vertical = 4.dp),
+        modifier.clip(CircleShape).background(color.copy(alpha = PILL_TINT)).padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {

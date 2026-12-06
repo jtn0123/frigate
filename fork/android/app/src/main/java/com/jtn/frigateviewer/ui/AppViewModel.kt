@@ -155,7 +155,7 @@ class AppViewModel(
     internal val historicalEvents = HistoricalEvents(sessionScope, ::sessionLost)
     val restoringEvents get() = historicalEvents.loading
 
-    internal val reviewStore = ReviewStore(sessionScope, elapsed = elapsed, onSessionLost = ::sessionLost)
+    internal val reviewStore = ReviewStore(sessionScope, elapsed = elapsed, onMark = historicalEvents::mark, onSessionLost = ::sessionLost)
     val reviews get() = reviewStore.reviews
     val refreshingReviews get() = reviewStore.refreshing
     var severity by reviewStore::severity
@@ -511,6 +511,7 @@ class AppViewModel(
         motion.reset()
         ptz.reset()
         nav.clear()
+        nav.forgetReview()
         nav.tab = Tab.CAMERAS
     }
 
@@ -661,13 +662,16 @@ class AppViewModel(
         session?.let { reviewStore.opened(it.api, item, it.settings) }
     }
 
-    fun markAllReviewed() {
-        markReviewed(filteredReviews)
+    fun chooseReviewSeverity(value: Severity) {
+        severity = value
+        updateSettings { it.copy(reviewSeverity = value) }
     }
 
-    fun markReviewed(item: ReviewItem) {
-        markReviewed(listOf(item))
+    fun markAllReviewed() {
+        session?.api?.let { reviewStore.markReviewed(it, filteredReviews, undoable = true) }
     }
+
+    fun markReviewed(item: ReviewItem) = swipeReviewed(item)
 
     /** Marks [item] reviewed from a swipe, offering to undo it. */
     fun swipeReviewed(item: ReviewItem) {
@@ -685,10 +689,6 @@ class AppViewModel(
         cameraFilter = camera
         this.severity = severity
         nav.tab = Tab.REVIEW
-    }
-
-    private fun markReviewed(items: List<ReviewItem>) {
-        session?.api?.let { reviewStore.markReviewed(it, items) }
     }
 
     private fun startSession(settings: ServerSettings, verified: LoginConfig? = null, cached: StartupGrid? = null) {
@@ -715,13 +715,14 @@ class AppViewModel(
         cameraStatus.reset()
         historicalEvents.clear()
         cameras = startup.begin(settings, cached, cameraStatus, ownScope)
-        reviewStore.reset()
+        reviewStore.reset(settings.reviewSeverity)
         profiles.reset()
         // Read at once for the controls, even when the camera list cannot be.
         session?.let { profiles.load(it.api) }
         refreshCameras(verified)
         refreshReviews()
         loadVersion()
+        session?.let { nav.resumeReview(reviewStore, it) }
         session?.api?.let { api -> nav.overlays.filterIsInstance<Overlay.Event>().forEach { historicalEvents.restore(api, it.reviewId) } }
     }
 

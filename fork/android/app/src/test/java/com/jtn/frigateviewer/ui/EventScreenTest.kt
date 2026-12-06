@@ -101,6 +101,22 @@ class EventScreenTest {
     private fun AppViewModel.openEventId() = (nav.overlays.last() as Overlay.Event).reviewId
 
     @Test
+    fun manualEventMarkOffersUndoAndReviewedCanBeClearedForAnEventOutsideTheList() {
+        val vm = show(markOnOpen = false)
+        val old = vm.item("middle").copy(id = "outside", reviewed = false)
+        compose.runOnIdle { vm.openEvent(old) }
+        compose.onNodeWithContentDescription("Mark reviewed").performClick()
+        compose.awaitText("Undo")
+        compose.onNodeWithText("Reviewed").assertHasClickAction()
+        compose.onNodeWithText("Undo").performClick()
+        compose.awaitMain { vm.reviewStore.pendingMarks.isEmpty() && vm.reviewById(old.id)?.reviewed == false }
+        compose.onNodeWithContentDescription("Mark reviewed").performClick()
+        compose.awaitText("Undo")
+        compose.onNodeWithText("Reviewed").performClick()
+        compose.awaitMain { vm.reviewStore.pendingMarks.isEmpty() && vm.reviewById(old.id)?.reviewed == false }
+    }
+
+    @Test
     fun olderAndNewerStepThroughTheListAndStopAtItsEnds() {
         val vm = show()
         compose.runOnIdle { vm.openEvent(vm.item("middle")) }

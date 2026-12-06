@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -73,12 +75,14 @@ internal fun RecordingDayPicker(day: LocalDate, days: List<LocalDate>, rolling: 
             onDismissRequest = { picking = false },
             title = { Text(stringResource(R.string.timeline_recorded_days)) },
             text = {
-                LazyColumn {
-                    items(days.asReversed(), key = { it.toEpochDay() }) { date ->
-                        TextButton(onClick = {
+                val choices = days.asReversed()
+                val state = rememberLazyListState(choices.indexOf(day).coerceAtLeast(0))
+                LazyColumn(state = state, modifier = Modifier.selectableGroup()) {
+                    items(choices, key = { it.toEpochDay() }) { date ->
+                        PickerChoice(dayLabel(date).resolve(), !rolling && date == day) {
                             picking = false
                             onDay(date, false)
-                        }, modifier = Modifier.fillMaxWidth()) { Text(dayLabel(date).resolve()) }
+                        }
                     }
                 }
             },
