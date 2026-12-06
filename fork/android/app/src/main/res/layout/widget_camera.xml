@@ -33,20 +33,32 @@
             android:textSize="14sp" />
     </FrameLayout>
 
-    <!-- The fade extends above the caption without taking space from its controls. -->
+    <!-- Keep at least 40dp above the compact caption and 52dp above the expanded caption. -->
+    <FrameLayout
+        android:id="@+id/widget_refresh_extra"
+        android:layout_width="1dp"
+        android:layout_height="12dp"
+        android:layout_alignParentTop="true"
+        android:importantForAccessibility="no"
+        android:visibility="invisible" />
+
+    <!-- The scrim starts above the caption without taking space from Refresh. -->
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_alignTop="@id/widget_caption"
+        android:layout_alignTop="@id/widget_caption_area"
         android:layout_alignParentBottom="true"
         android:layout_marginTop="-24dp"
         android:background="@drawable/widget_scrim" />
 
     <LinearLayout
-        android:id="@+id/widget_caption"
+        android:id="@+id/widget_caption_area"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_alignParentBottom="true"
+        android:layout_below="@id/widget_refresh_extra"
+        android:layout_marginTop="40dp"
+        android:gravity="bottom"
         android:orientation="vertical"
         android:paddingHorizontal="12dp"
         android:paddingBottom="4dp">
@@ -67,7 +79,7 @@
             android:layout_height="wrap_content"
             android:ellipsize="end"
             android:maxLines="3"
-            android:paddingBottom="6dp"
+            android:includeFontPadding="false"
             android:textColor="#FFEEEEEE"
             android:textSize="12sp" />
 
@@ -104,18 +116,23 @@
         android:textStyle="bold"
         android:visibility="gone" />
 
+    <!-- RelativeLayout includes the caption's top margin in layout_above. Let Refresh use that reserved space. -->
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:layout_alignParentTop="true"
-        android:layout_above="@id/widget_caption">
+        android:layout_above="@id/widget_caption_area"
+        android:layout_marginBottom="-40dp">
 
         <ImageView
             android:id="@+id/widget_refresh"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="top|end"
-            android:layout_margin="2dp"
+            android:layout_marginEnd="2dp"
+            android:layout_marginVertical="1dp"
+            android:maxHeight="48dp"
+            android:maxWidth="48dp"
             android:adjustViewBounds="true"
             android:background="@drawable/widget_refresh_background"
             android:contentDescription="@string/widget_refresh"

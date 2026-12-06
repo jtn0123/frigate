@@ -4,7 +4,9 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Rect
+import android.graphics.drawable.LayerDrawable
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -26,6 +28,7 @@ import com.jtn.frigateviewer.data.buildHttpClient
 import com.jtn.frigateviewer.ui.json
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.math.roundToInt
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
@@ -42,6 +45,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
@@ -134,13 +138,7 @@ class WidgetTest {
 
     @Test
     fun compactNamesUseTheWidthBelowRefreshWithAndWithoutAPicture() {
-        val options = android.os.Bundle().apply {
-            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 110)
-            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 80)
-        }
-        val manager = AppWidgetManager.getInstance(context)
-        shadowOf(manager).addBoundWidget(7, AppWidgetProviderInfo())
-        manager.updateAppWidgetOptions(7, options)
+        setWidgetSize(110, 80)
         val frame = ready(3)
         val states = listOf(
             Triple(frame, frame.picture, ""),
@@ -163,19 +161,13 @@ class WidgetTest {
     }
 
     private fun assertCompactLayout(root: ViewGroup, ellipsized: Boolean, status: String) {
-        val density = context.resources.displayMetrics.density
-        val width = (110 * density).toInt()
-        val height = (80 * density).toInt()
-        root.measure(
-            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
-        )
-        root.layout(0, 0, width, height)
-        fun bounds(view: View) = Rect(0, 0, view.width, view.height).also { root.offsetDescendantRectToMyCoords(view, it) }
-        val refresh = bounds(root.findViewById(R.id.widget_refresh))
+        root.layoutAt(110, 80)
         val label = root.text(R.id.widget_label)
-        val name = bounds(label)
-        assertTrue("Refresh $refresh must fit above the name $name", !refresh.isEmpty && refresh.bottom < name.top)
+        val name = root.bounds(label)
+        val refresh = root.refreshAbove(name)
+        val available = minOf(dp(48), name.top - 2 * dp(1))
+        assertEquals(available, refresh.width())
+        assertEquals(available, refresh.height())
         assertEquals(1, label.lineCount)
         assertEquals(label.text.toString(), ellipsized, label.layout.getEllipsisCount(0) > 0)
         val problem = root.text(R.id.widget_problem)
@@ -185,9 +177,73 @@ class WidgetTest {
             assertEquals(status, problem.text.toString())
             assertEquals(View.VISIBLE, problem.visibility)
             assertEquals(0, problem.layout.getEllipsisCount(0))
-            val line = bounds(problem)
-            assertTrue("Status $line must fit beneath $name", line.top >= name.bottom && line.bottom <= height)
+            val line = root.bounds(problem)
+            assertTrue("Status $line must fit beneath $name", line.top >= name.bottom && line.bottom <= root.height)
         }
+    }
+
+    @Test
+    @Config(qualifiers = "200dpi")
+    fun cachedFailureKeepsTheFullRefreshTargetAndSpokenStatusAtEveryNonCompactSize() {
+        val picture = ready(0).picture
+        val failure = WidgetContent.Failed(Failure.CertificateRejected)
+        val reason = context.getString(R.string.failure_certificate_rejected)
+        for ((width, height, lines) in listOf(Triple(151, 96, 1), Triple(180, 110, 2), Triple(220, 180, 3))) {
+            setWidgetSize(width, height)
+            val widget = views(context, 7, choice, failure, picture, now = picture.fetchedAt)
+            val root = widget.apply(context, FrameLayout(context)) as ViewGroup
+            for (direction in listOf(View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL)) {
+                root.layoutDirection = direction
+                root.layoutAt(width, height)
+                val label = root.bounds(root.text(R.id.widget_label))
+                val refresh = root.refreshAbove(label)
+                assertEquals(dp(48), refresh.width())
+                assertEquals(dp(48), refresh.height())
+                val status = root.text(R.id.widget_status)
+                assertEquals(lines, status.lineCount)
+                if (lines < 3) assertTrue("Expected truncation at ${width}x$height", status.layout.getEllipsisCount(lines - 1) > 0)
+                val bounds = root.bounds(status)
+                assertTrue(bounds.top >= label.bottom && bounds.bottom <= root.height)
+                assertTrue(status.text.startsWith("$reason · Updated "))
+                assertEquals("${choice.label}, ${status.text}", root.contentDescription)
+            }
+        }
+    }
+
+    private fun setWidgetSize(width: Int, height: Int) {
+        val manager = AppWidgetManager.getInstance(context)
+        shadowOf(manager).addBoundWidget(7, AppWidgetProviderInfo())
+        manager.updateAppWidgetOptions(
+            7,
+            android.os.Bundle().apply {
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, width)
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, height)
+            },
+        )
+    }
+
+    private fun dp(value: Int) = (value * context.resources.displayMetrics.density).roundToInt()
+
+    private fun ViewGroup.layoutAt(width: Int, height: Int) {
+        measure(
+            View.MeasureSpec.makeMeasureSpec(dp(width), View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(dp(height), View.MeasureSpec.EXACTLY),
+        )
+        layout(0, 0, dp(width), dp(height))
+    }
+
+    private fun ViewGroup.bounds(view: View) = Rect(0, 0, view.width, view.height).also { offsetDescendantRectToMyCoords(view, it) }
+
+    private fun ViewGroup.refreshAbove(name: Rect): Rect {
+        val button = findViewById<ImageView>(R.id.widget_refresh)
+        val target = bounds(button)
+        assertTrue("Refresh $target must fit above the name $name", target.bottom < name.top)
+        button.draw(Canvas(Bitmap.createBitmap(button.width, button.height, Bitmap.Config.ARGB_8888)))
+        val disc = (button.background as LayerDrawable).getDrawable(0).bounds
+        assertEquals(dp(36), disc.width())
+        assertEquals(dp(36), disc.height())
+        assertTrue(Rect(0, 0, button.width, button.height).contains(disc))
+        return target
     }
 
     @Test

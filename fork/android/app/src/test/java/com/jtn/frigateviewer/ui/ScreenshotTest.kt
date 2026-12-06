@@ -56,6 +56,7 @@ import com.jtn.frigateviewer.alerts.AlertCursor
 import com.jtn.frigateviewer.alerts.AlertSection
 import com.jtn.frigateviewer.data.Camera
 import com.jtn.frigateviewer.data.ExportInfo
+import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Profile
 import com.jtn.frigateviewer.data.Remote
@@ -481,7 +482,12 @@ class ScreenshotTest {
     }
 
     @Test
-    fun cameraWidgetSizes() {
+    fun cameraWidgetSizes() = captureWidgetSizes(failed = false)
+
+    @Test
+    fun cameraWidgetFailures() = captureWidgetSizes(failed = true)
+
+    private fun captureWidgetSizes(failed: Boolean) {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val manager = AppWidgetManager.getInstance(context)
         val frame = BitmapFactory.decodeByteArray(driveway, 0, driveway.size)
@@ -495,16 +501,21 @@ class ScreenshotTest {
             val camera: WidgetChoice = choice,
             val cached: WidgetPicture? = ready.picture,
         )
-        val samples = listOf(
-            Sample(180, 110),
-            Sample(110, 80),
-            Sample(300, 90),
-            Sample(135, 180),
-            Sample(110, 80, WidgetContent.CameraOffline(), camera = WidgetChoice("back_garden", "Back garden")),
-            Sample(110, 80, WidgetContent.SignedOut),
-            Sample(110, 80, WidgetContent.CameraOffline(), WidgetChoice("back_garden", "Back garden north fence")),
-            Sample(110, 80, WidgetContent.CameraOffline(), cached = null),
-        )
+        val failure = WidgetContent.Failed(Failure.CertificateRejected)
+        val samples = if (failed) {
+            listOf(Sample(180, 110, failure), Sample(151, 96, failure), Sample(220, 180, failure))
+        } else {
+            listOf(
+                Sample(180, 110),
+                Sample(110, 80),
+                Sample(300, 90),
+                Sample(135, 180),
+                Sample(110, 80, WidgetContent.CameraOffline(), camera = WidgetChoice("back_garden", "Back garden")),
+                Sample(110, 80, WidgetContent.SignedOut),
+                Sample(110, 80, WidgetContent.CameraOffline(), WidgetChoice("back_garden", "Back garden north fence")),
+                Sample(110, 80, WidgetContent.CameraOffline(), cached = null),
+            )
+        }
         capture {
             Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 samples.forEachIndexed { id, sample ->
