@@ -14,6 +14,7 @@ import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
@@ -100,6 +101,20 @@ class LoginScreenTest {
 
         compose.onNodeWithText("admin").assertExists()
         assertEquals("Saved state is written outside the encrypted settings", 0, typed("Password"))
+    }
+
+    @Test
+    fun thePasswordToggleDescribesItsNextActionAndChangesTheDisplayedText() {
+        show()
+        val field = compose.onNodeWithText("Password")
+        field.performTextReplacement("typo")
+        fun displayed() = field.fetchSemanticsNode().config[SemanticsProperties.EditableText].text
+        assertFalse(displayed() == "typo")
+        compose.onNodeWithContentDescription("Show password").performClick()
+        assertEquals("typo", displayed())
+        compose.onNodeWithContentDescription("Hide password").performClick()
+        assertFalse(displayed() == "typo")
+        compose.onNodeWithContentDescription("Show password").assertExists()
     }
 
     @Test

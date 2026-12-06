@@ -2,7 +2,12 @@ package com.jtn.frigateviewer.ui
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -15,9 +20,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.net.toUri
@@ -60,10 +69,18 @@ internal fun showCameraRemoteHelp(vm: AppViewModel): Boolean {
     val failure = (vm.cameras as? Remote.Failed)?.takeIf {
         it.failure in NETWORK_FAILURES || remote.unreachable
     }
-    val routeBlocked = remote.unreachable && (vm.cameras == Remote.Loading || vm.cameraStatus.cachedAt != null)
+    // A roster restored at launch still needs the route actions. A confirmed grid has its own quiet retry line.
+    val restored = vm.cameraStatus.cachedAt != null && vm.startup.confirmed == null
+    val routeBlocked = remote.unreachable && (vm.cameras == Remote.Loading || restored)
     if (failure == null && !routeBlocked) return false
-    if (failure != null) Text(failure.text.resolve())
-    RouteHelp(remote)
+    Column(
+        (if (cameras == null) Modifier.fillMaxSize() else Modifier.fillMaxWidth()).padding(horizontal = 20.dp, vertical = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+    ) {
+        if (failure != null) Text(failure.text.resolve(), textAlign = TextAlign.Center)
+        RouteHelp(remote)
+    }
     return cameras == null
 }
 
@@ -113,19 +130,21 @@ internal fun RouteHelp(remote: RemoteAccess, retryLogin: (() -> Unit)? = null) {
             retryRoute()
         }
     }
-    Text(statusText(remote.status).resolve())
+    Text(statusText(remote.status).resolve(), textAlign = TextAlign.Center)
     if (remote.status == TunnelStatus.NeedsPermission || remote.status == TunnelStatus.OtherVpnInTheWay) {
         ConsentAction(remote)
     }
-    TextButton(onClick = ::retryRoute, enabled = !checking) { Text(stringResource(R.string.retry)) }
-    TextButton(onClick = {
-        try {
-            context.startActivity(wifiManIntent(context.packageManager::getLaunchIntentForPackage))
-            returningFromVpn = true
-        } catch (_: ActivityNotFoundException) {
-            unavailable = true
-        }
-    }) { Text(stringResource(R.string.wg_wifiman)) }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+        TextButton(onClick = ::retryRoute, enabled = !checking) { Text(stringResource(R.string.retry)) }
+        TextButton(onClick = {
+            try {
+                context.startActivity(wifiManIntent(context.packageManager::getLaunchIntentForPackage))
+                returningFromVpn = true
+            } catch (_: ActivityNotFoundException) {
+                unavailable = true
+            }
+        }) { Text(stringResource(R.string.wg_wifiman)) }
+    }
     if (unavailable) Text(stringResource(R.string.wg_no_store))
 }
 

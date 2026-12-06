@@ -674,9 +674,9 @@ class AppViewModelTest : ViewerSessionFixture() {
         }
 
         val vm = viewModel()
-        await("cameras") { vm.cameras is Remote.Ready }
-        val listed = (runOnMain { vm.cameras } as Remote.Ready).value.map { it.name }
-        assertEquals("Nothing hidden without a profile", setOf("front", "back"), listed.toSet())
+        await("first camera load fails without a profile") { vm.cameras is Remote.Failed }
+        assertNull(runOnMain { vm.cameraByName("back") })
+        assertNull(runOnMain { vm.cameraStatus.cachedAt })
         assertFalse(runOnMain { vm.controls.isAdmin })
         assertNotNull("Still signed in", runOnMain { vm.session })
 

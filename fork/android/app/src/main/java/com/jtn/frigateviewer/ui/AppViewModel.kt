@@ -33,7 +33,6 @@ import com.jtn.frigateviewer.data.StartupGrid
 import com.jtn.frigateviewer.data.StorageState
 import com.jtn.frigateviewer.data.cleartextAccess
 import com.jtn.frigateviewer.data.freshProfile
-import com.jtn.frigateviewer.data.map
 import com.jtn.frigateviewer.data.motionActivity
 import com.jtn.frigateviewer.data.profile
 import com.jtn.frigateviewer.data.ptzInfo
@@ -130,16 +129,15 @@ class AppViewModel(
     val savedSettings get() = viewerSettings.saved
     internal val alertPreferences get() = store.alerts
 
-    internal val startup = CameraStartup(store.startup, snapshots)
+    internal val startup = CameraStartup(store.startup, snapshots) { refreshCameras() }
     val snapshots get() = startup.snapshots
 
     val nav = Navigator(saved) { if (it is Overlay.CameraReviews) restoreReviewFilters(it) }
 
-    val cameraStatus = RefreshStatus()
+    val cameraStatus get() = startup.status
     private var cameraRead = 0
     private var cameraRefreshPending = false
-    var cameras by mutableStateOf<Remote<List<Camera>>>(Remote.Loading)
-        private set
+    val cameras get() = startup.cameras
 
     /**
      * The signed-in session's work. It is cancelled when the session ends, so
@@ -182,7 +180,10 @@ class AppViewModel(
     /** Switching cameras' detection and recording, and moving PTZ cameras, for admins. */
     val controls = CameraControl(sessionScope)
 
-    private val profiles = CameraProfile(sessionScope, controls::loadRole) { api -> load { remoteAccess.onCameraRoute(api::profile) } }
+    private val profiles = CameraProfile(sessionScope, controls::loadRole) { api ->
+        val account = savedSettings.username
+        load { remoteAccess.onCameraRoute(api::profile) }.forAccount(account)
+    }
 
     /** Searching past the last 24 hours; kept while its results are opened. */
     val search = ReviewSearch(sessionScope, onSessionLost = ::sessionLost)
@@ -294,11 +295,13 @@ class AppViewModel(
             protectedRequests?.reset()
             feed.newVisit()
             retriedPlayback = false
+            if (!wasActive && cameraStatus.cachedAt != null && !cameraStatus.refreshing) refreshCameras()
             renewal?.retry(onForeground = !wasActive)
             if (clearOutstanding) clearExplicitly()
             if (pendingEnd != null || authState == AuthState.STORAGE_RETRY || authState == AuthState.RECONNECT) retryAuth("FOREGROUND")
         } else {
             retryJob?.cancel()
+            startup.cancelRetry()
         }
         checks.scheduleKeepAlive(foreground)
     }
@@ -497,7 +500,6 @@ class AppViewModel(
         form.loginError = reason.message
         viewerSettings.disconnected = savedSettings.copy(token = "", signedOut = true, reason = reason)
         currentSession = null
-        cameras = Remote.Loading
         startup.end()
         // Thumbnails and shared snapshots stay on this phone no longer than the session.
         media?.clearCaches()
@@ -593,15 +595,13 @@ class AppViewModel(
 
     private fun startCameraRead(api: FrigateApi, path: RouteDecision, verified: LoginConfig?): Job? {
         val read = ++cameraRead
-        cameraStatus.begin()
-        if (cameras !is Remote.Ready) cameras = Remote.Loading
+        startup.readStarted()
         cameraRefreshPending = !path.isSettled || authState != AuthState.READY
         if (cameraRefreshPending) return null
         return sessionScope.launch {
             val config = verified?.onRoute(path)?.let { Remote.Ready(it) } ?: remote { remoteAccess.onCameraRoute(api::config) }
             // A role limited to some cameras would only get 403s from the others.
-            val profile = if (config is Remote.Ready) (profiles.load(api).await() as? Remote.Ready)?.value else null
-            val allowed = profile?.allowedCameras
+            val profile = if (startup.needsProfile(config)) profiles.load(api).await() else null
             if (read != cameraRead) return@launch
             if (path != checks.route()) {
                 refreshCameras()
@@ -614,9 +614,7 @@ class AppViewModel(
                 reviewStore.objectAttributes = config.value.objectAttributes
                 semanticSearch = config.value.semanticSearch
             }
-            val result = config.map { it.cameras.filter { camera -> allowed == null || camera.name in allowed } }
-            cameras = cameraStatus.finish(cameras, result)
-            session?.settings?.let { startup.update(it, result, profile, cameras is Remote.Ready) }
+            session?.settings?.let { startup.update(it, config, profile, foreground) }
         }
     }
 
@@ -709,9 +707,8 @@ class AppViewModel(
         networkConsent.refresh()
         checks.newSession(foreground)
         authEvent("SIGNED_IN")
-        cameraStatus.reset()
         historicalEvents.clear()
-        cameras = startup.begin(settings, cached, cameraStatus, ownScope)
+        startup.begin(settings, cached, ownScope)
         reviewStore.reset()
         resumeCameraReviews()
         profiles.reset()
