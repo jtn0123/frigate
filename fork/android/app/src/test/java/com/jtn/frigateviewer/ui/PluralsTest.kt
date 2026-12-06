@@ -94,7 +94,7 @@ class PluralsTest {
     fun aRecordingSaysOneMinuteOrHourInTheSingular() {
         assertEquals("Last 1 minute", recordingLabel(1).english())
         assertEquals("Last 15 minutes", recordingLabel(15).english())
-        assertEquals("Last 1 hour", recordingLabel(60).english())
+        assertEquals("Last hour", recordingLabel(60).english())
         assertEquals("Last 6 hours", recordingLabel(360).english())
     }
 

@@ -282,6 +282,7 @@ private fun screenKey(index: Int, overlay: Overlay): String = if (overlay is Ove
 @Composable
 private fun OverlayScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader, overlay: Overlay, covered: Boolean) {
     when (overlay) {
+        is Overlay.CameraReviews -> ReviewScreen(vm, session, imageLoader)
         is Overlay.CameraDetail -> vm.cameraByName(overlay.camera)
             ?.let { CameraDetailScreen(vm, session, it, imageLoader) }
             ?: Unavailable(vm, vm.cameras, onRetry = vm::refreshCameras)

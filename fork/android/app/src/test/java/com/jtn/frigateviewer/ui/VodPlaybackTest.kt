@@ -323,6 +323,9 @@ class VodPlaybackTest {
 
         compose.runOnIdle { landscape = true }
         compose.onNodeWithContentDescription("Exit fullscreen").assertExists()
+        val back = compose.onNodeWithContentDescription("Back").fetchSemanticsNode().boundsInRoot
+        val zoom = compose.onNodeWithContentDescription("Reset zoom").fetchSemanticsNode().boundsInRoot
+        assertTrue("Zoom clears the fullscreen header", zoom.top >= back.bottom)
         compose.onNodeWithContentDescription("Reset zoom").performClick()
         compose.runOnIdle { landscape = false }
         compose.onNodeWithContentDescription("Zoom in").assertExists()

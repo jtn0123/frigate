@@ -291,6 +291,38 @@ class ScreenshotTest {
     }
 
     @Test
+    fun cameraStreamSettings() {
+        val vm = viewModel()
+        val camera = Camera("driveway", "Driveway", 0, true, emptyMap(), 16, 9)
+        compose.setContent {
+            FrigateTheme { CameraSettingsSheet(vm, camera, listOf("Main", "Sub"), streamIndex = 1, onStream = {}, onDismiss = {}) }
+        }
+        compose.onNodeWithText("Sub").assertExists()
+        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+            .captureRoboImage(roborazziOptions = options)
+    }
+
+    @Test
+    fun cameraDetail() {
+        MockWebServer().use { server ->
+            server.start()
+            val vm = compose.showApp(server, temp.root, storeScope, content = { FrigateTheme { App(it) } }) { request ->
+                when (request.url.encodedPath) {
+                    "/api/fork/app/config" -> json(
+                        """{"cameras":{"driveway":{"friendly_name":"Driveway"},"garden":{}},"go2rtc":{"streams":{}}}""",
+                    )
+                    "/api/driveway/latest.jpg" -> MockResponse.Builder().body(Buffer().write(driveway)).build()
+                    else -> null
+                }
+            }
+            compose.runOnIdle { vm.nav.openCamera("driveway") }
+            compose.awaitMain { vm.snapshots["driveway"].frame != null }
+            compose.onNodeWithContentDescription("Next camera").assertExists()
+            compose.onRoot().captureRoboImage(roborazziOptions = options)
+        }
+    }
+
+    @Test
     fun camerasAtMoment() {
         MockWebServer().use { server ->
             server.start()

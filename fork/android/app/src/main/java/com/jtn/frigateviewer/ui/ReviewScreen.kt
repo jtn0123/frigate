@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Search
@@ -243,6 +244,11 @@ private fun ReviewHeader(vm: AppViewModel, session: Session, unreviewed: Int, re
             },
         ),
     ) {
+        if (vm.nav.overlays.lastOrNull() is Overlay.CameraReviews) {
+            IconButton(onClick = { vm.nav.back() }) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.rev_back))
+            }
+        }
         ReviewDayPicker(store, session.api, today, zone)
         IconButton(onClick = { vm.nav.push(Overlay.Search) }) {
             Icon(Icons.Outlined.Search, contentDescription = stringResource(R.string.rev_search_older))

@@ -8,10 +8,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.ZoomIn
@@ -244,6 +249,7 @@ internal fun VodVideo(
     modifier: Modifier = Modifier,
     missingVideo: (@Composable () -> Unit)? = null,
     media: MediaFiles? = null,
+    fullscreenBar: Boolean = false,
 ) {
     val error = playback.error
     if (error != null && missingVideo != null && missingPlaylist(playback.player.playerError)) {
@@ -290,7 +296,13 @@ internal fun VodVideo(
             } else {
                 val playerView = view
                 if (playerView != null) {
-                    Box(Modifier.align(Alignment.TopEnd).padding(top = 48.dp)) {
+                    val controlsInset = if (fullscreenBar) {
+                        Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
+                            .padding(top = 60.dp)
+                    } else {
+                        Modifier.padding(top = 48.dp)
+                    }
+                    Box(Modifier.align(Alignment.TopEnd).then(controlsInset)) {
                         OverlayIconButton(
                             if (zoom.zoomed) Icons.Outlined.ZoomOut else Icons.Outlined.ZoomIn,
                             stringResource(if (zoom.zoomed) R.string.frame_reset_zoom else R.string.cam_zoom_in),
@@ -305,7 +317,7 @@ internal fun VodVideo(
                             playerView.videoSurfaceView as? TextureView,
                             playback.player,
                             media,
-                            Modifier.align(Alignment.TopStart).padding(top = 48.dp),
+                            Modifier.align(Alignment.TopStart).then(controlsInset),
                         )
                     }
                 }

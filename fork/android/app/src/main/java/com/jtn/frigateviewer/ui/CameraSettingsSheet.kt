@@ -16,6 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.jtn.frigateviewer.R
@@ -61,6 +62,15 @@ fun CameraSettingsSheet(
                             selected = index == streamIndex,
                             onClick = { onStream(index) },
                             shape = SegmentedButtonDefaults.itemShape(index, streamNames.size),
+                            colors = SegmentedButtonDefaults.colors(
+                                activeContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                activeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                inactiveContainerColor = Color.Transparent,
+                            ),
+                            border = SegmentedButtonDefaults.borderStroke(
+                                if (index == streamIndex) Palette.AccentText else MaterialTheme.colorScheme.outline,
+                            ),
+                            icon = {},
                         ) { Text(name) }
                     }
                 }

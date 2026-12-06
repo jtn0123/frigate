@@ -1,6 +1,10 @@
 package com.jtn.frigateviewer.ui
 
 import android.content.Context
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsEnabled
@@ -52,7 +56,7 @@ class EventScreenTest {
     private val storeScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     private val config = """
-        {"cameras": {"driveway": {"enabled": true, "friendly_name": "Driveway", "detect": {"width": 1280, "height": 720}}}}
+        {"cameras": {"driveway": {"enabled": true, "friendly_name": "Driveway", "detect": {"width": 1280, "height": 720}}, "garden": {"friendly_name":"Garden"}}}
     """.trimIndent()
 
     /** Three alerts on one camera, newest first as Frigate lists them. */
@@ -65,6 +69,13 @@ class EventScreenTest {
     @After
     fun tearDown() {
         storeScope.cancel()
+    }
+
+    private val ticks = mutableListOf<HapticFeedbackType>()
+    private val feedback = object : HapticFeedback {
+        override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) {
+            ticks += hapticFeedbackType
+        }
     }
 
     /** Saving and sharing are offered only with somewhere to put the files. */
@@ -85,13 +96,21 @@ class EventScreenTest {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
                 "/api/fork/app/config" -> MockResponse.Builder().body(config).build()
                 "/api/review" -> MockResponse.Builder().body(reviews).build()
-                else -> MockResponse.Builder().body("{}").build()
+                else -> if (request.url.encodedPath.endsWith("/coverage")) {
+                    json("""{"timelines":{"auto":[]}}""")
+                } else {
+                    json("{}")
+                }
             }
         }
         val store = testSettingsStore(File(temp.root, "server.preferences_pb"), storeScope)
         runBlocking { store.save(ServerSettings(baseUrl = serverRule.server.url("/").toString(), markReviewedOnOpen = markOnOpen)) }
         val vm = AppViewModel(SavedStateHandle(), store, media = media)
-        compose.setContent { if (window != null) Window(window) { App(vm) } else App(vm) }
+        compose.setContent {
+            CompositionLocalProvider(LocalHapticFeedback provides feedback) {
+                if (window != null) Window(window) { App(vm) } else App(vm)
+            }
+        }
         awaitMain { vm.reviews is Remote.Ready && vm.cameras is Remote.Ready }
         return vm
     }
@@ -126,9 +145,13 @@ class EventScreenTest {
         compose.onNodeWithContentDescription("Cameras at this moment").performClick()
         val grid = Overlay.Moment(item.startTime.toLong())
         compose.runOnIdle { assertEquals(grid, vm.nav.overlays.last()) }
-        compose.onNodeWithText("Driveway").performClick()
+        compose.onNodeWithText("Garden").performClick()
+        compose.awaitText("No video at this time")
+        compose.onNodeWithText("Open timeline").performClick()
         compose.runOnIdle {
-            assertEquals(grid.copy(camera = "driveway"), vm.nav.overlays.last())
+            assertEquals(Overlay.Timeline("garden", grid.at), vm.nav.overlays.last())
+            vm.nav.back()
+            assertEquals(grid.copy(camera = "garden"), vm.nav.overlays.last())
             assertEquals(vm.nav.overlays.toList(), decodeOverlays(encodeOverlays(vm.nav.overlays)))
             vm.nav.back()
             vm.nav.back()
@@ -189,6 +212,7 @@ class EventScreenTest {
         }
 
         compose.onNodeWithContentDescription("Mark reviewed").performClick()
+        assertEquals(listOf(HapticFeedbackType.SegmentTick), ticks)
         compose.runOnIdle { assertTrue(vm.item("middle").reviewed) }
         compose.onNodeWithContentDescription("Mark reviewed").assertDoesNotExist()
 

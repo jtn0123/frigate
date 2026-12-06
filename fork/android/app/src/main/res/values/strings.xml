@@ -172,7 +172,7 @@
         <item quantity="other">Last %d minutes</item>
     </plurals>
     <plurals name="last_hours">
-        <item quantity="one">Last %d hour</item>
+        <item quantity="one">Last hour</item>
         <item quantity="other">Last %d hours</item>
     </plurals>
     <plurals name="bytes_count">

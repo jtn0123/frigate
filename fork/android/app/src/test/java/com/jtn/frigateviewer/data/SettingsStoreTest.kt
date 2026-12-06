@@ -106,6 +106,18 @@ class SettingsStoreTest {
     }
 
     @Test
+    fun cameraStreamChoicesSurviveTheSameLoginAndClearOnAnAccountChange() = runTest {
+        val store = store()
+        val login = store.save(ServerSettings(baseUrl = "https://nvr", username = "viewer", token = "one"))
+        val choices = mapOf("driveway" to "main", "side" to "sub")
+        store.updateSession(login) { it.copy(cameraStreams = choices) }
+        assertEquals(choices, store.settings.first().cameraStreams)
+        assertEquals(choices, store.save(login.copy(token = "two")).cameraStreams)
+        assertTrue(store.save(login.copy(username = "other")).cameraStreams.isEmpty())
+        assertTrue(store.settings.first().cameraStreams.isEmpty())
+    }
+
+    @Test
     fun aBugIsNotMistakenForAnUnreadableFile() = runTest {
         val store = failing(flow { throw IllegalStateException("A bug") })
 
