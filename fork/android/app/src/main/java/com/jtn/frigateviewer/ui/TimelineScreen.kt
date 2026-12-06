@@ -7,10 +7,13 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.SkipPrevious
 import androidx.compose.material.icons.outlined.VideocamOff
@@ -116,11 +119,16 @@ fun TimelineScreen(vm: AppViewModel, session: Session, camera: Camera, entry: Ov
         }
     }
     if (day.end <= day.from || days?.isEmpty() == true || confirmedEmpty) {
-        Column(Modifier.background(Palette.Surface)) {
+        Column(Modifier.fillMaxSize().background(Palette.Chrome)) {
             DetailHeader(camera.label, onBack = { vm.nav.back() })
             picker()
-            val message = if (day.end <= day.from) R.string.timeline_still_recording else R.string.timeline_empty_day
-            TabSheet { EmptyState(Icons.Outlined.VideocamOff, stringResource(message)) }
+            TabSheet {
+                if (day.end <= day.from) {
+                    EmptyState(Icons.Outlined.Schedule, stringResource(R.string.timeline_still_recording))
+                } else {
+                    EmptyState(Icons.Outlined.VideocamOff, stringResource(R.string.timeline_empty_day))
+                }
+            }
         }
     } else {
         TimelinePlayback(vm, session, camera, start, day, rolling, picker)
@@ -164,10 +172,12 @@ private fun TimelinePlayback(
     val url = session.api.vodUrl(camera.name, windowStart, windowEnd)
     val displayClock = remember(clock, windowStart, windowEnd) { clockFor(clock, windowStart, windowEnd) }
     val known = displayClock.takeUnless { it.isLinear }
-    val playback = rememberVodPlayback(session, url, timelineCamera = camera.name, onEnded = {
+    var noLaterFootage by remember(day, windowStart) { mutableStateOf(false) }
+    val canContinue = windowEnd < end && !noLaterFootage
+    val playback = rememberVodPlayback(session, url, timelineCamera = camera.name, continueAtEnd = canContinue, onEnded = {
         if (!scrubbing && playFrom == windowStart) {
             known?.let { at.longValue = it.wallAt(it.totalMs).toLong().coerceAtMost(latest) }
-            if (windowEnd < end) advance = true
+            if (canContinue) advance = true
         }
     }) { ms ->
         if (!scrubbing && playFrom == windowStart) at.longValue = displayClock.wallAt(ms).toLong().coerceAtMost(latest)
@@ -180,7 +190,12 @@ private fun TimelinePlayback(
         }
         if (playFrom != windowStart || following != advance) return@LaunchedEffect
         if (next == null) {
-            if (!advance) clock = null
+            if (following) {
+                noLaterFootage = true
+                advance = false
+            } else {
+                clock = null
+            }
             return@LaunchedEffect
         }
         if (advance && (!playback.player.finishedPlaying || scrubbing)) {
@@ -228,7 +243,11 @@ private fun TimelinePlayback(
         },
         detailsKey = camera.name,
         fullscreenDetails = true,
+        revealDetails = vm.clips.available && clock?.isLinear == true,
     ) {
+        if (clock?.isLinear == true) {
+            RetryLine(stringResource(R.string.timeline_times_unavailable), RetryGroup) { coverageAttempt++ }
+        }
         if (compact) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) { picker() }
@@ -253,9 +272,6 @@ private fun TimelinePlayback(
             },
             onRelease = play,
         )
-        if (clock?.isLinear == true) {
-            RetryLine(stringResource(R.string.timeline_times_unavailable), RetryGroup) { coverageAttempt++ }
-        }
         if (motion is Remote.Failed) {
             RetryLine(stringResource(R.string.rev_motion_unavailable), RetryGroup) { vm.motion.retry(session.api, range) }
         }
@@ -265,7 +281,7 @@ private fun TimelinePlayback(
         if (marksCut(sorted)) {
             Text(stringResource(R.string.timeline_events_capped), style = MaterialTheme.typography.bodySmall, color = Palette.TextSecondary)
         }
-        DayOverview(from, end, position, sorted, onPick = play)
+        DayOverview(from, end, position, sorted, compact, onPick = play)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             FilledTonalButton(onClick = {
                 previousReview(sorted, at.longValue, from)?.let { play(it.startTime.toLong() - EVENT_LEAD_SECONDS) }
@@ -349,7 +365,7 @@ private fun TimelineStrip(
     Canvas(
         Modifier
             .fillMaxWidth()
-            .height(if (compact) 52.dp else STRIP_HEIGHT)
+            .height(if (compact) 48.dp else STRIP_HEIGHT)
             .clip(RoundedCornerShape(16.dp))
             .background(Palette.Surface)
             .pointerInput(from, to) {
@@ -454,7 +470,7 @@ private fun Modifier.timelineActions(description: String, at: () -> Long, onPick
 
 /** The whole selected day, with the strip's window outlined; a tap plays from there. */
 @Composable
-private fun DayOverview(from: Long, to: Long, at: () -> Long, reviews: List<ReviewItem>, onPick: (Long) -> Unit) {
+private fun DayOverview(from: Long, to: Long, at: () -> Long, reviews: List<ReviewItem>, compact: Boolean, onPick: (Long) -> Unit) {
     val alert = Palette.Alert
     val detection = Palette.Detection
     val window = Palette.AccentText
@@ -464,12 +480,13 @@ private fun DayOverview(from: Long, to: Long, at: () -> Long, reviews: List<Revi
         Modifier
             .fillMaxWidth()
             .height(OVERVIEW_HEIGHT)
-            .clip(RoundedCornerShape(10.dp))
-            .background(Palette.Surface)
             .pointerInput(from, to) {
                 detectTapGestures { offset -> pick(from + ((offset.x / size.width) * (to - from)).toLong()) }
             }
-            .timelineActions(description, at, onPick),
+            .timelineActions(description, at, onPick)
+            .padding(vertical = if (compact) 8.dp else 0.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Palette.Surface),
     ) {
         val span = (to - from).toFloat()
         fun x(time: Double) = ((time - from) / span * size.width).toFloat()

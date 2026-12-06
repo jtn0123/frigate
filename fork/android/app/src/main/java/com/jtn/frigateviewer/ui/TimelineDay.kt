@@ -14,6 +14,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -70,11 +71,15 @@ internal fun RecordingDayPicker(
         IconButton(onClick = { previous?.let { onDay(it, true) } }, enabled = previous != null) {
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, stringResource(R.string.timeline_previous_day))
         }
-        TextButton(
-            onClick = { picking = true },
-            enabled = days.isNotEmpty(),
-            modifier = Modifier.semantics { onClick(label = pickLabel, action = null) },
-        ) { Text(if (rolling) stringResource(R.string.rev_last_24_hours) else dayLabel(day).resolve()) }
+        val label = if (rolling) stringResource(R.string.rev_last_24_hours) else dayLabel(day).resolve()
+        if (days.isEmpty()) {
+            Text(label, color = Palette.TextSecondary, style = MaterialTheme.typography.labelLarge)
+        } else {
+            TextButton(
+                onClick = { picking = true },
+                modifier = Modifier.semantics { onClick(label = pickLabel, action = null) },
+            ) { Text(label) }
+        }
         Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
             if (loading) {
                 val description = stringResource(R.string.timeline_loading_days)

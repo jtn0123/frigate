@@ -85,6 +85,10 @@ class EventScreenTest {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
                 "/api/fork/app/config" -> MockResponse.Builder().body(config).build()
                 "/api/review" -> MockResponse.Builder().body(reviews).build()
+                "/api/driveway/recordings/coverage" -> {
+                    val start = request.url.queryParameter("after")!!.toLong()
+                    json("""{"timelines":{"auto":[{"start_time":$start,"end_time":${start + 10},"duration":10000}]}}""")
+                }
                 else -> MockResponse.Builder().body("{}").build()
             }
         }
