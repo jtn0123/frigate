@@ -2,6 +2,7 @@ package com.jtn.frigateviewer.ui
 
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -32,6 +33,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -81,11 +83,13 @@ internal fun SavedClipsScreen(vm: AppViewModel, session: Session, playingId: Str
     var opened by rememberSaveable { mutableStateOf(false) }
     var confirmId by rememberSaveable { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<String?>(null) }
-    var message by remember { mutableStateOf<UiText?>(null) }
+    var refreshing by remember { mutableStateOf(false) }
     LaunchedEffect(api, refresh, lifecycle) {
         var replace = !opened || refresh > 0
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            refreshing = refresh > 0
             list.load(api, replace)
+            refreshing = false
             replace = false
             opened = true
             // A clip of older footage than the pages reach is listed once its export is known.
@@ -107,32 +111,40 @@ internal fun SavedClipsScreen(vm: AppViewModel, session: Session, playingId: Str
             IconButton(onClick = { refresh++ }) { Icon(Icons.Outlined.Refresh, stringResource(R.string.refresh)) }
         }
         TabSheet {
-            Column {
-                ClipSortLabel()
-                message?.let { Text(it.resolve(), Modifier.padding(16.dp), color = Palette.Alert) }
-                RemoteContent(list.pages, onRetry = { refresh++ }) { pages ->
-                    if (pages.rows.isEmpty()) EmptyState(Icons.Outlined.VideoLibrary, stringResource(R.string.clips_empty))
-                    LazyColumn(Modifier.navigationBarsPadding(), state = scroll) {
-                        items(pages.rows, key = { it.id }) { clip ->
-                            SavedClipRow(
-                                clip,
-                                vm.cameraLabel(clip.camera),
-                                vm.clips.states[clip.downloadKey],
-                                onPlay = { vm.nav.push(Overlay.SavedClips(clip.id)) },
-                                onDownload = { share -> vm.clips.download(api, clip, share) },
-                                onDelete = {
-                                    if (vm.controls.adminRole ==
-                                        false
-                                    ) {
-                                        message = uiText(R.string.clips_delete_forbidden)
-                                    } else {
-                                        confirmId = clip.id
-                                    }
-                                },
-                                deleteEnabled = deleting == null,
-                            )
+            RemoteContent(list.pages, onRetry = { refresh++ }) { pages ->
+                PullToRefreshBox(isRefreshing = refreshing, onRefresh = { refresh++ }, modifier = Modifier.fillMaxSize()) {
+                    if (pages.rows.isEmpty()) {
+                        EmptyState(
+                            Icons.Outlined.VideoLibrary,
+                            stringResource(R.string.clips_empty),
+                            detail = stringResource(R.string.clips_empty_detail),
+                        )
+                    } else {
+                        Column {
+                            ClipSortLabel()
+                            LazyColumn(Modifier.fillMaxSize().navigationBarsPadding(), state = scroll) {
+                                items(pages.rows, key = { it.id }) { clip ->
+                                    SavedClipRow(
+                                        clip,
+                                        vm.cameraLabel(clip.camera),
+                                        vm.clips.states[clip.downloadKey],
+                                        onPlay = { vm.nav.push(Overlay.SavedClips(clip.id)) },
+                                        onDownload = { share -> vm.clips.download(api, clip, share, vm.cameraLabel(clip.camera)) },
+                                        onDelete = {
+                                            if (vm.controls.adminRole ==
+                                                false
+                                            ) {
+                                                vm.clips.showNotice(uiText(R.string.clips_delete_forbidden))
+                                            } else {
+                                                confirmId = clip.id
+                                            }
+                                        },
+                                        deleteEnabled = deleting == null,
+                                    )
+                                }
+                                olderClips(list.older, onRetry = list::retryOlder)
+                            }
                         }
-                        olderClips(list.older, onRetry = list::retryOlder)
                     }
                 }
             }
@@ -142,7 +154,8 @@ internal fun SavedClipsScreen(vm: AppViewModel, session: Session, playingId: Str
     if (target != null) {
         AlertDialog(
             onDismissRequest = { confirmId = null },
-            title = { Text(stringResource(R.string.clips_confirm_delete, target.name.ifBlank { target.id })) },
+            title = { Text(stringResource(R.string.clips_confirm_delete)) },
+            text = { Text(stringResource(R.string.clips_delete_detail, target.name.ifBlank { target.id })) },
             dismissButton = { TextButton(onClick = { confirmId = null }) { Text(stringResource(R.string.cancel)) } },
             confirmButton = {
                 TextButton(onClick = {
@@ -151,7 +164,7 @@ internal fun SavedClipsScreen(vm: AppViewModel, session: Session, playingId: Str
                     scope.launch {
                         val result = loadRemote({ lost() }) { api.deleteExport(target.id) }
                         val failure = (result as? Remote.Failed)?.failure
-                        message = failure?.deleteMessage()
+                        failure?.let { vm.clips.showNotice(it.deleteMessage()) }
                         // Gone either way; the rest of the list, and where it is scrolled to, stay.
                         if (failure == null || (failure as? Failure.Http)?.code == HTTP_NOT_FOUND) list.removed(target.id)
                         deleting = null
@@ -212,7 +225,12 @@ internal fun Failure.deleteMessage() = when (this) {
 
 @Composable
 internal fun ClipSortLabel() {
-    Text(stringResource(R.string.clips_sort_order), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = Palette.TextSecondary)
+    Text(
+        stringResource(R.string.clips_sort_order),
+        Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        style = MaterialTheme.typography.bodySmall,
+        color = Palette.TextSecondary,
+    )
 }
 
 @Composable
@@ -231,12 +249,24 @@ internal fun SavedClipRow(
     onDelete: () -> Unit,
     deleteEnabled: Boolean,
 ) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        val name = clip.name.ifBlank { clip.id }
+    val title = generatedClipTitle(clip.name, cameraLabel, clip.date)?.resolve()
+    val name = title ?: clip.name.ifBlank { clip.id }
+    val play = clipActionLabel(R.string.clips_play, name)
+    val action = if (clip.status == ExportStatus.READY) Modifier.clickable(onClickLabel = play, onClick = onPlay) else Modifier
+    Column(
+        Modifier.fillMaxWidth().then(action).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
         Text(name, style = MaterialTheme.typography.titleMedium)
-        Text(cameraLabel, style = MaterialTheme.typography.bodyMedium)
-        clip.date?.let { date ->
-            Text(stringResource(R.string.clip_date_time, dayLabel(date).resolve(), formatClock(date)), color = Palette.TextSecondary)
+        if (title == null) {
+            Text(cameraLabel, style = MaterialTheme.typography.bodyMedium)
+            clip.date?.let { date ->
+                Text(
+                    stringResource(R.string.clip_date_time, dayLabel(date).resolve(), formatTime(date)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Palette.TextSecondary,
+                )
+            }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             val status = when (clip.status) {
@@ -244,17 +274,19 @@ internal fun SavedClipRow(
                 ExportStatus.PREPARING -> R.string.clips_pending
                 ExportStatus.FAILED -> R.string.clips_failed
             }
-            Text(stringResource(status), Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+            if (clip.inProgress) {
+                CircularProgressIndicator(Modifier.padding(end = 6.dp).size(14.dp), strokeWidth = 2.dp)
+            }
+            Text(
+                stringResource(status),
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.labelLarge,
+                color = if (clip.status == ExportStatus.FAILED) Palette.Alert else Palette.TextSecondary,
+            )
             FlowRow {
                 if (clip.status == ExportStatus.READY) {
-                    IconButton(onClick = onPlay) { Icon(Icons.Outlined.PlayArrow, clipActionLabel(R.string.clips_play, name)) }
-                    IconButton(onClick = { onDownload(false) }, enabled = !download.busy && download !is ClipState.Saved) {
-                        Icon(Icons.Outlined.Download, clipActionLabel(R.string.clips_download, name))
-                    }
-                    IconButton(onClick = { onDownload(true) }, enabled = !download.busy) {
-                        val share = if (download is ClipState.Saved) R.string.rev_share else R.string.clips_save_share
-                        Icon(Icons.Outlined.Share, clipActionLabel(share, name))
-                    }
+                    IconButton(onClick = onPlay) { Icon(Icons.Outlined.PlayArrow, play) }
+                    DownloadActions(name, download, onDownload)
                 }
                 if (!clip.inProgress && !clip.failedJob) {
                     IconButton(onClick = onDelete, enabled = deleteEnabled && !download.busy) {
@@ -266,6 +298,17 @@ internal fun SavedClipRow(
         if (download != null) ClipStatus(download)
     }
     HorizontalDivider()
+}
+
+@Composable
+private fun DownloadActions(name: String, download: ClipState?, onDownload: (Boolean) -> Unit) {
+    IconButton(onClick = { onDownload(false) }, enabled = !download.busy && download !is ClipState.Saved) {
+        Icon(Icons.Outlined.Download, clipActionLabel(R.string.clips_download, name))
+    }
+    IconButton(onClick = { onDownload(true) }, enabled = !download.busy) {
+        val share = if (download is ClipState.Saved) R.string.rev_share else R.string.clips_save_share
+        Icon(Icons.Outlined.Share, clipActionLabel(share, name))
+    }
 }
 
 @Composable
@@ -283,8 +326,17 @@ private fun SavedClipPlayer(vm: AppViewModel, session: Session, id: String) {
             session,
             vm.cameraByName(ready.camera)?.aspectRatio ?: (16f / 9f),
             ready.name.ifBlank { ready.id },
+            frameCamera = listOfNotNull(vm.cameraLabel(ready.camera), ready.date?.let(::fileTimestamp)).joinToString(" "),
+            actions = {
+                DownloadActions(ready.name.ifBlank { ready.id }, vm.clips.states[ready.downloadKey]) { share ->
+                    vm.clips.download(session.api, ready, share, vm.cameraLabel(ready.camera))
+                }
+            },
             playback = rememberVodPlayback(session, url, exportMp4 = true),
-        ) { Text(vm.cameraLabel(ready.camera)) }
+        ) {
+            Text(vm.cameraLabel(ready.camera))
+            vm.clips.states[ready.downloadKey]?.let { ClipStatus(it) }
+        }
     } else {
         Column {
             DetailHeader(stringResource(R.string.saved_clips), onBack = vm.nav::back)

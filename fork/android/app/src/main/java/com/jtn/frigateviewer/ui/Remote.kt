@@ -50,7 +50,7 @@ val Failure.text: UiText
             ExportIssue.STOPPED -> uiText(R.string.clip_export_stopped)
             ExportIssue.TIMED_OUT -> uiText(R.string.clip_export_timed_out)
             ExportIssue.UNCONFIRMED -> uiText(R.string.clip_export_unconfirmed)
-            ExportIssue.FAILED -> reason?.let { uiText(R.string.clip_export_reason, it) } ?: uiText(R.string.clips_export_error)
+            ExportIssue.FAILED -> reason?.let(UiText::Plain) ?: uiText(R.string.clips_export_error)
         }
         is Failure.Other -> uiText(R.string.failure_unknown)
     }

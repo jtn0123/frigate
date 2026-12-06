@@ -2,9 +2,17 @@ package com.jtn.frigateviewer.data
 
 /**
  * A review item's clip to save: [camera]'s recordings from [start] to [end]
- * (epoch seconds), saved as "[name].mp4".
+ * (epoch seconds), saved as "[name].mp4". An [existingExportId] downloads that saved export directly.
  */
-data class ClipRequest(val itemId: String, val camera: String, val start: Long, val end: Long, val name: String)
+data class ClipRequest(
+    val itemId: String,
+    val camera: String,
+    val start: Long,
+    val end: Long,
+    val name: String,
+    val existingExportId: String? = null,
+    val cameraLabel: String = camera,
+)
 
 /** Whole seconds are what the server puts in the export job. */
 data class ClipRange(val start: Long, val end: Long) {
@@ -19,8 +27,8 @@ data class ClipRange(val start: Long, val end: Long) {
  * Saves [request]'s clip to [media] and returns where: has Frigate export it,
  * unless [exportId] says it already started (as before the work was stopped
  * and started again), waits for it, and downloads it. [onPosting] is told
- * before the export is asked for, and [onNotSent] if that request never left
- * the phone. [onStarted] is told the new export's ID, and [onDownloading] when
+ * before the export is asked for, and [onNotSent] once it is certain that the
+ * recorder did not accept it. [onStarted] is told the new export's ID, and [onDownloading] when
  * the download begins.
  */
 suspend fun FrigateApi.saveClip(
@@ -32,10 +40,15 @@ suspend fun FrigateApi.saveClip(
     onStarted: suspend (String) -> Unit = {},
     onDownloading: suspend () -> Unit = {},
 ): String {
-    val id = exportId ?: startClipExport(request, onPosting, onNotSent).also { onStarted(it) }
-    val info = awaitExport(id, resuming = exportId != null)
+    val existing = request.existingExportId
+    val info = if (existing != null) {
+        finishedExport(existing)
+    } else {
+        val id = exportId ?: startClipExport(request, onPosting, onNotSent).also { onStarted(it) }
+        awaitExport(id, resuming = exportId != null)
+    }
     onDownloading()
-    return media.saveVideo("${request.name}.mp4") { out ->
+    return media.saveVideo(if (existing != null) info.fileName else "${request.name}.mp4") { out ->
         try {
             downloadExport(info, out)
         } catch (e: HttpException) {
@@ -54,7 +67,10 @@ private suspend fun FrigateApi.startClipExport(
     return try {
         startExport(request.camera, request.start, request.end, request.name)
     } catch (e: java.io.IOException) {
-        if (e.neverSent()) onNotSent()
+        // Only the recorder's explicit pre-enqueue rejection makes this 503 safe to repeat.
+        val queueRejected = e is HttpException && e.code == java.net.HttpURLConnection.HTTP_UNAVAILABLE &&
+            e.reason == "Export queue is full. Try again once current exports finish."
+        if (queueRejected || e.neverSent()) onNotSent()
         throw e
     }
 }

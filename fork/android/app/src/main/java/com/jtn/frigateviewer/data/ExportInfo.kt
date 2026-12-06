@@ -130,7 +130,7 @@ suspend fun FrigateApi.awaitExport(
 }
 
 /** Export [id], read once its job has ended; one that is not there, or not finished, did not work. */
-private suspend fun FrigateApi.finishedExport(
+internal suspend fun FrigateApi.finishedExport(
     id: String,
 ): ExportInfo = requireExport(id).takeIf { it.isDone() } ?: throw ExportException(ExportIssue.STOPPED)
 

@@ -20,6 +20,7 @@ import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.ClipRequest
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.ui.clipMessage
+import com.jtn.frigateviewer.ui.generatedClipTitle
 
 /**
  * The notifications of a clip saving in the background: one while it saves,
@@ -53,7 +54,7 @@ internal class ClipNotifications(private val context: Context) {
             play,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val saved = context.getString(R.string.clip_saved)
+        val saved = context.getString(R.string.clip_notification_saved)
         post(
             request,
             builder(request, R.string.clip_public_saved)
@@ -89,9 +90,13 @@ internal class ClipNotifications(private val context: Context) {
             .setContentTitle(context.getString(publicTitle))
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .build()
+        val start = request.start.takeIf { it >= 0 }?.toDouble()
+        val end = request.end.takeIf { request.existingExportId == null }?.toDouble()
+        val title = generatedClipTitle(request.name, request.cameraLabel, start, end)?.resolve(context.resources)
+            ?: request.name.ifBlank { request.cameraLabel }
         return NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification_clip)
-            .setContentTitle(request.name)
+            .setContentTitle(title)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(publicVersion)

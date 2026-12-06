@@ -155,7 +155,9 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem, imageLoade
                 item.data.zones.forEach { zone -> Chip(zone.replace('_', ' ')) }
             }
         }
-        vm.clips.states[item.id]?.let { state -> ClipStatus(state, onShare = { vm.clips.shareClip(item) }) }
+        vm.clips.states[item.id]?.let { state ->
+            ClipStatus(state, onSavedClips = { vm.nav.push(Overlay.SavedClips()) }, onShare = { vm.clips.shareClip(item) })
+        }
         if (camera != null && vm.nav.overlays.none { it is Overlay.CameraDetail }) {
             OutlinedButton(
                 onClick = { vm.nav.openCamera(camera.name) },
@@ -209,6 +211,7 @@ internal fun PlaybackLayout(
     title: String,
     actions: @Composable RowScope.() -> Unit = {},
     steps: Steps? = null,
+    frameCamera: String = title,
     playback: VodPlayback = rememberVodPlayback(session, url),
     detailsKey: String = url,
     missingVideo: (@Composable () -> Unit)? = null,
@@ -225,7 +228,7 @@ internal fun PlaybackLayout(
     if (landscape) {
         Column(Modifier.fillMaxSize().background(Color.Black)) {
             Box(Modifier.fillMaxWidth().weight(1f)) {
-                VodVideo(playback, Modifier.fillMaxSize(), missingVideo, vm.media)
+                VodVideo(playback, Modifier.fillMaxSize(), missingVideo, vm.media, frameCamera)
                 // One row, so a long title ends short of the actions rather than under them. The
                 // shade keeps white icons legible over a bright picture.
                 Row(
@@ -288,7 +291,7 @@ internal fun PlaybackLayout(
                 .clip(RoundedCornerShape(20.dp))
                 .background(Color.Black),
         ) {
-            VodVideo(playback, Modifier.fillMaxSize(), missingVideo, vm.media)
+            VodVideo(playback, Modifier.fillMaxSize(), missingVideo, vm.media, frameCamera)
             Box(Modifier.align(Alignment.TopEnd)) {
                 OverlayIconButton(Icons.Filled.Fullscreen, stringResource(R.string.rev_fullscreen)) { setFullscreen(true) }
             }
@@ -355,7 +358,7 @@ private val TopShade = Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.
 
 /** How saving the clip is going, and a way to share it once saved. */
 @Composable
-internal fun ClipStatus(state: ClipState, onShare: (() -> Unit)? = null) {
+internal fun ClipStatus(state: ClipState, onSavedClips: (() -> Unit)? = null, onShare: (() -> Unit)? = null) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Palette.Surface).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -376,6 +379,9 @@ internal fun ClipStatus(state: ClipState, onShare: (() -> Unit)? = null) {
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
         )
+        if (state is ClipState.Saved && onSavedClips != null) {
+            TextButton(onClick = onSavedClips) { Text(stringResource(R.string.saved_clips)) }
+        }
         if (state is ClipState.Saved && onShare != null) {
             TextButton(onClick = onShare) { Text(stringResource(R.string.rev_share)) }
         }

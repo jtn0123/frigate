@@ -11,6 +11,8 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import com.jtn.frigateviewer.WAIT_MS
 import com.jtn.frigateviewer.data.ClipRequest
 import com.jtn.frigateviewer.data.EXPORT_POLL_MS
@@ -144,13 +146,14 @@ class SavedClipsScreenTest {
         val vm = open()
         compose.onNodeWithText("Sorted by recording time").assertExists()
         compose.onNodeWithText("Ready").assertExists()
-        compose.onNodeWithContentDescription("Play, Door opens").performClick()
+        compose.onNodeWithText("Door opens").performClick()
         compose.awaitMain { vm.nav.overlays.last() == Overlay.SavedClips("clip1") && "/api/exports/clip1" in calls }
         compose.awaitMain { "/exports/door.mp4" in calls }
+        compose.onNodeWithContentDescription("Download to phone, Door opens").performClick()
+        compose.awaitText("Saved to Movies/Frigate")
+        compose.onNodeWithContentDescription("Share, Door opens").performClick()
         compose.runOnIdle { vm.nav.back() }
         compose.awaitText("Door opens")
-        compose.onNodeWithContentDescription("Download to phone, Door opens").performClick()
-        compose.awaitText("Saved to Movies/Frigate in your gallery, where other apps with media access can see it.")
         assertEquals(listOf("Door opens.mp4: MP4"), saved)
         compose.onNodeWithContentDescription("Download to phone, Door opens").assertIsNotEnabled()
         compose.runOnIdle { vm.clips.download(vm.session!!.api, ExportInfo("clip1"), sharing = false) }
@@ -158,11 +161,15 @@ class SavedClipsScreenTest {
         compose.runOnIdle { assertEquals(null, vm.clips.share) }
         assertEquals(1, saved.size)
         compose.onNodeWithContentDescription("Delete, Door opens").performClick()
+        compose.onNodeWithText("Delete saved clip?").assertExists()
+        compose.onNodeWithText("Delete “Door opens” from the server? Copies on your phone stay.").assertExists()
         compose.onNodeWithText("Cancel").performClick()
         assertTrue(deletes.isEmpty())
         compose.onNodeWithContentDescription("Delete, Door opens").performClick()
         compose.onNodeWithText("Delete").performClick()
         compose.awaitText("No saved clips")
+        compose.onNodeWithText("Clips you save from an event or the timeline appear here.").assertExists()
+        compose.onNodeWithText("Sorted by recording time").assertDoesNotExist()
         assertEquals(listOf("""POST {"ids":["clip1"]}"""), deletes)
     }
 
@@ -170,10 +177,19 @@ class SavedClipsScreenTest {
     fun sharingFromAnotherPhoneDownloadsTheExistingFileOnce() {
         val vm = open("viewer")
         compose.onNodeWithContentDescription("Save and share, Door opens").performClick()
-        compose.awaitText("Saved to Movies/Frigate in your gallery, where other apps with media access can see it.")
+        compose.awaitText("Saved to Movies/Frigate")
         compose.runOnIdle { assertEquals(null, vm.clips.share) }
         assertEquals(listOf("Door opens.mp4: MP4"), saved)
         assertTrue(calls.none { it.startsWith("/api/export/") })
+    }
+
+    @Test
+    fun pullingDownRereadsTheNewestPage() {
+        open()
+        pending = true
+        compose.onNode(hasScrollToKeyAction()).performTouchInput { swipeDown() }
+        compose.awaitText("In progress")
+        assertEquals(List(2) { "/api/exports?limit=100" }, pages)
     }
 
     @Test
@@ -305,6 +321,8 @@ class SavedClipsScreenTest {
         open(deleteCode = 400)
         confirmDelete()
         compose.awaitText("This clip is still in use. Try deleting it later.")
+        compose.onNodeWithContentDescription("Dismiss").performClick()
+        compose.onNodeWithText("This clip is still in use. Try deleting it later.").assertDoesNotExist()
         compose.onNodeWithText("Door opens").assertExists()
     }
 

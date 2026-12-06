@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="clip_start_offset">Start offset (seconds)</string>
-    <string name="clip_end_offset">End offset (seconds)</string>
+    <string name="clip_start_offset">Start</string>
+    <string name="clip_end_offset">End</string>
     <string name="clip_offset_hint">Adjust each end in seconds. Use a minus sign for earlier or a plus sign for later.</string>
     <string name="clip_invalid_range">Choose a start before the end.</string>
-    <string name="clip_invalid_offset">Enter a whole number of seconds for each offset.</string>
+    <string name="clip_invalid_offset">Enter a whole number of seconds for each field.</string>
     <string name="clip_too_long">Choose a clip of 1 hour or less.</string>
     <string name="clip_future_end">Choose an end within 3 minutes of your phone clock or earlier.</string>
     <string name="clip_ongoing_hint">For this ongoing event, the end defaults to 30 seconds ago so the footage has time to reach the server.</string>
@@ -32,7 +32,7 @@
     <string name="clips_download">Download to phone</string>
     <string name="clips_save_share">Save and share</string>
     <string name="clips_delete">Delete</string>
-    <string name="clips_confirm_delete">Delete “%1$s” from the server?</string>
+    <string name="clips_confirm_delete">Delete saved clip?</string>
     <string name="clips_delete_forbidden">Only an administrator can delete saved clips.</string>
     <string name="clips_ready">Ready</string>
     <string name="clips_pending">In progress</string>

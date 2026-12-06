@@ -24,6 +24,7 @@ import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.MediaFiles
 import com.jtn.frigateviewer.data.Remote
+import com.jtn.frigateviewer.data.recordingFrame
 import com.jtn.frigateviewer.data.remote
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -48,7 +49,14 @@ private fun pausedFrameReady(player: Player): Boolean {
 
 @OptIn(UnstableApi::class)
 @Composable
-internal fun SavePausedFrame(api: FrigateApi, texture: TextureView?, player: Player, media: MediaFiles, modifier: Modifier = Modifier) {
+internal fun SavePausedFrame(
+    api: FrigateApi,
+    texture: TextureView?,
+    player: Player,
+    media: MediaFiles,
+    modifier: Modifier = Modifier,
+    cameraLabel: String? = null,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val sessionLost = LocalSessionLost.current
@@ -64,13 +72,20 @@ internal fun SavePausedFrame(api: FrigateApi, texture: TextureView?, player: Pla
         saving = true
         scope.launch {
             try {
-                val fetched = remote { window?.serverFrame(api, position, duration) }
+                var frameTime: Double? = null
+                val fetched = remote {
+                    window?.frameTime(api, position, duration)?.let { at ->
+                        frameTime = at
+                        api.recordingFrame(window.camera, at)
+                    }
+                }
                 if (fetched is Remote.Failed && fetched.failure.endsSession) {
                     sessionLost()
                 } else {
-                    val success = publishFrame(media, (fetched as? Remote.Ready)?.value, local)
-                    val duration = if (success) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
-                    Toast.makeText(context, if (success) R.string.frame_saved else R.string.frame_save_failed, duration).show()
+                    val label = cameraLabel ?: window?.camera ?: "Frigate"
+                    val name = frameFileName(label, frameTime, window?.start, position)
+                    val success = publishFrame(media, name, (fetched as? Remote.Ready)?.value, local)
+                    Toast.makeText(context, if (success) R.string.frame_saved else R.string.frame_save_failed, Toast.LENGTH_SHORT).show()
                 }
             } finally {
                 local?.recycle()
@@ -82,8 +97,19 @@ internal fun SavePausedFrame(api: FrigateApi, texture: TextureView?, player: Pla
     }
 }
 
-private suspend fun publishFrame(media: MediaFiles, bytes: ByteArray?, fallback: Bitmap?): Boolean = try {
-    media.savePicture("Frigate-${System.currentTimeMillis()}.jpg") { out ->
+/** Keep an unmapped player offset distinct from a confirmed recording time. */
+internal fun frameFileName(camera: String, time: Double?, windowStart: Long?, position: Long): String {
+    val label = camera.replace(Regex("""[^\p{L}\p{N} ._-]"""), "_").trim(' ', '.').ifEmpty { "Frigate" }
+    val stamp = when {
+        time != null -> fileTimestamp(time)
+        windowStart != null -> "${fileTimestamp(windowStart.toDouble())} +${position}ms"
+        else -> "${position}ms"
+    }
+    return "$label $stamp.jpg"
+}
+
+private suspend fun publishFrame(media: MediaFiles, name: String, bytes: ByteArray?, fallback: Bitmap?): Boolean = try {
+    media.savePicture(name) { out ->
         if (bytes != null) {
             out.write(bytes)
         } else if (fallback?.compress(Bitmap.CompressFormat.JPEG, 95, out) != true) {

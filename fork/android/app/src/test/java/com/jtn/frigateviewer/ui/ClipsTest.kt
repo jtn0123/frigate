@@ -7,6 +7,9 @@ import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -39,6 +42,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
@@ -150,9 +154,13 @@ class ClipsTest {
         val (name, bytes) = media.saved.single()
         assertTrue("Named for the camera and time: $name", name.startsWith("Drive way 20") && name.endsWith(".mp4"))
         assertArrayEquals(clip, bytes)
-        compose.onNodeWithText("Saved to Movies/Frigate in your gallery, where other apps with media access can see it.").assertExists()
+        compose.onNodeWithText("Saved to Movies/Frigate").assertExists()
 
-        compose.onNodeWithText("Share").performClick()
+        compose.onNodeWithText("Not now").performClick()
+        compose.onNodeWithText("Saved clips").performScrollTo().performClick()
+        compose.awaitMain { vm.nav.overlays.last() == Overlay.SavedClips() }
+        compose.runOnIdle { vm.nav.back() }
+        compose.onNodeWithText("Share").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(null, vm.clips.share) }
     }
 
@@ -162,7 +170,8 @@ class ClipsTest {
         compose.onNodeWithContentDescription("Save clip").performClick()
         compose.onNodeWithContentDescription("Start 1 minute earlier").performScrollTo().performClick()
         compose.onNodeWithContentDescription("End 5 minutes later").performScrollTo().performClick()
-        compose.onNodeWithText("End offset (seconds)").performTextReplacement("302")
+        compose.onNodeWithText("End").performTextReplacement("302")
+        compose.onNodeWithText("Clip length 6:22").assertExists()
         compose.onNodeWithText("Save").performClick()
         compose.awaitMain(timeoutMs = 15_000) { vm.clips.states["r1"] is ClipState.Saved }
         assertTrue(requests.contains("POST /api/export/driveway/start/1699999940/end/1700000322"))
@@ -172,7 +181,7 @@ class ClipsTest {
     fun anOverlongRangeAnnouncesTheErrorAndBlocksSave() {
         show()
         compose.onNodeWithContentDescription("Save clip").performClick()
-        val end = compose.onNodeWithText("End offset (seconds)")
+        val end = compose.onNodeWithText("End")
         end.performTextReplacement("3600")
         end.assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Error))
         compose.onNodeWithText("Choose a clip of 1 hour or less.")
@@ -195,9 +204,20 @@ class ClipsTest {
     @Test
     fun aPhoneBehindTheServerKeepsTheWholeCompletedEventAndItsPadding() {
         var cut: ClipRange? = null
-        compose.setContent { ClipRangeDialog(500, 600, 490, onDismiss = {}) { cut = it } }
+        val ticks = mutableListOf<HapticFeedbackType>()
+        val haptics = object : HapticFeedback {
+            override fun performHapticFeedback(hapticFeedbackType: HapticFeedbackType) {
+                ticks += hapticFeedbackType
+            }
+        }
+        compose.setContent {
+            CompositionLocalProvider(LocalHapticFeedback provides haptics) {
+                ClipRangeForm(500, 600, 490, onDismiss = {}) { cut = it }
+            }
+        }
         compose.onNodeWithText("Save").performClick()
         assertEquals(ClipRange(495, 605), cut)
+        assertEquals(listOf(HapticFeedbackType.SegmentTick), ticks)
     }
 
     @Test
@@ -243,7 +263,12 @@ class ClipsTest {
             compose.onNodeWithContentDescription("Save clip").performClick()
             compose.onNodeWithText("Save").performClick()
             compose.awaitMain(timeoutMs = 15_000) { media.saved.size == index + 1 && vm.clips.states["r1"] is ClipState.Saved }
-            compose.onNodeWithText("Saved to Movies/Frigate in your gallery, where other apps with media access can see it.").assertExists()
+            compose.onNodeWithText("Saved to Movies/Frigate").assertExists()
+            if (index == 0) {
+                compose.onNodeWithText("Show clip notifications?").assertExists()
+                assertEquals(0, prompts)
+                compose.onNodeWithText("Continue").performClick()
+            }
             assertEquals(1, prompts)
         }
     }
@@ -256,7 +281,7 @@ class ClipsTest {
         compose.onNodeWithText("Save").performClick()
         compose.awaitMain { vm.clips.states["r1"] is ClipState.Failed }
 
-        compose.onNodeWithText("Could not save the clip (No recordings for this time range.)").assertExists()
+        compose.onNodeWithText("Could not save the clip. No recordings for this time range.").assertExists()
         assertTrue("Nothing saved", media.saved.isEmpty())
     }
 
@@ -308,8 +333,13 @@ class ClipsTest {
     fun resetCancelsTheActiveDownloadBeforeItCanSaveOrShare() = runTest {
         val started = CompletableDeferred<Unit>()
         val cancelled = CompletableDeferred<Unit>()
-        val files = object : MediaFiles by media {
-            override suspend fun saveVideo(name: String, write: suspend (OutputStream) -> Unit): String {
+        val jobs = object : ClipJobs {
+            override fun save(
+                api: FrigateApi,
+                request: ClipRequest,
+                onExport: (String) -> Unit,
+            ) = flow<ClipState?> {
+                assertEquals("old_session", request.existingExportId)
                 started.complete(Unit)
                 try {
                     awaitCancellation()
@@ -317,8 +347,10 @@ class ClipsTest {
                     cancelled.complete(Unit)
                 }
             }
+
+            override fun cancelAll() = Unit
         }
-        val clips = Clips(this, {}, files)
+        val clips = Clips(this, {}, media, jobs)
         val export = ExportInfo("old_session")
         clips.download(api, export, sharing = true)
         testScheduler.runCurrent()
@@ -364,7 +396,7 @@ class ClipsTest {
 
         clips.save(api, item, "Driveway")
         testScheduler.runCurrent()
-        assertEquals(ClipRequest("r1", "driveway", 95, 125, clipName("Driveway", 100.0)), jobs.requests.single())
+        assertEquals(ClipRequest("r1", "driveway", 95, 125, clipName("Driveway", 100.0), cameraLabel = "Driveway"), jobs.requests.single())
         assertNull("A second tap waits for the first", clips.save(api, item, "Driveway"))
 
         jobs.states.emit(ClipState.Downloading)
@@ -385,7 +417,8 @@ class ClipsTest {
         assertNull(clips.save(api, ongoing, "Driveway"))
         clips.save(api, ongoing, "Driveway", ClipRange(70, 115))
         testScheduler.runCurrent()
-        assertEquals(ClipRequest("r1/70/115", "driveway", 70, 115, clipName("Driveway", ClipRange(70, 115))), jobs.requests.single())
+        val expected = ClipRequest("r1/70/115", "driveway", 70, 115, clipName("Driveway", ClipRange(70, 115)), cameraLabel = "Driveway")
+        assertEquals(expected, jobs.requests.single())
         assertNotEquals(jobs.requests.single().name, clipName("Driveway", ClipRange(70, 116)))
     }
 

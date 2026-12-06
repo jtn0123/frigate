@@ -339,7 +339,14 @@ class ScreenshotTest {
     @Test
     fun savedClips() {
         val at = java.time.LocalDateTime.of(2024, 10, 28, 15, 30).atZone(java.time.ZoneId.systemDefault()).toEpochSecond()
-        val clip = ExportInfo("one", "Front door delivery", "porch", videoPath = "exports/one.mp4", date = at.toDouble())
+        val clip =
+            ExportInfo(
+                "one",
+                clipName("Front door", com.jtn.frigateviewer.data.ClipRange(at, at + 300)),
+                "porch",
+                videoPath = "exports/one.mp4",
+                date = at.toDouble(),
+            )
         capture {
             Chrome {
                 Column {
