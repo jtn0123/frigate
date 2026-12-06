@@ -325,10 +325,11 @@ class SearchTest {
         compose.runOnIdle {
             val old = Instant.now().minusSeconds(120)
             vm.search.run(vm.session!!.api, force = true, now = old)
-            assertFalse(vm.search.staleAt(old.plusSeconds(59)))
-            assertTrue(vm.search.staleAt(old.plusSeconds(60)))
         }
         compose.awaitMain { vm.search.results is Remote.Ready && !vm.search.refreshing }
+        val searchedAt = vm.search.searchedAt!!
+        assertFalse(vm.search.staleAt(searchedAt.plusSeconds(59)))
+        assertTrue(vm.search.staleAt(searchedAt.plusSeconds(60)))
         val previousCount = searches("/api/review").size
         compose.runOnIdle { vm.nav.push(Overlay.Search) }
         compose.awaitMain { searches("/api/review").size > previousCount }
@@ -359,6 +360,7 @@ class SearchTest {
     private fun pagedResults(
         rowCount: Int = 201,
         saved: SavedStateHandle = SavedStateHandle(),
+        restore: StateRestorationTester? = null,
         firstPageStatus: () -> Int = { 200 },
         page: () -> Unit = {},
     ): AppViewModel {
@@ -367,6 +369,9 @@ class SearchTest {
         }
         return compose.showApp(serverRule.server, temp.root, scope, saved = saved, settings = {
             it.copy(markReviewedOnOpen = false)
+        }, restoration = restore, content = { vm ->
+            if (restore != null) DisposableEffect(vm) { onDispose(vm.search::reset) }
+            App(vm)
         }) { request ->
             requests += request
             val url = request.url
@@ -577,6 +582,53 @@ class SearchTest {
         compose.awaitMain { vm.nav.overlays.last() == Overlay.Event("r2") }
         compose.onNodeWithText("Newer").performClick()
         compose.awaitMain { vm.nav.overlays.last() == Overlay.Event("r1") }
+    }
+
+    @Test
+    fun restoredSearchReloadsThePageContainingTheOpenEvent() {
+        val restoration = StateRestorationTester(compose)
+        val vm = pagedResults(restore = restoration)
+        compose.runOnIdle {
+            vm.search.inputs = SearchInputs(cameras = setOf("front"), range = SearchRange.MONTH)
+            vm.nav.push(Overlay.Search)
+        }
+        awaitRow("Object 0")
+        compose.runOnIdle { vm.search.more(vm.session!!.api) }
+        compose.awaitMain { (vm.search.results as? Remote.Ready)?.value?.reviews?.size == 201 }
+        compose.onNode(resultsList).performScrollToKey("r200")
+        compose.onNode(row("Object 200")).performClick()
+        val count = searches("/api/review").size
+        restoration.emulateSavedInstanceStateRestore()
+        compose.awaitMain { searches("/api/review").size > count && (vm.search.results as? Remote.Ready)?.value?.reviews?.size == 201 }
+        compose.onNodeWithText("Newer").performClick()
+        compose.awaitMain { vm.nav.overlays.last() == Overlay.Event("r199") }
+        assertTrue(searches("/api/review").all { it.url.queryParameter("cameras") == "front" })
+    }
+
+    @Test
+    fun openingARowDuringRefreshKeepsItsLoadedNeighbors() {
+        val refreshing = java.util.concurrent.atomic.AtomicBoolean(false)
+        val reply = CountDownLatch(1)
+        val vm = pagedResults(firstPageStatus = {
+            if (refreshing.get()) check(reply.await(10, TimeUnit.SECONDS))
+            200
+        })
+        compose.runOnIdle { vm.nav.push(Overlay.Search) }
+        awaitRow("Object 0")
+        compose.runOnIdle { vm.search.more(vm.session!!.api) }
+        compose.awaitMain { (vm.search.results as? Remote.Ready)?.value?.reviews?.size == 201 }
+        refreshing.set(true)
+        try {
+            compose.onNode(resultsList).performTouchInput { swipeDown() }
+            compose.awaitMain { vm.search.refreshing }
+            compose.onNode(resultsList).performScrollToKey("r199")
+            compose.onNode(row("Object 199")).performClick()
+            compose.runOnIdle { assertFalse(vm.search.refreshing) }
+        } finally {
+            reply.countDown()
+        }
+        compose.onNodeWithText("Older").performClick()
+        compose.awaitMain { vm.nav.overlays.last() == Overlay.Event("r200") }
     }
 
     @Test

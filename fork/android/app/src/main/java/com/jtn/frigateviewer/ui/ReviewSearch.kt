@@ -100,7 +100,12 @@ class ReviewSearch(private val scope: CoroutineScope, private val onSessionLost:
         opened = reviewId to found
     }
 
-    fun clearOpened() {
+    /** Keep the result set that the user tapped, even if a refresh is still reading page one. */
+    fun selectResult() {
+        if (refreshing) {
+            running?.cancel()
+            refreshing = false
+        }
         opened = null
     }
 
@@ -113,7 +118,6 @@ class ReviewSearch(private val scope: CoroutineScope, private val onSessionLost:
         cancelOpening()
         refreshing = current == searched && results is Remote.Ready
         if (!refreshing) results = Remote.Loading
-        searchedAt = now
         searched = current
         running?.cancel()
         val filter = current.filter(now, zone)
@@ -124,6 +128,7 @@ class ReviewSearch(private val scope: CoroutineScope, private val onSessionLost:
                 notice = result.text
             } else {
                 results = result
+                searchedAt = now
                 activeFilter = filter
                 skippedIds = emptySet()
             }
@@ -221,7 +226,7 @@ class ReviewSearch(private val scope: CoroutineScope, private val onSessionLost:
         skippedIds = emptySet()
         refreshing = false
         loadingMore = false
-        clearOpened()
+        opened = null
         notice = null
     }
 }

@@ -263,7 +263,7 @@ private fun SearchResults(vm: AppViewModel, session: Session, imageLoader: Image
             item(key = "day-${day.toEpochDay()}") { ResultDay(dayLabel(day).resolve(), items.size) }
             items(items, key = { it.id }) { item ->
                 ReviewRow(item, vm.cameraLabel(item.camera), session, imageLoader, trackReviews = vm.trackReviews) {
-                    vm.search.clearOpened()
+                    vm.search.selectResult()
                     vm.openEvent(vm.reviewById(item.id) ?: item)
                 }
             }
@@ -277,6 +277,7 @@ private fun SearchResults(vm: AppViewModel, session: Session, imageLoader: Image
                 imageLoader,
                 opening = vm.search.openingId == found.id,
             ) {
+                vm.search.selectResult()
                 vm.search.openObject(session.api, found) { item ->
                     if (vm.nav.overlays.lastOrNull() == Overlay.Search) vm.openEvent(vm.reviewById(item.id) ?: item)
                 }
