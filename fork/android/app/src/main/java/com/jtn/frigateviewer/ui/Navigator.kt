@@ -19,7 +19,7 @@ enum class Tab { CAMERAS, REVIEW, SETTINGS }
  * The selected tab and the screens pushed over it. Both are saved, so the user
  * returns to the same screen after Android stops the app in the background.
  */
-class Navigator(private val saved: SavedStateHandle) {
+class Navigator(private val saved: SavedStateHandle, private val onPop: (Overlay) -> Unit = {}) {
     internal var revision by mutableLongStateOf(0L)
         private set
 
@@ -90,12 +90,15 @@ class Navigator(private val saved: SavedStateHandle) {
     /** Closes the top screen; false when only the tabs are left. */
     fun back(): Boolean {
         if (stack.isEmpty()) return false
-        update { removeAt(lastIndex) }
+        update { onPop(removeAt(lastIndex)) }
         return true
     }
 
     /** Closes every pushed screen, keeping the tab. */
-    fun clear() = update { clear() }
+    fun clear() = update {
+        asReversed().forEach(onPop)
+        clear()
+    }
 
     fun openCamera(camera: String) = push(Overlay.CameraDetail(camera))
 

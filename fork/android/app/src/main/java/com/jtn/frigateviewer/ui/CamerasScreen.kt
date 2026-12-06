@@ -165,10 +165,11 @@ internal fun CameraTile(
     val toReview = if (trackReviews && activityNotice == null) summary.unreviewedAlerts else 0
     val nowMillis = LocalNow.current
     val res = LocalResources.current
+    val latestTitle = summary.latest?.title(LocalObjectAttributes.current).orEmpty()
     val activity = summary.latest?.let { latest ->
         stringResource(
             R.string.camera_tile_activity,
-            latest.title(LocalObjectAttributes.current),
+            latestTitle,
             timeAgo(latest.startTime, nowMillis).resolve(),
         )
     }
@@ -204,7 +205,10 @@ internal fun CameraTile(
                         val alerts = res.getQuantityString(R.plurals.alerts_to_review, toReview, toReview)
                         append(res.getString(R.string.list_part, if (capped) res.getString(R.string.status_at_least, alerts) else alerts))
                     }
-                    append(res.getString(R.string.list_part, activity))
+                    val spoken = summary.latest?.let { latest ->
+                        res.getString(R.string.camera_tile_activity, latestTitle, spokenAge(latest.startTime, nowMillis).resolve(res))
+                    } ?: activity
+                    append(res.getString(R.string.list_part, spoken))
                 }
                 onClick {
                     onClick()

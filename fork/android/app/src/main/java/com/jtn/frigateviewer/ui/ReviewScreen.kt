@@ -252,6 +252,7 @@ private fun ReviewHeader(vm: AppViewModel, session: Session, unreviewed: Int, re
     )
     ScreenHeader(
         title = stringResource(R.string.rev_tab_review),
+        onBack = if (vm.nav.overlays.lastOrNull() is Overlay.CameraReviews) ({ vm.nav.back() }) else null,
         subtitle = null,
     ) {
         IconButton(onClick = { vm.nav.push(Overlay.Search) }) {

@@ -69,6 +69,7 @@ data class ServerSettings(
     val trustedNetworks: Set<String> = emptySet(),
     /** Servers the user confirmed connecting to without a login. */
     val noLoginConfirmed: Set<String> = emptySet(),
+    val cameraStreams: Map<String, String> = emptyMap(),
     val cameraAlerts: Map<String, AlertCursor> = emptyMap(),
     val reviewSeverity: Severity = Severity.ALERT,
 ) {
@@ -160,6 +161,16 @@ class SettingsStore(
         val noLoginConfirmed = stringSetPreferencesKey("no_login_confirmed")
         val signedOut = booleanPreferencesKey("signed_out")
 
+        const val STREAM_PREFIX = "camera_stream_"
+
+        fun removeStreams(p: MutablePreferences) {
+            p.asMap().keys.filter { it.name.startsWith(STREAM_PREFIX) }.forEach { p.remove(it) }
+        }
+
+        private fun streams(p: Preferences) = p.asMap().entries.mapNotNull { (key, value) ->
+            if (key.name.startsWith(STREAM_PREFIX) && value is String) key.name.removePrefix(STREAM_PREFIX) to value else null
+        }.toMap()
+
         fun metadata(p: Preferences) = ServerSettings(
             baseUrl = p[baseUrl].orEmpty(),
             username = p[username].orEmpty(),
@@ -175,6 +186,7 @@ class SettingsStore(
             reviewSeverity = Severity.entries.firstOrNull { it.name == p[reviewSeverity] } ?: Severity.ALERT,
             appLock = p[appLock] ?: false,
             signedOut = p[signedOut] ?: false,
+            cameraStreams = streams(p),
             cameraAlerts = p.cameraAlerts(),
             lastAlertCheckMs = p[lastAlertCheckMs] ?: 0,
             alertExpiryNotified = p[alertExpiryNotified] ?: false,
@@ -264,9 +276,15 @@ class SettingsStore(
         val retired = blockSavedLogin()
         val saved = dataStore.edit { p ->
             p.remove(gridKey)
+            val previous = Keys.metadata(p)
             val fresh = settings.copy(
+                cameraStreams = if (previous.baseUrl == settings.baseUrl && previous.username == settings.username) {
+                    previous.cameraStreams
+                } else {
+                    emptyMap()
+                },
                 cameraAlerts = emptyMap(),
-                gridColumns = settings.columnsForLogin(Keys.metadata(p)),
+                gridColumns = settings.columnsForLogin(previous),
                 lastAlertCheckMs = 0,
                 alertExpiryNotified = false,
                 alertLoginRequired = false,
@@ -326,6 +344,8 @@ class SettingsStore(
         p[Keys.tokenCookie] = settings.tokenCookie
         p[Keys.selfSigned] = settings.selfSignedCert
         p[Keys.certificatePin] = settings.certificatePin
+        Keys.removeStreams(p)
+        settings.cameraStreams.forEach { (camera, stream) -> p[stringPreferencesKey(Keys.STREAM_PREFIX + camera)] = stream }
         p[Keys.gridColumns] = settings.gridColumns
         p[Keys.markReviewed] = settings.markReviewedOnOpen
         p[Keys.trackReviews] = settings.trackReviews
@@ -411,6 +431,7 @@ class SettingsStore(
                 if (!stillCurrent()) return@edit
             }
             cleared = true
+            Keys.removeStreams(p)
             p.writeAlerts(emptyMap())
             p[reasonKey] = reason.name
             p.remove(gridKey)

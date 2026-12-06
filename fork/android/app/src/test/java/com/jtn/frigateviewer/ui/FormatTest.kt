@@ -32,6 +32,17 @@ class FormatTest {
     }
 
     @Test
+    fun durationsCarryIntoHoursAndSpokenAgesUseWholeUnits() {
+        assertEquals("59:59", formatDuration(0.0, 3599.0).english())
+        assertEquals("1:00:00", formatDuration(0.0, 3600.0).english())
+        assertEquals("1:15:12", formatDuration(0.0, 4512.0).english())
+        assertEquals("1 minute ago", spokenAge(0.0, 60_000).english())
+        assertEquals("2 hours ago", spokenAge(0.0, 7_200_000).english())
+        assertEquals("3 days ago", spokenAge(0.0, 259_200_000).english())
+        assertEquals("3d", timeSince(0.0, 259_200_000).english())
+    }
+
+    @Test
     fun daysNameTheYearOnlyWhenItIsNotThisOne() {
         val today = LocalDate.of(2026, 10, 31)
 

@@ -1,6 +1,7 @@
 package com.jtn.frigateviewer.ui
 
 import androidx.lifecycle.SavedStateHandle
+import com.jtn.frigateviewer.data.Severity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -73,6 +74,16 @@ class NavigatorTest {
 
         assertEquals(emptyList<Overlay>(), Navigator(saved).overlays)
         assertEquals(Tab.SETTINGS, nav.tab)
+    }
+
+    @Test
+    fun cameraReviewVisitsRoundTripTheirActiveAndPriorFilters() {
+        val visits = listOf(
+            Overlay.CameraDetail("front"),
+            Overlay.CameraReviews("front", Severity.DETECTION, null, Severity.ALL, null),
+            Overlay.CameraReviews("side", Severity.ALERT, "front", Severity.DETECTION, 19800L),
+        )
+        assertEquals(visits, decodeOverlays(encodeOverlays(visits)))
     }
 
     @Test

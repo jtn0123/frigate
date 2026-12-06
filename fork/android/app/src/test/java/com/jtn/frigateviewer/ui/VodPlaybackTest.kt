@@ -14,7 +14,11 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.test.core.app.ApplicationProvider
+import com.jtn.frigateviewer.data.AndroidMediaFiles
+import com.jtn.frigateviewer.data.MediaFiles
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.waitOnMain
@@ -83,14 +87,15 @@ class VodPlaybackTest {
             "data": {"objects": ["person"], "zones": [], "audio": []}}]"""
     }
 
-    private fun show(): AppViewModel = compose.showApp(
+    private fun show(media: MediaFiles? = null, wrapPlayer: (ExoPlayer) -> ExoPlayer = { it }): AppViewModel = compose.showApp(
         serverRule.server,
         temp.root,
         scope,
+        media = media,
         content = { vm ->
             CompositionLocalProvider(
                 LocalLifecycleOwner provides owner,
-                LocalPlayerFactory provides { builder -> builder.build().also(players::add) },
+                LocalPlayerFactory provides { builder -> wrapPlayer(builder.build()).also(players::add) },
             ) { Phone(landscape) { App(vm) } }
         },
     ) { request ->
@@ -317,12 +322,27 @@ class VodPlaybackTest {
     fun turningThePhoneKeepsTheSamePlayer() {
         // Leave the player available to inspect. The default stub body is an invalid playlist.
         playlist = { MockResponse.Builder().onResponseStart(SocketEffect.Stall).build() }
-        openRecording()
+        val vm = show(AndroidMediaFiles(ApplicationProvider.getApplicationContext())) { player ->
+            object : ExoPlayer by player {
+                override fun getPlaybackState() = Player.STATE_READY
+                override fun getPlayWhenReady() = false
+                override fun getVideoSize() = VideoSize(320, 180)
+            }
+        }
+        compose.runOnIdle { vm.nav.openRecording("driveway", 15) }
         compose.onNodeWithContentDescription("Fullscreen").assertExists()
         compose.onNodeWithContentDescription("Zoom in").performClick()
 
         compose.runOnIdle { landscape = true }
         compose.onNodeWithContentDescription("Exit fullscreen").assertExists()
+        val back = compose.onNodeWithContentDescription("Back").fetchSemanticsNode().boundsInRoot
+        val zoom = compose.onNodeWithContentDescription("Reset zoom").fetchSemanticsNode().boundsInRoot
+        val exit = compose.onNodeWithContentDescription("Exit fullscreen").fetchSemanticsNode().boundsInRoot
+        val frame = compose.onNodeWithText("Save this frame").fetchSemanticsNode().boundsInRoot
+        assertTrue("Zoom clears the fullscreen header", zoom.top >= back.bottom)
+        assertTrue("Save frame clears the fullscreen header", frame.top >= back.bottom)
+        assertEquals("Save frame aligns with Back", back.left, frame.left, 1f)
+        assertEquals("Zoom aligns with Exit", exit.right, zoom.right, 1f)
         compose.onNodeWithContentDescription("Reset zoom").performClick()
         compose.runOnIdle { landscape = false }
         compose.onNodeWithContentDescription("Zoom in").assertExists()
