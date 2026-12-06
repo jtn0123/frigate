@@ -64,6 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import com.jtn.frigateviewer.R
@@ -89,6 +90,13 @@ fun SearchScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
         search.run(session.api, force = !visited && search.staleAt(now), now = now)
         visited = true
     }
+    var started by remember { mutableStateOf(false) }
+    LifecycleStartEffect(session) {
+        val now = Instant.now()
+        if (started && search.staleAt(now)) search.run(session.api, force = true, now = now)
+        started = true
+        onStopOrDispose {}
+    }
     LaunchedEffect(Unit) { search.loadLabels(session.api) }
 
     Column(Modifier.fillMaxSize().background(Palette.Chrome)) {
@@ -97,7 +105,7 @@ fun SearchScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
         SearchFilters(vm, search)
         TabSheet(Modifier.padding(top = 4.dp)) {
             RemoteContent(search.results, onRetry = { search.run(session.api, force = true) }) { hits ->
-                PullToRefreshBox(isRefreshing = false, onRefresh = { search.run(session.api, force = true) }) {
+                PullToRefreshBox(isRefreshing = search.refreshing, onRefresh = { search.run(session.api, force = true) }) {
                     SearchResults(vm, session, imageLoader, hits)
                 }
             }
@@ -136,7 +144,9 @@ private fun DescriptionField(submitted: String, onSearch: (String) -> Unit) {
 private fun SearchFilters(vm: AppViewModel, search: ReviewSearch) {
     val inputs = search.inputs
     var pickingDates by remember { mutableStateOf(false) }
-    ChipRow(SearchRange.entries, selected = { it == inputs.range }, label = { range ->
+    ChipRow(SearchRange.entries, tick = {
+        it != inputs.range || it == SearchRange.CUSTOM
+    }, selected = { it == inputs.range }, label = { range ->
         if (range == SearchRange.CUSTOM && inputs.from != null) {
             dateSpan(inputs.from, inputs.to ?: inputs.from).resolve()
         } else {
@@ -165,7 +175,13 @@ private fun SearchFilters(vm: AppViewModel, search: ReviewSearch) {
 private fun <T> Set<T>.toggle(value: T): Set<T> = if (value in this) this - value else this + value
 
 @Composable
-private fun <T> ChipRow(items: List<T>, selected: (T) -> Boolean, label: @Composable (T) -> String, onClick: (T) -> Unit) {
+private fun <T> ChipRow(
+    items: List<T>,
+    selected: (T) -> Boolean,
+    label: @Composable (T) -> String,
+    tick: (T) -> Boolean = { true },
+    onClick: (T) -> Unit,
+) {
     val haptics = LocalHapticFeedback.current
     LazyRow(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
@@ -176,7 +192,7 @@ private fun <T> ChipRow(items: List<T>, selected: (T) -> Boolean, label: @Compos
             FilterChip(
                 selected = on,
                 onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                    if (tick(item)) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
                     onClick(item)
                 },
                 label = { Text(label(item), maxLines = 1) },
@@ -248,7 +264,7 @@ private fun SearchResults(vm: AppViewModel, session: Session, imageLoader: Image
             items(items, key = { it.id }) { item ->
                 ReviewRow(item, vm.cameraLabel(item.camera), session, imageLoader, trackReviews = vm.trackReviews) {
                     vm.search.clearOpened()
-                    vm.openEvent(item)
+                    vm.openEvent(vm.reviewById(item.id) ?: item)
                 }
             }
         }
@@ -262,21 +278,20 @@ private fun SearchResults(vm: AppViewModel, session: Session, imageLoader: Image
                 opening = vm.search.openingId == found.id,
             ) {
                 vm.search.openObject(session.api, found) { item ->
-                    if (vm.nav.overlays.lastOrNull() == Overlay.Search) vm.openEvent(item)
+                    if (vm.nav.overlays.lastOrNull() == Overlay.Search) vm.openEvent(vm.reviewById(item.id) ?: item)
                 }
             }
         }
         if (hits.hasMore) {
             item {
-                TextButton(onClick = {
-                    vm.search.more(session.api)
-                }, enabled = !vm.search.loadingMore, modifier = Modifier.fillMaxWidth()) {
-                    if (vm.search.loadingMore) {
-                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Text(stringResource(R.string.search_loading_more), Modifier.padding(start = 8.dp))
-                    } else {
-                        Text(stringResource(R.string.search_show_more))
-                    }
+                if (vm.search.loadingMore) {
+                    LoadingLine(stringResource(R.string.search_loading_more), Modifier.padding(horizontal = 16.dp))
+                } else {
+                    TextButton(
+                        onClick = { vm.search.more(session.api) },
+                        enabled = !vm.search.refreshing,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(stringResource(R.string.search_show_more)) }
                 }
             }
         }

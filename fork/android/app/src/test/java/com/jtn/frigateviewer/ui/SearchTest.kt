@@ -1,6 +1,7 @@
 package com.jtn.frigateviewer.ui
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -8,6 +9,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.hasAnyAncestor
@@ -18,6 +20,7 @@ import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -29,6 +32,11 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.SearchFilter
 import java.time.Instant
@@ -112,9 +120,21 @@ class SearchTest {
         }
     }
 
-    private fun show(semantic: Boolean = false, secondStatus: Int = 200, lookup: () -> Unit = {}): AppViewModel =
-        compose.showApp(serverRule.server, temp.root, scope, content = { vm ->
-            CompositionLocalProvider(LocalHapticFeedback provides feedback) { App(vm) }
+    private val lifecycleOwner = object : LifecycleOwner {
+        val registry = LifecycleRegistry(this).apply { currentState = Lifecycle.State.RESUMED }
+        override val lifecycle: Lifecycle get() = registry
+    }
+
+    private fun show(
+        semantic: Boolean = false,
+        secondStatus: Int = 200,
+        third: (() -> Unit)? = null,
+        restore: StateRestorationTester? = null,
+        lookup: () -> Unit = {},
+    ): AppViewModel =
+        compose.showApp(serverRule.server, temp.root, scope, restoration = restore, content = { vm ->
+            if (restore != null) DisposableEffect(vm) { onDispose(vm.search::reset) }
+            CompositionLocalProvider(LocalHapticFeedback provides feedback, LocalLifecycleOwner provides lifecycleOwner) { App(vm) }
         }) { request ->
             requests += request
             when (request.url.encodedPath) {
@@ -126,7 +146,23 @@ class SearchTest {
                 "/api/events/search" -> {
                     val second = foundVan.replace("o1", "o2").replace("A white van parks", "The van leaves")
                         .replace("\"car\"", "\"license_plate\"")
-                    json("[$foundVan,$second]")
+                    val matches =
+                        listOfNotNull(
+                            foundVan,
+                            second,
+                            if (third !=
+                                null
+                            ) {
+                                foundVan.replace("o1", "o3").replace("parks", "returns")
+                            } else {
+                                null
+                            },
+                        )
+                    json(matches.joinToString(",", "[", "]"))
+                }
+                "/api/review/event/o3" -> {
+                    third?.invoke()
+                    json(oldReview.replace("r1", "r3"))
                 }
                 "/api/review/event/o2" -> json(oldReview, secondStatus)
                 "/api/review/event/o1" -> {
@@ -162,6 +198,8 @@ class SearchTest {
 
         compose.onNodeWithContentDescription("Search older").performClick()
         awaitRow("Person")
+        compose.onNode(chip("Last 7 days")).performClick()
+        assertTrue(ticks.isEmpty())
         compose.onNode(chip("Front")).performClick()
         awaitSearch("cameras", "front")
         compose.awaitMain { compose.onAllNodes(chip("License plate")).fetchSemanticsNodes().isNotEmpty() }
@@ -221,12 +259,12 @@ class SearchTest {
         compose.awaitMain { vm.nav.overlays.last() == Overlay.Event("r1") }
         compose.onNodeWithText("Car: Delivery van, ABC123").assertExists()
         compose.onNodeWithText("A white van parks").assertExists()
-        compose.onNodeWithText("Newer").assertIsNotEnabled()
-        compose.onNodeWithText("Older").performClick()
+        compose.onNodeWithText("Previous").assertIsNotEnabled()
+        compose.onNodeWithText("Next").performClick()
         compose.awaitText("The van leaves")
         compose.onNodeWithText("License plate: Delivery van, ABC123").assertExists()
-        compose.onNodeWithText("Older").assertIsNotEnabled()
-        compose.onNodeWithText("Newer").performClick()
+        compose.onNodeWithText("Next").assertIsNotEnabled()
+        compose.onNodeWithText("Previous").performClick()
         compose.awaitText("A white van parks")
         compose.onNodeWithContentDescription("Back").performClick()
         compose.onNode(hasSetTextAction() and hasText("white van")).assertExists()
@@ -243,9 +281,12 @@ class SearchTest {
         compose.awaitText("A white van parks")
         compose.onNode(row("A white van parks")).performClick()
         compose.awaitMain { vm.nav.overlays.last() == Overlay.Event("r1") }
-        compose.onNodeWithText("Older").performClick()
+        compose.onNodeWithText("Next").performClick()
         compose.awaitText("Could not open it", substring = true)
-        compose.onNodeWithText("Newer").assertIsNotEnabled()
+        compose.onNodeWithText("Previous").assertIsNotEnabled()
+        compose.onNodeWithText("Next").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Dismiss").performClick()
+        compose.awaitMain { vm.search.notice == null }
         compose.runOnIdle { assertEquals(null, vm.search.openingId) }
     }
 
@@ -262,6 +303,7 @@ class SearchTest {
         compose.onNode(hasScrollToIndexAction() and hasAnyDescendant(chip("Today")))
             .performScrollToIndex(SearchRange.CUSTOM.ordinal)
         compose.onNode(dateChip).performClick()
+        assertEquals(listOf(HapticFeedbackType.SegmentTick), ticks)
         compose.onNode(hasText("Search") and hasAnyAncestor(isDialog())).performClick()
         compose.onNode(isDialog()).assertDoesNotExist()
         compose.runOnIdle { assertEquals(previous, vm.search.inputs) }
@@ -286,7 +328,7 @@ class SearchTest {
             assertFalse(vm.search.staleAt(old.plusSeconds(59)))
             assertTrue(vm.search.staleAt(old.plusSeconds(60)))
         }
-        compose.awaitMain { vm.search.results is Remote.Ready }
+        compose.awaitMain { vm.search.results is Remote.Ready && !vm.search.refreshing }
         val previousCount = searches("/api/review").size
         compose.runOnIdle { vm.nav.push(Overlay.Search) }
         compose.awaitMain { searches("/api/review").size > previousCount }
@@ -314,17 +356,26 @@ class SearchTest {
         compose.onNodeWithText("Show more").assertDoesNotExist()
     }
 
-    private fun pagedResults(rowCount: Int = 201, page: () -> Unit = {}): AppViewModel {
+    private fun pagedResults(
+        rowCount: Int = 201,
+        saved: SavedStateHandle = SavedStateHandle(),
+        firstPageStatus: () -> Int = { 200 },
+        page: () -> Unit = {},
+    ): AppViewModel {
         val rows = (0 until rowCount).map { index ->
             oldReview.replace("r1", "r$index").replace("person", "object_$index").replace("1790000000", (1790000000 - index).toString())
         }
-        return compose.showApp(serverRule.server, temp.root, scope) { request ->
+        return compose.showApp(serverRule.server, temp.root, scope, saved = saved, settings = {
+            it.copy(markReviewedOnOpen = false)
+        }) { request ->
+            requests += request
             val url = request.url
             when {
+                url.encodedPath == "/api/review/r1" -> json(rows[1])
                 url.encodedPath == "/api/labels" -> json("[]")
                 url.encodedPath != "/api/review" || url.queryParameter("before") == null -> null
                 url.queryParameter("severity") == "detection" -> json("[]")
-                url.queryParameter("limit") == "200" -> json(rows.take(200).joinToString(",", "[", "]"))
+                url.queryParameter("limit") == "200" -> json(rows.take(200).joinToString(",", "[", "]"), firstPageStatus())
                 else -> {
                     page()
                     json(rows.drop(199).joinToString(",", "[", "]"))
@@ -389,11 +440,163 @@ class SearchTest {
         try {
             compose.onNodeWithText("Older").performClick()
             compose.runOnIdle { assertTrue(vm.search.loadingMore) }
+            compose.onNode(progressInside("Older"), useUnmergedTree = true).assertExists()
             compose.onNodeWithContentDescription("Back").performClick()
         } finally {
             reply.countDown()
         }
         compose.awaitMain { (vm.search.results as? Remote.Ready)?.value?.reviews?.size == 201 }
         compose.runOnIdle { assertEquals(listOf(Overlay.Search), vm.nav.overlays) }
+    }
+
+    private fun progressInside(label: String) = SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo) and
+        hasAnyAncestor(hasClickAction() and hasAnyDescendant(hasText(label)))
+
+    @Test
+    fun steppingSkipsAPurgedMatchInBothDirections() {
+        val gate = CountDownLatch(1)
+        val vm = show(semantic = true, secondStatus = 404, third = { check(gate.await(10, TimeUnit.SECONDS)) })
+        compose.runOnIdle {
+            vm.search.inputs = SearchInputs(query = "van")
+            vm.nav.push(Overlay.Search)
+        }
+        compose.awaitText("A white van parks")
+        compose.onNode(row("A white van parks")).performClick()
+        compose.awaitMain { vm.nav.overlays.last() == Overlay.Event("r1") }
+        try {
+            compose.onNodeWithText("Next").performClick()
+            compose.awaitMain { requests.any { it.url.encodedPath == "/api/review/event/o3" } }
+            compose.onNode(progressInside("Next"), useUnmergedTree = true).assertExists()
+        } finally {
+            gate.countDown()
+        }
+        compose.awaitMain { vm.nav.overlays.last() == Overlay.Event("r3") }
+        compose.onNodeWithContentDescription("Dismiss").performClick()
+        compose.onNodeWithText("Previous").performClick()
+        compose.awaitMain { vm.nav.overlays.last() == Overlay.Event("r1") }
+        assertEquals(1, requests.count { it.url.encodedPath == "/api/review/event/o2" })
+        compose.runOnIdle { assertEquals(null, vm.search.notice) }
+    }
+
+    @Test
+    fun steppingBackToAMarkedHistoricalEventKeepsItsMark() {
+        val vm = pagedResults()
+        compose.runOnIdle { vm.nav.push(Overlay.Search) }
+        awaitRow("Object 0")
+        compose.onNode(row("Object 0")).performClick()
+        compose.onNodeWithContentDescription("Mark reviewed").performClick()
+        compose.awaitText("Undo")
+        compose.mainClock.advanceTimeUntil(20_000) { vm.reviewMessage == null }
+        compose.onNodeWithText("Older").performClick()
+        compose.awaitMain { vm.nav.overlays.last() == Overlay.Event("r1") }
+        compose.onNodeWithText("Newer").performClick()
+        compose.awaitMain { vm.nav.overlays.last() == Overlay.Event("r0") }
+        compose.runOnIdle { assertEquals(true, vm.reviewById("r0")?.reviewed) }
+        compose.onNodeWithContentDescription("Mark reviewed").assertDoesNotExist()
+    }
+
+    @Test
+    fun backToStaleResultsKeepsEveryPageAndTheScrollPosition() {
+        val vm = pagedResults()
+        compose.runOnIdle { vm.nav.push(Overlay.Search) }
+        awaitRow("Object 0")
+        compose.runOnIdle { vm.search.run(vm.session!!.api, force = true, now = Instant.now().minusSeconds(120)) }
+        compose.awaitMain { !vm.search.refreshing }
+        compose.runOnIdle { vm.search.more(vm.session!!.api) }
+        compose.awaitMain { (vm.search.results as? Remote.Ready)?.value?.reviews?.size == 201 }
+        val list = compose.onNode(resultsList)
+        list.performScrollToKey("r200")
+        val position = list.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value()
+        val count = searches("/api/review").size
+        compose.onNode(row("Object 200")).performClick()
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNode(row("Object 200")).assertIsDisplayed()
+        assertEquals(position, list.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange].value(), 0f)
+        compose.runOnIdle {
+            assertTrue(vm.search.staleAt(Instant.now()))
+            assertEquals(201, (vm.search.results as Remote.Ready).value.reviews.size)
+            assertEquals(count, searches("/api/review").size)
+        }
+    }
+
+    @Test
+    fun resumeWithSearchOnTopRefreshesStaleResults() {
+        val vm = show()
+        compose.runOnIdle { vm.nav.push(Overlay.Search) }
+        awaitRow("Person")
+        compose.runOnIdle { vm.search.run(vm.session!!.api, force = true, now = Instant.now().minusSeconds(120)) }
+        compose.awaitMain { !vm.search.refreshing }
+        val count = searches("/api/review").size
+        compose.runOnIdle { lifecycleOwner.registry.currentState = Lifecycle.State.CREATED }
+        compose.runOnIdle { lifecycleOwner.registry.currentState = Lifecycle.State.RESUMED }
+        compose.awaitMain { searches("/api/review").size > count && !vm.search.refreshing }
+        compose.runOnIdle { assertFalse(vm.search.staleAt(Instant.now())) }
+    }
+
+    @Test
+    fun refreshKeepsLoadedPagesWhileWaitingAndAfterAServerFailure() {
+        val gate = CountDownLatch(1)
+        val refresh = java.util.concurrent.atomic.AtomicBoolean(false)
+        val vm = pagedResults(firstPageStatus = {
+            if (refresh.get()) {
+                check(gate.await(10, TimeUnit.SECONDS))
+                503
+            } else {
+                200
+            }
+        })
+        compose.runOnIdle { vm.nav.push(Overlay.Search) }
+        awaitRow("Object 0")
+        compose.runOnIdle { vm.search.more(vm.session!!.api) }
+        compose.awaitMain { (vm.search.results as? Remote.Ready)?.value?.reviews?.size == 201 }
+        val list = compose.onNode(resultsList)
+        refresh.set(true)
+        try {
+            list.performTouchInput { swipeDown() }
+            compose.awaitMain { vm.search.refreshing }
+            compose.onNode(row("Object 0")).assertIsDisplayed()
+            compose.runOnIdle { assertEquals(201, (vm.search.results as Remote.Ready).value.reviews.size) }
+        } finally {
+            gate.countDown()
+        }
+        compose.awaitMain { !vm.search.refreshing && vm.search.notice != null }
+        list.performScrollToKey("r200")
+        compose.onNode(row("Object 200")).assertIsDisplayed()
+        refresh.set(false)
+        list.performScrollToIndex(0)
+        list.performTouchInput { swipeDown() }
+        compose.awaitMain { (vm.search.results as? Remote.Ready)?.value?.reviews?.size == 200 }
+    }
+
+    @Test
+    fun restoredSearchAndEventStackLoadsStepsBeforeBack() {
+        val stack = listOf(Overlay.Search, Overlay.Event("r1"))
+        val vm = pagedResults(saved = SavedStateHandle(mapOf("overlays" to encodeOverlays(stack))))
+        compose.awaitMain { vm.search.results is Remote.Ready }
+        compose.onNodeWithText("Older").performClick()
+        compose.awaitMain { vm.nav.overlays.last() == Overlay.Event("r2") }
+        compose.onNodeWithText("Newer").performClick()
+        compose.awaitMain { vm.nav.overlays.last() == Overlay.Event("r1") }
+    }
+
+    @Test
+    fun restoredRankedEventUsesItsSavedInputsAndObjectCursor() {
+        val restoration = StateRestorationTester(compose)
+        val inputs = SearchInputs(query = "van", labels = setOf("license_plate"), cameras = setOf("yard"))
+        val vm = show(semantic = true, restore = restoration)
+        compose.runOnIdle {
+            vm.search.inputs = inputs
+            vm.nav.push(Overlay.Search)
+        }
+        compose.awaitText("The van leaves")
+        compose.onNode(row("The van leaves")).performClick()
+        compose.awaitMain { vm.nav.overlays.last() == Overlay.Event("r1") }
+        val count = searches("/api/events/search").size
+        restoration.emulateSavedInstanceStateRestore()
+        compose.awaitMain { searches("/api/events/search").size > count && vm.search.objectFor("r1")?.id == "o2" }
+        compose.runOnIdle { assertEquals(inputs, vm.search.inputs) }
+        compose.onNodeWithText("Next").assertIsNotEnabled()
+        compose.onNodeWithText("Previous").performClick()
+        compose.awaitMain { vm.search.objectFor("r1")?.id == "o1" }
     }
 }

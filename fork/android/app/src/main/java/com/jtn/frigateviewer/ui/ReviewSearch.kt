@@ -87,41 +87,55 @@ class ReviewSearch(private val scope: CoroutineScope, private val onSessionLost:
         private set
 
     private var searched: SearchInputs? = null
-    private var searchedAt: Instant? = null
+    internal var searchedAt: Instant? = null
+        private set
+    var refreshing by mutableStateOf(false)
+        private set
     private var activeFilter: SearchFilter? = null
     var loadingMore by mutableStateOf(false)
         private set
     private var opened by mutableStateOf<Pair<String, TrackedObject>?>(null)
     fun objectFor(reviewId: String) = opened?.takeIf { it.first == reviewId }?.second
+    internal fun rememberOpened(reviewId: String, found: TrackedObject) {
+        opened = reviewId to found
+    }
+
     fun clearOpened() {
         opened = null
     }
 
     private var running: Job? = null
 
-    fun staleAt(now: Instant) = searchedAt?.plusSeconds(60)?.let { !now.isBefore(it) } ?: true
-
     /** Searches for the current [inputs], unless their results are already shown. */
     fun run(api: FrigateApi, force: Boolean = false, now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): Job? {
         val current = inputs
         if (!force && current == searched && results !is Remote.Failed) return null
         cancelOpening()
+        refreshing = current == searched && results is Remote.Ready
+        if (!refreshing) results = Remote.Loading
         searchedAt = now
         searched = current
         running?.cancel()
-        results = Remote.Loading
         val filter = current.filter(now, zone)
-        activeFilter = filter
         loadingMore = false
         return scope.launch {
-            results = loadRemote(onSessionLost) { page(api, filter, SearchHits()) }
+            val result = loadRemote(onSessionLost) { page(api, filter, SearchHits()) }
+            if (refreshing && result is Remote.Failed && result.failure.canKeepCached) {
+                notice = result.text
+            } else {
+                results = result
+                activeFilter = filter
+                skippedIds = emptySet()
+            }
+            refreshing = false
         }.also { running = it }
     }
 
     fun more(api: FrigateApi, onAppended: (ReviewItem) -> Unit = {}): Job? {
         val prior = (results as? Remote.Ready)?.value ?: return null
         val filter = activeFilter?.takeIf { searched == inputs }
-        if (filter == null || !prior.hasMore || loadingMore) return null
+        val busy = refreshing || loadingMore
+        if (filter == null || !prior.hasMore || busy) return null
         loadingMore = true
         return scope.launch {
             val result = loadRemote(onSessionLost) { page(api, filter, prior) }
@@ -152,21 +166,36 @@ class ReviewSearch(private val scope: CoroutineScope, private val onSessionLost:
     var openingId by mutableStateOf<String?>(null)
         private set
 
-    /** Finds the review item [found] belongs to and hands it to [open]; null while another is still being found. */
-    fun openObject(api: FrigateApi, found: TrackedObject, open: (ReviewItem) -> Unit): Job? {
-        if (openingId != null) return null
-        openingId = found.id
+    internal var skippedIds by mutableStateOf(emptySet<String>())
+        private set
+
+    internal fun openMatches(api: FrigateApi, matches: List<TrackedObject>, open: (ReviewItem) -> Unit): Job? {
+        if (openingId != null || matches.isEmpty()) return null
+        openingId = matches.first().id
         return scope.launch {
-            val review = loadRemote(onSessionLost) { api.reviewForObject(found.id) }
-            openingId = null
-            when (review) {
-                is Remote.Ready -> {
-                    opened = review.value.id to found
-                    open(review.value)
+            var notified = false
+            for (found in matches) {
+                openingId = found.id
+                when (val review = loadRemote(onSessionLost) { api.reviewForObject(found.id) }) {
+                    is Remote.Ready -> {
+                        skippedIds -= found.id
+                        rememberOpened(review.value.id, found)
+                        open(review.value)
+                        break
+                    }
+                    is Remote.Failed -> {
+                        if (review.failure.endsSession) {
+                            openingId = null
+                            return@launch
+                        }
+                        if (!notified) notice = uiText(R.string.search_open_failed, review.text)
+                        notified = true
+                        skippedIds += found.id
+                    }
+                    Remote.Loading -> Unit
                 }
-                is Remote.Failed -> notice = uiText(R.string.search_open_failed, review.text)
-                Remote.Loading -> Unit
             }
+            openingId = null
         }.also { opening = it }
     }
 
@@ -189,11 +218,19 @@ class ReviewSearch(private val scope: CoroutineScope, private val onSessionLost:
         searched = null
         searchedAt = null
         activeFilter = null
+        skippedIds = emptySet()
+        refreshing = false
         loadingMore = false
         clearOpened()
         notice = null
     }
 }
+
+internal fun ReviewSearch.staleAt(now: Instant) = searchedAt?.plusSeconds(60)?.let { !now.isBefore(it) } ?: true
+
+/** Finds the review item [found] belongs to and hands it to [open]; null while another is still being found. */
+fun ReviewSearch.openObject(api: FrigateApi, found: TrackedObject, open: (ReviewItem) -> Unit): Job? =
+    openMatches(api, listOf(found), open)
 
 private const val WEEK_DAYS = 7L
 

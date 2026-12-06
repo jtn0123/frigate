@@ -190,7 +190,7 @@ private fun LazyListScope.olderClips(state: Remote<Unit>?, onRetry: () -> Unit) 
 
 /** One line saying the next page is being read; a [RetryLine] takes its place if it fails. */
 @Composable
-private fun LoadingLine(text: String, modifier: Modifier = Modifier) {
+internal fun LoadingLine(text: String, modifier: Modifier = Modifier) {
     Row(modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
         Text(
