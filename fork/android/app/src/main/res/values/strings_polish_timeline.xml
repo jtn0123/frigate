@@ -1,0 +1,3 @@
+<resources>
+    <string name="timeline_times_unavailable">Could not load recording times</string>
+</resources>

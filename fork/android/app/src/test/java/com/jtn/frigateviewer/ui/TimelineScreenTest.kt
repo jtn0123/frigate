@@ -5,13 +5,19 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertHasNoClickAction
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertHeightIsEqualTo
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasContentDescription
@@ -27,9 +33,12 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.unit.dp
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.core.app.ApplicationProvider
+import com.jtn.frigateviewer.data.AndroidMediaFiles
 import com.jtn.frigateviewer.data.FrigateApi
+import com.jtn.frigateviewer.data.MediaFiles
 import com.jtn.frigateviewer.data.ReviewItem
 import java.time.LocalDate
 import java.time.ZoneId
@@ -104,10 +113,18 @@ class TimelineScreenTest {
     private val players = mutableListOf<ExoPlayer>()
     private val restore = StateRestorationTester(compose)
     private var recordingMissing = false
+    private val vodRequests = CopyOnWriteArrayList<String>()
     private val asked = CopyOnWriteArrayList<HttpUrl>()
 
-    private fun show(start: Long, expectStrip: Boolean = true, recordings: (RecordedRequest) -> MockResponse? = { null }): AppViewModel {
-        val vm = compose.showApp(serverRule.server, temp.root, scope, restoration = restore, content = { vm ->
+    private fun show(
+        start: Long,
+        expectStrip: Boolean = true,
+        media: MediaFiles? = null,
+        recordings: (RecordedRequest) -> MockResponse? = {
+            null
+        },
+    ): AppViewModel {
+        val vm = compose.showApp(serverRule.server, temp.root, scope, restoration = restore, media = media, content = { vm ->
             CompositionLocalProvider(
                 LocalPlayerFactory provides {
                     it.build().also(players::add)
@@ -122,7 +139,7 @@ class TimelineScreenTest {
                 path.startsWith("/vod/") -> if (recordingMissing) {
                     json("{}", 404)
                 } else {
-                    MockResponse.Builder().onResponseStart(SocketEffect.Stall).build()
+                    MockResponse.Builder().onResponseStart(SocketEffect.Stall).build().also { vodRequests += path }
                 }
                 path == "/api/driveway/recordings/summary" -> summaryReply(request.url)
                 path.startsWith("/api/driveway/recordings") -> recordings(request).also { asked += request.url }
@@ -231,6 +248,21 @@ class TimelineScreenTest {
     }
 
     @Test
+    fun tappingTheStripCentersThatTimeAndTheOverviewOffersTimeSteps() {
+        show(now)
+        val strip = compose.onNodeWithContentDescription("Timeline").performScrollTo()
+        strip.performTouchInput { click(Offset(width * 0.75f, centerY)) }
+        awaitAt(now + 1800)
+        val overview = compose.onNodeWithContentDescription("Day overview").performScrollTo()
+        overview.assertHeightIsAtLeast(48.dp)
+        val step = overview.fetchSemanticsNode().config[SemanticsActions.CustomActions].single { it.label == "Forward 1 hour" }
+        compose.runOnIdle { step.action() }
+        awaitAt(now + 5400)
+        overview.performTouchInput { click(Offset(0f, centerY)) }
+        awaitAt(dayStart)
+    }
+
+    @Test
     fun screenReadersCanStepThroughTime() {
         show(now - 7000)
 
@@ -273,6 +305,16 @@ class TimelineScreenTest {
         val request = asked.single()
         assertEquals("One call for the range", "/api/driveway/recordings/coverage", request.encodedPath)
         assertEquals("${now - 6500}", request.queryParameter("after"))
+    }
+
+    @Test
+    fun emptyFirstWindowOpensTheNextRecordedWindowOnTheSamePlayer() {
+        val start = now - 15000
+        show(start, recordings = ::coverage)
+        awaitAt(now - 7000)
+        val nextPlaylist = "/vod/driveway/start/${start + 7200}/end/${start + 14400}/index.m3u8"
+        compose.awaitMain { nextPlaylist in vodRequests }
+        compose.runOnIdle { assertEquals(nextPlaylist, players.single().currentMediaItem?.localConfiguration?.uri?.path) }
     }
 
     @Test
@@ -340,6 +382,26 @@ class TimelineScreenTest {
         compose.awaitMain { asked.isNotEmpty() }
 
         assertEquals(clock(now - 6500), at())
+    }
+
+    @Test
+    fun retryingCoverageRestoresTheGapAwareClockOnTheSamePlaylist() {
+        var failing = true
+        landscape = true
+        show(now - 6500, expectStrip = false, media = AndroidMediaFiles(ApplicationProvider.getApplicationContext())) { request ->
+            if (failing) json("{}", 503) else coverage(request)
+        }
+        val message = "Could not load recording times"
+        compose.awaitText(message)
+        compose.onNodeWithContentDescription("Hide timeline controls").assertIsOn()
+        val save = compose.onNodeWithContentDescription("Save clip")
+        save.assertIsNotEnabled()
+        failing = false
+        compose.onNode(hasText("Retry") and hasAnySibling(hasText(message))).performScrollTo().performClick()
+        awaitAt(now - 6000)
+        compose.onNodeWithText(message).assertDoesNotExist()
+        save.assertIsEnabled()
+        assertEquals(1, players.size)
     }
 
     @Test
@@ -417,10 +479,12 @@ class TimelineScreenTest {
     }
 
     @Test
-    fun anEmptySummaryEndsAtAPlainEmptyState() {
+    fun anEmptySummaryShowsTheSharedEmptyStateHeading() {
         daysReply = json("[]")
         show(now, expectStrip = false)
         compose.awaitText("No recordings on this day")
+        compose.onNode(hasText("No recordings on this day") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)).assertExists()
+        compose.onNodeWithText(label(day)).assertHasNoClickAction()
         compose.onNodeWithContentDescription("Next recorded day").assertIsNotEnabled()
         compose.onNodeWithContentDescription("Previous recorded day").assertIsNotEnabled()
         compose.onNodeWithContentDescription("Timeline").assertDoesNotExist()
@@ -472,7 +536,10 @@ class TimelineScreenTest {
         holdSummary = latch
         try {
             show(now - 7000, recordings = ::coverage)
-            compose.onNodeWithContentDescription("Loading recorded days").assertExists()
+            val loading = compose.onNodeWithContentDescription("Loading recorded days")
+            loading.assertHeightIsEqualTo(24.dp)
+            val previous = compose.onNodeWithContentDescription("Previous recorded day")
+            assertEquals(previous.fetchSemanticsNode().boundsInRoot.center.y, loading.fetchSemanticsNode().boundsInRoot.center.y, 1f)
             compose.awaitMain { asked.isNotEmpty() }
             assertEquals(clock(now - 7000), at())
         } finally {

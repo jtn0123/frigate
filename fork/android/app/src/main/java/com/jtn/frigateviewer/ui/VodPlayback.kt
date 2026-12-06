@@ -50,6 +50,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -71,7 +72,12 @@ import java.net.HttpURLConnection.HTTP_UNAUTHORIZED
 import kotlinx.coroutines.delay
 
 /** A recording's player, and why it could not play when it could not. */
-internal class VodPlayback(val player: ExoPlayer, val keepFrame: Boolean = false, val api: FrigateApi? = null) {
+internal class VodPlayback(
+    val player: ExoPlayer,
+    val keepFrame: Boolean = false,
+    val api: FrigateApi? = null,
+    val viewPlayer: Player = player,
+) {
     val zoom = ZoomState()
     var error by mutableStateOf<UiText?>(null)
 
@@ -178,6 +184,8 @@ internal fun rememberVodPlayback(
     timelineCamera: String? = null,
     initialPositionMs: Long = 0,
     exportMp4: Boolean = false,
+    continueAtEnd: Boolean = false,
+    onEnded: (() -> Unit)? = null,
     onPosition: ((Long) -> Unit)? = null,
 ): VodPlayback {
     val context = LocalContext.current
@@ -185,11 +193,24 @@ internal fun rememberVodPlayback(
     val sessionLost by rememberUpdatedState(LocalSessionLost.current)
     val playerKey = timelineCamera ?: url
     val resume = rememberSaveable(session.client, playerKey, saver = VodResume.Saver) { VodResume(initialPositionMs) }
+    val continueWindow by rememberUpdatedState(continueAtEnd)
     val playback = remember(session.client, playerKey) {
         val builder = ExoPlayer.Builder(context)
             .setAudioAttributes(VideoAudio, true)
             .setHandleAudioBecomingNoisy(true)
-        VodPlayback(newPlayer(builder).apply { playWhenReady = resume.playOnResume }, keepFrame = timelineCamera != null, api = session.api)
+        val player = newPlayer(builder).apply { playWhenReady = resume.playOnResume }
+        // Media3's Play button rewinds an ended item before calling play(). At a window boundary,
+        // keep the end position so the pending play request continues into the next recording.
+        val viewPlayer = if (timelineCamera == null) {
+            player
+        } else {
+            object : ForwardingPlayer(player) {
+                override fun seekToDefaultPosition() {
+                    if (playbackState != Player.STATE_ENDED || !continueWindow) super.seekToDefaultPosition()
+                }
+            }
+        }
+        VodPlayback(player, keepFrame = timelineCamera != null, api = session.api, viewPlayer = viewPlayer)
     }
     val player = playback.player
     LaunchedEffect(player, url) {
@@ -224,11 +245,18 @@ internal fun rememberVodPlayback(
         }
     }
     StopWhileBackgrounded(player, resume)
+    val latestPosition by rememberUpdatedState(onPosition)
+    val latestEnded by rememberUpdatedState(onEnded)
     if (onPosition != null) {
         // Milliseconds into the playlist, for a timeline to follow while it plays.
         LaunchedEffect(player, url) {
             while (true) {
-                if (player.isPlaying) onPosition(player.currentPosition)
+                if (player.currentMediaItem?.localConfiguration?.uri.toString() == url) {
+                    when {
+                        player.playbackState == Player.STATE_READY -> latestPosition?.invoke(player.currentPosition)
+                        player.finishedPlaying -> latestEnded?.invoke()
+                    }
+                }
                 delay(POSITION_INTERVAL_MS)
             }
         }
@@ -283,7 +311,7 @@ internal fun VodVideo(
                         translationY = zoom.offset.y
                     }
                     it.setKeepContentOnPlayerReset(playback.keepFrame)
-                    it.player = playback.player
+                    it.player = playback.viewPlayer
                     // Play and seek do nothing for a player that failed; Retry is the way on.
                     it.useController = error == null
                     it.keepScreenOn = playing && error == null
@@ -382,6 +410,9 @@ private fun StopWhileBackgrounded(player: Player, intent: VodResume) {
         onDispose { lifecycle.removeObserver(observer) }
     }
 }
+
+/** An automatic handoff is appropriate only when playback reached its end with play still requested. */
+internal val Player.finishedPlaying: Boolean get() = playWhenReady && playbackState == Player.STATE_ENDED
 
 private const val POSITION_INTERVAL_MS = 250L
 
