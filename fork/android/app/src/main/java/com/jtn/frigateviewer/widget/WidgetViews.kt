@@ -81,6 +81,7 @@ private fun RemoteViews.fitCaption(context: Context, id: Int) {
         options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT) in 1..COMPACT_HEIGHT_DP
     setViewVisibility(R.id.widget_status, if (compact) View.GONE else View.VISIBLE)
     setViewVisibility(R.id.widget_large_message, if (compact) View.GONE else View.VISIBLE)
+    setViewVisibility(R.id.widget_refresh_clearance, if (compact) View.VISIBLE else View.GONE)
     setViewVisibility(R.id.widget_compact_caption, if (compact) View.VISIBLE else View.GONE)
 }
 

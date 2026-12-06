@@ -1,8 +1,12 @@
 package com.jtn.frigateviewer.widget
 
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProviderInfo
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
@@ -36,6 +40,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
@@ -124,6 +129,41 @@ class WidgetTest {
         assertEquals(View.VISIBLE, view.text(R.id.widget_badge).visibility)
         assertEquals(View.GONE, view.text(R.id.widget_message).visibility)
         assertTrue(view.text(R.id.widget_status).text.startsWith("Updated"))
+    }
+
+    @Test
+    fun compactLabelEndsBeforeRefreshWithAndWithoutACachedPicture() {
+        val choice = WidgetChoice("back_garden", "Back garden north fence")
+        val options = android.os.Bundle().apply {
+            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 110)
+            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 80)
+        }
+        val manager = AppWidgetManager.getInstance(context)
+        shadowOf(manager).addBoundWidget(7, AppWidgetProviderInfo())
+        manager.updateAppWidgetOptions(7, options)
+        val density = context.resources.displayMetrics.density
+        val width = (110 * density).toInt()
+        val height = (80 * density).toInt()
+        for (cached in listOf(ready(0).picture, null)) {
+            val root = views(context, 7, choice, WidgetContent.CameraOffline(), cached).apply(context, FrameLayout(context)) as ViewGroup
+            val label = root.findViewById<TextView>(R.id.widget_label)
+            val refresh = root.findViewById<View>(R.id.widget_refresh)
+            for (direction in listOf(View.LAYOUT_DIRECTION_LTR, View.LAYOUT_DIRECTION_RTL)) {
+                root.layoutDirection = direction
+                root.measure(
+                    View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY),
+                )
+                root.layout(0, 0, width, height)
+                val bounds = Rect(0, 0, label.width, label.height)
+                root.offsetDescendantRectToMyCoords(label, bounds)
+                assertTrue(if (direction == View.LAYOUT_DIRECTION_LTR) bounds.right < refresh.left else bounds.left > refresh.right)
+                assertEquals(1, label.lineCount)
+                assertTrue(label.layout.getEllipsisCount(0) > 0)
+                assertTrue(root.contentDescription.contains(choice.label))
+            }
+            assertEquals(if (cached == null) "No picture" else "Camera offline", root.text(R.id.widget_problem).text)
+        }
     }
 
     @Test

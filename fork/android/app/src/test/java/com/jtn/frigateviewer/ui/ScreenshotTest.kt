@@ -459,30 +459,38 @@ class ScreenshotTest {
         val at = screenshotMoment() * 1000
         val ready = WidgetContent.Ready(WidgetPicture(frame, at, false), 3)
         val choice = WidgetChoice("driveway", "Driveway")
+        data class Sample(
+            val width: Int,
+            val height: Int,
+            val content: WidgetContent = ready,
+            val camera: WidgetChoice = choice,
+            val cached: WidgetPicture? = ready.picture,
+        )
         val samples = listOf(
-            (180 to 110) to ready,
-            (110 to 80) to ready,
-            (300 to 90) to ready,
-            (135 to 180) to ready,
-            (110 to 80) to WidgetContent.CameraOffline(),
-            (110 to 80) to WidgetContent.SignedOut,
+            Sample(180, 110),
+            Sample(110, 80),
+            Sample(300, 90),
+            Sample(135, 180),
+            Sample(110, 80, WidgetContent.CameraOffline()),
+            Sample(110, 80, WidgetContent.SignedOut),
+            Sample(110, 80, WidgetContent.CameraOffline(), WidgetChoice("back_garden", "Back garden north fence")),
+            Sample(110, 80, WidgetContent.CameraOffline(), cached = null),
         )
         capture {
             Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                samples.forEachIndexed { id, (size, content) ->
-                    val (width, height) = size
+                samples.forEachIndexed { id, sample ->
                     AndroidView(
-                        modifier = Modifier.size(width.dp, height.dp),
+                        modifier = Modifier.size(sample.width.dp, sample.height.dp),
                         factory = {
                             shadowOf(manager).addBoundWidget(id + 1, AppWidgetProviderInfo())
                             manager.updateAppWidgetOptions(
                                 id + 1,
                                 Bundle().apply {
-                                    putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, width)
-                                    putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, height)
+                                    putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, sample.width)
+                                    putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, sample.height)
                                 },
                             )
-                            views(context, id + 1, choice, content, cached = ready.picture, now = at)
+                            views(context, id + 1, sample.camera, sample.content, cached = sample.cached, now = at)
                                 .apply(context, FrameLayout(context))
                         },
                     )
