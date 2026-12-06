@@ -171,6 +171,32 @@ class MainActivityTest {
     }
 
     @Test
+    fun theWidgetBadgeOpensRecentAlertsAcrossAllCamerasFromAnotherFilter() {
+        useServer()
+        ActivityScenario.launch<MainActivity>(widgetIntent()).use { scenario ->
+            awaitText("Activity · last 24 hours")
+            lateinit var activity: MainActivity
+            scenario.onActivity { activity = it }
+            val vm = ViewModelProvider(activity)[AppViewModel::class.java]
+            val launch = activity.intent
+            try {
+                vm.cameraFilter = "driveway"
+                vm.severity = com.jtn.frigateviewer.data.Severity.DETECTION
+                val tap = shadowOf(CameraWidget.reviewIntent(context)).savedIntent
+                InstrumentationRegistry.getInstrumentation().callActivityOnNewIntent(activity, tap)
+                awaitLooper(what = "all-camera alert reviews") {
+                    compose.mainClock.advanceTimeByFrame()
+                    vm.nav.tab == com.jtn.frigateviewer.ui.Tab.REVIEW && vm.nav.overlays.isEmpty() &&
+                        vm.cameraFilter == null && vm.severity == com.jtn.frigateviewer.data.Severity.ALERT
+                }
+            } finally {
+                // ActivityScenario identifies the launched activity by its original intent.
+                activity.intent = launch
+            }
+        }
+    }
+
+    @Test
     fun anotherAppNamingACameraOnlyOpensTheApp() {
         useServer()
         val forged = Intent(context, MainActivity::class.java)

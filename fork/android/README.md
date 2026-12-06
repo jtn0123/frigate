@@ -4,45 +4,34 @@ A native Android client for a [Frigate NVR](https://frigate.video) server, built
 Kotlin and Jetpack Compose.
 Tested server range: Frigate 0.18.x (fork base 0.18.3).
 
-## Features
+## Using the viewer
 
-- **Sign in** with Frigate's own login on port 8971, or with no login on port 5000.
-  For Frigate's self-signed certificate, the app shows its SHA-256 fingerprint once
-  for you to trust, then accepts only that certificate.
-- **Cameras**: every camera as a tile, refreshed from `latest.jpg` every 5 seconds while
-  on screen (every 15 seconds on mobile data or away from home), with its unreviewed
-  count and last activity. One or two columns.
-- **Camera detail**: real-time live video from go2rtc, with HD/SD, mute and fullscreen;
-  the last 15 minutes, hour or 6 hours of recordings; and the camera's activity for
-  the last 24 hours. Live video stops while the app is in the background.
-- **Review**: alerts and detections from the last 24 hours, filtered by severity and
-  camera and grouped by day. Each opens its recording, with Older and Newer to step
-  through. Swipe a row either way to mark it reviewed, with Undo for a few seconds.
-  "Mark all reviewed" asks first.
-- **Settings**: server details, the trusted certificate, whether to track what is left
-  to review (turn it off to drop the counts, badges and Mark reviewed controls and just
-  browse activity), whether opening an item marks it reviewed on the server (on by
-  default, as in the web UI), the color theme (T3 Code's six dark themes), and sign out.
+- **Review** opens the last 24 hours. Choose a day, camera, or severity to narrow the list.
+  Hold an event for a quick preview. Open it to play the recording, step through events,
+  or see the footage before and after. Search supports descriptions when enabled on your server.
+- **Cameras** shows the latest pictures and activity. Open a camera for live video or
+  its recording timeline. Choose a recorded day and move along the strip to find a moment.
+- **Save clip** on an event or timeline lets you adjust the start and end before saving.
+  In **Settings > Saved clips**, play a finished clip from the server, download it, or share it.
+- **Camera alerts** are off until you turn on individual cameras in Settings. You can
+  limit alerts to specific objects. A home-screen widget can show one camera and the
+  number of alerts left to review across all cameras. **Require unlock** hides its picture.
 
-The app reopens on the same screen after Android stops it in the background.
+## Install or update on your phone
 
-## Install on your phone
+For an update, use the owner's release APK signed with the same key as the installed
+app. Open that APK on the phone and choose **Update** to keep your settings. Check
+**Settings > About > App version** for the version and build number.
 
-1. Choose Wi-Fi or USB. For Wi-Fi, turn on **Wireless debugging** and pair the phone with adb if needed.
-   From `fork/android`, run `scripts/install.sh <host:port>` with the connection
-   address on the phone. It builds and installs the release APK for the main user,
-   and keeps a copy with its R8 mapping (see Release signing). Add `--debug` for a
-   debug build.
-2. For USB instead, turn on USB debugging, connect the phone, and run
-   `./gradlew :app:assembleDebug` followed by
-   `adb install --user 0 -r app/build/outputs/apk/debug/app-debug.apk`.
-3. Open **Frigate**, enter the server address, for example `https://192.168.1.10:8971`,
-   with your Frigate username and password, and turn on **Self-signed certificate** if
-   Frigate uses its default one.
-4. Compare the fingerprint the app shows with the one your browser shows for the same
-   address, then tap **Trust**.
+To build and install from this checkout with the release key already configured:
 
-The phone has to reach the server, so use your home network or a VPN when away.
+1. From `fork/android`, run `scripts/release.sh --require-release-key`. The script
+   prints the folder containing the signed `app-release.apk`.
+2. With the phone connected by USB debugging or paired wireless adb, run
+   `adb -s <device> install --user 0 -r <folder>/app-release.apk`.
+3. On first sign-in, enter your Frigate address and credentials. If your server uses a
+   self-signed certificate, compare its fingerprint with the one shown by your browser
+   before choosing **Trust**. Away from home, connect Teleport in WiFiman first.
 
 ### Staying signed in
 

@@ -1,14 +1,22 @@
 package com.jtn.frigateviewer.ui
 
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProviderInfo
+import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.Bundle
+import android.widget.FrameLayout
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.NightsStay
 import androidx.compose.material.icons.outlined.Storage
@@ -33,6 +41,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.SavedStateHandle
 import androidx.test.core.app.ApplicationProvider
 import coil3.ImageLoader
@@ -50,10 +59,16 @@ import com.jtn.frigateviewer.data.ReviewData
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.Session
+import com.jtn.frigateviewer.data.parseStats
 import com.jtn.frigateviewer.tunnel.FakeBackend
 import com.jtn.frigateviewer.tunnel.FakeRoute
 import com.jtn.frigateviewer.tunnel.Reach
 import com.jtn.frigateviewer.tunnel.RemoteAccess
+import com.jtn.frigateviewer.widget.WidgetChoice
+import com.jtn.frigateviewer.widget.WidgetContent
+import com.jtn.frigateviewer.widget.WidgetPicture
+import com.jtn.frigateviewer.widget.WidgetSetupScreen
+import com.jtn.frigateviewer.widget.views
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -74,6 +89,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -336,7 +352,7 @@ class ScreenshotTest {
     fun cameraAlerts() = capture {
         Chrome {
             Column(Modifier.fillMaxWidth().padding(12.dp)) {
-                AlertSection(expanded = true, onExpand = {}) {
+                AlertSection(expanded = true, selectedCount = 1, onExpand = {}) {
                     AlertCameraRows(
                         mapOf("driveway" to "Driveway", "garden" to "Back garden"),
                         mapOf("driveway" to AlertCursor(0)),
@@ -346,6 +362,52 @@ class ScreenshotTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun widgetCameraPicker() = capture {
+        val cameras = listOf("Driveway", "Back garden").map { Camera(it, it, 0, true, emptyMap(), 16, 9) }
+        WidgetSetupScreen(Remote.Ready(cameras), {}, {}) {}
+    }
+
+    @Test
+    fun cameraWidgetSizes() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val manager = AppWidgetManager.getInstance(context)
+        val frame = BitmapFactory.decodeByteArray(driveway, 0, driveway.size)
+        val at = screenshotMoment() * 1000
+        val ready = WidgetContent.Ready(WidgetPicture(frame, at, false), 3)
+        val choice = WidgetChoice("driveway", "Driveway")
+        val sizes = listOf(180 to 110, 110 to 80, 300 to 90, 135 to 180)
+        capture {
+            Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                sizes.forEachIndexed { id, (width, height) ->
+                    AndroidView(
+                        modifier = Modifier.size(width.dp, height.dp),
+                        factory = {
+                            shadowOf(manager).addBoundWidget(id + 1, AppWidgetProviderInfo())
+                            manager.updateAppWidgetOptions(
+                                id + 1,
+                                Bundle().apply {
+                                    putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, width)
+                                    putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, height)
+                                },
+                            )
+                            views(context, id + 1, choice, ready, now = at)
+                                .apply(context, FrameLayout(context))
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun serverHealthStorage() = capture {
+        val stats = parseStats(
+            """{"service":{"storage":{"/media/frigate/recordings/archive":{"total":1048576,"used":946176}}}}""",
+        )
+        HealthScreen(Remote.Ready(stats), { it }, {}, {})
     }
 
     @Test

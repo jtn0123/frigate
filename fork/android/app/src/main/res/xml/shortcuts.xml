@@ -2,7 +2,7 @@
     <shortcut
         android:shortcutId="review"
         android:shortcutShortLabel="@string/rev_tab_review"
-        android:icon="@drawable/ic_notification_camera">
+        android:icon="@drawable/shortcut_review">
         <intent
             android:action="com.jtn.frigateviewer.REVIEW"
             android:targetPackage="@string/shortcut_package"
@@ -11,7 +11,7 @@
     <shortcut
         android:shortcutId="search"
         android:shortcutShortLabel="@string/rev_search"
-        android:icon="@drawable/ic_notification_camera">
+        android:icon="@drawable/shortcut_search">
         <intent
             android:action="com.jtn.frigateviewer.SEARCH"
             android:targetPackage="@string/shortcut_package"

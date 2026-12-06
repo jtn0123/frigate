@@ -60,7 +60,7 @@ internal class AlertNotifications(private val context: Context) {
             NotificationManager.IMPORTANCE_NONE
     }
 
-    fun show(generation: Long, camera: String, batch: AlertBatch) {
+    fun show(generation: Long, camera: String, label: String, batch: AlertBatch) {
         ensureChannel()
         val key = tag(generation, camera)
         val intent = Intent(context, MainActivity::class.java).setAction(ALERT_ACTION).setIdentifier(key)
@@ -72,12 +72,16 @@ internal class AlertNotifications(private val context: Context) {
         } else {
             context.resources.getQuantityString(R.plurals.alert_summary, batch.count, batch.count)
         }
-        post(key, intent, camera, body)
+        val latest = requireNotNull(batch.latest)
+        val labels = latest.labels.filter { it.isNotBlank() }.joinToString { it.replace('_', ' ').replaceFirstChar(Char::uppercase) }
+        val text = if (labels.isEmpty()) body else context.getString(R.string.alert_with_labels, labels, body)
+        post(key, intent, label, text, (latest.startTime * MS_PER_SECOND).toLong())
     }
 
     private fun ensureChannel() {
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, context.getString(R.string.alert_title), NotificationManager.IMPORTANCE_LOW).apply {
+                description = context.getString(R.string.alert_channel_detail)
                 setShowBadge(false)
                 setSound(null, null)
             },
@@ -94,7 +98,7 @@ internal class AlertNotifications(private val context: Context) {
         post(key, intent, context.getString(R.string.alert_login_expired))
     }
 
-    private fun post(key: String, intent: Intent, title: String, body: String? = null) {
+    private fun post(key: String, intent: Intent, title: String, body: String? = null, whenMs: Long? = null) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -105,6 +109,7 @@ internal class AlertNotifications(private val context: Context) {
             key,
             ALERT_ID,
             Notification.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_notification_camera)
+                .apply { if (whenMs != null) setWhen(whenMs).setShowWhen(true) }
                 .setContentTitle(title).setContentText(body).setContentIntent(tap)
                 .setVisibility(Notification.VISIBILITY_SECRET).setAutoCancel(true).setOnlyAlertOnce(true).build(),
         )

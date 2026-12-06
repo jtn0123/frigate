@@ -3,11 +3,14 @@ package com.jtn.frigateviewer.widget
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Intent
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,7 +23,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Login
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.VideocamOff
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -45,7 +47,9 @@ import com.jtn.frigateviewer.ui.AppTheme
 import com.jtn.frigateviewer.ui.EmptyAction
 import com.jtn.frigateviewer.ui.EmptyState
 import com.jtn.frigateviewer.ui.FrigateTheme
+import com.jtn.frigateviewer.ui.Group
 import com.jtn.frigateviewer.ui.LockScreen
+import com.jtn.frigateviewer.ui.Palette
 import com.jtn.frigateviewer.ui.RemoteContent
 import com.jtn.frigateviewer.ui.ScreenHeader
 import com.jtn.frigateviewer.ui.TabSheet
@@ -78,7 +82,7 @@ class WidgetSetupActivity : ComponentActivity() {
             finish()
             return
         }
-        enableEdgeToEdge()
+        enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         readSettings()
         setContent {
             FrigateTheme(theme) {
@@ -165,7 +169,7 @@ fun WidgetSetupScreen(
     onOpenApp: () -> Unit = {},
     onPick: (Camera) -> Unit,
 ) {
-    Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().background(Palette.Chrome)) {
         ScreenHeader(title = stringResource(R.string.widget_setup_title), subtitle = stringResource(R.string.widget_setup_subtitle)) {
             IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, contentDescription = stringResource(R.string.cancel)) }
         }
@@ -184,17 +188,20 @@ fun WidgetSetupScreen(
                     EmptyState(Icons.Outlined.VideocamOff, stringResource(R.string.no_cameras))
                     return@RemoteContent
                 }
-                Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding()) {
-                    list.forEach { camera ->
-                        Text(
-                            camera.label,
-                            style = MaterialTheme.typography.bodyLarge,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(role = Role.Button) { onPick(camera) }
-                                .padding(horizontal = 20.dp, vertical = 16.dp),
-                        )
-                        HorizontalDivider()
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 12.dp, vertical = 16.dp),
+                ) {
+                    Group(title = null) {
+                        list.forEach { camera ->
+                            Text(
+                                camera.label,
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(role = Role.Button) { onPick(camera) }
+                                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                            )
+                        }
                     }
                 }
             }

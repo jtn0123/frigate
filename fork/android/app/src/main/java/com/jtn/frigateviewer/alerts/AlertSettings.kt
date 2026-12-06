@@ -7,8 +7,11 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -25,6 +28,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -35,7 +39,11 @@ import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.data.remote
 import com.jtn.frigateviewer.ui.Group
 import com.jtn.frigateviewer.ui.Info
+import com.jtn.frigateviewer.ui.Palette
 import com.jtn.frigateviewer.ui.Toggle
+import com.jtn.frigateviewer.ui.dayLabel
+import com.jtn.frigateviewer.ui.formatTime
+import com.jtn.frigateviewer.ui.resolve
 import kotlinx.coroutines.launch
 
 @Composable
@@ -43,27 +51,36 @@ internal fun AlertSettings(session: Session, preferences: AlertPreferences, labe
     val settings by session.settingsFlow.collectAsState()
     key(settings.generation) {
         var expanded by rememberSaveable { mutableStateOf(false) }
-        AlertSection(expanded, onExpand = { expanded = !expanded }) {
+        AlertSection(expanded, settings.cameraAlerts.size, onExpand = { expanded = !expanded }) {
             val checked = settings.lastAlertCheckMs
             val last = if (checked > 0) {
-                stringResource(R.string.alert_last_checked, java.text.DateFormat.getDateTimeInstance().format(java.util.Date(checked)))
+                val seconds = checked / 1000.0
+                val stamp = stringResource(R.string.widget_date_time, dayLabel(seconds).resolve(), formatTime(seconds))
+                stringResource(R.string.alert_last_checked, stamp)
             } else {
                 stringResource(R.string.alert_never_checked)
             }
-            Text(last, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyMedium)
+            Text(last, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyMedium, color = Palette.TextSecondary)
             AlertChoices(session, preferences, label)
         }
     }
 }
 
 @Composable
-internal fun AlertSection(expanded: Boolean, onExpand: () -> Unit, content: @Composable () -> Unit) {
+internal fun AlertSection(expanded: Boolean, selectedCount: Int, onExpand: () -> Unit, content: @Composable () -> Unit) {
+    val summary = if (selectedCount == 0) {
+        stringResource(R.string.alert_none_on)
+    } else {
+        pluralStringResource(R.plurals.alert_cameras_on, selectedCount, selectedCount)
+    }
     Group(stringResource(R.string.alert_title)) {
         Info(
             Icons.Outlined.Notifications,
             stringResource(R.string.alert_choose),
-            stringResource(R.string.alert_scope),
+            summary,
             onClick = onExpand,
+            actionLabel = stringResource(if (expanded) R.string.alert_collapse else R.string.alert_expand),
+            trailingIcon = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
         )
         if (expanded) {
             AlertText(R.string.alert_delay)
@@ -106,7 +123,10 @@ private fun AlertChoices(session: Session, preferences: AlertPreferences, label:
     }
     when (val result = access) {
         Remote.Loading -> AlertText(R.string.alert_loading)
-        is Remote.Failed -> TextButton(onClick = { attempt++ }) { Text(stringResource(R.string.alert_retry)) }
+        is Remote.Failed -> {
+            AlertText(R.string.alert_access_failed)
+            TextButton(onClick = { attempt++ }, modifier = Modifier.padding(start = 4.dp)) { Text(stringResource(R.string.retry)) }
+        }
         is Remote.Ready -> {
             val cameras = result.value.cameras
             if (cameras.isEmpty()) AlertText(R.string.alert_no_cameras)
@@ -150,7 +170,12 @@ private fun AlertChoices(session: Session, preferences: AlertPreferences, label:
 
 @Composable
 private fun AlertText(resource: Int) =
-    Text(stringResource(resource), Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodyMedium)
+    Text(
+        stringResource(resource),
+        Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        style = MaterialTheme.typography.bodyMedium,
+        color = Palette.TextSecondary,
+    )
 
 @Composable
 internal fun AlertCameraRows(
@@ -175,13 +200,14 @@ internal fun AlertCameraRows(
                 stringResource(description),
                 subscribed && permitted,
                 { select(name, it) },
+                padding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = if (subscribed) 0.dp else 16.dp),
                 enabled = !paused && (enabled || subscribed),
             )
             if (paused) {
                 TextButton(onClick = { select(name, false) }) { Text(stringResource(R.string.alert_unsubscribe, label)) }
             }
             selected[name]?.let { cursor ->
-                TextButton(onClick = { edit(name) }, enabled = enabled) {
+                TextButton(onClick = { edit(name) }, enabled = enabled, modifier = Modifier.padding(start = 4.dp)) {
                     val labels = cursor.objects.joinToString(", ").ifEmpty { stringResource(R.string.alert_all) }
                     Text(stringResource(R.string.alert_objects, labels))
                 }

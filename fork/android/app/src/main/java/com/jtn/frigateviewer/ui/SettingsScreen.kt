@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.MonitorHeart
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Verified
+import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -71,13 +72,15 @@ fun SettingsScreen(vm: AppViewModel, session: Session) {
                 Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp),
             ) {
-                Group(stringResource(R.string.set_group_server)) {
+                Group(title = null) {
                     Info(
-                        Icons.Outlined.Videocam,
+                        Icons.Outlined.VideoLibrary,
                         stringResource(R.string.saved_clips),
                         stringResource(R.string.clips_on_server),
                         onClick = { vm.nav.push(Overlay.SavedClips()) },
                     )
+                }
+                Group(stringResource(R.string.set_group_server)) {
                     Info(Icons.Outlined.Link, stringResource(R.string.set_address), settings.baseUrl.trimEnd('/'))
                     Info(
                         Icons.Outlined.Person,
@@ -134,7 +137,11 @@ fun SettingsScreen(vm: AppViewModel, session: Session) {
                 UnencryptedConnection(vm, session)
                 AlertSettings(session, vm.alertPreferences, vm::cameraLabel)
                 Group(stringResource(R.string.set_group_about)) {
-                    Info(Icons.Outlined.Info, stringResource(R.string.set_app_version), BuildConfig.VERSION_NAME)
+                    Info(
+                        Icons.Outlined.Info,
+                        stringResource(R.string.set_app_version),
+                        stringResource(R.string.set_version_build, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
+                    )
                     Info(
                         Icons.Outlined.Videocam,
                         stringResource(R.string.set_live_video),
@@ -262,12 +269,17 @@ internal fun Info(
     onClick: (() -> Unit)? = null,
     /** What a tap does, for TalkBack ("Double tap to …"); "Show [label]" unless the row is an action. */
     actionLabel: String? = null,
+    trailingIcon: ImageVector = Icons.Outlined.ChevronRight,
 ) {
-    val clickLabel = actionLabel ?: stringResource(R.string.set_show_row, label)
+    val interaction = if (onClick == null) {
+        Modifier.semantics(mergeDescendants = true) {}
+    } else {
+        Modifier.clickable(onClickLabel = actionLabel ?: stringResource(R.string.set_show_row, label), onClick = onClick)
+    }
     Row(
         Modifier
             .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(onClickLabel = clickLabel, onClick = onClick) else Modifier)
+            .then(interaction)
             .heightIn(min = 72.dp)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -287,7 +299,7 @@ internal fun Info(
         if (onClick !=
             null
         ) {
-            Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = Palette.TextSecondary.copy(alpha = CHEVRON_ALPHA))
+            Icon(trailingIcon, contentDescription = null, tint = Palette.TextSecondary.copy(alpha = CHEVRON_ALPHA))
         }
     }
 }

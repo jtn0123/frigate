@@ -13,7 +13,7 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:importantForAccessibility="no"
-        android:scaleType="fitCenter" />
+        android:scaleType="centerCrop" />
 
     <TextView
         android:id="@+id/widget_message"
@@ -56,18 +56,34 @@
             android:maxLines="3"
             android:textColor="#FFEEEEEE"
             android:textSize="12sp" />
+
+        <FrameLayout
+            android:id="@+id/widget_compact_caption"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:visibility="gone">
+            <TextView
+                android:id="@+id/widget_problem"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="#FFEEEEEE"
+                android:textSize="12sp" />
+        </FrameLayout>
     </LinearLayout>
 
     <TextView
         android:id="@+id/widget_badge"
         android:layout_width="wrap_content"
-        android:layout_height="24dp"
+        android:layout_height="wrap_content"
+        android:minHeight="48dp"
         android:layout_gravity="top|start"
-        android:layout_margin="10dp"
         android:background="@drawable/widget_badge"
         android:gravity="center"
-        android:minWidth="24dp"
-        android:paddingHorizontal="7dp"
+        android:minWidth="48dp"
+        android:paddingHorizontal="19dp"
+        android:paddingVertical="12dp"
         android:textColor="#FFFFFFFF"
         android:textSize="13sp"
         android:textStyle="bold"

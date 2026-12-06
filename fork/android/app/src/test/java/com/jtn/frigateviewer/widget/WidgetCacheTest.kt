@@ -136,7 +136,7 @@ class WidgetCacheTest {
         for (format in listOf("12", "24")) {
             Settings.System.putString(context.contentResolver, Settings.System.TIME_12_24, format)
             val time = DateFormat.getTimeFormat(context).format(fetched)
-            for (days in listOf(0L, 1L)) {
+            for (days in listOf(0L, 1L, 2L)) {
                 val view =
                     views(
                         context,
@@ -146,7 +146,15 @@ class WidgetCacheTest {
                         now = date.plusDays(days).toInstant().toEpochMilli(),
                     )
                 manager.updateAppWidget(7, view)
-                val stamp = if (days == 0L) time else "${DateFormat.getDateFormat(context).format(fetched)} $time"
+                val day = when (days) {
+                    0L -> "Today"
+                    1L -> "Yesterday"
+                    else -> com.jtn.frigateviewer.ui.dayLabel(
+                        date.toLocalDate(),
+                        date.plusDays(days).toLocalDate(),
+                    ).resolve(context.resources)
+                }
+                val stamp = "$day $time"
                 assertEquals("Updated $stamp", text(7, R.id.widget_status))
             }
         }
@@ -655,19 +663,29 @@ class WidgetCacheTest {
     }
 
     @Test
-    fun smallLauncherSizesReserveSpaceForThePictureStatus() {
-        val options = android.os.Bundle().apply {
-            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 110)
-            putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 80)
-        }
-        manager.updateAppWidgetOptions(7, options)
+    fun resizingKeepsTheCameraAndSpokenStatusAndBadgeAcrossSizes() {
         val picture = picture()
-        pictures.save(owner, "yard", picture)
-        runBlocking { updates.local(ids) }
-        val view = shadowOf(manager).getViewFor(7)
-        assertEquals(View.GONE, view.findViewById<View>(R.id.widget_label).visibility)
-        assertEquals("Yard", view.contentDescription)
-        assertTrue(text(7, R.id.widget_status).contains(DateFormat.getTimeFormat(context).format(Date(picture.fetchedAt))))
+        val choice = requireNotNull(WidgetChoices(context)[7])
+        pictures.save(owner, choice.camera, picture)
+        WidgetChoices(context).markUpdated(7)
+        manager.updateAppWidget(7, views(context, 7, choice, WidgetContent.Ready(picture, 2)))
+        for ((width, height) in listOf(110 to 80, 180 to 95, 150 to 200, 180 to 110, 360 to 320)) {
+            val compact = width <= 150 || height <= 95
+            manager.updateAppWidgetOptions(
+                7,
+                android.os.Bundle().apply {
+                    putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, width)
+                    putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, height)
+                },
+            )
+            runBlocking { updates.local(intArrayOf(7), onlyMissing = true) }
+            val view = shadowOf(manager).getViewFor(7)
+            // Robolectric does not implement partiallyUpdateAppWidget. Apply the launcher payload to its existing view.
+            resizedCaption(context, 7).reapply(context, view)
+            assertEquals(View.VISIBLE, view.findViewById<View>(R.id.widget_label).visibility)
+            assertEquals(if (compact) View.GONE else View.VISIBLE, view.findViewById<View>(R.id.widget_status).visibility)
+            assertEquals("Yard, ${text(7, R.id.widget_status)}, 2 alerts to review across all cameras", view.contentDescription)
+        }
     }
 
     @Test

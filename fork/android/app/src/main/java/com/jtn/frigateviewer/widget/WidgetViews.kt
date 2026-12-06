@@ -7,6 +7,7 @@ import android.view.View
 import android.widget.RemoteViews
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.Failure
+import com.jtn.frigateviewer.ui.dayLabel
 import com.jtn.frigateviewer.ui.text
 import java.time.Instant
 import java.time.ZoneId
@@ -30,12 +31,20 @@ internal fun views(
     }
     val label = choice?.label.orEmpty().takeUnless { private }.orEmpty()
     setTextViewText(R.id.widget_label, label)
-    fitLabel(context, id, label)
-    setTextViewText(R.id.widget_status, picture?.let { context.caption(it, now, content) }.orEmpty())
+    val caption = picture?.let { context.caption(it, now, content) }.orEmpty()
+    val problem = if (picture?.offline == true) caption else context.status(content)
+    setTextViewText(R.id.widget_status, caption)
+    setTextViewText(R.id.widget_problem, problem)
+    setViewVisibility(R.id.widget_problem, if (picture != null && problem.isNotEmpty()) View.VISIBLE else View.GONE)
+    fitCaption(context, id)
     setTextViewText(R.id.widget_message, message)
     setViewVisibility(R.id.widget_message, if (picture == null) View.VISIBLE else View.GONE)
     if (picture == null) setImageViewResource(R.id.widget_frame, 0) else setImageViewBitmap(R.id.widget_frame, picture.bitmap)
-    showBadge(context, (content as? WidgetContent.Ready)?.toReview.takeIf { picture != null } ?: 0)
+    val count = (content as? WidgetContent.Ready)?.toReview.takeIf { picture != null } ?: 0
+    val badge = showBadge(context, count)
+    val description = listOf(label, if (picture == null) message else caption, badge).filter(String::isNotEmpty).joinToString(", ")
+    setContentDescription(android.R.id.background, description)
+    setOnClickPendingIntent(R.id.widget_badge, CameraWidget.reviewIntent(context))
     setOnClickPendingIntent(R.id.widget_refresh, CameraWidget.refreshIntent(context, id))
     setOnClickPendingIntent(android.R.id.background, bodyIntent(context, id, choice, content))
 }
@@ -59,12 +68,16 @@ private fun Context.emptyMessage(content: WidgetContent): String = when (content
 private const val COMPACT_WIDTH_DP = 150
 private const val COMPACT_HEIGHT_DP = 95
 
-internal fun RemoteViews.fitLabel(context: Context, id: Int, label: String) {
+internal fun resizedCaption(context: Context, id: Int) = RemoteViews(context.packageName, R.layout.widget_camera).apply {
+    fitCaption(context, id)
+}
+
+private fun RemoteViews.fitCaption(context: Context, id: Int) {
     val options = AppWidgetManager.getInstance(context).getAppWidgetOptions(id)
     val compact = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH) in 1..COMPACT_WIDTH_DP ||
         options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT) in 1..COMPACT_HEIGHT_DP
-    setViewVisibility(R.id.widget_label, if (compact) View.GONE else View.VISIBLE)
-    setContentDescription(android.R.id.background, label.takeIf { compact && it.isNotEmpty() })
+    setViewVisibility(R.id.widget_status, if (compact) View.GONE else View.VISIBLE)
+    setViewVisibility(R.id.widget_compact_caption, if (compact) View.VISIBLE else View.GONE)
 }
 
 private fun bodyIntent(context: Context, id: Int, choice: WidgetChoice?, content: WidgetContent) =
@@ -84,22 +97,25 @@ private fun Context.caption(picture: WidgetPicture, now: Long, content: WidgetCo
     val zone = ZoneId.systemDefault()
     val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
     val time = DateFormat.getTimeFormat(this).format(fetched)
-    val stamp = if (fetched.toInstant().atZone(zone).toLocalDate() == today) {
-        time
-    } else {
-        getString(R.string.widget_date_time, DateFormat.getDateFormat(this).format(fetched), time)
-    }
+    val day = dayLabel(fetched.toInstant().atZone(zone).toLocalDate(), today).resolve(resources)
+    val stamp = getString(R.string.widget_date_time, day, time)
     return listOfNotNull(
         status(content).takeIf(String::isNotEmpty),
         getString(if (content is WidgetContent.CameraOffline) R.string.widget_last_picture else R.string.widget_updated, stamp),
     ).joinToString(" · ")
 }
 
-private fun RemoteViews.showBadge(context: Context, count: Int) {
+private fun RemoteViews.showBadge(context: Context, count: Int): String {
     val number = if (count > MAX_BADGE) context.getString(R.string.widget_badge_more, MAX_BADGE) else count.toString()
     setTextViewText(R.id.widget_badge, number)
-    setContentDescription(R.id.widget_badge, context.resources.getQuantityString(R.plurals.widget_account_alerts, count, count))
+    val description = when {
+        count > MAX_BADGE -> context.getString(R.string.widget_many_alerts, MAX_BADGE)
+        count > 0 -> context.resources.getQuantityString(R.plurals.widget_account_alerts, count, count)
+        else -> ""
+    }
+    setContentDescription(R.id.widget_badge, description)
     setViewVisibility(R.id.widget_badge, if (count > 0) View.VISIBLE else View.GONE)
+    return description
 }
 
 private fun Context.status(content: WidgetContent): String = when (content) {

@@ -44,6 +44,17 @@ internal class StartupCache(
     }
 
     suspend fun restoreAccess(session: ServerSettings, p: Preferences): StartupGrid? {
+        val current = gridFor(session, p)
+        frames.allow(session, current)
+        return current
+    }
+
+    /** The last confirmed label for this account, without reading or changing picture files. */
+    suspend fun cameraLabel(session: ServerSettings, camera: String): String? = access(null) {
+        gridFor(session, preferences.data.first())?.cameras?.find { it.name == camera }?.label
+    }
+
+    private fun gridFor(session: ServerSettings, p: Preferences): StartupGrid? {
         val grid = p[gridKey]?.let {
             try {
                 Json.decodeFromString<StartupGrid>(it)
@@ -51,9 +62,7 @@ internal class StartupCache(
                 null
             }
         }
-        val current = grid?.takeIf { it.owner == session.pictureOwner }
-        frames.allow(session, current)
-        return current
+        return grid?.takeIf { it.owner == session.pictureOwner }
     }
 
     suspend fun save(session: ServerSettings, grid: StartupGrid?) = access(Unit) {

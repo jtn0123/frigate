@@ -18,7 +18,7 @@ import okhttp3.Request
 internal class AlertCheck(
     private val container: AppContainer,
     private val permitted: () -> Boolean,
-    private val post: (Long, String, AlertBatch) -> Unit,
+    private val post: (Long, String, String, AlertBatch) -> Unit,
     private val expired: (Long) -> Unit,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
@@ -112,13 +112,22 @@ internal class AlertCheck(
             }
         }
         if (reserved && batch.count > 0) {
-            // Persist before delivery. A competing poll or process restart cannot replay this batch.
-            store.alerts.update(saved) { current ->
-                if (!current.appLock && permitted() && current.cameraAlerts[camera] == batch.next) post(current.generation, camera, batch)
-                current
-            }
+            postReserved(saved, camera, batch)
         }
         return null
+    }
+
+    private suspend fun postReserved(saved: ServerSettings, camera: String, batch: AlertBatch) {
+        val label = store.startup.cameraLabel(saved, camera) ?: camera.replace('_', ' ').replaceFirstChar(Char::uppercase)
+        // Persist before delivery. A competing poll or process restart cannot replay this batch.
+        store.alerts.update(saved) { current ->
+            if (!current.appLock && permitted() &&
+                current.cameraAlerts[camera] == batch.next
+            ) {
+                post(current.generation, camera, label, batch)
+            }
+            current
+        }
     }
 }
 

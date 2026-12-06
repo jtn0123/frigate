@@ -116,6 +116,9 @@ class WidgetTest {
     @Test
     fun showsTheCameraAndItsBadge() {
         val view = shown(choice, ready(3))
+        assertEquals(ImageView.ScaleType.CENTER_CROP, view.findViewById<ImageView>(R.id.widget_frame).scaleType)
+        assertEquals(android.view.ViewGroup.LayoutParams.WRAP_CONTENT, view.text(R.id.widget_badge).layoutParams.height)
+        assertTrue(view.text(R.id.widget_badge).minimumHeight > 0)
         assertEquals("Front door", view.text(R.id.widget_label).text)
         assertEquals("3", view.text(R.id.widget_badge).text)
         assertEquals(View.VISIBLE, view.text(R.id.widget_badge).visibility)
@@ -125,7 +128,9 @@ class WidgetTest {
 
     @Test
     fun capsTheBadgeAndHidesItAtZero() {
-        assertEquals("99+", shown(choice, ready(150)).text(R.id.widget_badge).text)
+        val badge = shown(choice, ready(150)).text(R.id.widget_badge)
+        assertEquals("99+", badge.text)
+        assertEquals("More than 99 alerts to review across all cameras", badge.contentDescription)
         assertEquals(View.GONE, shown(choice, ready(0)).text(R.id.widget_badge).visibility)
     }
 
@@ -166,6 +171,7 @@ class WidgetTest {
         assertNotNull(image.drawable)
         for (state in listOf(WidgetContent.SignedOut, WidgetContent.Locked)) {
             views(context, 7, choice, state).reapply(context, view)
+            assertEquals(view.text(R.id.widget_message).text, view.contentDescription)
             assertNull(image.drawable)
             assertEquals(View.GONE, view.text(R.id.widget_badge).visibility)
             assertEquals("", view.text(R.id.widget_label).text)

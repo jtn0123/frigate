@@ -678,8 +678,8 @@ class AppViewModel(
         session?.api?.let { reviewStore.undo(it, notice) }
     }
 
-    /** Leaves any open screens for the Review tab, filtered to one camera and severity. */
-    fun showReviews(camera: String, severity: Severity) {
+    /** Leaves any open screens for the Review tab, filtered to a severity and optionally a camera. */
+    fun showReviews(camera: String?, severity: Severity) {
         reviewStore.calendar.reset()
         nav.clear()
         cameraFilter = camera
