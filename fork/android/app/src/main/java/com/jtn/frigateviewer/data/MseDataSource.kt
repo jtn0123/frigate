@@ -127,7 +127,7 @@ class MseStream(
         override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
             val error = when (response?.code) {
                 HTTP_UNAUTHORIZED -> AuthException("Not authorized for live video (HTTP $HTTP_UNAUTHORIZED)")
-                HTTP_FORBIDDEN -> HttpException(HTTP_FORBIDDEN, FrigateApi.NOT_ALLOWED)
+                HTTP_FORBIDDEN -> HttpException(HTTP_FORBIDDEN, FrigateApi.NOT_ALLOWED, response.request.url.encodedPath)
                 else -> IOException("Live stream connection failed", t)
             }
             deliver(webSocket, Event.Failed(error))

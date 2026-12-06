@@ -1,7 +1,8 @@
 package com.jtn.frigateviewer.ui
 
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -44,11 +45,10 @@ internal fun ServerVersionNotice(client: OkHttpClient, version: Remote<String>) 
     if (version !is Remote.Ready) return
     val state = remember(client, version) { notices.getOrPut(client) { ServerVersionNoticeState(version.value) } }
     state.warning?.let { warning ->
-        Column {
-            InfoNotice(stringResource(warning, TESTED_SERVER_SERIES))
-            TextButton(onClick = {
-                state.warning = null
-            }, modifier = Modifier.padding(horizontal = 16.dp)) { Text(stringResource(R.string.server_notice_dismiss)) }
+        InfoNotice(stringResource(warning, TESTED_SERVER_SERIES)) {
+            TextButton(onClick = { state.warning = null }, contentPadding = PaddingValues(0.dp)) {
+                Text(stringResource(R.string.server_notice_dismiss), Modifier.widthIn(min = ButtonDefaults.MinWidth))
+            }
         }
     }
 }

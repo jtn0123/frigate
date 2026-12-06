@@ -7,6 +7,7 @@ import androidx.annotation.VisibleForTesting
 import com.jtn.frigateviewer.alerts.AlertWork
 import com.jtn.frigateviewer.data.AndroidMediaFiles
 import com.jtn.frigateviewer.data.SettingsStore
+import com.jtn.frigateviewer.data.requestWarning
 import com.jtn.frigateviewer.tunnel.AndroidDirectRoute
 import com.jtn.frigateviewer.tunnel.RemoteAccess
 import com.jtn.frigateviewer.tunnel.TunnelLog
@@ -20,6 +21,11 @@ import kotlinx.coroutines.launch
 
 /** Holds what outlives an activity, in its [container]: the tunnel, which the widget's requests use too while it is up. */
 class FrigateApp : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        requestWarning = { Log.w("FrigateRequest", it) }
+    }
+
     @Volatile private var built: AppContainer? = null
 
     /**

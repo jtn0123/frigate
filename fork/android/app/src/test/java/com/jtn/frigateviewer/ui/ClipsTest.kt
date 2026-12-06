@@ -263,7 +263,7 @@ class ClipsTest {
         compose.onNodeWithText("Save").performClick()
         compose.awaitMain { vm.clips.states["r1"] is ClipState.Failed }
 
-        compose.onNodeWithText("Could not save the clip (No recordings for this time range.)").assertExists()
+        compose.onNodeWithText("Could not save the clip (No recordings for this time range)").assertExists()
         assertTrue("Nothing saved", media.saved.isEmpty())
     }
 

@@ -83,7 +83,7 @@ class FrigateApi(private val client: OkHttpClient, baseUrl: String) {
             cookies.firstOrNull { it.cookieName == ServerSettings.DEFAULT_TOKEN_COOKIE }
                 ?: cookies.firstOrNull { it.token.isJwt() }
                 ?: cookies.firstOrNull()
-                ?: throw IOException("Login succeeded but no token was returned")
+                ?: throw AppIOException(AppIssue.MISSING_LOGIN_TOKEN)
         }
     }
 
@@ -143,7 +143,7 @@ class FrigateApi(private val client: OkHttpClient, baseUrl: String) {
                     call.execute().use { response ->
                         when {
                             response.code == HTTP_UNAUTHORIZED -> throw AuthException("Not authorized (HTTP ${response.code})")
-                            response.code == HTTP_FORBIDDEN -> throw HttpException(response.code, NOT_ALLOWED)
+                            response.code == HTTP_FORBIDDEN -> throw HttpException(response.code, NOT_ALLOWED, request.url.encodedPath)
                             !response.isSuccessful -> throw HttpException(
                                 response.code,
                                 "HTTP ${response.code} for ${request.url.encodedPath}",
@@ -252,7 +252,7 @@ class FrigateApi(private val client: OkHttpClient, baseUrl: String) {
             } catch (e: IOException) {
                 e
             }
-            return pin.seen ?: throw (failure ?: IOException("The server did not present a certificate"))
+            return pin.seen ?: throw (failure ?: AppIOException(AppIssue.MISSING_CERTIFICATE))
         }
 
         private fun JsonObject.obj(key: String): JsonObject? = this[key] as? JsonObject
@@ -282,7 +282,7 @@ internal suspend fun Session.freshProfile(): Profile = suspendCancellableCorouti
                     when (it.code) {
                         HTTP_UNAUTHORIZED -> throw AuthException("Profile refused")
                         java.net.HttpURLConnection.HTTP_OK -> frigateJson.decodeFromString<Profile>(it.body.string())
-                        else -> throw HttpException(it.code, "Profile unavailable")
+                        else -> throw HttpException(it.code, "Profile unavailable", request.url.encodedPath)
                     }
                 }
             }

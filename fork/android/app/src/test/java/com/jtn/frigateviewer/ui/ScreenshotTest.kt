@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.NightsStay
+import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -22,12 +23,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.SavedStateHandle
@@ -42,6 +45,7 @@ import com.jtn.frigateviewer.alerts.AlertSection
 import com.jtn.frigateviewer.data.Camera
 import com.jtn.frigateviewer.data.ExportInfo
 import com.jtn.frigateviewer.data.FrigateApi
+import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ReviewData
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.ServerSettings
@@ -108,6 +112,14 @@ class ScreenshotTest {
         val remote = RemoteAccess(storeScope, store, FakeBackend(), FakeRoute(Reach.NO_NETWORK), "test.viewer")
         val vm = AppViewModel(SavedStateHandle(), store, remoteAccess = remote)
         capture { LoginScreen(vm) }
+    }
+
+    @Test
+    fun enabledConnect() {
+        val vm = viewModel()
+        compose.setContent { FrigateTheme(AppTheme.T3_CHAT) { LoginScreen(vm) } }
+        compose.onNodeWithText("Server address").performTextReplacement("https://example.test")
+        compose.onNodeWithText("Connect").assertIsEnabled().captureRoboImage(roborazziOptions = options)
     }
 
     @Test
@@ -379,6 +391,16 @@ class ScreenshotTest {
         capture {
             Box(Modifier.fillMaxSize().padding(26.dp), contentAlignment = Alignment.Center) {
                 ClipRangeForm(at, at + 120, at + 120, ongoing = true, onDismiss = {}) {}
+            }
+        }
+    }
+
+    @Test
+    fun serverVersionNotice() = capture {
+        Column(Modifier.padding(12.dp)) {
+            Group(stringResource(R.string.set_group_server)) {
+                ServerVersionNotice(OkHttpClient(), Remote.Ready("0.19.0"))
+                Info(Icons.Outlined.Storage, stringResource(R.string.set_frigate_version), "0.19.0")
             }
         }
     }
