@@ -1,7 +1,10 @@
 package com.jtn.frigateviewer.data
 
+import java.io.EOFException
 import java.io.IOException
 import java.net.ConnectException
+import java.net.ProtocolException
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import javax.net.ssl.SSLHandshakeException
@@ -32,8 +35,8 @@ class ResultTest {
         assertEquals(Failure.Http(500, "/api/review"), failureOf(HttpException(500, "HTTP 500", "/api/review")))
         assertEquals(Failure.CertificateRejected, failureOf(SSLHandshakeException("untrusted")))
         assertEquals(Failure.InvalidAddress, failureOf(InvalidAddressException()))
-        assertEquals(Failure.Other("odd"), failureOf(IOException("odd")))
-        assertEquals(Failure.Other("IOException"), failureOf(IOException()))
+        assertEquals(Failure.Other, failureOf(IOException("odd")))
+        assertEquals(Failure.Other, failureOf(IOException()))
     }
 
     @Test
@@ -70,7 +73,10 @@ class ResultTest {
     }
 
     @Test
-    fun aFailureTheAppDescribesItselfKeepsItsText() {
-        assertEquals(Remote.Failed(Failure.Other("Not signed in")), Remote.Failed("Not signed in"))
+    fun aDroppedConnectionIsOfflineEvenWhenTheNetworkLibraryWrapsIt() {
+        for (cause in listOf(SocketException("reset"), EOFException(), ProtocolException())) {
+            assertEquals(Failure.Offline, failureOf(cause))
+            assertEquals(Failure.Offline, failureOf(IOException("connection failed", cause)))
+        }
     }
 }

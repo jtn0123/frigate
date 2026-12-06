@@ -2,6 +2,7 @@ package com.jtn.frigateviewer.data
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.sqlite.SQLiteFullException
 import android.net.Uri
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
@@ -48,13 +49,19 @@ class AndroidMediaFiles(private val context: Context) : MediaFiles {
             put(MediaStore.MediaColumns.RELATIVE_PATH, directory)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
-        val uri = resolver.insert(collection, values) ?: throw IOException("Could not create media")
+        val uri =
+            mediaOperation(AppIssue.MEDIA_CREATE) { resolver.insert(collection, values) } ?: throw AppIOException(AppIssue.MEDIA_CREATE)
         var published = false
         try {
-            resolver.openOutputStream(uri)?.use { write(it) } ?: throw IOException("Could not write media")
+            val stream =
+                mediaOperation(AppIssue.MEDIA_WRITE) { resolver.openOutputStream(uri) } ?: throw AppIOException(AppIssue.MEDIA_WRITE)
+            MediaOutput(stream).use { write(it) }
             ensureActive()
             val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
-            if (resolver.update(uri, done, null, null) != 1) throw IOException("Could not publish media")
+            val updated = mediaOperation(AppIssue.MEDIA_PUBLISH) { resolver.update(uri, done, null, null) }
+            if (updated != 1) {
+                throw AppIOException(AppIssue.MEDIA_PUBLISH)
+            }
             published = true
             uri.toString()
         } finally {
@@ -84,4 +91,23 @@ class AndroidMediaFiles(private val context: Context) : MediaFiles {
         /** Where Coil keeps its disk cache by default; the app turns it off, but earlier versions used it. */
         const val IMAGE_CACHE_DIR = "image_cache"
     }
+}
+
+/** Classify only the local writes. Reading a download can fail inside the same save. */
+internal class MediaOutput(private val stream: OutputStream) : OutputStream() {
+    override fun write(b: Int) = mediaOperation(AppIssue.MEDIA_WRITE) { stream.write(b) }
+
+    override fun write(b: ByteArray, off: Int, len: Int) = mediaOperation(AppIssue.MEDIA_WRITE) { stream.write(b, off, len) }
+
+    override fun flush() = mediaOperation(AppIssue.MEDIA_WRITE) { stream.flush() }
+
+    override fun close() = mediaOperation(AppIssue.MEDIA_WRITE) { stream.close() }
+}
+
+private inline fun <T> mediaOperation(issue: AppIssue, block: () -> T): T = try {
+    block()
+} catch (e: IOException) {
+    throw AppIOException(issue, e)
+} catch (e: SQLiteFullException) {
+    throw AppIOException(issue, e)
 }

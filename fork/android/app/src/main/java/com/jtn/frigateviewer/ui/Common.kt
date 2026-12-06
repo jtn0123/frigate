@@ -101,10 +101,13 @@ fun RetryLine(text: String, modifier: Modifier = Modifier, onRetry: () -> Unit) 
 
 /** A short informational notice on a sheet or above the signed-in screens. */
 @Composable
-internal fun InfoNotice(text: String, modifier: Modifier = Modifier) {
-    Row(modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Icon(Icons.Outlined.Info, contentDescription = null, tint = Palette.TextSecondary, modifier = Modifier.size(20.dp))
-        Text(text, style = MaterialTheme.typography.bodyMedium, color = Palette.TextSecondary)
+internal fun InfoNotice(text: String, modifier: Modifier = Modifier, action: (@Composable () -> Unit)? = null) {
+    Row(modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Icon(Icons.Outlined.Info, contentDescription = null, tint = Palette.TextSecondary)
+        Column {
+            Text(text, style = MaterialTheme.typography.bodyMedium, color = Palette.TextSecondary)
+            action?.invoke()
+        }
     }
 }
 

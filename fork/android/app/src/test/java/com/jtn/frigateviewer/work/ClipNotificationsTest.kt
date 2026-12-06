@@ -60,7 +60,7 @@ class ClipNotificationsTest {
 
     @Test
     fun failedNotificationHidesClipNameAndReasonOnLockScreen() {
-        notifications.failed(request, Failure.Other("No recordings found"))
+        notifications.failed(request, Failure.Other)
 
         val posted = shadowOf(manager).allNotifications.single()
         assertPrivateWithGenericPublicVersion(posted, "Clip failed")

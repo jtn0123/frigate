@@ -1,5 +1,7 @@
 package com.jtn.frigateviewer.ui
 
+import com.jtn.frigateviewer.data.AppIOException
+import com.jtn.frigateviewer.data.AppIssue
 import com.jtn.frigateviewer.data.AuthException
 import com.jtn.frigateviewer.data.AuthResource
 import com.jtn.frigateviewer.data.CertificateUntrustedException
@@ -54,6 +56,18 @@ class FailureTextTest {
         )
         assertEquals(true, Failure.CertificateRejected.text.english().startsWith("Certificate not trusted"))
         assertEquals("Something went wrong", describeError(java.io.IOException("Unexpected bytes at /api/example")).english())
+    }
+
+    @Test
+    fun signInAndLocalStorageFailuresKeepTheirSpecificReasons() {
+        val reasons = mapOf(
+            AppIssue.MISSING_LOGIN_TOKEN to "Sign-in succeeded, but the server did not return a session token",
+            AppIssue.MISSING_CERTIFICATE to "The server did not present a certificate",
+            AppIssue.MEDIA_CREATE to "Could not create the file on this phone",
+            AppIssue.MEDIA_WRITE to "Could not write the file on this phone. Check the available storage",
+            AppIssue.MEDIA_PUBLISH to "Could not add the file to the gallery",
+        )
+        reasons.forEach { (issue, expected) -> assertEquals(expected, describeError(AppIOException(issue)).english()) }
     }
 
     @Test

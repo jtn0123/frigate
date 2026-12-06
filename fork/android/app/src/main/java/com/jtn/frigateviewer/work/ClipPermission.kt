@@ -2,6 +2,7 @@ package com.jtn.frigateviewer.work
 
 import android.Manifest
 import android.content.Context
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.AlertDialog
@@ -21,6 +22,7 @@ import com.jtn.frigateviewer.alerts.hasPostPermission
 /** The save already started. Permission only controls Android's result notification. */
 @Composable
 internal fun rememberClipPermissionRequest(): () -> Unit {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return {}
     val context = LocalContext.current
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     var explain by rememberSaveable { mutableStateOf(false) }
