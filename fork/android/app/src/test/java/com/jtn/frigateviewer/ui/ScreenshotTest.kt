@@ -33,6 +33,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -63,6 +64,8 @@ import java.io.File
 import java.io.IOException
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -70,6 +73,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
 import okhttp3.OkHttpClient
 import okio.Buffer
 import org.junit.After
@@ -567,7 +571,11 @@ class ScreenshotTest {
     }
 
     /** A fixed local date and clock keep day headings and relative times stable in every time zone. */
-    private fun historyScreen(partial: Boolean = false, show: (AppViewModel) -> Unit) {
+    private fun historyScreen(
+        partial: Boolean = false,
+        routes: (RecordedRequest, Long) -> MockResponse? = { _, _ -> null },
+        show: (AppViewModel) -> Unit,
+    ) {
         MockWebServer().use { server ->
             server.start()
             val day = LocalDate.of(2020, 10, 14)
@@ -579,7 +587,7 @@ class ScreenshotTest {
             val vm = compose.showApp(server, temp.root, storeScope, settings = { it.copy(markReviewedOnOpen = false) }, content = { vm ->
                 CompositionLocalProvider(LocalClock provides { noon * 1000 }) { FrigateTheme { Phone(false) { App(vm) } } }
             }) { request ->
-                when (request.url.encodedPath) {
+                routes(request, noon) ?: when (request.url.encodedPath) {
                     "/api/fork/app/config" -> json("""{"cameras":{"driveway":{"friendly_name":"Driveway"}}}""")
                     "/api/profile" -> json("""{"username":"viewer","allowed_cameras":["driveway"]}""")
                     "/api/review" -> if (partial) busy.page(request) else json(review)
@@ -589,7 +597,7 @@ class ScreenshotTest {
                     )
                     "/api/recordings/summary" -> json("""{"$day":true,"${day.minusDays(1)}":true}""")
                     "/api/review/summary" -> json("""{"$day":{"total_alert":1,"total_detection":0}}""")
-                    "/api/labels" -> json("""["person"]""")
+                    "/api/labels" -> json("""["person","license_plate"]""")
                     else -> if (request.url.encodedPath.endsWith(".webp")) {
                         MockResponse.Builder().body(Buffer().write(driveway)).build()
                     } else {
@@ -640,8 +648,65 @@ class ScreenshotTest {
     fun searchByDay() = historyScreen {
         compose.onNodeWithContentDescription("Search older").performClick()
         compose.awaitMain { compose.onAllNodes(hasContentDescription("Person: Alex", substring = true)).fetchSemanticsNodes().isNotEmpty() }
-        compose.awaitText("Person")
+        compose.awaitText("License plate")
         compose.onRoot().captureRoboImage(roborazziOptions = options)
+    }
+
+    @Test
+    fun searchOpeningDescription() {
+        val reply = CountDownLatch(1)
+        historyScreen(routes = { request, noon ->
+            when (request.url.encodedPath) {
+                "/api/fork/app/config" -> json("""{"cameras":{"driveway":{}},"semantic_search":{"enabled":true}}""")
+                "/api/events/search" -> json(
+                    """[{"id":"plate","camera":"driveway","label":"license_plate","start_time":$noon,
+                        "data":{"description":"A delivery van pulls into the driveway."}}]""",
+                )
+                "/api/review/event/plate" -> {
+                    check(reply.await(10, TimeUnit.SECONDS))
+                    json("{}", 404)
+                }
+                else -> null
+            }
+        }) { vm ->
+            compose.runOnIdle {
+                vm.search.inputs = SearchInputs(query = "delivery van")
+                vm.nav.push(Overlay.Search)
+            }
+            compose.awaitText("A delivery van pulls into the driveway.")
+            try {
+                compose.onNodeWithText("A delivery van pulls into the driveway.").performClick()
+                compose.onNodeWithContentDescription("Opening result…", useUnmergedTree = true).assertExists()
+                compose.onRoot().captureRoboImage(roborazziOptions = options)
+            } finally {
+                reply.countDown()
+            }
+        }
+    }
+
+    @Test
+    fun searchLoadingMore() {
+        val reply = CountDownLatch(1)
+        historyScreen(partial = true, routes = { request, _ ->
+            if (request.url.encodedPath == "/api/review" && request.url.queryParameter("limit") == "201") {
+                check(reply.await(10, TimeUnit.SECONDS))
+                json("[]")
+            } else {
+                null
+            }
+        }) { vm ->
+            compose.runOnIdle { vm.nav.push(Overlay.Search) }
+            compose.awaitMain { (vm.search.results as? Remote.Ready)?.value?.hasMore == true }
+            val list = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+            list.performScrollToIndex(201)
+            try {
+                compose.onNodeWithText("Show more").performClick()
+                compose.awaitText("Loading more…")
+                compose.onRoot().captureRoboImage(roborazziOptions = options)
+            } finally {
+                reply.countDown()
+            }
+        }
     }
 
     @Test

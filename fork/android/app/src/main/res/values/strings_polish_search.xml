@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="search_loading_more">Loading more…</string>
+    <string name="search_opening_result">Opening result…</string>
+    <string name="search_previous">Previous</string>
+    <string name="search_next">Next</string>
+</resources>
