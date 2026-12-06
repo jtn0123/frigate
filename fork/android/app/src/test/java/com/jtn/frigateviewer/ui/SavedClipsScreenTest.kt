@@ -195,7 +195,7 @@ class SavedClipsScreenTest {
         paged = true
         olderFails = true
         holdOlder = CountDownLatch(1)
-        open()
+        val vm = open()
         val list = compose.onNode(hasScrollToKeyAction())
         list.performScrollToKey("old99")
         // The row after the last clip says the next page is on its way.
@@ -203,15 +203,15 @@ class SavedClipsScreenTest {
         list.performScrollToKey("older")
         compose.awaitText("Loading older clips")
         holdOlder?.countDown()
-        compose.awaitText("Couldn’t load older clips")
+        compose.awaitText("Could not load older clips")
         assertEquals("A failed page is not asked for again until Retry", 2, pages.size)
 
         olderFails = false
-        compose.onNode(hasText("Retry") and hasAnySibling(hasText("Couldn’t load older clips"))).performClick()
-        compose.awaitMain { pages.size == 3 }
+        compose.onNode(hasText("Retry") and hasAnySibling(hasText("Could not load older clips"))).performClick()
+        compose.awaitMain { vm.clips.savedList.rows.any { it.id == "old104" } }
         list.performScrollToKey("old104")
         compose.awaitText("Older 104")
-        compose.onNodeWithText("Couldn’t load older clips").assertDoesNotExist()
+        compose.onNodeWithText("Could not load older clips").assertDoesNotExist()
         compose.onNodeWithText("Loading older clips").assertDoesNotExist()
         assertEquals(
             "Each page starts after the last row read, and a short page is the last",
@@ -224,10 +224,10 @@ class SavedClipsScreenTest {
     fun aClipInProgressOnAnOlderPageIsFollowedUntilReady() {
         paged = true
         olderMaking = true
-        open()
+        val vm = open()
         val list = compose.onNode(hasScrollToKeyAction())
         list.performScrollToKey("old99")
-        compose.awaitMain { pages.size == 2 }
+        compose.awaitMain { vm.clips.savedList.rows.any { it.id == "old$MAKING_OLDER" } }
         list.performScrollToKey("old$MAKING_OLDER")
         compose.awaitText("Older $MAKING_OLDER")
         compose.onNodeWithContentDescription("Play, Older $MAKING_OLDER").assertDoesNotExist()
@@ -245,7 +245,7 @@ class SavedClipsScreenTest {
         val vm = open()
         val list = compose.onNode(hasScrollToKeyAction())
         list.performScrollToKey("old99")
-        compose.awaitMain { pages.size == 2 }
+        compose.awaitMain { vm.clips.savedList.rows.any { it.id == "old104" } }
         list.performScrollToKey("old104")
         compose.awaitText("Older 104")
         compose.onNodeWithContentDescription("Play, Older 104").performClick()

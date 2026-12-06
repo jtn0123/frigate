@@ -1,7 +1,9 @@
 package com.jtn.frigateviewer.ui
 
 import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.data.AppIssue
 import com.jtn.frigateviewer.data.AuthResource
+import com.jtn.frigateviewer.data.ExportIssue
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.failureOf
@@ -35,11 +37,7 @@ val Failure.text: UiText
         Failure.Offline -> uiText(R.string.failure_offline)
         Failure.Timeout -> uiText(R.string.failure_timeout)
         Failure.Forbidden -> uiText(R.string.failure_forbidden)
-        is Failure.Http -> when {
-            reason != null -> UiText.Plain(reason)
-            path != null -> uiText(R.string.failure_http_path, code.toString(), path)
-            else -> uiText(R.string.failure_http, code)
-        }
+        is Failure.Http -> reason?.let(UiText::Plain) ?: uiText(R.string.failure_http, code)
         Failure.BadResponse -> uiText(R.string.failure_bad_response)
         Failure.InvalidAddress -> uiText(R.string.failure_invalid_address)
         Failure.CertificateChanged -> uiText(R.string.failure_certificate_changed)
@@ -48,7 +46,19 @@ val Failure.text: UiText
         Failure.Cancelled -> uiText(R.string.auth_request_cancelled)
         Failure.Reconnecting -> uiText(R.string.auth_reconnecting)
         is Failure.Refused -> uiText(resource.message)
-        is Failure.Other -> UiText.Plain(detail)
+        is Failure.Export -> when (issue) {
+            ExportIssue.NOT_STARTED -> uiText(R.string.clip_export_not_started)
+            ExportIssue.STOPPED -> uiText(R.string.clip_export_stopped)
+            ExportIssue.TIMED_OUT -> uiText(R.string.clip_export_timed_out)
+            ExportIssue.UNCONFIRMED -> uiText(R.string.clip_export_unconfirmed)
+            ExportIssue.FAILED -> reason?.let { uiText(R.string.clip_export_reason, it) } ?: uiText(R.string.clips_export_error)
+        }
+        AppIssue.MISSING_LOGIN_TOKEN -> uiText(R.string.login_missing_token)
+        AppIssue.MISSING_CERTIFICATE -> uiText(R.string.login_missing_certificate)
+        AppIssue.MEDIA_CREATE -> uiText(R.string.media_create_failed)
+        AppIssue.MEDIA_WRITE -> uiText(R.string.media_write_failed)
+        AppIssue.MEDIA_PUBLISH -> uiText(R.string.media_publish_failed)
+        Failure.Other -> uiText(R.string.failure_unknown)
     }
 
 /** A short, user-facing reason for a failed request. */

@@ -11,7 +11,6 @@ import com.jtn.frigateviewer.data.failureOf
 import com.jtn.frigateviewer.data.reviews
 import com.jtn.frigateviewer.data.snapshot
 import java.io.IOException
-import java.net.SocketException
 import java.util.concurrent.ConcurrentHashMap
 import javax.net.ssl.SSLException
 import kotlinx.coroutines.async
@@ -101,9 +100,8 @@ internal suspend fun FrigateApi.loadFrame(camera: String): WidgetContent = try {
     val reason = failureOf(e)
     WidgetContent.Failed(
         when {
-            reason !is Failure.Other -> reason
+            reason != Failure.Other -> reason
             e is SSLException -> Failure.CertificateRejected
-            e is SocketException -> Failure.Offline
             else -> Failure.BadResponse
         },
     )

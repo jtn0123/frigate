@@ -403,11 +403,11 @@ class TimelineScreenTest {
         daysReply = json("{}", 500)
         eventStatus = 500
         show(now - 900)
-        compose.awaitText("Couldn’t load events")
+        compose.awaitText("Could not load events")
         assertEquals(clock(now - 900), at())
         daysReply = json("""[{"day":"$day"},{"day":"$olderDay"}]""")
         eventStatus = 200
-        for (message in listOf("Couldn’t load recorded days", "Couldn’t load events")) {
+        for (message in listOf("Could not load recorded days", "Could not load events")) {
             compose.onNode(hasText("Retry") and hasAnySibling(hasText(message))).performScrollTo().performClick()
             compose.awaitMain { compose.onAllNodes(hasText(message)).fetchSemanticsNodes().isEmpty() }
         }
@@ -487,7 +487,7 @@ class TimelineScreenTest {
     fun malformedSummaryDateOffersRetryWithoutStoppingPlayback() {
         daysReply = json("""[{"day":"2024-02-31"}]""")
         show(now - 900)
-        compose.awaitText("Couldn’t load recorded days")
+        compose.awaitText("Could not load recorded days")
         assertEquals(clock(now - 900), at())
     }
 

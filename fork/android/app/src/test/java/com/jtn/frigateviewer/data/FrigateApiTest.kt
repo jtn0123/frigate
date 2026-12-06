@@ -58,6 +58,14 @@ class FrigateApiTest {
     }
 
     @Test
+    fun signInWithoutItsSessionCookieAndHttpWithoutACertificateReportTheCause() = runTest {
+        server.enqueue(MockResponse.Builder().body("{}").build())
+        assertEquals(Remote.Failed(AppIssue.MISSING_LOGIN_TOKEN), remote { api().login("admin", "pw") })
+        server.enqueue(MockResponse.Builder().body("0.19.0").build())
+        assertEquals(Remote.Failed(AppIssue.MISSING_CERTIFICATE), remote { FrigateApi.serverCertificate(server.url("/").toString()) })
+    }
+
+    @Test
     fun logoutEndsTheSessionWithoutFollowingTheRedirect() = runTest {
         server.enqueue(
             MockResponse.Builder()

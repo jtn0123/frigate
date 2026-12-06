@@ -8,6 +8,7 @@ import okhttp3.Response
 
 private const val MAX_ERROR_BYTES = 4096L
 private const val MAX_REASON_LENGTH = 200
+private val requestPath = Regex("""(?:^|[\s(="'])/\S""")
 private val separators = Regex("""[\p{Z}\p{Cc}\p{Cf}]+""")
 
 /** Only a short JSON reason is suitable for a screen or a clip notification. */
@@ -25,9 +26,10 @@ internal fun Response.serverReason(): String? {
     return fields?.reason("message") ?: fields?.reason("detail")
 }
 
-private fun JsonObject.reason(key: String): String? {
-    val text = (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return null
+private fun JsonObject.reason(key: String): String? = (get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content?.displayReason()
+
+internal fun String.displayReason(): String? {
     // Clip notifications can appear on a locked screen. Keep request URLs and paths out.
-    if ("://" in text || "/api/" in text) return null
-    return text.replace(separators, " ").trim().take(MAX_REASON_LENGTH).trimEnd().takeIf { it.isNotEmpty() }
+    if ("://" in this || "/api/" in this || requestPath.containsMatchIn(this)) return null
+    return replace(separators, " ").trim().take(MAX_REASON_LENGTH).trimEnd().takeIf { it.isNotEmpty() }
 }

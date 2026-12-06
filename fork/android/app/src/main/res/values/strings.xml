@@ -64,9 +64,7 @@
     <string name="failure_offline">Could not connect to the server</string>
     <string name="failure_timeout">The server did not answer in time</string>
     <string name="failure_forbidden">Your account is not allowed to see or do this (HTTP 403)</string>
-    <!-- %1$s is the HTTP status code, %2$s the path. -->
-    <string name="failure_http_path">HTTP %1$s for %2$s</string>
-    <string name="failure_http">HTTP %1$d</string>
+    <string name="failure_http">The server reported HTTP error %1$d</string>
     <string name="failure_bad_response">The server sent a reply the app cannot read. It may be a Frigate version the app does not support.</string>
     <string name="failure_invalid_address">Invalid server address</string>
     <string name="failure_certificate_changed">The server\'s certificate changed. Sign in again to check the new one before trusting it.</string>
@@ -74,8 +72,8 @@
     <string name="failure_certificate_rejected">Certificate not trusted. Turn on \"Self-signed certificate\" for Frigate\'s default port 8971.</string>
 
     <!-- Marking review items (ui/ReviewStore.kt); the last argument is why it failed. -->
-    <string name="review_mark_one_failed">Could not mark this item reviewed (%1$s)</string>
-    <string name="review_unmark_one_failed">Could not mark this item unreviewed (%1$s)</string>
+    <string name="review_mark_one_failed">Could not mark this event reviewed (%1$s)</string>
+    <string name="review_unmark_one_failed">Could not mark this event unreviewed (%1$s)</string>
     <string name="review_mark_failed">Could not mark %1$s reviewed (%2$s)</string>
     <string name="review_unmark_failed">Could not mark %1$s unreviewed (%2$s)</string>
     <string name="review_marked_one">Marked reviewed</string>
@@ -140,7 +138,7 @@
     <string name="clip_preparing">Frigate is preparing the clip…</string>
     <string name="clip_saving">Saving the clip…</string>
     <string name="clip_saved">Saved to Movies/Frigate in your gallery, where other apps with media access can see it.</string>
-    <string name="clip_export_unconfirmed">Check Frigate’s Exports for this clip.</string>
+    <string name="clip_export_unconfirmed">Check Frigate’s Exports for this clip</string>
     <string name="clip_save_failed">Could not save the clip (%1$s)</string>
 
     <!-- Search (ui/SearchScreen.kt). -->
@@ -166,8 +164,8 @@
         <item quantity="other">%d alerts to review</item>
     </plurals>
     <plurals name="items_count">
-        <item quantity="one">%d item</item>
-        <item quantity="other">%d items</item>
+        <item quantity="one">%d event</item>
+        <item quantity="other">%d events</item>
     </plurals>
     <plurals name="last_minutes">
         <item quantity="one">Last %d minute</item>

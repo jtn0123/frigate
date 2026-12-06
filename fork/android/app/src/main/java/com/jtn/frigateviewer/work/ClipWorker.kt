@@ -17,10 +17,12 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.await
 import androidx.work.workDataOf
-import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.container
+import com.jtn.frigateviewer.data.AppIssue
 import com.jtn.frigateviewer.data.ClipRequest
+import com.jtn.frigateviewer.data.ExportException
 import com.jtn.frigateviewer.data.ExportExpired
+import com.jtn.frigateviewer.data.ExportIssue
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.MediaFiles
@@ -32,10 +34,7 @@ import com.jtn.frigateviewer.data.recoverExport
 import com.jtn.frigateviewer.data.saveClip
 import com.jtn.frigateviewer.ui.ClipJobs
 import com.jtn.frigateviewer.ui.ClipState
-import java.io.EOFException
 import java.io.IOException
-import java.net.ProtocolException
-import java.net.SocketException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -105,11 +104,7 @@ class ClipWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         Remote.Ready(resumeSave(api, media, request))
     } catch (e: IOException) {
         currentCoroutineContext().ensureActive()
-        val failure = failureOf(e)
-        val disconnected = generateSequence<Throwable>(e) { it.cause }.any {
-            it is SocketException || it is EOFException || it is ProtocolException
-        }
-        Remote.Failed(if (failure is Failure.Other && disconnected) Failure.Offline else failure)
+        Remote.Failed(failureOf(e))
     } catch (e: IllegalArgumentException) {
         Remote.Failed(failureOf(e))
     }
@@ -120,7 +115,7 @@ class ClipWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         // whose reply was lost. Any other earlier attempt is safe to start afresh.
         val export = if (checkpoint == null && exports.getBoolean(postingKey, false)) {
             // save() makes it the checkpoint before anything else.
-            api.recoverExport(request) ?: throw IOException(applicationContext.getString(R.string.clip_export_unconfirmed))
+            api.recoverExport(request) ?: throw ExportException(ExportIssue.UNCONFIRMED)
         } else {
             checkpoint
         }
@@ -282,28 +277,31 @@ private const val KEY_PATH = "path"
 private const val KEY_DETAIL = "detail"
 
 /** The failures that carry nothing, by name. */
-private val plainFailures: Map<String, Failure> = listOf(
-    Failure.SessionExpired,
-    Failure.ServerNotFound,
-    Failure.Offline,
-    Failure.Timeout,
-    Failure.Forbidden,
-    Failure.BadResponse,
-    Failure.InvalidAddress,
-    Failure.CertificateChanged,
-    Failure.CertificateUntrusted,
-    Failure.CertificateRejected,
-).associateBy { it.toString() }
+private val plainFailures: Map<String, Failure> = (
+    AppIssue.entries + listOf(
+        Failure.SessionExpired,
+        Failure.ServerNotFound,
+        Failure.Offline,
+        Failure.Timeout,
+        Failure.Forbidden,
+        Failure.BadResponse,
+        Failure.InvalidAddress,
+        Failure.CertificateChanged,
+        Failure.CertificateUntrusted,
+        Failure.CertificateRejected,
+        Failure.Other,
+    )
+    ).associateBy { it.toString() }
 
 /** [Failure] as work output, for the screen following the work to say what happened. */
 internal fun Failure.toData(): Data = when (this) {
     is Failure.Http -> workDataOf(KEY_FAILURE to "Http", KEY_CODE to code, KEY_PATH to path, KEY_DETAIL to reason)
-    is Failure.Other -> workDataOf(KEY_FAILURE to "Other", KEY_DETAIL to detail)
+    is Failure.Export -> workDataOf(KEY_FAILURE to issue.name, KEY_DETAIL to reason)
     else -> workDataOf(KEY_FAILURE to toString())
 }
 
 internal fun failureOf(data: Data): Failure = when (val kind = data.getString(KEY_FAILURE)) {
     "Http" -> Failure.Http(data.getInt(KEY_CODE, 0), data.getString(KEY_PATH), data.getString(KEY_DETAIL))
-    "Other" -> Failure.Other(data.getString(KEY_DETAIL).orEmpty())
-    else -> plainFailures[kind] ?: Failure.Other("")
+    else -> plainFailures[kind] ?: ExportIssue.entries.find { it.name == kind }?.let { Failure.Export(it, data.getString(KEY_DETAIL)) }
+        ?: Failure.Other
 }

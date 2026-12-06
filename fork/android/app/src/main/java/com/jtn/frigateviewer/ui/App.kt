@@ -199,8 +199,8 @@ private fun SignedIn(vm: AppViewModel, session: Session) {
 
     LaunchedEffect(vm.clips.notice) {
         vm.clips.notice?.let { text ->
-            vm.clips.noticeShown()
             snackbar.showSnackbar(text.resolve(res), withDismissAction = true, duration = SnackbarDuration.Long)
+            vm.clips.noticeShown()
         }
     }
     ShareSheet(vm.clips.share, onShown = { vm.clips.shared() })

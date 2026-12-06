@@ -171,6 +171,7 @@ fun LoginScreen(vm: AppViewModel) {
             Button(
                 onClick = connect,
                 enabled = canConnect,
+                colors = accentButtonColors(),
                 modifier = Modifier.fillMaxWidth().height(52.dp),
             ) {
                 if (vm.loggingIn) {
@@ -256,7 +257,8 @@ internal fun CertificateDialog(pending: PendingCertificate, onTrust: () -> Unit,
 
 @Composable
 internal fun UnsavedSessionNotice(insets: WindowInsets = WindowInsets.safeDrawing) {
-    Box(Modifier.windowInsetsPadding(insets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(12.dp)) {
-        Text(stringResource(R.string.auth_save_failed))
-    }
+    InfoNotice(
+        stringResource(R.string.auth_save_failed),
+        Modifier.windowInsetsPadding(insets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(vertical = 12.dp),
+    )
 }

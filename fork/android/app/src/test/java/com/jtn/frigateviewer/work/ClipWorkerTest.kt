@@ -15,7 +15,9 @@ import androidx.work.testing.WorkManagerTestInitHelper
 import androidx.work.workDataOf
 import com.jtn.frigateviewer.AppContainer
 import com.jtn.frigateviewer.FrigateApp
+import com.jtn.frigateviewer.data.AppIssue
 import com.jtn.frigateviewer.data.ClipRequest
+import com.jtn.frigateviewer.data.ExportIssue
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.MediaFiles
@@ -194,7 +196,7 @@ class ClipWorkerTest {
 
         assertTrue(result is ListenableWorker.Result.Failure)
         val failure = failureOf((result as ListenableWorker.Result.Failure).outputData)
-        assertEquals(Failure.Other("The server could not make the clip (No recordings found)"), failure)
+        assertEquals(Failure.Export(ExportIssue.FAILED, "No recordings found"), failure)
         assertEquals(listOf("Could not save the clip (The server could not make the clip (No recordings found))"), posted())
         assertTrue("Nothing saved", saved.isEmpty())
     }
@@ -204,7 +206,7 @@ class ClipWorkerTest {
         allowNotifications()
         startCode = 400
         assertTrue(worker().doWork() is ListenableWorker.Result.Failure)
-        assertEquals(listOf("Could not save the clip (No recordings for this time range.)"), posted())
+        assertEquals(listOf("Could not save the clip (No recordings for this time range)"), posted())
     }
 
     @Test
@@ -212,7 +214,7 @@ class ClipWorkerTest {
         allowNotifications()
         job = """{"status":"failed","error_message":"Could not read https://server/path?token=example"}"""
         assertTrue(worker().doWork() is ListenableWorker.Result.Failure)
-        assertEquals(listOf("Could not save the clip (The server could not complete the clip.)"), posted())
+        assertEquals(listOf("Could not save the clip (The server could not make the clip)"), posted())
     }
 
     @Test
@@ -379,7 +381,10 @@ class ClipWorkerTest {
 
     @Test
     fun failuresSurviveTheirTripThroughWorkData() {
-        val failures = listOf(Failure.Offline, Failure.SessionExpired, Failure.Http(500, "/api/export"), Failure.Other("detail"))
+        val failures = listOf(Failure.Offline, Failure.SessionExpired, Failure.Http(500, "/api/export"), Failure.Other) + AppIssue.entries
+        val legacy = workDataOf("failure" to "Other", "detail" to "https://private.test/?token=sample")
+        assertEquals(Failure.Other, failureOf(legacy))
+        assertEquals(workDataOf("failure" to "Other"), failureOf(legacy).toData())
         val rejected = Failure.Http(503, "/api/export", "Queue full")
         assertEquals(rejected, failureOf(rejected.toData()))
         failures.forEach { assertEquals(it, failureOf(it.toData())) }

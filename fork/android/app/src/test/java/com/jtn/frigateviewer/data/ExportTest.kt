@@ -76,21 +76,21 @@ class ExportTest {
         val api = api(job = { if (it < 3) job("running") else job("failed", "No recordings found") })
         val error = failure(api)
         assertTrue(error is IOException)
-        assertEquals("The server could not make the clip (No recordings found)", error?.message)
+        assertEquals(Failure.Export(ExportIssue.FAILED, "No recordings found"), (error as ExportException).failure)
         assertEquals(0, asked("/api/exports"))
     }
 
     @Test
     fun aJobThatVanishesWithoutAnExportEndsTheWait() = runTest {
         val api = api(job = { if (it < 3) job("running") else notFound }, export = { body(running) })
-        assertEquals("The server stopped making the clip", failure(api)?.message)
+        assertEquals(Failure.Export(ExportIssue.STOPPED), (failure(api) as ExportException).failure)
         assertEquals(1, asked("/api/exports/front_1"))
     }
 
     @Test
     fun aSucceededJobWithoutItsExportEndsTheWait() = runTest {
         val api = api(job = { job("success") })
-        assertEquals("The server stopped making the clip", failure(api)?.message)
+        assertEquals(Failure.Export(ExportIssue.STOPPED), (failure(api) as ExportException).failure)
     }
 
     @Test
@@ -121,7 +121,7 @@ class ExportTest {
     fun aJobThatNeverFinishesTimesOut() = runTest {
         val api = api(job = { job("running") })
         val error = failure(api, timeoutMs = 5 * EXPORT_POLL_MS)
-        assertEquals("The export took too long; it may still appear in Frigate's Exports", error?.message)
+        assertEquals(Failure.Export(ExportIssue.TIMED_OUT), (error as ExportException).failure)
         assertEquals(5, asked("/api/jobs/export/front_1"))
     }
 }

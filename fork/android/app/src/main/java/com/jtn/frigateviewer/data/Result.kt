@@ -1,8 +1,10 @@
 package com.jtn.frigateviewer.data
 
+import java.io.EOFException
 import java.io.IOException
-import java.net.ConnectException
 import java.net.HttpURLConnection.HTTP_FORBIDDEN
+import java.net.ProtocolException
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import javax.net.ssl.SSLHandshakeException
@@ -13,10 +15,7 @@ import kotlinx.coroutines.ensureActive
 sealed interface Remote<out T> {
     data object Loading : Remote<Nothing>
     data class Ready<T>(val value: T) : Remote<T>
-    data class Failed(val failure: Failure) : Remote<Nothing> {
-        /** A failure the app describes itself, such as there being no session to ask. */
-        constructor(detail: String) : this(Failure.Other(detail))
-    }
+    data class Failed(val failure: Failure) : Remote<Nothing>
 }
 
 fun <T, R> Remote<T>.map(transform: (T) -> R): Remote<R> = when (this) {
@@ -63,29 +62,39 @@ sealed interface Failure {
     /** The server's certificate is not one the phone trusts, and self-signed is off. */
     data object CertificateRejected : Failure
 
-    /** Anything else, with what is known of it. */
-    data class Other(val detail: String) : Failure
+    data class Export(val issue: ExportIssue, val reason: String? = null) : Failure
+
+    data object Other : Failure
 
     /** Whether the session cannot go on: the user has to sign in again. */
     val endsSession: Boolean get() = this == SessionExpired || this == CertificateChanged || this == CertificateUntrusted
 }
 
+/** Failures detected by the app while signing in or saving a file on the phone. */
+enum class AppIssue : Failure { MISSING_LOGIN_TOKEN, MISSING_CERTIFICATE, MEDIA_CREATE, MEDIA_WRITE, MEDIA_PUBLISH }
+
+internal class AppIOException(val issue: AppIssue, cause: Throwable? = null) : IOException(issue.name, cause)
+
 /** The sign-in address cannot be parsed. */
 class InvalidAddressException : IllegalArgumentException("Invalid server address")
 
 /** What [e], thrown by a request, means. */
-fun failureOf(e: Exception): Failure = foregroundFailure(e) ?: certificateFailure(e) ?: when {
-    e is AuthException -> Failure.SessionExpired
-    e is UnknownHostException -> Failure.ServerNotFound
-    e is ConnectException -> Failure.Offline
-    e is SocketTimeoutException -> Failure.Timeout
-    e is HttpException && e.code == HTTP_FORBIDDEN -> Failure.Forbidden
-    e is HttpException -> Failure.Http(e.code, e.path, e.reason)
-    e is InvalidAddressException -> Failure.InvalidAddress
+fun failureOf(e: Exception): Failure = foregroundFailure(e) ?: certificateFailure(e) ?: requestFailure(e)
+
+private fun requestFailure(e: Exception): Failure = when (e) {
+    is AuthException -> Failure.SessionExpired
+    is UnknownHostException -> Failure.ServerNotFound
+    is SocketTimeoutException -> Failure.Timeout
+    is HttpException -> if (e.code == HTTP_FORBIDDEN) Failure.Forbidden else Failure.Http(e.code, e.path, e.reason)
+    is AppIOException -> e.issue
+    is ExportException -> e.failure
+    is InvalidAddressException -> Failure.InvalidAddress
     // Includes SerializationException: a reply that is not what Frigate sends.
-    e is IllegalArgumentException -> Failure.BadResponse
-    else -> Failure.Other(e.message ?: e.javaClass.simpleName)
-}
+    is IllegalArgumentException -> Failure.BadResponse
+    else -> if (e.isDroppedConnection()) Failure.Offline else Failure.Other
+}.also { reportRequestFailure(e, it) }
+
+private fun Exception.isDroppedConnection() = causeChain().any { it is SocketException || it is EOFException || it is ProtocolException }
 
 private fun foregroundFailure(e: Exception): Failure? = when (e) {
     is ResourceRefused -> Failure.Refused(e.resource)

@@ -140,10 +140,13 @@ class AppScreenTest {
     @Test
     fun sectionTitlesAreHeadings() {
         val vm = show()
+        compose.onNode(hasText("Cameras") and isHeading).assertExists()
         compose.runOnIdle { vm.nav.tab = Tab.REVIEW }
+        compose.onNode(hasText("Review") and isHeading).assertExists()
         compose.onNode(hasText(" · 1", substring = true) and isHeading).assertExists()
 
         compose.runOnIdle { vm.nav.tab = Tab.SETTINGS }
+        compose.onNode(hasText("Settings") and isHeading).assertExists()
         compose.onNode(hasText("Server") and isHeading).assertExists()
     }
 
@@ -167,7 +170,7 @@ class AppScreenTest {
         val vm = show(reviewStatus = 500)
         compose.runOnIdle { vm.nav.tab = Tab.REVIEW }
 
-        compose.onNodeWithText("Couldn't load this").assertExists()
+        compose.onNodeWithText("Could not load this").assertExists()
         val before = serverRule.server.requestCount
         compose.onNodeWithText("Retry").performScrollTo().performClick()
 
@@ -199,7 +202,7 @@ class AppScreenTest {
 
         show(saved, reviewStatus = 500)
 
-        compose.onNodeWithText("Couldn't load this").assertExists()
+        compose.onNodeWithText("Could not load this").assertExists()
         compose.onNodeWithText("This is no longer available").assertDoesNotExist()
         val before = serverRule.server.requestCount
         compose.onNodeWithText("Retry").performScrollTo().performClick()

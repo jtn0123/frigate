@@ -338,7 +338,9 @@ internal fun VodError(error: UiText, onRetry: () -> Unit, modifier: Modifier = M
                 style = MaterialTheme.typography.bodyMedium,
                 textAlign = TextAlign.Center,
             )
-            Button(onClick = onRetry, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.retry)) }
+            Button(onClick = onRetry, colors = accentButtonColors(), modifier = Modifier.heightIn(min = 48.dp)) {
+                Text(stringResource(R.string.retry))
+            }
         }
     }
 }

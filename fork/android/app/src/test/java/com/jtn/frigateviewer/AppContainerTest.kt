@@ -1,8 +1,12 @@
 package com.jtn.frigateviewer
 
 import android.util.Log
+import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.ServerSettings
+import com.jtn.frigateviewer.data.failureOf
+import com.jtn.frigateviewer.data.remote
 import com.jtn.frigateviewer.ui.json
+import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -12,6 +16,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import mockwebserver3.junit4.MockWebServerRule
+import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -64,6 +69,28 @@ class AppContainerTest {
 
         val saved = runBlocking { withTimeout(30_000) { store.settings.filter { it.token == "new" }.first() } }
         assertEquals("b", saved.theme)
+    }
+
+    @Test
+    fun requestWarningsLogTheEncodedPathWithoutHostQueryOrServerText() {
+        val server = serverRule.server
+        val api = FrigateApi(OkHttpClient(), server.url("/").toString())
+        server.enqueue(json("""{"detail":"private server message"}""", 500))
+        val url = server.url("/api/reviews/front%20door?token=private")
+        runBlocking { remote { api.getBody(url) { it } } }
+        val warning = ShadowLog.getLogsForTag("FrigateRequest").single()
+        assertEquals(Log.WARN, warning.type)
+        assertEquals("Http status=500 /api/reviews/front%20door", warning.msg)
+        assertNull(warning.throwable)
+    }
+
+    @Test
+    fun unknownErrorsLogTheExceptionTypesWithoutTheirMessages() {
+        failureOf(IOException("https://private.test/?token=sample", IllegalStateException("private detail")))
+        val warning = ShadowLog.getLogsForTag("FrigateRequest").single()
+        assertEquals(Log.WARN, warning.type)
+        assertEquals("Other: IOException -> IllegalStateException", warning.msg)
+        assertNull(warning.throwable)
     }
 
     @Test
