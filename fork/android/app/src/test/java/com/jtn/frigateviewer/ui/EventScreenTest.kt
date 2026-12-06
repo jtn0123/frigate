@@ -7,6 +7,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasContentDescription
@@ -120,6 +121,23 @@ class EventScreenTest {
     private fun AppViewModel.item(id: String): ReviewItem = reviewById(id)!!
 
     private fun AppViewModel.openEventId() = (nav.overlays.last() as Overlay.Event).reviewId
+
+    @Test
+    fun manualEventMarkOffersUndoAndReviewedCanBeClearedForAnEventOutsideTheList() {
+        val vm = show(markOnOpen = false)
+        val old = vm.item("middle").copy(id = "outside", reviewed = false)
+        compose.runOnIdle { vm.openEvent(old) }
+        compose.onNodeWithContentDescription("Mark reviewed").performClick()
+        compose.awaitText("Undo")
+        compose.onNodeWithText("Reviewed").assertHasClickAction().assertHeightIsAtLeast(48.dp)
+        compose.onNodeWithText("Undo").performClick()
+        compose.awaitMain { vm.reviewStore.pendingMarks.isEmpty() && vm.reviewById(old.id)?.reviewed == false }
+        compose.onNodeWithContentDescription("Mark reviewed").performClick()
+        compose.awaitText("Undo")
+        compose.awaitMain { vm.reviewStore.pendingMarks.isEmpty() && vm.reviewById(old.id)?.reviewed == true }
+        compose.onNodeWithText("Reviewed").performScrollTo().assertIsEnabled().performClick()
+        compose.awaitMain { vm.reviewStore.pendingMarks.isEmpty() && vm.reviewById(old.id)?.reviewed == false }
+    }
 
     @Test
     fun olderAndNewerStepThroughTheListAndStopAtItsEnds() {

@@ -4,6 +4,8 @@ import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -17,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -44,9 +47,14 @@ internal fun ReviewPreview(session: Session, id: String, modifier: Modifier = Mo
     val player = remember(calls) {
         factory(ExoPlayer.Builder(context).setMediaSourceFactory(DefaultMediaSourceFactory(OkHttpDataSource.Factory(calls))))
     }
+    var ready by remember(player) { mutableStateOf(false) }
     var failed by remember(player) { mutableStateOf(false) }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) ready = true
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 if (refusesSession(error)) sessionLost()
                 failed = true
@@ -79,6 +87,12 @@ internal fun ReviewPreview(session: Session, id: String, modifier: Modifier = Mo
                 onRelease = { it.player = null },
                 modifier = Modifier.fillMaxSize(),
             )
+            if (!ready) PreviewLoading()
         }
     }
+}
+
+@Composable
+internal fun PreviewLoading() {
+    CircularProgressIndicator(Modifier.size(28.dp), color = Color.White, strokeWidth = 2.dp)
 }

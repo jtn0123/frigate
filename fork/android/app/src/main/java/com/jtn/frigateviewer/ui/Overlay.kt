@@ -26,6 +26,7 @@ sealed interface Overlay {
         val previousCamera: String?,
         val previousSeverity: Severity,
         val previousDay: Long?,
+        val selectedOn: Long? = null,
     ) : Overlay
 
     @Serializable

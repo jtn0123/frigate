@@ -11,30 +11,28 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Login
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.VideocamOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import com.jtn.frigateviewer.MainActivity
@@ -50,6 +48,7 @@ import com.jtn.frigateviewer.ui.FrigateTheme
 import com.jtn.frigateviewer.ui.Group
 import com.jtn.frigateviewer.ui.LockScreen
 import com.jtn.frigateviewer.ui.Palette
+import com.jtn.frigateviewer.ui.PickerChoice
 import com.jtn.frigateviewer.ui.RemoteContent
 import com.jtn.frigateviewer.ui.ScreenHeader
 import com.jtn.frigateviewer.ui.TabSheet
@@ -93,6 +92,7 @@ class WidgetSetupActivity : ComponentActivity() {
                         true -> LockScreen(lockReason, ::unlock)
                         false -> WidgetSetupScreen(
                             cameras,
+                            selectedCamera = remember(id) { WidgetChoices(this)[id]?.camera },
                             onRetry = ::load,
                             onClose = ::finish,
                             onOpenApp = { openApp.launch(Intent(this, MainActivity::class.java)) },
@@ -167,6 +167,7 @@ fun WidgetSetupScreen(
     onRetry: () -> Unit,
     onClose: () -> Unit,
     onOpenApp: () -> Unit = {},
+    selectedCamera: String? = null,
     onPick: (Camera) -> Unit,
 ) {
     Column(Modifier.fillMaxSize().background(Palette.Chrome)) {
@@ -188,19 +189,13 @@ fun WidgetSetupScreen(
                     EmptyState(Icons.Outlined.VideocamOff, stringResource(R.string.no_cameras))
                     return@RemoteContent
                 }
-                Column(
-                    Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(horizontal = 12.dp, vertical = 16.dp),
-                ) {
+                val state = rememberLazyListState(list.indexOfFirst { it.name == selectedCamera }.coerceAtLeast(0))
+                Column(Modifier.navigationBarsPadding().padding(horizontal = 12.dp, vertical = 16.dp)) {
                     Group(title = null) {
-                        list.forEach { camera ->
-                            Text(
-                                camera.label,
-                                style = MaterialTheme.typography.bodyLarge,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(role = Role.Button) { onPick(camera) }
-                                    .padding(horizontal = 20.dp, vertical = 16.dp),
-                            )
+                        LazyColumn(Modifier.selectableGroup(), state = state) {
+                            items(list, key = { it.name }) { camera ->
+                                PickerChoice(camera.label, camera.name == selectedCamera, horizontalPadding = 8.dp) { onPick(camera) }
+                            }
                         }
                     }
                 }

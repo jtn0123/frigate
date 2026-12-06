@@ -1,11 +1,17 @@
 package com.jtn.frigateviewer.ui
 
+import android.os.Bundle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.SavedStateHandle
+import com.jtn.frigateviewer.data.Session
+import com.jtn.frigateviewer.data.Severity
+import java.time.LocalDate
+import java.time.ZoneId
+import kotlinx.coroutines.flow.MutableSharedFlow
 
 enum class Tab { CAMERAS, REVIEW, SETTINGS }
 
@@ -27,6 +33,47 @@ class Navigator(private val saved: SavedStateHandle, private val onPop: (Overlay
             tabState = value
             saved[TAB_KEY] = value.name
         }
+
+    internal val tabReselected = MutableSharedFlow<Tab>(extraBufferCapacity = 1)
+
+    fun selectTab(value: Tab) {
+        if (value == tab) tabReselected.tryEmit(value) else tab = value
+    }
+
+    /** Android snapshots these filters with the stack when saving this task. */
+    internal fun resumeReview(store: ReviewStore, session: Session) {
+        val generation = session.settings.generation
+        val previous = saved.remove<Bundle>(REVIEW_KEY)
+        if (generation < 0) {
+            forgetReview()
+            return
+        }
+        if (previous != null && previous.getLong("generation") == generation) {
+            Severity.entries.firstOrNull { it.name == previous.getString("severity") }?.let { store.severity = it }
+            val zone = ZoneId.systemDefault()
+            val today = store.today(System.currentTimeMillis(), zone)
+            if (previous.containsKey("selectedOn") && previous.getLong("selectedOn") == today.toEpochDay()) {
+                store.cameraFilter = previous.getString("camera")
+                if (previous.containsKey("day")) {
+                    store.calendar.selectDay(session.api, LocalDate.ofEpochDay(previous.getLong("day")), today, zone)
+                }
+            }
+        }
+        saved.setSavedStateProvider(REVIEW_KEY) {
+            Bundle().apply {
+                putLong("generation", generation)
+                putString("severity", store.severity.name)
+                putString("camera", store.cameraFilter)
+                putLong("selectedOn", (store.calendar.selectedOn ?: store.today(System.currentTimeMillis())).toEpochDay())
+                store.calendar.pickedDay?.let { putLong("day", it.toEpochDay()) }
+            }
+        }
+    }
+
+    internal fun forgetReview() {
+        saved.clearSavedStateProvider(REVIEW_KEY)
+        saved.remove<Bundle>(REVIEW_KEY)
+    }
 
     private val stack = mutableStateListOf<Overlay>().apply { addAll(decodeOverlays(saved[OVERLAYS_KEY])) }
     val overlays: List<Overlay> get() = stack
@@ -68,6 +115,7 @@ class Navigator(private val saved: SavedStateHandle, private val onPop: (Overlay
     }
 
     private companion object {
+        const val REVIEW_KEY = "reviewFilters"
         const val TAB_KEY = "tab"
         const val OVERLAYS_KEY = "overlays"
         const val MILLIS_PER_SECOND = 1000

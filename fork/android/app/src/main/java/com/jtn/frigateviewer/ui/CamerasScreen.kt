@@ -28,6 +28,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -112,6 +113,7 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
                                 StaggeredGridCells.Adaptive(if (columns == 1) 420.dp else 260.dp)
                             }
                             val grid = rememberLazyStaggeredGridState()
+                            LaunchedEffect(grid) { vm.nav.tabReselected.collect { if (it == Tab.CAMERAS) grid.scrollToItem(0) } }
                             val visible by remember(grid) {
                                 derivedStateOf { grid.layoutInfo.visibleItemsInfo.mapTo(mutableSetOf()) { it.key } }
                             }

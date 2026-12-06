@@ -45,3 +45,16 @@ internal suspend fun FrigateApi.dayCounts(zone: ZoneId, camera: String?): Map<Lo
         }
     }
 }
+
+/** The recorder reports retained days across the cameras the current user can see. */
+internal suspend fun FrigateApi.reviewRecordingDays(zone: ZoneId, camera: String?): List<LocalDate> {
+    val url = url("api/recordings/summary").newBuilder().addQueryParameter("timezone", zone.id)
+        .apply { camera?.let { addQueryParameter("cameras", it) } }.build()
+    return getJson<Map<String, Boolean>>(url).filterValues { it }.keys.mapNotNull {
+        try {
+            LocalDate.parse(it)
+        } catch (_: DateTimeParseException) {
+            null
+        }
+    }.sorted()
+}

@@ -72,6 +72,7 @@ class AlertSettingsTest {
     private val store by lazy { installTestContainer(temp.root, scope).settingsStore }
     private val yard = ReviewItem("event-1", "yard", 100.0, severity = "alert", thumbPath = "")
 
+    private val markRequests = java.util.concurrent.ConcurrentLinkedQueue<String>()
     private var pending by mutableStateOf<AlertTarget?>(null)
     private var model: AppViewModel? = null
 
@@ -297,13 +298,19 @@ class AlertSettingsTest {
 
     private fun assertOpened(vm: AppViewModel) {
         compose.awaitMain(what = "notification consumption") { pending == null }
-        assertEquals(yard, vm.reviewById(yard.id))
+        compose.awaitMain(what = "mark on open") { markRequests.isNotEmpty() && vm.reviewStore.pendingMarks.isEmpty() }
+        assertEquals(listOf("""{"ids":["event-1"],"reviewed":true}"""), markRequests.toList())
+        assertEquals(yard.copy(reviewed = true), vm.reviewById(yard.id))
         assertEquals(listOf(Overlay.Event(yard.id)), vm.nav.overlays)
     }
 
     private fun historicalAlert(): AlertTarget {
         server.server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
+                "/api/reviews/viewed" -> {
+                    markRequests.add(request.body!!.utf8())
+                    json("{}")
+                }
                 "/api/review/event-1" -> json(Json.encodeToString(yard))
                 "/api/profile" -> json("""{"allowed_cameras":["yard"]}""")
                 "/api/config" -> json("""{"cameras":{"yard":{}}}""")
