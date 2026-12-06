@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.FrigateViewer.Launch">
+        <item name="android:windowSplashScreenBackground">#FF0A0A0A</item>
+    </style>
+    <style name="Theme.FrigateViewer.Launch.Chat">
+        <item name="android:windowSplashScreenBackground">#FF1F1A24</item>
+    </style>
+    <style name="Theme.FrigateViewer.Launch.Grove">
+        <item name="android:windowSplashScreenBackground">#FF1B2821</item>
+    </style>
+    <style name="Theme.FrigateViewer.Launch.Ocean">
+        <item name="android:windowSplashScreenBackground">#FF17212B</item>
+    </style>
+    <style name="Theme.FrigateViewer.Launch.Ember">
+        <item name="android:windowSplashScreenBackground">#FF291E1A</item>
+    </style>
+    <style name="Theme.FrigateViewer.Launch.Iris">
+        <item name="android:windowSplashScreenBackground">#FF1D1929</item>
+    </style>
+</resources>

@@ -6,6 +6,7 @@ import com.jtn.frigateviewer.awaitIo
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.TunnelSettings
+import com.jtn.frigateviewer.data.pictureOwner
 import com.jtn.frigateviewer.tunnel.DirectRoute
 import com.jtn.frigateviewer.tunnel.FakeBackend
 import com.jtn.frigateviewer.tunnel.FakeRoute
@@ -16,6 +17,7 @@ import com.jtn.frigateviewer.tunnel.RemoteAccess
 import com.jtn.frigateviewer.tunnel.TunnelLog
 import com.jtn.frigateviewer.tunnel.TunnelStatus
 import com.jtn.frigateviewer.tunnel.tunnelFile
+import com.jtn.frigateviewer.widget.widgetKey
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -259,7 +261,7 @@ class CameraRouteTest : ViewerSessionFixture() {
         assertFalse(outage.routeReady)
         for (path in listOf("/api/version", "/api/review", "/api/profile")) failing[path] = 503
         val vm = viewModel(remoteAccess = remote)
-        await("authenticated requests confirm home") { vm.cameras is Remote.Ready && remote.routeDecision.value.routeReady }
+        await("authenticated requests confirm home") { vm.cameras is Remote.Failed && remote.routeDecision.value.routeReady }
         assertEquals(outage.settledGeneration, remote.routeDecision.value.settledGeneration)
         assertTrue(remote.routeReady)
     }
@@ -272,7 +274,7 @@ class CameraRouteTest : ViewerSessionFixture() {
         await("unready tunnel") { remote.routeDecision.value.status == TunnelStatus.FrigateUnreachable }
         for (path in listOf("/api/version", "/api/review", "/api/profile")) failing[path] = 503
         val vm = viewModel(remoteAccess = remote)
-        await("protected camera read confirms tunnel") { vm.cameras is Remote.Ready && remote.routeDecision.value.routeReady }
+        await("protected camera read confirms tunnel") { vm.cameras is Remote.Failed && remote.routeDecision.value.routeReady }
         assertEquals(TunnelStatus.Connected, remote.status)
         assertEquals(1, backend.ups.size)
         assertEquals(0, backend.downs.get())
@@ -342,13 +344,48 @@ class CameraRouteTest : ViewerSessionFixture() {
         } finally {
             release.countDown()
         }
-        await("loader settled after the obsolete 401") { vm.cameras is Remote.Ready && !vm.cameraStatus.refreshing }
+        await("loader settled after the obsolete 401") { vm.cameras !is Remote.Loading && !vm.cameraStatus.refreshing }
+        assertEquals("An obsolete profile cannot broaden access", null, runOnMain { vm.cameraByName("back") })
         runOnMain { vm.refreshCameras() }
         await("camera permissions read on the settled route") {
             vm.controls.isAdmin && vm.cameras is Remote.Ready && vm.cameraByName("back") == null && !vm.cameraStatus.refreshing
         }
         assertEquals(2, paths.count { it == "/api/profile" })
         assertEquals(AuthState.READY, vm.authState)
+    }
+
+    @Test
+    fun profileOutageAfterARouteChangeKeepsOnlyConfirmedCamerasUntilPermissionsRecover() {
+        val route = FakeRoute(Reach.NO_NETWORK)
+        val remote = tunnel(FakeBackend(), route)
+        await("settled offline route") { remote.status == TunnelStatus.NoNetwork }
+        bodies["/api/fork/app/config"] = """{"cameras":{"front":{},"back":{},"removed":{}}}"""
+        bodies["/api/profile"] = """{"username":"admin","allowed_cameras":["front","removed"]}"""
+        val directory = temp.newFolder()
+        store.startup.frames.directory = directory
+        val vm = viewModel(remoteAccess = remote)
+        await("confirmed front camera") { vm.startup.confirmed?.size == 2 }
+        val owner = runOnMain { requireNotNull(vm.session).settings }
+        val frontPicture = File(directory, widgetKey(owner.pictureOwner, "front")).apply { writeBytes(byteArrayOf(1)) }
+        runOnMain { vm.foreground(true) }
+        bodies["/api/fork/app/config"] = """{"cameras":{"front":{},"back":{}}}"""
+        failing["/api/profile"] = 503
+        // A newly verified route invalidates the shared profile read.
+        route.reach = Reach.DIRECT
+        runOnMain { remote.check() }
+        await("cached notice") { vm.cameraStatus.cachedAt != null && !vm.cameraStatus.refreshing }
+        assertEquals(listOf("front"), (runOnMain { vm.cameras } as Remote.Ready).value.map { it.name })
+        assertEquals("front", runBlocking { store.startup.restore(owner) }?.cameras?.single()?.name)
+        assertTrue("The previously permitted picture survives the interruption", frontPicture.exists())
+        bodies["/api/profile"] = """{"username":"admin","allowed_cameras":["back"]}"""
+        failing.remove("/api/profile")
+        val recovered = runOnMain { requireNotNull(vm.refreshCameras()) }
+        runBlocking { recovered.join() }
+        assertEquals(null, runOnMain { vm.cameraStatus.cachedAt })
+        assertEquals("back", runOnMain { vm.startup.confirmed?.singleOrNull()?.name })
+        assertEquals(null, runOnMain { vm.cameraByName("front") })
+        assertEquals("back", runBlocking { store.startup.restore(owner) }?.cameras?.single()?.name)
+        assertFalse("The no-longer-permitted picture was removed", frontPicture.exists())
     }
 
     @Test
