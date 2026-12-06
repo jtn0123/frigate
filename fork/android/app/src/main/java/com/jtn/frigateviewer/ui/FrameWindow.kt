@@ -1,18 +1,17 @@
 package com.jtn.frigateviewer.ui
 
 import com.jtn.frigateviewer.data.FrigateApi
-import com.jtn.frigateviewer.data.recordingFrame
 import com.jtn.frigateviewer.data.recordingSpans
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** Use the active media item, including its fixed end for an ongoing event and any timeline seeks. */
 internal data class FrameWindow(val camera: String, val start: Long, val end: Long) {
-    suspend fun serverFrame(api: FrigateApi, position: Long, playlistMs: Long): ByteArray? {
+    suspend fun frameTime(api: FrigateApi, position: Long, playlistMs: Long): Double? {
         val clock = TimelineClock(start, end, api.recordingSpans(camera, start, end))
         // Retention can remove leading segments while an already loaded playlist is paused.
         // If the server now describes a different length, use the displayed pixels.
         if (!clock.matchesDuration(playlistMs)) return null
-        return clock.frameTimeAt(position)?.let { api.recordingFrame(camera, it) }
+        return clock.frameTimeAt(position)
     }
 
     companion object {

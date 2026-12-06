@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.ui
 
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -57,6 +58,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -81,7 +84,8 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem, imageLoade
     val camera = vm.cameraByName(item.camera)
     // Navigate within whatever list the user came from: the camera's activity
     // when opened from a camera, otherwise the current review filter.
-    val list = if (vm.nav.overlays.any { it is Overlay.CameraDetail }) vm.reviewsFor(item.camera) else vm.filteredReviews
+    val source = vm.nav.overlays.lastOrNull { it is Overlay.CameraDetail || it is Overlay.CameraReviews }
+    val list = if (source is Overlay.CameraDetail) vm.reviewsFor(item.camera) else vm.filteredReviews
     val (older, newer) = adjacentReviews(list, item)
     val clock = LocalClock.current
     val openTimeline = {
@@ -120,7 +124,11 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem, imageLoade
             }
             // With "mark reviewed when opened" on, it already is; otherwise this is the way to.
             if (vm.trackReviews && !item.reviewed) {
-                IconButton(onClick = { vm.markReviewed(item) }) {
+                val feedback = LocalHapticFeedback.current
+                IconButton(onClick = {
+                    feedback.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                    vm.markReviewed(item)
+                }) {
                     Icon(Icons.Outlined.Done, contentDescription = stringResource(R.string.rev_mark_reviewed))
                 }
             }
@@ -136,7 +144,7 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem, imageLoade
         details.filter { it.subLabels.isNotEmpty() || it.plates.isNotEmpty() }.map { it.title(vm.reviewStore.objectAttributes) }
             .distinct().filter { it != title }.forEach { Text(it) }
         (listOfNotNull(item.data.summary) + details.mapNotNull { it.description }).distinct().forEach { Text(it) }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Pill(
                 stringResource(if (item.isAlert) R.string.rev_alert else R.string.rev_detection),
                 if (item.isAlert) Palette.Alert else Palette.Detection,
@@ -145,7 +153,12 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem, imageLoade
             Text(eventWhen(item).resolve(), style = MaterialTheme.typography.bodyMedium.merge(Tabular), color = Palette.TextSecondary)
         }
         if (camera != null) {
-            OutlinedButton(onClick = openTimeline, modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = openTimeline,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.TextPrimary),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(Icons.Outlined.Timeline, contentDescription = null, modifier = Modifier.padding(end = 6.dp))
                 Text(stringResource(R.string.timeline_before_after))
             }
         }
@@ -155,8 +168,10 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem, imageLoade
                 item.data.zones.forEach { zone -> Chip(zone.replace('_', ' ')) }
             }
         }
-        vm.clips.states[item.id]?.let { state -> ClipStatus(state, onShare = { vm.clips.shareClip(item) }) }
-        if (camera != null && vm.nav.overlays.none { it is Overlay.CameraDetail }) {
+        vm.clips.states[item.id]?.let { state ->
+            ClipStatus(state, onSavedClips = { vm.nav.push(Overlay.SavedClips()) }, onShare = { vm.clips.shareClip(item) })
+        }
+        if (camera != null && vm.nav.overlays.filterIsInstance<Overlay.CameraDetail>().lastOrNull()?.camera != camera.name) {
             OutlinedButton(
                 onClick = { vm.nav.openCamera(camera.name) },
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.TextPrimary),
@@ -169,7 +184,7 @@ fun EventScreen(vm: AppViewModel, session: Session, item: ReviewItem, imageLoade
     }
 }
 
-/** "Last 15 minutes" or "Last 1 hour": how much a recording of [minutes] covers. */
+/** "Last 15 minutes" or "Last hour": how much a recording of [minutes] covers. */
 internal fun recordingLabel(minutes: Int): UiText =
     if (minutes < 60) uiPlural(R.plurals.last_minutes, minutes) else uiPlural(R.plurals.last_hours, minutes / 60)
 
@@ -209,6 +224,7 @@ internal fun PlaybackLayout(
     title: String,
     actions: @Composable RowScope.() -> Unit = {},
     steps: Steps? = null,
+    frameCamera: String = title,
     playback: VodPlayback = rememberVodPlayback(session, url),
     detailsKey: String = url,
     missingVideo: (@Composable () -> Unit)? = null,
@@ -225,15 +241,16 @@ internal fun PlaybackLayout(
     if (landscape) {
         Column(Modifier.fillMaxSize().background(Color.Black)) {
             Box(Modifier.fillMaxWidth().weight(1f)) {
-                VodVideo(playback, Modifier.fillMaxSize(), missingVideo, vm.media)
+                VodVideo(playback, Modifier.fillMaxSize(), missingVideo, vm.media, frameCamera, fullscreenBar = true)
                 // One row, so a long title ends short of the actions rather than under them. The
                 // shade keeps white icons legible over a bright picture.
                 Row(
                     Modifier.fillMaxWidth().background(TopShade).safeDrawingPadding().padding(4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = { vm.nav.back() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.rev_back), tint = Color.White)
+                    val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+                    OverlayIconButton(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.rev_back)) {
+                        dispatcher?.onBackPressed()
                     }
                     Text(
                         title,
@@ -288,7 +305,7 @@ internal fun PlaybackLayout(
                 .clip(RoundedCornerShape(20.dp))
                 .background(Color.Black),
         ) {
-            VodVideo(playback, Modifier.fillMaxSize(), missingVideo, vm.media)
+            VodVideo(playback, Modifier.fillMaxSize(), missingVideo, vm.media, frameCamera)
             Box(Modifier.align(Alignment.TopEnd)) {
                 OverlayIconButton(Icons.Filled.Fullscreen, stringResource(R.string.rev_fullscreen)) { setFullscreen(true) }
             }
@@ -355,29 +372,33 @@ private val TopShade = Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.
 
 /** How saving the clip is going, and a way to share it once saved. */
 @Composable
-internal fun ClipStatus(state: ClipState, onShare: (() -> Unit)? = null) {
-    Row(
+internal fun ClipStatus(state: ClipState, onSavedClips: (() -> Unit)? = null, onShare: (() -> Unit)? = null) {
+    Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Palette.Surface).padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        when (state) {
-            ClipState.Preparing, ClipState.Downloading -> CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-            is ClipState.Saved -> Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = Palette.Ok)
-            is ClipState.Failed -> Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = Palette.Alert)
-        }
-        Text(
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             when (state) {
-                ClipState.Preparing -> stringResource(R.string.clip_preparing)
-                ClipState.Downloading -> stringResource(R.string.clip_saving)
-                is ClipState.Saved -> stringResource(R.string.clip_saved)
-                is ClipState.Failed -> stringResource(R.string.clip_save_failed, state.message.resolve())
-            },
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
-        )
-        if (state is ClipState.Saved && onShare != null) {
-            TextButton(onClick = onShare) { Text(stringResource(R.string.rev_share)) }
+                ClipState.Preparing, ClipState.Downloading -> CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                is ClipState.Saved -> Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = Palette.Ok)
+                is ClipState.Failed -> Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = Palette.Alert)
+            }
+            Text(
+                when (state) {
+                    ClipState.Preparing -> stringResource(R.string.clip_preparing)
+                    ClipState.Downloading -> stringResource(R.string.clip_saving)
+                    is ClipState.Saved -> stringResource(R.string.clip_saved)
+                    is ClipState.Failed -> state.message.clipFailureText(androidx.compose.ui.platform.LocalResources.current)
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = Palette.TextPrimary,
+                modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+        if (state is ClipState.Saved) {
+            FlowRow(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                onSavedClips?.let { TextButton(onClick = it) { Text(stringResource(R.string.saved_clips)) } }
+                onShare?.let { TextButton(onClick = it) { Text(stringResource(R.string.rev_share)) } }
+            }
         }
     }
 }

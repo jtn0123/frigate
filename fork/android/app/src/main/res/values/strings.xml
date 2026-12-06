@@ -137,9 +137,9 @@
     <string name="event_length">%1$s long</string>
     <string name="clip_preparing">Frigate is preparing the clip…</string>
     <string name="clip_saving">Saving the clip…</string>
-    <string name="clip_saved">Saved to Movies/Frigate in your gallery, where other apps with media access can see it.</string>
-    <string name="clip_export_unconfirmed">Check Frigate’s Exports for this clip</string>
-    <string name="clip_save_failed">Could not save the clip (%1$s)</string>
+    <string name="clip_saved">Saved to Movies/Frigate</string>
+    <string name="clip_export_unconfirmed">Check Saved clips in Settings.</string>
+    <string name="clip_save_failed">Could not save the clip. %1$s</string>
 
     <!-- Search (ui/SearchScreen.kt). -->
     <!-- From one day to another: "Today – Yesterday". -->
@@ -172,7 +172,7 @@
         <item quantity="other">Last %d minutes</item>
     </plurals>
     <plurals name="last_hours">
-        <item quantity="one">Last %d hour</item>
+        <item quantity="one">Last hour</item>
         <item quantity="other">Last %d hours</item>
     </plurals>
     <plurals name="bytes_count">

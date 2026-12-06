@@ -139,6 +139,7 @@ class MomentVideoTest {
         val loader = loader(client)
         val urls = listOf(server.url("/frame.jpg").toString(), server.url("/thumbnail.jpg").toString())
         compose.setContent { HistoricalPicture(urls, loader) }
+        compose.awaitText("Could not load the picture")
         compose.awaitText("Retry")
         compose.onNodeWithText("Retry").performClick()
         compose.awaitMain { requests.get() == 2 }

@@ -37,6 +37,9 @@ internal class TimePatterns(val locale: Locale, val hours24: Boolean) {
     /** "9:35 PM" or "21:35". */
     val time = pattern(if (hours24) "Hmm" else "hmm", if (hours24) "H:mm" else "h:mm a")
 
+    val shortDay = pattern("MMMd", "MMM d")
+    val shortDayYear = pattern("yMMMd", "MMM d, yyyy")
+
     /** A timeline tick on the hour: "9 PM", or [time] on a 24-hour clock. */
     val hour = if (hours24) time else pattern("h", "h a")
 
@@ -88,9 +91,8 @@ internal class TimePatterns(val locale: Locale, val hours24: Boolean) {
  * The patterns for the phone's language and clock now. They are made again when either
  * changes, as when the language is switched while the app stays in memory.
  */
-internal fun timePatterns(): TimePatterns {
+internal fun timePatterns(hours24: Boolean = use24HourClock): TimePatterns {
     val locale = Locale.getDefault()
-    val hours24 = use24HourClock
     return current?.takeIf { it.locale == locale && it.hours24 == hours24 } ?: TimePatterns(locale, hours24).also { current = it }
 }
 
@@ -128,5 +130,10 @@ fun formatDuration(start: Double, end: Double?): UiText {
     if (end == null) return uiText(R.string.duration_live)
     // Round up so a sub-second item reads 0:01 rather than an empty 0:00.
     val seconds = kotlin.math.ceil(end - start).toLong().coerceAtLeast(1)
-    return UiText.Plain("%d:%02d".format(seconds / 60, seconds % 60))
+    val length = if (seconds >= 3600) {
+        "%d:%02d:%02d".format(seconds / 3600, seconds / 60 % 60, seconds % 60)
+    } else {
+        "%d:%02d".format(seconds / 60, seconds % 60)
+    }
+    return UiText.Plain(length)
 }

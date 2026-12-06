@@ -21,6 +21,17 @@ fun timeSince(epochSeconds: Double, nowMillis: Long = System.currentTimeMillis()
     return if (seconds < 60) uiText(R.string.time_now) else shortAge(seconds)
 }
 
+/** An elapsed time spoken by TalkBack with the unit written out. */
+internal fun spokenAge(epochSeconds: Double, nowMillis: Long): UiText {
+    val seconds = (nowMillis / 1000.0 - epochSeconds).toLong()
+    return when {
+        seconds < 60 -> uiText(R.string.time_just_now)
+        seconds < 3600 -> uiPlural(R.plurals.camera_minutes_ago, (seconds / 60).toInt())
+        seconds < 86_400 -> uiPlural(R.plurals.camera_hours_ago, (seconds / 3600).toInt())
+        else -> uiPlural(R.plurals.camera_days_ago, (seconds / 86_400).toInt())
+    }
+}
+
 /** "now" and "12m" within the hour of [nowMillis], then the clock time, as list rows show it. */
 fun shortTime(epochSeconds: Double, nowMillis: Long = System.currentTimeMillis()): UiText {
     val seconds = (nowMillis / 1000.0 - epochSeconds).toLong()

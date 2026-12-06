@@ -4,6 +4,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -82,6 +85,7 @@ class LiveVideoTest {
             ) { LiveVideo(session, "driveway", "driveway", muted = true, route = route) }
         }
         compose.mainClock.advanceTimeByFrame()
+        compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)).assertCountEquals(1)
         assertEquals(1, compose.runOnIdle { players.size })
 
         // Another VPN came up, or the tunnel answered: the stream is on the old way.

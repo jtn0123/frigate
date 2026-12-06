@@ -2,6 +2,7 @@ package com.jtn.frigateviewer.ui
 
 import android.graphics.Rect
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -28,6 +29,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
@@ -43,6 +46,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -62,6 +66,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
@@ -72,6 +77,7 @@ import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.Camera
+import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.data.Severity
 import kotlinx.coroutines.delay
@@ -84,8 +90,8 @@ fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, image
     // Sub streams start faster and use far less data; main is full resolution.
     val streams = camera.liveStreams.values.toList().ifEmpty { listOf(camera.name) }
     val streamNames = camera.liveStreams.keys.toList()
-    var streamIndex by rememberSaveable(camera.name) { mutableIntStateOf(0) }
-    val stream = streams[streamIndex.coerceIn(streams.indices)]
+    val streamIndex = streams.indexOf(vm.savedSettings.cameraStreams[camera.name]).coerceAtLeast(0)
+    val stream = streams[streamIndex]
     var liveState by remember(stream) { mutableStateOf(LiveState.CONNECTING) }
     val hasLive = vm.hasLiveVideo(camera)
     // Each tap on a failed stream's status starts it again, as a new route to the server would.
@@ -209,7 +215,7 @@ fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, image
             camera,
             streamNames = if (hasLive) streamNames else emptyList(),
             streamIndex = streamIndex,
-            onStream = { streamIndex = it },
+            onStream = { vm.chooseCameraStream(camera.name, streams[it]) },
             onDismiss = { showSettings = false },
         )
     }
@@ -220,6 +226,7 @@ fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, image
     Column(Modifier.fillMaxSize().background(if (full) Color.Black else Palette.Chrome)) {
         if (!full) {
             DetailHeader(camera.label, onBack = { vm.nav.back() }) {
+                CameraSteps(vm, camera)
                 if (hasSettings) {
                     IconButton(onClick = { showSettings = true }) {
                         Icon(Icons.Outlined.Tune, contentDescription = stringResource(R.string.cam_settings))
@@ -244,26 +251,40 @@ fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, image
             }
             videoContent(fit)
             if (landscape && !inPip) {
-                IconButton(
-                    onClick = { vm.nav.back() },
-                    modifier = Modifier.align(Alignment.TopStart).safeDrawingPadding().padding(4.dp),
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cam_back), tint = Color.White)
+                val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+                Box(Modifier.align(Alignment.TopStart).safeDrawingPadding().padding(4.dp)) {
+                    OverlayIconButton(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.cam_back)) {
+                        dispatcher?.onBackPressed()
+                    }
                 }
             } else if (expanded && !inPip) {
-                IconButton(
-                    onClick = { expanded = false },
-                    modifier = Modifier.align(Alignment.TopStart).safeDrawingPadding().padding(4.dp),
-                ) {
-                    Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cam_close), tint = Color.White)
+                Box(Modifier.align(Alignment.TopStart).safeDrawingPadding().padding(4.dp)) {
+                    OverlayIconButton(Icons.Filled.Close, stringResource(R.string.cam_close)) { expanded = false }
                 }
             }
         }
         if (!full) {
             TabSheet(Modifier.padding(top = 12.dp)) {
-                CameraActivity(vm, session, camera, imageLoader)
+                PullToRefreshBox(isRefreshing = vm.refreshingReviews, onRefresh = vm::refreshReviews) {
+                    CameraActivity(vm, session, camera, imageLoader)
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun CameraSteps(vm: AppViewModel, camera: Camera) {
+    val cameras = (vm.cameras as? Remote.Ready)?.value.orEmpty()
+    val index = cameras.indexOfFirst { it.name == camera.name }
+    if (index < 0 || cameras.size < 2) return
+    val previous = cameras.getOrNull(index - 1)
+    val next = cameras.getOrNull(index + 1)
+    IconButton(enabled = previous != null, onClick = { previous?.let { vm.nav.replace(Overlay.CameraDetail(it.name)) } }) {
+        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowLeft, stringResource(R.string.camera_previous))
+    }
+    IconButton(enabled = next != null, onClick = { next?.let { vm.nav.replace(Overlay.CameraDetail(it.name)) } }) {
+        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, stringResource(R.string.camera_next))
     }
 }
 
@@ -274,6 +295,7 @@ private fun CameraActivity(vm: AppViewModel, session: Session, camera: Camera, i
     val events = vm.reviewsFor(camera.name)
     val pageLimit = vm.reviewStore.pageLimitNotice
     val now = LocalNow.current
+    val latest = events.maxOfOrNull { it.startTime }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = WindowInsets.navigationBars.asPaddingValues()) {
         if (vm.reviewStore.activityNotice == null) {
             item {
@@ -283,21 +305,22 @@ private fun CameraActivity(vm: AppViewModel, session: Session, camera: Camera, i
                         vm.reviewStore.countLabel(events.count { it.isAlert }),
                         Palette.Alert,
                     ) {
-                        vm.showReviews(camera.name, Severity.ALERT)
+                        vm.visitCameraReviews(camera.name, Severity.ALERT)
                     }
                     Stat(
                         stringResource(R.string.cam_stat_detections),
                         vm.reviewStore.countLabel(events.count { !it.isAlert }),
                         Palette.Detection,
                     ) {
-                        vm.showReviews(camera.name, Severity.DETECTION)
+                        vm.visitCameraReviews(camera.name, Severity.DETECTION)
                     }
                     Stat(
                         stringResource(R.string.cam_stat_last_activity),
                         // "12m", "3h" or "now": a full "12m ago" does not fit a third of the width.
-                        events.maxOfOrNull { it.startTime }?.let { timeSince(it, now).resolve() }
+                        latest?.let { timeSince(it, now).resolve() }
                             ?: stringResource(if (pageLimit == null) R.string.cam_stat_none else R.string.status_unknown),
                         Palette.TextPrimary,
+                        spokenValue = latest?.let { spokenAge(it, now).resolve() },
                     )
                 }
             }
@@ -364,7 +387,14 @@ private fun CameraActivity(vm: AppViewModel, session: Session, camera: Camera, i
 
 /** A figure for the last 24 hours; tapping one with [onClick] lists its items. */
 @Composable
-internal fun Stat(label: String, value: String, color: Color, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
+internal fun Stat(
+    label: String,
+    value: String,
+    color: Color,
+    modifier: Modifier = Modifier,
+    spokenValue: String? = null,
+    onClick: (() -> Unit)? = null,
+) {
     val showLabel = stringResource(R.string.cam_stat_show, label)
     Column(
         modifier
@@ -380,6 +410,7 @@ internal fun Stat(label: String, value: String, color: Color, modifier: Modifier
             color = color,
             fontWeight = FontWeight.Bold,
             softWrap = false,
+            modifier = if (spokenValue == null) Modifier else Modifier.clearAndSetSemantics { contentDescription = spokenValue },
         )
         Text(label, style = MaterialTheme.typography.bodySmall, color = Palette.TextSecondary)
     }

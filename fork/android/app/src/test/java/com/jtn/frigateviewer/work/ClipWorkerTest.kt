@@ -81,6 +81,8 @@ class ClipWorkerTest {
 
     @Volatile private var startCode = 202
 
+    @Volatile private var queueFull = false
+
     @Volatile private var otherJob = "{}"
 
     @Volatile private var cutStartReply = false
@@ -94,6 +96,8 @@ class ClipWorkerTest {
     @Volatile private var downloadCode = 200
 
     @Volatile private var expiredId: String? = null
+
+    @Volatile private var expiredCode = 404
 
     private val saved = CopyOnWriteArrayList<Pair<String, ByteArray>>()
 
@@ -122,9 +126,12 @@ class ClipWorkerTest {
                 return when {
                     path.startsWith("/api/export/") && cutStartReply -> MockResponse.Builder()
                         .onResponseStart(mockwebserver3.SocketEffect.ShutdownConnection).build()
+                    path.startsWith("/api/export/") && queueFull -> MockResponse.Builder().code(503)
+                        .addHeader("Content-Type", "application/json")
+                        .body("""{"success":false,"message":"Export queue is full. Try again once current exports finish."}""").build()
                     path.startsWith("/api/export/") -> json("""{"export_id": "driveway_abc", "status": "queued"}""", code = startCode)
                     path == "/api/jobs/export/same_start" -> json(otherJob)
-                    path == "/api/jobs/export/$expiredId" || path == "/api/exports/$expiredId" -> json("{}", code = 404)
+                    path == "/api/jobs/export/$expiredId" || path == "/api/exports/$expiredId" -> json("{}", code = expiredCode)
                     path == "/api/exports" -> json(exportsList)
                     path.startsWith("/api/exports/") && missingInfo -> json("{}", code = 404)
                     path.startsWith("/api/jobs/export/") -> json(job)
@@ -184,7 +191,7 @@ class ClipWorkerTest {
         assertEquals("${request.name}.mp4", saved.single().first)
         assertArrayEquals(clip, saved.single().second)
         assertTrue(asked.contains("POST /api/export/driveway/start/1699999995/end/1700000025"))
-        assertEquals(listOf("Saved to Movies/Frigate in your gallery, where other apps with media access can see it."), posted())
+        assertEquals(listOf("Saved to Movies/Frigate. Tap to play."), posted())
     }
 
     @Test
@@ -197,7 +204,7 @@ class ClipWorkerTest {
         assertTrue(result is ListenableWorker.Result.Failure)
         val failure = failureOf((result as ListenableWorker.Result.Failure).outputData)
         assertEquals(Failure.Export(ExportIssue.FAILED, "No recordings found"), failure)
-        assertEquals(listOf("Could not save the clip (The server could not make the clip (No recordings found))"), posted())
+        assertEquals(listOf("Could not save the clip. No recordings found."), posted())
         assertTrue("Nothing saved", saved.isEmpty())
     }
 
@@ -206,7 +213,7 @@ class ClipWorkerTest {
         allowNotifications()
         startCode = 400
         assertTrue(worker().doWork() is ListenableWorker.Result.Failure)
-        assertEquals(listOf("Could not save the clip (No recordings for this time range)"), posted())
+        assertEquals(listOf("Could not save the clip. No recordings for this time range."), posted())
     }
 
     @Test
@@ -214,7 +221,7 @@ class ClipWorkerTest {
         allowNotifications()
         job = """{"status":"failed","error_message":"Could not read https://server/path?token=example"}"""
         assertTrue(worker().doWork() is ListenableWorker.Result.Failure)
-        assertEquals(listOf("Could not save the clip (The server could not make the clip)"), posted())
+        assertEquals(listOf("Could not save the clip. The server could not make the clip."), posted())
     }
 
     @Test
@@ -237,6 +244,87 @@ class ClipWorkerTest {
         assertTrue("No second export: $asked", asked.none { it.startsWith("POST /api/export/") })
         assertTrue(asked.contains("GET /api/jobs/export/driveway_earlier"))
         assertFalse("Forgotten once done", context.getSharedPreferences(ClipWorker.EXPORTS, Context.MODE_PRIVATE).contains(id.toString()))
+    }
+
+    @Test
+    fun aRejectedQueueRetriesTheSameCutWithoutLookingForANonexistentExport() = runBlocking {
+        val id = UUID.randomUUID()
+        queueFull = true
+        assertEquals(ListenableWorker.Result.retry(), worker(id).doWork())
+        queueFull = false
+        assertTrue(worker(id, 1).doWork() is ListenableWorker.Result.Success)
+        assertEquals(2, asked.count { it.startsWith("POST ") })
+        assertFalse("GET /api/exports" in asked)
+        assertArrayEquals(clip, saved.single().second)
+    }
+
+    @Test
+    fun anUnexplainedServiceUnavailableKeepsTheAmbiguityGuard() = runBlocking {
+        val id = UUID.randomUUID()
+        startCode = 503
+        assertEquals(ListenableWorker.Result.retry(), worker(id).doWork())
+        assertTrue(worker(id, 1).doWork() is ListenableWorker.Result.Failure)
+        assertEquals(1, asked.count { it.startsWith("POST ") })
+    }
+
+    @Test
+    fun existingDownloadSurvivesItsScreenAndNeverCreatesAnExport() {
+        val jobs = useWorkManager()
+        val following = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        val existing = request.copy(itemId = "export/old", existingExportId = "old")
+        following.launch { jobs.save(api, existing).collect {} }
+        val work = enqueued(existing.itemId)
+        following.cancel()
+        connect(work)
+        val done = runBlocking { withTimeout(TIMEOUT_MS) { manager.getWorkInfoByIdFlow(work.id).first { it?.state?.isFinished == true } } }
+        assertEquals(WorkInfo.State.SUCCEEDED, done?.state)
+        assertEquals(listOf("Saved to Movies/Frigate. Tap to play."), posted())
+        assertEquals(listOf("GET /api/exports/old", "GET /exports/old.mp4"), asked.filter { it.contains("export") })
+        assertArrayEquals(clip, saved.single().second)
+    }
+
+    @Test
+    fun saveAndShareKeepsProgressWithoutPostingAResult() = runBlocking {
+        allowNotifications()
+        val share = request.copy(existingExportId = "old", sharing = true)
+        val work = worker(cut = share)
+        val progress = work.getForegroundInfo().notification
+        assertEquals(ClipNotifications.CHANNEL, progress.channelId)
+        assertEquals(context.getString(com.jtn.frigateviewer.R.string.clip_saving), progress.extras.getCharSequence("android.text"))
+        assertTrue(work.doWork() is ListenableWorker.Result.Success)
+        downloadCode = 410
+        assertTrue(worker(cut = share).doWork() is ListenableWorker.Result.Failure)
+        assertTrue(posted().isEmpty())
+    }
+
+    @Test
+    fun missingExistingMetadataAndFilesShowUnavailableForBothGoneStatuses() = runBlocking {
+        allowNotifications()
+        val existing = request.copy(existingExportId = "old")
+        for (code in listOf(404, 410)) {
+            for (missingMetadata in listOf(true, false)) {
+                expiredId = if (missingMetadata) "old" else null
+                expiredCode = code
+                downloadCode = code
+                val result = worker(cut = existing).doWork() as ListenableWorker.Result.Failure
+                assertEquals(Failure.Export(ExportIssue.UNAVAILABLE), failureOf(result.outputData))
+                assertEquals(listOf("Could not save the clip. This clip is no longer available."), posted())
+            }
+        }
+        assertTrue(asked.none { it.startsWith("POST ") })
+    }
+
+    @Test
+    fun existingDownloadRetriesTheOriginalIdAndAnExpiredFileIsNeverRecreated() = runBlocking {
+        val request = request.copy(existingExportId = "old")
+        val id = UUID.randomUUID()
+        cutDownload = true
+        assertEquals(ListenableWorker.Result.retry(), worker(id, cut = request).doWork())
+        cutDownload = false
+        expiredId = "old"
+        assertTrue(worker(id, 1, request).doWork() is ListenableWorker.Result.Failure)
+        assertTrue(asked.none { it.startsWith("POST ") })
+        assertTrue(saved.isEmpty())
     }
 
     @Test
@@ -328,7 +416,7 @@ class ClipWorkerTest {
         assertEquals(1, asked.count { it.startsWith("POST ") })
         assertEquals(2, asked.count { it == "GET /api/jobs/export/driveway_abc" })
         assertEquals(1, saved.size)
-        assertEquals(listOf("Saved to Movies/Frigate in your gallery, where other apps with media access can see it."), posted())
+        assertEquals(listOf("Saved to Movies/Frigate. Tap to play."), posted())
     }
 
     @Test
@@ -430,7 +518,7 @@ class ClipWorkerTest {
 
         assertEquals(WorkInfo.State.SUCCEEDED, done?.state)
         assertEquals(1, saved.size)
-        assertEquals(listOf("Saved to Movies/Frigate in your gallery, where other apps with media access can see it."), posted())
+        assertEquals(listOf("Saved to Movies/Frigate. Tap to play."), posted())
     }
 
     @Test

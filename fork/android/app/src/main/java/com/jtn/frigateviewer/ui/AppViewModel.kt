@@ -133,7 +133,7 @@ class AppViewModel(
     internal val startup = CameraStartup(store.startup, snapshots)
     val snapshots get() = startup.snapshots
 
-    val nav = Navigator(saved)
+    val nav = Navigator(saved) { if (it is Overlay.CameraReviews) restoreReviewFilters(it) }
 
     val cameraStatus = RefreshStatus()
     private var cameraRead = 0
@@ -514,6 +514,10 @@ class AppViewModel(
         nav.tab = Tab.CAMERAS
     }
 
+    fun chooseCameraStream(camera: String, stream: String) {
+        updateSettings { it.copy(cameraStreams = it.cameraStreams + (camera to stream)) }
+    }
+
     fun toggleGridColumns() {
         updateSettings { it.copy(gridColumns = if (it.gridColumns == 1) 2 else 1) }
     }
@@ -678,14 +682,7 @@ class AppViewModel(
         session?.api?.let { reviewStore.undo(it, notice) }
     }
 
-    /** Leaves any open screens for the Review tab, filtered to a severity and optionally a camera. */
-    fun showReviews(camera: String?, severity: Severity) {
-        reviewStore.calendar.reset()
-        nav.clear()
-        cameraFilter = camera
-        this.severity = severity
-        nav.tab = Tab.REVIEW
-    }
+    fun showReviews(camera: String?, severity: Severity) = openReviewTab(camera, severity)
 
     private fun markReviewed(items: List<ReviewItem>) {
         session?.api?.let { reviewStore.markReviewed(it, items) }
@@ -716,6 +713,7 @@ class AppViewModel(
         historicalEvents.clear()
         cameras = startup.begin(settings, cached, cameraStatus, ownScope)
         reviewStore.reset()
+        resumeCameraReviews()
         profiles.reset()
         // Read at once for the controls, even when the camera list cannot be.
         session?.let { profiles.load(it.api) }

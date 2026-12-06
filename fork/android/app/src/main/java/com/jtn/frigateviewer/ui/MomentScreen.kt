@@ -17,9 +17,14 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Timeline
+import androidx.compose.material.icons.outlined.VideocamOff
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -86,15 +91,29 @@ internal fun MomentScreen(vm: AppViewModel, session: Session, moment: Overlay.Mo
         DetailHeader(camera?.let(vm::cameraLabel) ?: stringResource(R.string.moment_cameras), vm.nav::back)
         Text(
             stringResource(R.string.moment_time, dayLabel(moment.at.toDouble()).resolve(), formatClock(moment.at.toDouble())),
+            style = MaterialTheme.typography.bodyMedium.merge(Tabular),
+            color = Palette.TextSecondary,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
         )
-        RemoteContent(vm.cameras, onRetry = vm::refreshCameras) { configured ->
-            val allowed = vm.controls.allowedCameras
-            val cameras = remember(configured, allowed) { configured.filter { allowed == null || it.name in allowed } }
-            when {
-                camera == null -> MomentGrid(cameras, moment.at, session.api, loader) { vm.nav.push(moment.copy(camera = it)) }
-                cameras.any { it.name == camera } -> MomentVideo(session, camera, moment.at, loader, vm.media)
-                else -> Text(stringResource(R.string.cam_unavailable), Modifier.padding(16.dp))
+        TabSheet {
+            RemoteContent(vm.cameras, onRetry = vm::refreshCameras) { configured ->
+                val allowed = vm.controls.allowedCameras
+                val cameras = remember(configured, allowed) { configured.filter { allowed == null || it.name in allowed } }
+                when {
+                    camera == null -> MomentGrid(cameras, moment.at, session.api, loader) { vm.nav.push(moment.copy(camera = it)) }
+                    cameras.any { it.name == camera } -> {
+                        OutlinedButton(
+                            onClick = { vm.nav.push(Overlay.Timeline(camera, moment.at)) },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Palette.TextPrimary),
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                        ) {
+                            Icon(Icons.Outlined.Timeline, contentDescription = null, modifier = Modifier.padding(end = 6.dp))
+                            Text(stringResource(R.string.camera_open_timeline))
+                        }
+                        MomentVideo(session, camera, moment.at, loader, vm.media, vm.cameraLabel(camera))
+                    }
+                    else -> EmptyState(Icons.Outlined.VideocamOff, stringResource(R.string.cam_unavailable))
+                }
             }
         }
     }
@@ -132,7 +151,14 @@ internal fun momentOffset(at: Long, end: Long, spans: List<RecordingSpan>): Long
 }
 
 @Composable
-internal fun MomentVideo(session: Session, camera: String, at: Long, loader: ImageLoader, media: MediaFiles? = null) {
+internal fun MomentVideo(
+    session: Session,
+    camera: String,
+    at: Long,
+    loader: ImageLoader,
+    media: MediaFiles? = null,
+    cameraLabel: String = camera,
+) {
     val end = at + MOMENT_SECONDS
     var attempt by remember { mutableIntStateOf(0) }
     var offset by remember(session, camera, at) { mutableStateOf<Remote<Long?>>(Remote.Loading) }
@@ -150,7 +176,10 @@ internal fun MomentVideo(session: Session, camera: String, at: Long, loader: Ima
             Remote.Loading -> CircularProgressIndicator()
             is Remote.Failed -> {
                 HistoricalPicture(urls, loader)
-                RetryLine(state.text.resolve(), Modifier.align(Alignment.BottomCenter).background(Palette.Chrome)) { attempt++ }
+                RetryLine(
+                    state.text.resolve(),
+                    Modifier.align(Alignment.BottomCenter).background(Palette.Chrome).padding(horizontal = 16.dp),
+                ) { attempt++ }
             }
             is Remote.Ready -> {
                 val still = @Composable {
@@ -165,12 +194,12 @@ internal fun MomentVideo(session: Session, camera: String, at: Long, loader: Ima
                         HistoricalPicture(urls, loader)
                         RetryLine(
                             checkNotNull(playback.error).resolve(),
-                            Modifier.align(Alignment.BottomCenter).background(Palette.Chrome),
+                            Modifier.align(Alignment.BottomCenter).background(Palette.Chrome).padding(horizontal = 16.dp),
                         ) {
                             playback.retry()
                         }
                     } else {
-                        VodVideo(playback, Modifier.fillMaxSize(), missingVideo = still, media = media)
+                        VodVideo(playback, Modifier.fillMaxSize(), missingVideo = still, media = media, frameCamera = cameraLabel)
                     }
                 }
             }
