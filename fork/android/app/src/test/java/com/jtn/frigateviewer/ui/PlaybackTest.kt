@@ -190,6 +190,11 @@ class PlaybackTest {
     }
 
     @Test
+    fun anUnmappedFrameKeepsTheCameraAndOffsetWithoutInventingARecordingTime() {
+        assertEquals("玄関_南 1250ms.jpg", frameFileName("玄関/南", null, null, 1250))
+    }
+
+    @Test
     fun savingAPausedFrameUsesThePositionAtTheTapAndPublishesToPictures() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val store = org.robolectric.Robolectric.setupContentProvider(
@@ -204,16 +209,17 @@ class PlaybackTest {
         val frame = byteArrayOf(-1, -40, 1, 2, -1, -39)
         serverRule.server.enqueue(MockResponse.Builder().body(okio.Buffer().write(frame)).build())
         compose.setContent {
-            SavePausedFrame(api, view.videoSurfaceView as? TextureView, player, AndroidMediaFiles(context))
+            SavePausedFrame(api, view.videoSurfaceView as? TextureView, player, AndroidMediaFiles(context), cameraLabel = "Front door")
         }
         compose.onNodeWithText("Save this frame").performClick()
         compose.awaitMain {
             ShadowToast.getTextOfLatestToast() ==
-                "Frame saved to Pictures/Frigate in your gallery, where other apps with media access can see it."
+                "Frame saved to Pictures/Frigate"
         }
         org.junit.Assert.assertArrayEquals(frame, store.file.readBytes())
         assertTrue(serverRule.server.takeRequest().url.encodedPath.endsWith("/coverage"))
         assertEquals("/api/porch/recordings/101.25/snapshot.jpg", serverRule.server.takeRequest().url.encodedPath)
+        assertEquals("${clipName("Front door", 101.25)}.jpg", store.values.getAsString(MediaStore.MediaColumns.DISPLAY_NAME))
         assertEquals("Pictures/Frigate", store.values.getAsString(MediaStore.MediaColumns.RELATIVE_PATH))
         compose.runOnIdle { player.playing = true }
         idleMain()
@@ -236,6 +242,7 @@ class PlaybackTest {
         val bytes = ByteArrayOutputStream()
         val media = object : MediaFiles by AndroidMediaFiles(context) {
             override suspend fun savePicture(name: String, write: suspend (OutputStream) -> Unit): String {
+                assertEquals("${clipName("porch", 100.0)} +1250ms.jpg", name)
                 release.await()
                 write(bytes)
                 return "content://pictures/frame"
@@ -249,7 +256,7 @@ class PlaybackTest {
         release.complete(Unit)
         compose.awaitMain {
             ShadowToast.getTextOfLatestToast() ==
-                "Frame saved to Pictures/Frigate in your gallery, where other apps with media access can see it."
+                "Frame saved to Pictures/Frigate"
         }
         val jpeg = bytes.toByteArray()
         val saved = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)

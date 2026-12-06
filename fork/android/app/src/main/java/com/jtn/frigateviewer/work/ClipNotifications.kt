@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.text.format.DateFormat
 import androidx.annotation.StringRes
 import androidx.core.app.NotificationChannelCompat
 import androidx.core.app.NotificationCompat
@@ -18,8 +19,11 @@ import androidx.work.ForegroundInfo
 import com.jtn.frigateviewer.MainActivity
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.ClipRequest
+import com.jtn.frigateviewer.data.ExportInfo
 import com.jtn.frigateviewer.data.Failure
+import com.jtn.frigateviewer.ui.clipFailureText
 import com.jtn.frigateviewer.ui.clipMessage
+import com.jtn.frigateviewer.ui.displayTitle
 
 /**
  * The notifications of a clip saving in the background: one while it saves,
@@ -53,7 +57,7 @@ internal class ClipNotifications(private val context: Context) {
             play,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val saved = context.getString(R.string.clip_saved)
+        val saved = context.getString(R.string.clip_notification_saved)
         post(
             request,
             builder(request, R.string.clip_public_saved)
@@ -66,7 +70,7 @@ internal class ClipNotifications(private val context: Context) {
 
     /** Says why [request]'s clip could not be saved; tapping it opens the app. */
     fun failed(request: ClipRequest, failure: Failure) {
-        val reason = context.getString(R.string.clip_save_failed, failure.clipMessage.resolve(context.resources))
+        val reason = failure.clipMessage.clipFailureText(context.resources)
         post(
             request,
             builder(request, R.string.clip_public_failed)
@@ -89,9 +93,13 @@ internal class ClipNotifications(private val context: Context) {
             .setContentTitle(context.getString(publicTitle))
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .build()
+        val start = request.start.takeIf { it >= 0 }?.toDouble()
+        val end = request.end.takeIf { request.existingExportId == null }?.toDouble()
+        val clip = ExportInfo(request.existingExportId ?: request.itemId, request.name, request.camera, start)
+        val title = clip.displayTitle(request.cameraLabel, end, notificationClock24 = DateFormat.is24HourFormat(context))
         return NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification_clip)
-            .setContentTitle(request.name)
+            .setContentTitle(title.resolve(context.resources))
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(publicVersion)

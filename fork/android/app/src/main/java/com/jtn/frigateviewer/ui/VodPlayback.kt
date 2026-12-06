@@ -244,6 +244,7 @@ internal fun VodVideo(
     modifier: Modifier = Modifier,
     missingVideo: (@Composable () -> Unit)? = null,
     media: MediaFiles? = null,
+    frameCamera: String? = null,
 ) {
     val error = playback.error
     if (error != null && missingVideo != null && missingPlaylist(playback.player.playerError)) {
@@ -306,6 +307,7 @@ internal fun VodVideo(
                             playback.player,
                             media,
                             Modifier.align(Alignment.TopStart).padding(top = 48.dp),
+                            cameraLabel = frameCamera,
                         )
                     }
                 }

@@ -93,7 +93,7 @@ internal fun MomentScreen(vm: AppViewModel, session: Session, moment: Overlay.Mo
             val cameras = remember(configured, allowed) { configured.filter { allowed == null || it.name in allowed } }
             when {
                 camera == null -> MomentGrid(cameras, moment.at, session.api, loader) { vm.nav.push(moment.copy(camera = it)) }
-                cameras.any { it.name == camera } -> MomentVideo(session, camera, moment.at, loader, vm.media)
+                cameras.any { it.name == camera } -> MomentVideo(session, camera, moment.at, loader, vm.media, vm.cameraLabel(camera))
                 else -> Text(stringResource(R.string.cam_unavailable), Modifier.padding(16.dp))
             }
         }
@@ -132,7 +132,14 @@ internal fun momentOffset(at: Long, end: Long, spans: List<RecordingSpan>): Long
 }
 
 @Composable
-internal fun MomentVideo(session: Session, camera: String, at: Long, loader: ImageLoader, media: MediaFiles? = null) {
+internal fun MomentVideo(
+    session: Session,
+    camera: String,
+    at: Long,
+    loader: ImageLoader,
+    media: MediaFiles? = null,
+    cameraLabel: String = camera,
+) {
     val end = at + MOMENT_SECONDS
     var attempt by remember { mutableIntStateOf(0) }
     var offset by remember(session, camera, at) { mutableStateOf<Remote<Long?>>(Remote.Loading) }
@@ -170,7 +177,7 @@ internal fun MomentVideo(session: Session, camera: String, at: Long, loader: Ima
                             playback.retry()
                         }
                     } else {
-                        VodVideo(playback, Modifier.fillMaxSize(), missingVideo = still, media = media)
+                        VodVideo(playback, Modifier.fillMaxSize(), missingVideo = still, media = media, frameCamera = cameraLabel)
                     }
                 }
             }
