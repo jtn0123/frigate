@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="navigate_back">Back</string>
     <string name="failure_unknown">Something went wrong</string>
     <string name="clip_export_not_started">The server did not start the export</string>
     <string name="clip_export_stopped">The server stopped making the clip</string>

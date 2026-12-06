@@ -294,7 +294,7 @@ fun DetailHeader(title: String, onBack: () -> Unit, actions: @Composable RowScop
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(onClick = onBack) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.rev_back))
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.navigate_back))
         }
         Text(
             title,

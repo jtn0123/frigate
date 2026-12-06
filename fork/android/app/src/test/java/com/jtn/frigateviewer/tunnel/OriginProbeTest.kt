@@ -1,6 +1,7 @@
 package com.jtn.frigateviewer.tunnel
 
 import com.jtn.frigateviewer.data.certificateFingerprint
+import com.jtn.frigateviewer.nextRequest
 import java.net.InetAddress
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
@@ -25,14 +26,14 @@ class OriginProbeTest {
             val pin = certificateFingerprint(cert.certificate)
             server.enqueue(MockResponse.Builder().body("0.17.0-a09c34").build())
             assertEquals(OriginAnswer.VERSION, probe(base.toString(), way, fingerprint = pin).answer)
-            val first = server.takeRequest()
+            val first = server.nextRequest()
             assertEquals("/frigate/api/version", first.url.encodedPath)
             assertNull(first.url.query)
             assertNull(first.headers["Authorization"])
             assertNull(first.headers["Cookie"])
             server.enqueue(MockResponse.Builder().code(401).build())
             assertEquals(OriginAnswer.SIGN_IN, probe(base.toString(), way, fingerprint = pin).answer)
-            assertNotEquals(first.connectionIndex, server.takeRequest().connectionIndex)
+            assertNotEquals(first.connectionIndex, server.nextRequest().connectionIndex)
             val wrong = certificateFingerprint(HeldCertificate.Builder().build().certificate)
             assertEquals(Reach.NOT_DIRECT, probe(base.toString(), way, fingerprint = wrong).reach)
             assertEquals(Reach.NOT_DIRECT, probe(base.toString(), way, fingerprint = "").reach)

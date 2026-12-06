@@ -58,6 +58,7 @@ internal class ReviewFetches(
 
     val limitNotice get() = if (capped) uiText(R.string.rev_partial_day) else null
     private var expanded = false
+    private var headBoundary = emptyMap<String, Double>()
 
     // A wall-clock correction cannot change elapsed time or advance yesterday's items into expiry.
     private var epochAtBoot by mutableStateOf<Long?>(null)
@@ -118,6 +119,7 @@ internal class ReviewFetches(
         clockGeneration++
         epochAtBoot = null
         expanded = false
+        headBoundary = emptyMap()
         capped = false
         continuation = null
         status.reset()
@@ -200,14 +202,19 @@ internal class ReviewFetches(
         val newest = list?.maxOfOrNull { it.startTime }
         val fullDue = lastFullAt.let { it == null || elapsed() - it >= FULL_EVERY_MS }
         val whole = newest == null || fullDue
-        val fresh = if (whole) null else fetchRecent(api, after = newest.toLong() - OVERLAP_SECONDS)
+        val fresh = if (whole) {
+            null
+        } else {
+            lastFetchAt = elapsed()
+            read { api.reviewPage(recentLimit, newest.toLong() - OVERLAP_SECONDS) }.map { it.items }
+        }
         when {
             started != generation -> Unit
             whole || (fresh is Remote.Ready && fresh.value.size >= recentLimit) -> {
                 // Nothing to catch up from, the last whole list is old, or more changed than one page holds.
                 if (!refreshing) {
                     refreshing = true
-                    fetchAll(api, started)
+                    fetchAll(api, started, keepExpanded = expanded)
                 }
             }
             // A failure keeps the list as it is; the next catch-up or poll tries again.
@@ -228,14 +235,8 @@ internal class ReviewFetches(
         }
     }
 
-    /** Items still going on or ended after [after], or the reason the read failed. */
-    private suspend fun fetchRecent(api: FrigateApi, after: Long): Remote<List<ReviewItem>> {
-        lastFetchAt = elapsed()
-        return read { api.reviewPage(recentLimit, after) }.map { it.items }
-    }
-
     /** Runs a whole fetch; [refreshing] is already set. */
-    private suspend fun fetchAll(api: FrigateApi, started: Int) {
+    private suspend fun fetchAll(api: FrigateApi, started: Int, keepExpanded: Boolean = false) {
         try {
             val at = elapsed()
             lastFetchAt = at
@@ -258,22 +259,33 @@ internal class ReviewFetches(
             if (result is Remote.Failed && !result.failure.canKeepCached) continuation = null
             val rows = result.map { page ->
                 lastFullAt = at
-                capped = page.unreadBefore.isNotEmpty()
-                continuation = page.continuation
-                // A successful refresh starts pagination again. Drop appended rows along with their cursor.
-                if (expanded) {
-                    expanded = false
-                    return@map page.items
-                }
-                val older = (previous as? Remote.Ready)?.value.orEmpty().filter {
-                    it.startTime < (page.unreadBefore[it.severity] ?: Double.NEGATIVE_INFINITY)
-                }
-                page.withCached(older)
+                refreshedRows(page, previous, keepExpanded)
             }
             show(status.finish(previous, rows), true)
         } finally {
             if (started == generation) refreshing = false
         }
+    }
+
+    private fun refreshedRows(page: ReviewPage, previous: Remote<List<ReviewItem>>, keepExpanded: Boolean): List<ReviewItem> {
+        // The same head joins the existing tail exactly, including its next Show older cursor.
+        // A moved boundary may leave a gap, so resume paging from the newly verified head.
+        if (!keepExpanded || page.unreadBefore != headBoundary) {
+            capped = page.unreadBefore.isNotEmpty()
+            continuation = page.continuation
+        }
+        headBoundary = page.unreadBefore
+        // An explicit refresh resets the expanded list. A reconnect keeps its unvisited tail.
+        if (expanded && !keepExpanded) {
+            expanded = false
+            return page.items
+        }
+        val cutoff = if (keepExpanded) serverNow() / 1000.0 - REVIEW_DAY_SECONDS else Double.NEGATIVE_INFINITY
+        val older = (previous as? Remote.Ready)?.value.orEmpty().filter {
+            it.startTime < (page.unreadBefore[it.severity] ?: Double.NEGATIVE_INFINITY) &&
+                (it.endTime == null || it.endTime >= cutoff)
+        }
+        return page.withCached(older)
     }
 }
 

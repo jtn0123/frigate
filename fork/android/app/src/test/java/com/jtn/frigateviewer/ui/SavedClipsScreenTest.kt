@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.ui
 
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasScrollToKeyAction
@@ -88,7 +89,7 @@ class SavedClipsScreenTest {
     fun close() = scope.cancel()
 
     private fun open(role: String? = "admin", deleteCode: Int = 200, listedName: String = "Door opens"): AppViewModel {
-        val vm = compose.showApp(server.server, temp.root, scope, media = media) { request ->
+        val vm = compose.showApp(server.server, temp.root, scope, media = media, waitForReviews = false) { request ->
             val path = request.url.encodedPath
             calls += path
             when (path) {
@@ -110,7 +111,9 @@ class SavedClipsScreenTest {
                 else -> olderClip(path) ?: startedClip(path)
             }
         }
+        compose.awaitText("Settings")
         compose.onNodeWithText("Settings").performClick()
+        compose.awaitText("Saved clips")
         compose.onNodeWithText("Saved clips").performClick()
         compose.awaitText(listedName)
         return vm
@@ -140,6 +143,17 @@ class SavedClipsScreenTest {
 
     private fun started(inProgress: Boolean) = """{"id":"started1","name":"Last week","camera":"porch","date":1,""" +
         if (inProgress) """"in_progress":true}""" else """"in_progress":false,"video_path":"/media/frigate/exports/started.mp4"}"""
+
+    @Test
+    fun anUnnamedClipShowsOneCameraAndItsRecordingTimeInTheRowAndDeleteDialog() {
+        val start = java.time.LocalDateTime.of(2020, 10, 28, 15, 30, 12).atZone(java.time.ZoneId.systemDefault()).toEpochSecond()
+        info = info.replace("Door opens", "").replace("\"date\":10", "\"date\":$start")
+        val title = "porch · Oct 28, 2020 ${formatClock(start.toDouble())}"
+        open(listedName = title)
+        compose.onNodeWithText("porch", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithContentDescription("Delete, $title").performClick()
+        compose.onNodeWithText("Delete “$title” from the server? Copies on your phone stay.").assertExists()
+    }
 
     @Test
     fun aGeneratedTitleIsTheSameInTheRowDialogPlayerAndItsActions() {
@@ -232,7 +246,7 @@ class SavedClipsScreenTest {
         paged = true
         olderFails = true
         holdOlder = CountDownLatch(1)
-        val vm = open()
+        open()
         val list = compose.onNode(hasScrollToKeyAction())
         list.performScrollToKey("old99")
         // The row after the last clip says the next page is on its way.
@@ -245,7 +259,10 @@ class SavedClipsScreenTest {
 
         olderFails = false
         compose.onNode(hasText("Retry") and hasAnySibling(hasText("Could not load older clips"))).performClick()
-        compose.awaitMain { vm.clips.savedList.rows.any { it.id == "old104" } }
+        compose.awaitMain(what = "older clip in the list layout") {
+            list.fetchSemanticsNode().config[SemanticsProperties.IndexForKey]("old104") >=
+                0
+        }
         list.performScrollToKey("old104")
         compose.awaitText("Older 104")
         compose.onNodeWithText("Could not load older clips").assertDoesNotExist()
@@ -261,10 +278,13 @@ class SavedClipsScreenTest {
     fun aClipInProgressOnAnOlderPageIsFollowedUntilReady() {
         paged = true
         olderMaking = true
-        val vm = open()
+        open()
         val list = compose.onNode(hasScrollToKeyAction())
         list.performScrollToKey("old99")
-        compose.awaitMain { vm.clips.savedList.rows.any { it.id == "old$MAKING_OLDER" } }
+        compose.awaitMain(what = "older clip in the list layout") {
+            list.fetchSemanticsNode().config[SemanticsProperties.IndexForKey]("old$MAKING_OLDER") >=
+                0
+        }
         list.performScrollToKey("old$MAKING_OLDER")
         compose.awaitText("Older $MAKING_OLDER")
         compose.onNodeWithContentDescription("Play, Older $MAKING_OLDER").assertDoesNotExist()
@@ -282,7 +302,10 @@ class SavedClipsScreenTest {
         val vm = open()
         val list = compose.onNode(hasScrollToKeyAction())
         list.performScrollToKey("old99")
-        compose.awaitMain { vm.clips.savedList.rows.any { it.id == "old104" } }
+        compose.awaitMain(what = "older clip in the list layout") {
+            list.fetchSemanticsNode().config[SemanticsProperties.IndexForKey]("old104") >=
+                0
+        }
         list.performScrollToKey("old104")
         compose.awaitText("Older 104")
         compose.onNodeWithContentDescription("Play, Older 104").performClick()

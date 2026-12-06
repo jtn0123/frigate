@@ -7,10 +7,12 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.lifecycle.SavedStateHandle
 import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.awaitValue
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.SettingsStore
 import com.jtn.frigateviewer.data.TokenCipher
 import com.jtn.frigateviewer.data.TunnelSettings
+import com.jtn.frigateviewer.runWithDeadline
 import java.io.File
 import java.io.IOException
 import java.security.ProviderException
@@ -44,14 +46,14 @@ class SessionRecoveryTest : ViewerSessionFixture() {
             isMainThread = { false },
         ).also { viewModels += it }
         await("ask before clearing") { vm.authState == AuthState.REFUSED }
-        assertEquals("valid", runBlocking { store.settings.first().token })
+        assertEquals("valid", store.settings.awaitValue("saved settings").token)
         failing.remove("/api/profile")
         bodies["/api/profile"] = """{"username":"admin"}"""
         runOnMain { vm.retryAuth() }
         await("retry succeeded") { vm.authState == AuthState.READY && vm.session != null }
         runOnMain { vm.leaveReconnectingSession() }
         await("explicit sign-in choice") { vm.session == null }
-        assertTrue(runBlocking { store.settings.first().signedOut })
+        assertTrue(store.settings.awaitValue("saved settings").signedOut)
     }
 
     @Test
@@ -191,7 +193,7 @@ class SessionRecoveryTest : ViewerSessionFixture() {
             await("slow verification closed transport") { vm.authState == AuthState.VERIFYING }
             runOnMain {
                 release.countDown()
-                assertEquals("0.17.0", runBlocking { call.await() })
+                assertEquals("0.17.0", runWithDeadline("verified version response") { call.await() })
             }
         } finally {
             release.countDown()
@@ -262,10 +264,10 @@ class SessionRecoveryTest : ViewerSessionFixture() {
         await("replacement completed") { vm.loaded && vm.loginError == uiText(R.string.auth_tunnel_reimport) }
         signIn(vm)
         assertEquals(1, resets.get())
-        assertEquals(null, runBlocking { broken.tunnel.first() })
+        assertEquals(null, broken.tunnel.awaitValue("saved tunnel"))
         runBlocking { broken.saveTunnel(TunnelSettings("replacement-config", "home", true)) }
-        assertEquals("replacement-config", runBlocking { broken.tunnel.first() }?.config)
-        assertEquals("jwt1", runBlocking { broken.settings.first() }.token)
+        assertEquals("replacement-config", broken.tunnel.awaitValue("saved tunnel")?.config)
+        assertEquals("jwt1", broken.settings.awaitValue("saved settings").token)
     }
 
     @Test
@@ -279,7 +281,7 @@ class SessionRecoveryTest : ViewerSessionFixture() {
             original.saveTunnel(TunnelSettings("working-tunnel", "home", true))
             db.edit { it[stringPreferencesKey("token")] = "v1:broken" }
         }
-        val before = runBlocking { db.data.first() to marker.data.first() }
+        val before = db.data.awaitValue("stored preferences") to marker.data.awaitValue("session marker")
         val locked = AtomicBoolean(true)
         val cipher = TokenCipher { if (locked.get()) throw ProviderException("locked") else key }
         val replacement = TokenCipher { aes.generateKey() }
@@ -292,13 +294,13 @@ class SessionRecoveryTest : ViewerSessionFixture() {
         }
         runOnMain { vm.replaceSavedSession() }
         await("replacement still offered") { vm.authState == AuthState.STORAGE_RETRY && vm.canReplaceKey }
-        assertEquals(before, runBlocking { db.data.first() to marker.data.first() })
+        assertEquals(before, db.data.awaitValue("stored preferences") to marker.data.awaitValue("session marker"))
         locked.set(false)
         runOnMain { vm.replaceSavedSession() }
         await("replaced") { vm.loaded && vm.authState == AuthState.READY }
         signIn(vm)
-        assertEquals("jwt1", runBlocking { store.settings.first() }.token)
-        assertEquals("working-tunnel", runBlocking { store.tunnel.first() }?.config)
+        assertEquals("jwt1", store.settings.awaitValue("saved settings").token)
+        assertEquals("working-tunnel", store.tunnel.awaitValue("saved tunnel")?.config)
     }
 
     /** Refuse writes while keeping the real preferences and encryption readable. */
@@ -326,14 +328,14 @@ class SessionRecoveryTest : ViewerSessionFixture() {
         await("conditional clear failed") { vm.authState == AuthState.RECONNECT }
         runOnMain { vm.leaveReconnectingSession() }
         await("sign-in available offline") { vm.session == null && vm.authState == AuthState.READY }
-        assertTrue(runBlocking { store.settings.first().signedOut })
-        assertEquals("", runBlocking { store.settings.first() }.token)
+        assertTrue(store.settings.awaitValue("saved settings").signedOut)
+        assertEquals("", store.settings.awaitValue("saved settings").token)
         val reopened = viewModel()
         assertTrue(runOnMain { reopened.loaded && reopened.session == null })
         failed.set(false)
         runOnMain { vm.foreground(true) }
-        await("sign-out saved") { runBlocking { store.settings.first().signedOut } }
-        assertFalse(runBlocking { store.settings.first().canResume })
+        store.settings.awaitValue("sign-out saved") { it.signedOut }
+        assertFalse(store.settings.awaitValue("saved settings").canResume)
     }
 
     @Test
@@ -358,8 +360,8 @@ class SessionRecoveryTest : ViewerSessionFixture() {
         runOnMain { vm.foreground(true) }
         resume.complete(Unit)
         await("new login opened") { vm.session?.settings?.username == "other" }
-        assertTrue(runBlocking { store.settings.first().canResume })
-        assertEquals(2L, runBlocking { store.settings.first().generation })
+        assertTrue(store.settings.awaitValue("saved settings").canResume)
+        assertEquals(2L, store.settings.awaitValue("saved settings").generation)
     }
 
     @Test
@@ -371,7 +373,7 @@ class SessionRecoveryTest : ViewerSessionFixture() {
         }
         runOnMain { vm.sessionRefused(vm.session!!) }
         await("profile on a fresh connection") { attempts.get() == 2 && vm.authState == AuthState.READY }
-        assertEquals("jwt1", runBlocking { store.settings.first().token })
+        assertEquals("jwt1", store.settings.awaitValue("saved settings").token)
     }
 
     @Test
@@ -387,11 +389,11 @@ class SessionRecoveryTest : ViewerSessionFixture() {
             }
             runBlocking { session.api.version() }
             await("failed renewal") { vm.authHistory.entries.any { "RENEWAL_TEMPORARY" in it.text } && session.token == next }
-            assertTrue(runBlocking { store.settings.first().token } != next)
+            assertTrue(store.settings.awaitValue("saved settings").token != next)
             failed.set(false)
             hooks.remove("/api/version")
             if (index == 0) runOnMain { vm.foreground(true) } else runBlocking { session.api.version() }
-            await("retried renewal saved") { runBlocking { store.settings.first().token == next } }
+            store.settings.awaitValue("retried renewal saved") { it.token == next }
         }
     }
 
@@ -406,7 +408,7 @@ class SessionRecoveryTest : ViewerSessionFixture() {
             runOnMain { vm.foreground(true) }
             await("history without blocking the viewer") { vm.authHistory.entries.any { "KEEP_ALIVE_$result" in it.text } }
             assertEquals(AuthState.READY, runOnMain { vm.authState })
-            assertEquals("jwt1", runBlocking { store.settings.first().token })
+            assertEquals("jwt1", store.settings.awaitValue("saved settings").token)
         }
     }
 

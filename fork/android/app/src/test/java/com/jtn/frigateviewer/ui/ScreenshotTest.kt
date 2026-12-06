@@ -605,7 +605,7 @@ class ScreenshotTest {
             server.start()
             val day = LocalDate.of(2020, 10, 14)
             val noon = day.atTime(12, 0).atZone(ZoneId.systemDefault()).toEpochSecond()
-            val busy = BusyReviewDay(noon, recentVisitor = true)
+            val busy = BusyReviewDay(noon, recentVisitors = 120..120)
             val review = """[{"id":"r1","camera":"driveway","start_time":${noon - 120},"end_time":${noon - 100},
                 "severity":"alert","thumb_path":"/media/frigate/clips/review/r1.webp","data":{"objects":["person"],
                 "detections":["visitor"],"sub_labels":["Alex"],"metadata":{"shortSummary":"A visitor leaves a parcel by the door."}}}]"""
@@ -655,10 +655,8 @@ class ScreenshotTest {
     }
 
     @Test
-    fun partialReviewDay() = historyScreen(partial = true) { vm ->
-        compose.runOnIdle { vm.cameraFilter = "driveway" }
-        compose.awaitMain { vm.reviewStore.listFetches.pageLimitReached && !vm.refreshingReviews }
-        compose.awaitText("Show older")
+    fun partialReviewDay() = historyScreen(routes = ::busyMondayPage) { vm ->
+        compose.selectBusyMonday(vm)
         compose.onRoot().captureRoboImage(roborazziOptions = options)
     }
 
@@ -784,4 +782,21 @@ private fun screenshotMoment() = java.time.LocalDateTime.of(2020, 1, 3, 12, 30)
 @Composable
 private fun Chrome(content: @Composable () -> Unit) {
     Box(Modifier.fillMaxSize().background(Palette.Chrome)) { content() }
+}
+
+private fun busyMondayPage(request: RecordedRequest, noon: Long): MockResponse? =
+    if (request.url.encodedPath == "/api/review") BusyReviewDay(noon - 2 * 86_400, recentVisitors = 1..123).page(request) else null
+
+private fun androidx.compose.ui.test.junit4.ComposeContentTestRule.selectBusyMonday(vm: AppViewModel) {
+    runOnIdle {
+        vm.cameraFilter = "driveway"
+        val today = LocalDate.of(2020, 10, 14)
+        vm.reviewStore.calendar.selectDay(checkNotNull(vm.session).api, today.minusDays(2), today, ZoneId.systemDefault())
+    }
+    awaitText("Monday, Oct 12 · 123 to review")
+    awaitMain { vm.reviewStore.listFetches.pageLimitReached && !vm.refreshingReviews }
+    val list = onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+    list.performScrollToIndex(124)
+    awaitText("Show older")
+    list.performScrollToIndex(0)
 }

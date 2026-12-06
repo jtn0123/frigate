@@ -251,7 +251,7 @@ private fun ReviewHeader(vm: AppViewModel, session: Session, unreviewed: Int, re
         unreviewed > 0 -> uiPlural(R.plurals.rev_subtitle_to_review, unreviewed).resolve()
         else -> stringResource(R.string.rev_subtitle_caught_up)
     }
-    val status = store.qualifyDayCounts(detail?.let { stringResource(R.string.review_day_status, selectedDay, it) } ?: selectedDay)
+    val status = detail?.let { stringResource(R.string.review_day_status, selectedDay, it) } ?: selectedDay
     ScreenHeader(
         title = stringResource(R.string.rev_tab_review),
         onBack = if (vm.nav.overlays.lastOrNull() is Overlay.CameraReviews) ({ vm.nav.back() }) else null,
@@ -367,11 +367,6 @@ internal fun ReviewStore.qualifyCounts(label: String): String =
 
 @Composable
 internal fun ReviewStore.countLabel(count: Int) = if (capped) stringResource(R.string.rev_badge_more, count) else count.toString()
-
-@Composable
-private fun ReviewStore.qualifyDayCounts(label: String): String =
-    listFetches.limitNotice?.takeIf { listNotice == null }?.let { stringResource(R.string.status_partial_counts, label, it.resolve()) }
-        ?: label
 
 @Composable
 private fun ReviewFetches.countLabel(count: Int) = if (capped) stringResource(R.string.rev_badge_more, count) else count.toString()

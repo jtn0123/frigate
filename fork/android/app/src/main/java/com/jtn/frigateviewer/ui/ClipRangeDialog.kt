@@ -148,7 +148,7 @@ internal fun ClipRangeForm(
                 RangeEdge(end, to, false, error != null) { to = it }
                 if (error == null && range != null) {
                     Text(
-                        stringResource(R.string.clip_length, formatDuration(range.start.toDouble(), range.end.toDouble()).resolve()),
+                        stringResource(R.string.clip_length, clipLength((range.end - range.start).toInt()).resolve()),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }

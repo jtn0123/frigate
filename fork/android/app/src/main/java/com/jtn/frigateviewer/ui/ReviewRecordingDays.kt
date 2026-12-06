@@ -13,10 +13,14 @@ import kotlinx.coroutines.launch
 internal data class ReviewDayScope(val camera: String?, val today: LocalDate, val zone: ZoneId)
 
 /** Keep successful recording summaries across navigation, and retry a failed read on the next visit or step. */
-internal class ReviewRecordingDays(private val scope: CoroutineScope, private val onSessionLost: (UiText?) -> Unit) {
+internal class ReviewRecordingDays(
+    private val scope: CoroutineScope,
+    private val elapsed: () -> Long,
+    private val onSessionLost: (UiText?) -> Unit,
+) {
     private val dates = mutableStateMapOf<ReviewDayScope, List<LocalDate>>()
     private val jobs = mutableMapOf<ReviewDayScope, Job>()
-    private val failed = mutableSetOf<ReviewDayScope>()
+    private val loadedAt = mutableMapOf<ReviewDayScope, Long>()
 
     private var date: LocalDate? = null
     private var zone: ZoneId? = null
@@ -29,16 +33,16 @@ internal class ReviewRecordingDays(private val scope: CoroutineScope, private va
             date = key.today
             zone = key.zone
         }
-        if (jobs[key]?.isActive == true) return null
-        if (!refresh && key in dates && key !in failed) return null
+        jobs[key]?.takeIf { it.isActive }?.let { return it }
+        if (!refresh && loadedAt[key]?.let { elapsed() - it < FULL_EVERY_MS } == true) return null
         return scope.launch {
             when (val result = loadRemote(onSessionLost) { api.reviewRecordingDays(key.zone, key.camera) }) {
                 is Remote.Ready -> {
                     dates[key] = result.value
-                    failed.remove(key)
+                    loadedAt[key] = elapsed()
                 }
                 is Remote.Failed -> {
-                    failed.add(key)
+                    loadedAt.remove(key)
                     if (!result.failure.canKeepCached) dates.remove(key)
                 }
                 Remote.Loading -> Unit
@@ -50,6 +54,6 @@ internal class ReviewRecordingDays(private val scope: CoroutineScope, private va
         jobs.values.forEach { it.cancel() }
         jobs.clear()
         dates.clear()
-        failed.clear()
+        loadedAt.clear()
     }
 }

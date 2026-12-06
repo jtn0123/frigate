@@ -13,8 +13,10 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import com.jtn.frigateviewer.AppContainer
 import com.jtn.frigateviewer.FrigateApp
+import com.jtn.frigateviewer.awaitValue
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.installTestContainer
+import com.jtn.frigateviewer.runMainLooper
 import com.jtn.frigateviewer.ui.json
 import com.jtn.frigateviewer.ui.testSettingsStore
 import com.jtn.frigateviewer.waitOnMain
@@ -23,7 +25,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -113,7 +114,10 @@ class WidgetSetupTest {
             }
             assertEquals(0, compose.onAllNodes(hasText("Forbidden camera")).fetchSemanticsNodes().size)
             assertEquals(0, unlockAsked)
-            val saved = runBlocking { container.settingsStore.settings.first { it.token == "renewed" } }
+            val saved = container.settingsStore.settings.awaitValue("renewed widget token", between = { runMainLooper() }) {
+                it.token ==
+                    "renewed"
+            }
             assertEquals("admin", saved.username)
         }
     }

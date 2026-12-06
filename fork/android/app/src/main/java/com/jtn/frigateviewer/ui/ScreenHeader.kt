@@ -31,7 +31,7 @@ fun ScreenHeader(title: String, subtitle: String?, onBack: (() -> Unit)? = null,
     ) {
         if (onBack != null) {
             IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.rev_back))
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.navigate_back))
             }
         }
         Column(Modifier.weight(1f)) {

@@ -31,7 +31,7 @@
         <item quantity="other">%1$d to review</item>
     </plurals>
     <string name="rev_subtitle_caught_up">All caught up</string>
-    <string name="rev_partial_day">Partial day</string>
+    <string name="rev_partial_day">Partial\u00a0day</string>
     <string name="rev_search_older">Search older</string>
     <string name="rev_mark_all">Mark all as reviewed</string>
     <!-- Severity filters with their counts: "Alerts 3". -->

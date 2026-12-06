@@ -6,6 +6,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.jtn.frigateviewer.awaitValue
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.Severity
 import java.time.LocalDate
@@ -51,7 +52,7 @@ class ReviewRestoreTest : ViewerSessionFixture() {
             original.reviewStore.calendar.selectDay(original.session!!.api, selected, if (sameDay) today else today.minusDays(1), zone)
         }
         await("selected day") { original.filteredReviews.singleOrNull()?.id == "old" }
-        runBlocking { store.settings.first { it.reviewSeverity == Severity.DETECTION } }
+        store.settings.awaitValue("persisted review severity") { it.reviewSeverity == Severity.DETECTION }
         runOnMain { original.openEvent(original.filteredReviews.single()) }
         val state = Bundle()
         activity.pause().saveInstanceState(state).stop().destroy()

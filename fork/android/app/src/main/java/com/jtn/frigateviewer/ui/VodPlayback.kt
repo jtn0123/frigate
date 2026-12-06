@@ -186,6 +186,7 @@ internal fun rememberVodPlayback(
     exportMp4: Boolean = false,
     continueAtEnd: Boolean = false,
     onEnded: (() -> Unit)? = null,
+    onDeferredRewind: (() -> Unit)? = null,
     onPosition: ((Long) -> Unit)? = null,
 ): VodPlayback {
     val context = LocalContext.current
@@ -194,6 +195,7 @@ internal fun rememberVodPlayback(
     val playerKey = timelineCamera ?: url
     val resume = rememberSaveable(session.client, playerKey, saver = VodResume.Saver) { VodResume(initialPositionMs) }
     val continueWindow by rememberUpdatedState(continueAtEnd)
+    val deferredRewind by rememberUpdatedState(onDeferredRewind)
     val playback = remember(session.client, playerKey) {
         val builder = ExoPlayer.Builder(context)
             .setAudioAttributes(VideoAudio, true)
@@ -206,7 +208,7 @@ internal fun rememberVodPlayback(
         } else {
             object : ForwardingPlayer(player) {
                 override fun seekToDefaultPosition() {
-                    if (playbackState != Player.STATE_ENDED || !continueWindow) super.seekToDefaultPosition()
+                    if (playbackState == Player.STATE_ENDED && continueWindow) deferredRewind?.invoke() else super.seekToDefaultPosition()
                 }
             }
         }

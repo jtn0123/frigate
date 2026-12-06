@@ -11,6 +11,7 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.viewModelScope
 import com.jtn.frigateviewer.WAIT_MS
 import com.jtn.frigateviewer.data.MediaFiles
 import com.jtn.frigateviewer.data.Remote
@@ -19,6 +20,8 @@ import com.jtn.frigateviewer.runMainLooper
 import com.jtn.frigateviewer.waitUntil
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
@@ -58,8 +61,11 @@ fun ComposeContentTestRule.showApp(
     useDefaultNetwork(networkCapabilities(metered = false))
     runBlocking { settingsStore.save(settings(ServerSettings(baseUrl = server.url("/").toString()))) }
     val vm = AppViewModel(saved, settingsStore, media = media, snapshots = snapshots)
+    // These manually constructed models have no ViewModelStore to clear them when the test ends.
+    scope.coroutineContext.job.invokeOnCompletion { vm.viewModelScope.cancel() }
     if (restoration == null) setContent { content(vm) } else restoration.setContent { content(vm) }
-    awaitMain { vm.cameras !is Remote.Loading && (!waitForReviews || vm.reviews !is Remote.Loading) }
+    awaitMain(what = "initial camera configuration") { vm.cameras !is Remote.Loading }
+    if (waitForReviews) awaitMain(what = "initial Review list") { vm.reviews !is Remote.Loading }
     return vm
 }
 
