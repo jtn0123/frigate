@@ -48,6 +48,7 @@ val Failure.text: UiText
         is Failure.Refused -> uiText(resource.message)
         is Failure.Export -> when (issue) {
             ExportIssue.NOT_STARTED -> uiText(R.string.clip_export_not_started)
+            ExportIssue.UNAVAILABLE -> uiText(R.string.clips_unavailable)
             ExportIssue.STOPPED -> uiText(R.string.clip_export_stopped)
             ExportIssue.TIMED_OUT -> uiText(R.string.clip_export_timed_out)
             ExportIssue.UNCONFIRMED -> uiText(R.string.clip_export_unconfirmed)

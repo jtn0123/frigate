@@ -359,31 +359,32 @@ private val TopShade = Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.
 /** How saving the clip is going, and a way to share it once saved. */
 @Composable
 internal fun ClipStatus(state: ClipState, onSavedClips: (() -> Unit)? = null, onShare: (() -> Unit)? = null) {
-    Row(
+    Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Palette.Surface).padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        when (state) {
-            ClipState.Preparing, ClipState.Downloading -> CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-            is ClipState.Saved -> Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = Palette.Ok)
-            is ClipState.Failed -> Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = Palette.Alert)
-        }
-        Text(
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             when (state) {
-                ClipState.Preparing -> stringResource(R.string.clip_preparing)
-                ClipState.Downloading -> stringResource(R.string.clip_saving)
-                is ClipState.Saved -> stringResource(R.string.clip_saved)
-                is ClipState.Failed -> stringResource(R.string.clip_save_failed, state.message.resolve())
-            },
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
-        )
-        if (state is ClipState.Saved && onSavedClips != null) {
-            TextButton(onClick = onSavedClips) { Text(stringResource(R.string.saved_clips)) }
+                ClipState.Preparing, ClipState.Downloading -> CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                is ClipState.Saved -> Icon(Icons.Outlined.CheckCircle, contentDescription = null, tint = Palette.Ok)
+                is ClipState.Failed -> Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = Palette.Alert)
+            }
+            Text(
+                when (state) {
+                    ClipState.Preparing -> stringResource(R.string.clip_preparing)
+                    ClipState.Downloading -> stringResource(R.string.clip_saving)
+                    is ClipState.Saved -> stringResource(R.string.clip_saved)
+                    is ClipState.Failed -> state.message.clipFailureText(androidx.compose.ui.platform.LocalResources.current)
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = Palette.TextPrimary,
+                modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+            )
         }
-        if (state is ClipState.Saved && onShare != null) {
-            TextButton(onClick = onShare) { Text(stringResource(R.string.rev_share)) }
+        if (state is ClipState.Saved) {
+            FlowRow(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                onSavedClips?.let { TextButton(onClick = it) { Text(stringResource(R.string.saved_clips)) } }
+                onShare?.let { TextButton(onClick = it) { Text(stringResource(R.string.rev_share)) } }
+            }
         }
     }
 }

@@ -12,6 +12,7 @@ data class ClipRequest(
     val name: String,
     val existingExportId: String? = null,
     val cameraLabel: String = camera,
+    val sharing: Boolean = false,
 )
 
 /** Whole seconds are what the server puts in the export job. */
@@ -42,20 +43,22 @@ suspend fun FrigateApi.saveClip(
 ): String {
     val existing = request.existingExportId
     val info = if (existing != null) {
-        finishedExport(existing)
+        request.readExport { finishedExport(existing, missing = ExportIssue.UNAVAILABLE) }
     } else {
         val id = exportId ?: startClipExport(request, onPosting, onNotSent).also { onStarted(it) }
         awaitExport(id, resuming = exportId != null)
     }
     onDownloading()
     return media.saveVideo(if (existing != null) info.fileName else "${request.name}.mp4") { out ->
-        try {
-            downloadExport(info, out)
-        } catch (e: HttpException) {
-            if (e.code == java.net.HttpURLConnection.HTTP_NOT_FOUND || e.code == java.net.HttpURLConnection.HTTP_GONE) throw ExportExpired()
-            throw e
-        }
+        request.readExport { downloadExport(info, out) }
     }
+}
+
+private inline fun <T> ClipRequest.readExport(read: () -> T): T = try {
+    read()
+} catch (e: HttpException) {
+    if (e.code != java.net.HttpURLConnection.HTTP_NOT_FOUND && e.code != java.net.HttpURLConnection.HTTP_GONE) throw e
+    throw ExportExpired(if (existingExportId == null) ExportIssue.STOPPED else ExportIssue.UNAVAILABLE)
 }
 
 private suspend fun FrigateApi.startClipExport(

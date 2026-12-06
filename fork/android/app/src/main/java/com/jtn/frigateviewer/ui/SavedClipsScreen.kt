@@ -155,7 +155,7 @@ internal fun SavedClipsScreen(vm: AppViewModel, session: Session, playingId: Str
         AlertDialog(
             onDismissRequest = { confirmId = null },
             title = { Text(stringResource(R.string.clips_confirm_delete)) },
-            text = { Text(stringResource(R.string.clips_delete_detail, target.name.ifBlank { target.id })) },
+            text = { Text(stringResource(R.string.clips_delete_detail, target.displayTitle(vm.cameraLabel(target.camera)).resolve())) },
             dismissButton = { TextButton(onClick = { confirmId = null }) { Text(stringResource(R.string.cancel)) } },
             confirmButton = {
                 TextButton(onClick = {
@@ -249,8 +249,7 @@ internal fun SavedClipRow(
     onDelete: () -> Unit,
     deleteEnabled: Boolean,
 ) {
-    val title = generatedClipTitle(clip.name, cameraLabel, clip.date)?.resolve()
-    val name = title ?: clip.name.ifBlank { clip.id }
+    val name = clip.displayTitle(cameraLabel).resolve()
     val play = clipActionLabel(R.string.clips_play, name)
     val action = if (clip.status == ExportStatus.READY) Modifier.clickable(onClickLabel = play, onClick = onPlay) else Modifier
     Column(
@@ -258,11 +257,11 @@ internal fun SavedClipRow(
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text(name, style = MaterialTheme.typography.titleMedium)
-        if (title == null) {
+        if (name == clip.name || clip.name.isBlank() || clip.date == null) {
             Text(cameraLabel, style = MaterialTheme.typography.bodyMedium)
             clip.date?.let { date ->
                 Text(
-                    stringResource(R.string.clip_date_time, dayLabel(date).resolve(), formatTime(date)),
+                    stringResource(R.string.clip_date_time, clipDay(localDate(date)).resolve(), formatTime(date)),
                     style = MaterialTheme.typography.bodySmall,
                     color = Palette.TextSecondary,
                 )
@@ -319,22 +318,24 @@ private fun SavedClipPlayer(vm: AppViewModel, session: Session, id: String) {
     LaunchedEffect(id, session.client, attempt) { clip = loadRemote({ lost() }) { session.api.exportInfo(id) } }
     val ready = (clip as? Remote.Ready)?.value
     if (ready?.status == ExportStatus.READY) {
+        val camera = vm.cameraLabel(ready.camera)
+        val name = ready.displayTitle(camera).resolve()
         val url = session.api.exportUrl(ready).toString()
         PlaybackLayout(
             vm,
             url,
             session,
             vm.cameraByName(ready.camera)?.aspectRatio ?: (16f / 9f),
-            ready.name.ifBlank { ready.id },
-            frameCamera = listOfNotNull(vm.cameraLabel(ready.camera), ready.date?.let(::fileTimestamp)).joinToString(" "),
+            name,
+            frameCamera = listOfNotNull(camera, ready.date?.let(::fileTimestamp)).joinToString(" "),
             actions = {
-                DownloadActions(ready.name.ifBlank { ready.id }, vm.clips.states[ready.downloadKey]) { share ->
-                    vm.clips.download(session.api, ready, share, vm.cameraLabel(ready.camera))
+                DownloadActions(name, vm.clips.states[ready.downloadKey]) { share ->
+                    vm.clips.download(session.api, ready, share, camera)
                 }
             },
             playback = rememberVodPlayback(session, url, exportMp4 = true),
         ) {
-            Text(vm.cameraLabel(ready.camera))
+            Text(camera)
             vm.clips.states[ready.downloadKey]?.let { ClipStatus(it) }
         }
     } else {

@@ -22,6 +22,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.text.input.ImeAction
 import androidx.core.app.ActivityOptionsCompat
 import com.jtn.frigateviewer.data.ClipRange
 import com.jtn.frigateviewer.data.ClipRequest
@@ -165,9 +166,27 @@ class ClipsTest {
     }
 
     @Test
+    fun clipTitlesUseShortDaysAndExplicitDurationsWhileKeepingCustomAndUnnamedClips() {
+        val today = java.time.LocalDate.now()
+        assertEquals("Today", clipDay(today).english())
+        assertEquals("Yesterday", clipDay(today.minusDays(1)).english())
+        // Always choose a day in this year outside Today and Yesterday.
+        val older = if (today.monthValue == 1) today.withMonth(10).withDayOfMonth(1) else today.withDayOfYear(1)
+        assertTrue(!clipDay(older).english().contains(today.year.toString()))
+        val start = today.atStartOfDay(java.time.ZoneId.systemDefault()).toEpochSecond()
+        val clip = ExportInfo("clip1", clipName("Porch", start.toDouble()), date = start.toDouble())
+        assertTrue(clip.displayTitle("Porch", start + 45.0).english().endsWith(" · 45 s"))
+        assertTrue(clip.displayTitle("Porch", start + 95.0).english().endsWith(" · 1 min 35 s"))
+        assertEquals("Delivery", clip.copy(name = "Delivery").displayTitle("Porch").english())
+        assertEquals("clip1", clip.copy(name = "").displayTitle("Porch").english())
+    }
+
+    @Test
     fun eventPresetsAndFineAdjustmentSubmitTheChosenSeconds() {
         val vm = show()
         compose.onNodeWithContentDescription("Save clip").performClick()
+        compose.onNodeWithText("Start").assert(SemanticsMatcher.expectValue(SemanticsProperties.ImeAction, ImeAction.Next))
+        compose.onNodeWithText("End").assert(SemanticsMatcher.expectValue(SemanticsProperties.ImeAction, ImeAction.Done))
         compose.onNodeWithContentDescription("Start 1 minute earlier").performScrollTo().performClick()
         compose.onNodeWithContentDescription("End 5 minutes later").performScrollTo().performClick()
         compose.onNodeWithText("End").performTextReplacement("302")
@@ -340,6 +359,7 @@ class ClipsTest {
                 onExport: (String) -> Unit,
             ) = flow<ClipState?> {
                 assertEquals("old_session", request.existingExportId)
+                assertTrue(request.sharing)
                 started.complete(Unit)
                 try {
                     awaitCancellation()

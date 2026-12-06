@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -27,6 +28,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -365,13 +367,36 @@ class ScreenshotTest {
                     DetailHeader("Saved clips", onBack = {})
                     TabSheet {
                         ClipSortLabel()
-                        listOf(clip, clip.copy(name = "Visitor at the gate", inProgress = true)).forEach {
+                        listOf(
+                            clip,
+                            clip.copy(name = "Visitor at the gate", inProgress = true),
+                            clip.copy(name = "Garage recording", videoPath = "", failedJob = true),
+                        ).forEach {
                             SavedClipRow(it, "Front door", null, {}, {}, {}, true)
                         }
                     }
                 }
             }
         }
+    }
+
+    @Test
+    fun savedClipStatus() = captureSavedClipStatus(1f)
+
+    @Test
+    fun savedClipStatusLargeText() = captureSavedClipStatus(2f)
+
+    private fun captureSavedClipStatus(fontScale: Float) {
+        compose.setContent {
+            FrigateTheme {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+                    Box(Modifier.fillMaxWidth().background(Palette.Background).testTag("saved strip").padding(20.dp)) {
+                        ClipStatus(ClipState.Saved("content://clips/one"), onSavedClips = {}, onShare = {})
+                    }
+                }
+            }
+        }
+        compose.onNodeWithTag("saved strip").captureRoboImage(roborazziOptions = options)
     }
 
     @Test

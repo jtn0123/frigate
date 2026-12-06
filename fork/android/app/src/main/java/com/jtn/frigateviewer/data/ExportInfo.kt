@@ -130,17 +130,18 @@ suspend fun FrigateApi.awaitExport(
 }
 
 /** Export [id], read once its job has ended; one that is not there, or not finished, did not work. */
-internal suspend fun FrigateApi.finishedExport(
-    id: String,
-): ExportInfo = requireExport(id).takeIf { it.isDone() } ?: throw ExportException(ExportIssue.STOPPED)
+internal suspend fun FrigateApi.finishedExport(id: String, missing: ExportIssue = ExportIssue.STOPPED): ExportInfo {
+    val info = exportInfo(id) ?: throw ExportExpired(missing)
+    return info.takeIf { it.isDone() } ?: throw ExportException(ExportIssue.STOPPED)
+}
 
-enum class ExportIssue { NOT_STARTED, STOPPED, TIMED_OUT, FAILED, UNCONFIRMED }
+enum class ExportIssue { NOT_STARTED, STOPPED, TIMED_OUT, FAILED, UNCONFIRMED, UNAVAILABLE }
 
 internal open class ExportException(issue: ExportIssue, reason: String? = null) : IOException(issue.name) {
     val failure = Failure.Export(issue, reason)
 }
 
-internal class ExportExpired : ExportException(ExportIssue.STOPPED)
+internal class ExportExpired(issue: ExportIssue = ExportIssue.STOPPED) : ExportException(issue)
 
 /** Copies a finished export into [out]. Frigate serves exports from `/exports/`, not their path on disk. */
 suspend fun FrigateApi.downloadExport(info: ExportInfo, out: OutputStream) {

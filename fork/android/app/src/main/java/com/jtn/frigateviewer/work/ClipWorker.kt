@@ -163,11 +163,11 @@ class ClipWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     /** Says how it went, and gives the clip's URI, or the failure, to the screens. */
     private fun finished(request: ClipRequest, outcome: Remote<String>): Result = when (outcome) {
         is Remote.Ready -> {
-            notifications.saved(request, outcome.value)
+            if (!request.sharing) notifications.saved(request, outcome.value)
             Result.success(workDataOf(KEY_URI to outcome.value, KEY_EXPORT to waitingFor))
         }
         is Remote.Failed -> {
-            notifications.failed(request, outcome.failure)
+            if (!request.sharing) notifications.failed(request, outcome.failure)
             Result.failure(outcome.failure.toData())
         }
         Remote.Loading -> Result.failure()
@@ -271,6 +271,7 @@ internal fun ClipRequest.toData(): Data =
         KEY_NAME to name,
         "existingExportId" to existingExportId,
         "cameraLabel" to cameraLabel,
+        "sharing" to sharing,
     )
 
 internal fun clipRequestOf(data: Data): ClipRequest? {
@@ -284,6 +285,7 @@ internal fun clipRequestOf(data: Data): ClipRequest? {
         data.getString(KEY_NAME).orEmpty(),
         data.getString("existingExportId"),
         data.getString("cameraLabel") ?: camera,
+        data.getBoolean("sharing", false),
     )
 }
 

@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.ui
 
+import android.content.res.Resources
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -16,6 +17,7 @@ import com.jtn.frigateviewer.data.remote
 import com.jtn.frigateviewer.data.reviewSnapshot
 import com.jtn.frigateviewer.data.saveClip
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.CoroutineScope
@@ -49,6 +51,12 @@ internal val Failure.clipMessage: UiText
         code == 400 && path?.contains("/api/export/") == true -> uiText(R.string.clips_no_recordings)
         else -> uiText(R.string.failure_http, code)
     }
+
+internal fun UiText.clipFailureText(resources: Resources): String {
+    val reason = resolve(resources).trimEnd()
+    val sentence = if (reason.endsWith(".") || reason.endsWith("!") || reason.endsWith("?")) reason else "$reason."
+    return resources.getString(R.string.clip_save_failed, sentence)
+}
 
 /**
  * Where clips are saved. On a phone that is background work that goes on
@@ -170,7 +178,8 @@ class Clips(
         set(key, ClipState.Downloading)
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                val request = ClipRequest(key, info.camera, info.date?.toLong() ?: -1, 0, info.name, info.id, cameraLabel)
+                val request =
+                    ClipRequest(key, info.camera, info.date?.toLong() ?: -1, 0, info.name, info.id, cameraLabel, sharing = sharing)
                 jobs.save(api, request).collect { state ->
                     val failure = (state as? ClipState.Failed)?.failure
                     if (failure?.endsSession == true) onSessionLost(failure.signInReason)
@@ -240,11 +249,15 @@ class Clips(
 private const val NAME_STAMP = """\d{4}-\d{2}-\d{2} \d{2}\.\d{2}\.\d{2}"""
 private val generatedName = Regex("""(.+) $NAME_STAMP(?: - ($NAME_STAMP) (Z|[+-]\d{4}))?""")
 
-/** Preserve hand-named exports. The list API supplies the recording start, but no duration. */
-internal fun generatedClipTitle(name: String, camera: String, start: Double?, end: Double? = null): UiText? {
-    val match = generatedName.matchEntire(name) ?: return null
-    if (start == null) return null
-    val title = uiText(R.string.clip_title_at, camera, dayLabel(start), formatTime(start))
+/** In a notification the date stays absolute and the recording time precedes even a long camera label. */
+internal fun ExportInfo.displayTitle(cameraLabel: String, end: Double? = null, notificationClock24: Boolean? = null): UiText {
+    val match = generatedName.matchEntire(name)
+    val start = date
+    if (match == null || start == null) return UiText.Plain(name.ifBlank { id })
+    val patterns = timePatterns(notificationClock24 ?: use24HourClock)
+    val at = Instant.ofEpochSecond(start.toLong()).atZone(ZoneId.systemDefault())
+    val day = clipDay(at.toLocalDate(), patterns, relative = notificationClock24 == null)
+    val dateTime = uiText(R.string.clip_title_date, day, at.format(patterns.time))
     val storedEnd = match.groups[2]?.value?.let { stamp ->
         try {
             java.time.LocalDateTime.parse(stamp, nameFormat).toEpochSecond(java.time.ZoneOffset.of(match.groupValues[3])).toDouble()
@@ -253,7 +266,35 @@ internal fun generatedClipTitle(name: String, camera: String, start: Double?, en
         }
     }
     val finish = end ?: storedEnd
-    return if (finish != null && finish > start) uiText(R.string.clip_title_length, title, formatDuration(start, finish)) else title
+    val whenAndLength = if (finish != null && finish > start) {
+        uiText(R.string.clip_title_parts, dateTime, clipLength(kotlin.math.ceil(finish - start).toInt()))
+    } else {
+        dateTime
+    }
+    return if (notificationClock24 == null) {
+        uiText(R.string.clip_title_parts, cameraLabel, whenAndLength)
+    } else {
+        uiText(R.string.clip_title_parts, whenAndLength, cameraLabel)
+    }
+}
+
+internal fun clipDay(date: LocalDate, patterns: TimePatterns = timePatterns(), relative: Boolean = true): UiText {
+    val today = LocalDate.now()
+    return when {
+        relative && date == today -> uiText(R.string.day_today)
+        relative && date == today.minusDays(1) -> uiText(R.string.day_yesterday)
+        else -> UiText.Plain(date.format(if (date.year == today.year) patterns.shortDay else patterns.shortDayYear))
+    }
+}
+
+private fun clipLength(seconds: Int): UiText {
+    val minutes = seconds / 60
+    val remainder = seconds % 60
+    return when {
+        minutes == 0 -> uiPlural(R.plurals.clip_seconds, seconds)
+        remainder == 0 -> uiPlural(R.plurals.clip_minutes, minutes)
+        else -> uiText(R.string.clip_length_parts, uiPlural(R.plurals.clip_minutes, minutes), uiPlural(R.plurals.clip_seconds, remainder))
+    }
 }
 
 private val nameFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss")

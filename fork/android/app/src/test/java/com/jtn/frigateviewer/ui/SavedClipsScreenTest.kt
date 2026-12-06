@@ -48,7 +48,7 @@ class SavedClipsScreenTest {
     @get:Rule val temp = TemporaryFolder()
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private val info = """{"id":"clip1","name":"Door opens","camera":"porch","date":10,"video_path":"/media/frigate/exports/door.mp4"}"""
+    private var info = """{"id":"clip1","name":"Door opens","camera":"porch","date":10,"video_path":"/media/frigate/exports/door.mp4"}"""
 
     private val making = info.dropLast(1) + ""","in_progress":true}"""
 
@@ -87,7 +87,7 @@ class SavedClipsScreenTest {
     @After
     fun close() = scope.cancel()
 
-    private fun open(role: String? = "admin", deleteCode: Int = 200): AppViewModel {
+    private fun open(role: String? = "admin", deleteCode: Int = 200, listedName: String = "Door opens"): AppViewModel {
         val vm = compose.showApp(server.server, temp.root, scope, media = media) { request ->
             val path = request.url.encodedPath
             calls += path
@@ -112,7 +112,7 @@ class SavedClipsScreenTest {
         }
         compose.onNodeWithText("Settings").performClick()
         compose.onNodeWithText("Saved clips").performClick()
-        compose.awaitText("Door opens")
+        compose.awaitText(listedName)
         return vm
     }
 
@@ -140,6 +140,27 @@ class SavedClipsScreenTest {
 
     private fun started(inProgress: Boolean) = """{"id":"started1","name":"Last week","camera":"porch","date":1,""" +
         if (inProgress) """"in_progress":true}""" else """"in_progress":false,"video_path":"/media/frigate/exports/started.mp4"}"""
+
+    @Test
+    fun aGeneratedTitleIsTheSameInTheRowDialogPlayerAndItsActions() {
+        val start = java.time.LocalDateTime.of(2020, 10, 28, 15, 30).atZone(java.time.ZoneId.systemDefault()).toEpochSecond()
+        val raw = clipName("Porch", com.jtn.frigateviewer.data.ClipRange(start, start + 300))
+        info = info.replace("Door opens", raw).replace("\"date\":10", "\"date\":$start")
+        val title = "porch · Oct 28, 2020 ${formatTime(start.toDouble())} · 5 min"
+        val vm = open(listedName = title)
+        compose.onNodeWithContentDescription("Delete, $title").performClick()
+        compose.onNodeWithText("Delete “$title” from the server? Copies on your phone stay.").assertExists()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.awaitMain(what = "delete confirmation to close") {
+            compose.onAllNodesWithText("Delete saved clip?").fetchSemanticsNodes().isEmpty()
+        }
+        compose.onNodeWithContentDescription("Play, $title").performClick()
+        compose.awaitMain { vm.nav.overlays.last() == Overlay.SavedClips("clip1") && "/api/exports/clip1" in calls }
+        compose.awaitText(title)
+        compose.onNodeWithContentDescription("Download to phone, $title").assertExists()
+        compose.onNodeWithContentDescription("Save and share, $title").assertExists()
+        compose.onNodeWithText(raw).assertDoesNotExist()
+    }
 
     @Test
     fun listPlaysAnExportDownloadsAndSharesItThenConfirmsDeletion() {

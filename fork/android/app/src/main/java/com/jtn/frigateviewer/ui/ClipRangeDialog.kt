@@ -146,9 +146,11 @@ internal fun ClipRangeForm(
                 if (ongoing) Text(stringResource(R.string.clip_ongoing_hint), style = MaterialTheme.typography.bodyMedium)
                 RangeEdge(start, from, true, error != null) { from = it }
                 RangeEdge(end, to, false, error != null) { to = it }
-                Text(stringResource(R.string.clip_gallery_note), style = MaterialTheme.typography.bodySmall, color = Palette.TextSecondary)
                 if (error == null && range != null) {
-                    Text(stringResource(R.string.clip_length, formatDuration(range.start.toDouble(), range.end.toDouble()).resolve()))
+                    Text(
+                        stringResource(R.string.clip_length, formatDuration(range.start.toDouble(), range.end.toDouble()).resolve()),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
                 }
                 if (error != null) {
                     Text(
@@ -157,6 +159,7 @@ internal fun ClipRangeForm(
                         color = Palette.Alert,
                     )
                 }
+                Text(stringResource(R.string.clip_gallery_note), style = MaterialTheme.typography.bodySmall, color = Palette.TextSecondary)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
@@ -190,7 +193,11 @@ private fun RangeEdge(anchor: Long, offset: String, start: Boolean, invalid: Boo
                 }
             },
         )
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            itemVerticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+        ) {
+            Text(stringResource(if (start) R.string.clip_earlier else R.string.clip_later), style = MaterialTheme.typography.bodySmall)
             listOf(
                 Triple(30, R.string.clip_30s, R.string.clip_30s_spoken),
                 Triple(60, R.string.clip_1m, R.string.clip_1m_spoken),
@@ -202,7 +209,7 @@ private fun RangeEdge(anchor: Long, offset: String, start: Boolean, invalid: Boo
                 AssistChip(
                     onClick = { onChange((if (start) -seconds else seconds).toString()) },
                     modifier = Modifier.semantics { contentDescription = description },
-                    label = { Text(stringResource(if (start) R.string.clip_earlier else R.string.clip_later, duration)) },
+                    label = { Text(duration) },
                 )
             }
         }
