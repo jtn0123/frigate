@@ -49,6 +49,7 @@ import kotlin.coroutines.CoroutineContext
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -65,6 +66,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -780,16 +782,16 @@ class AppViewModel(
         authEvent("COLD_START")
         remoteAccess?.let { access ->
             viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
-                // Connections made before the tunnel went up or down will not work on the new route.
-                access.observeCameraRoutes { path, newlyReady ->
-                    networkConsent.refresh()
-                    if (path.status == TunnelStatus.Inactive) return@observeCameraRoutes
-                    if (newlyReady) {
-                        startup.snapshots.routeChanged()
+                access.observeCameraRoutes(
+                    currentSession = { session },
+                    cancelStaleReads = {
                         cameraLoad?.cancel()
                         profiles.reset()
-                    }
-                    session?.client?.connectionPool?.evictAll()
+                    },
+                ) { path, newlyReady ->
+                    networkConsent.refresh()
+                    if (path.status == TunnelStatus.Inactive) return@observeCameraRoutes
+                    if (newlyReady) startup.snapshots.routeChanged()
                     if (foreground && path.status is TunnelStatus.ServerRoute && authState == AuthState.RECONNECT) retryAuth("ROUTE")
                     resumeCameraRead()
                     if (!path.isSettled || authState != AuthState.READY) return@observeCameraRoutes
@@ -927,11 +929,24 @@ internal fun Deferred<Boolean>.transportResult(
     }
 }
 
-private suspend fun RemoteAccess.observeCameraRoutes(update: (RouteDecision, Boolean) -> Unit) {
+internal suspend fun RemoteAccess.observeCameraRoutes(
+    currentSession: () -> Session?,
+    cancelStaleReads: () -> Unit,
+    io: CoroutineDispatcher = Dispatchers.IO,
+    update: (RouteDecision, Boolean) -> Unit,
+) {
     var previousReady = readyGeneration
     routeDecision.drop(1).collect { decision ->
         val ready = readyGeneration
         val newlyReady = decision.routeReady && ready != previousReady
+        if (newlyReady && decision.status != TunnelStatus.Inactive) cancelStaleReads()
+        val owner = currentSession()
+        if (owner != null && decision.status != TunnelStatus.Inactive) {
+            // A TLS close can write to the network. Await it in this single StateFlow
+            // collector so a burst retains only the latest decision while the pool drains.
+            withContext(io) { owner.client.connectionPool.evictAll() }
+            if (routeDecision.value != decision || currentSession() !== owner) return@collect
+        }
         if (decision.routeReady) previousReady = ready
         update(decision, newlyReady)
     }
