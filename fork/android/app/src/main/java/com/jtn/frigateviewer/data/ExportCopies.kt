@@ -59,6 +59,9 @@ internal class ExportCopies(private val context: Context) {
         } catch (_: SecurityException) {
             // MediaStore no longer grants this app access to the old row.
             false
+        } catch (_: IllegalArgumentException) {
+            // The URI's volume or authority is no longer available.
+            false
         }
     }
 
@@ -68,7 +71,7 @@ internal class ExportCopies(private val context: Context) {
                 trySend(Unit)
             }
         }
-        context.contentResolver.registerContentObserver(MediaStore.AUTHORITY_URI, true, observer)
+        context.contentResolver.registerContentObserver(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, observer)
         trySend(Unit)
         awaitClose { context.contentResolver.unregisterContentObserver(observer) }
     }.conflate()

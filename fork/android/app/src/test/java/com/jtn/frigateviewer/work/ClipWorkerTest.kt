@@ -100,8 +100,18 @@ class ClipWorkerTest {
     @Volatile private var expiredCode = 404
 
     private val saved = CopyOnWriteArrayList<Pair<String, ByteArray>>()
+    private val savedKeys = CopyOnWriteArrayList<String>()
+
+    @Volatile private var existingPhoneCopy: String? = null
 
     private val media = object : MediaFiles {
+        override suspend fun savedExport(key: String): String? = existingPhoneCopy
+
+        override suspend fun saveExport(key: String, name: String, write: suspend (OutputStream) -> Unit): String {
+            savedKeys += key
+            return saveVideo(name, write)
+        }
+
         override suspend fun savePicture(
             name: String,
             write: suspend (OutputStream) -> Unit,
@@ -281,6 +291,49 @@ class ClipWorkerTest {
         assertEquals(listOf("Saved to Movies/Frigate. Tap to play."), posted())
         assertEquals(listOf("GET /api/exports/old", "GET /exports/old.mp4"), asked.filter { it.contains("export") })
         assertArrayEquals(clip, saved.single().second)
+    }
+
+    @Test
+    fun existingDownloadReusesAnExistingPhoneCopyWithoutHittingTheServer() = runBlocking {
+        val uri = "content://media/external/video/media/42"
+        existingPhoneCopy = uri
+        val existing = ClipRequest(
+            "export/street_rxvyt3",
+            "street",
+            1_796_603_400L,
+            0,
+            "street 2026-12-06 16:30:00 2026-12-06 16:31:35",
+            existingExportId = "street_rxvyt3",
+            cameraLabel = "Street",
+        )
+        val result = worker(cut = existing).doWork() as ListenableWorker.Result.Success
+        assertEquals(uri, result.outputData.getString(ClipWorker.KEY_URI))
+        assertTrue("Server is not contacted when the copy is already on the phone: $asked", asked.isEmpty())
+        assertTrue("No duplicate file is written", saved.isEmpty())
+        assertTrue("Quiet when notification permission is not granted", posted().isEmpty())
+    }
+
+    @Test
+    fun existingDownloadRecordsItsExportKeyAndFormatsServerNamedNotification() = runBlocking {
+        allowNotifications()
+        val existing = ClipRequest(
+            "export/street_rxvyt3",
+            "street",
+            1_796_603_400L,
+            0,
+            "street 2026-12-06 16:30:00 2026-12-06 16:31:35",
+            existingExportId = "street_rxvyt3",
+            cameraLabel = "Street",
+        )
+        assertTrue(worker(cut = existing).doWork() is ListenableWorker.Result.Success)
+        assertEquals(listOf("${serverRule.server.url("/")}api/exports/street_rxvyt3"), savedKeys)
+        val notification = shadowOf(context.getSystemService(NotificationManager::class.java)).allNotifications.single()
+        val title = notification.extras.getCharSequence("android.title").toString()
+        assertTrue(
+            "Notification title uses seconds and length: $title",
+            title.contains(":30:00") && title.endsWith(" · 1 min 35 s · Street"),
+        )
+        assertEquals(listOf("Saved to Movies/Frigate. Tap to play."), posted())
     }
 
     @Test

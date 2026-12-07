@@ -27,6 +27,7 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.ResolverStyle
+import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -309,22 +310,25 @@ private fun MatchResult.endTimestamp(): Double? = groups[2]?.value?.let { stamp 
     }
 }
 
-private val serverStamp = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss").withResolverStyle(ResolverStyle.STRICT)
+private val serverStamp = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss", Locale.ROOT).withResolverStyle(ResolverStyle.STRICT)
 private const val STAMP_LENGTH = 19
 
 /** The recorder writes wall times in ui.timezone, or its process timezone when unset.
  * Export.date is the actual start instant, independent of both the recorder and phone clocks.
  */
 private fun ExportInfo.serverRangeSeconds(): Long? {
-    val stamps = name.removePrefix("${camera.replace('_', ' ')} ")
-    if (stamps == name || stamps.length != STAMP_LENGTH * 2 + 1 || stamps[STAMP_LENGTH] != ' ') return null
+    val start = date?.toLong()
+    val stamps = camera.takeIf { it.isNotBlank() }
+        ?.let { name.removePrefix("${it.replace('_', ' ')} ") }
+        ?.takeIf { it != name && it.length == STAMP_LENGTH * 2 + 1 && it[STAMP_LENGTH] == ' ' }
+    if (start == null || stamps == null) return null
     return try {
         val first = LocalDateTime.parse(stamps.take(STAMP_LENGTH), serverStamp)
         val last = LocalDateTime.parse(stamps.takeLast(STAMP_LENGTH), serverStamp)
         // Even a matching camera and two valid dates can be a custom name from a different recording.
-        val offset = first.toEpochSecond(java.time.ZoneOffset.UTC) - (date?.toLong() ?: return null)
+        val offset = first.toEpochSecond(java.time.ZoneOffset.UTC) - start
         val possibleOffset = offset in -64_800L..64_800L && offset % 60 == 0L
-        Duration.between(first, last).seconds.takeIf { possibleOffset && it > 0 }
+        Duration.between(first, last).seconds.takeIf { possibleOffset && it in 1L..Int.MAX_VALUE }
     } catch (_: DateTimeException) {
         null
     }

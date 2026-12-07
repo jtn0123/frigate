@@ -1,7 +1,12 @@
 package com.jtn.frigateviewer.ui
 
 import android.app.Application
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasAnySibling
@@ -44,6 +49,7 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowToast
 
 @RunWith(RobolectricTestRunner::class)
 class SavedClipsScreenTest {
@@ -206,6 +212,8 @@ class SavedClipsScreenTest {
         compose.awaitMain { "/exports/door.mp4" in calls }
         compose.onNodeWithContentDescription("Download to phone, Door opens").performClick()
         compose.awaitText("Saved to Movies/Frigate")
+        compose.onNodeWithContentDescription("Dismiss").assertExists()
+        compose.onNodeWithText("Show clip notifications?").assertDoesNotExist()
         compose.onNodeWithContentDescription("Share, Door opens").performClick()
         compose.runOnIdle { vm.nav.back() }
         compose.awaitText("Door opens")
@@ -246,6 +254,29 @@ class SavedClipsScreenTest {
         phoneCopy.value = null
         compose.awaitMain { vm.clips.states["export/clip1"] == null }
         compose.onNodeWithContentDescription("Download to phone, Door opens").assertIsEnabled()
+    }
+
+    @Test
+    fun missingVideoPlayerShowsAToastWhenPlayingThePhoneCopy() {
+        val base = ApplicationProvider.getApplicationContext<Context>()
+        val noPlayer = object : ContextWrapper(base) {
+            override fun startActivity(intent: Intent?) = throw ActivityNotFoundException("No player")
+        }
+        compose.setContent {
+            CompositionLocalProvider(LocalContext provides noPlayer) {
+                SavedClipRow(
+                    ExportInfo("clip1", "Door opens", "porch", 10.0, videoPath = "exports/door.mp4"),
+                    "Porch",
+                    ClipState.Saved("content://media/external/video/media/7"),
+                    onPlay = {},
+                    onDownload = {},
+                    onDelete = {},
+                    deleteEnabled = true,
+                )
+            }
+        }
+        compose.onNodeWithContentDescription("Play phone copy, Door opens").performClick()
+        assertEquals("No video player is available.", ShadowToast.getTextOfLatestToast())
     }
 
     @Test

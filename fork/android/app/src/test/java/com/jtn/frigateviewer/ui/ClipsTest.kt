@@ -200,12 +200,19 @@ class ClipsTest {
         val stamps = "2026-12-06 16:30:00 2026-12-06 16:31:35"
         val clip = ExportInfo("id", "street $stamps", "street", start.epochSecond.toDouble())
         val time = start.atZone(clock.zone).format(timePatterns().clock)
-        for ((camera, prefix) in listOf("street" to "street", "front_yard" to "front yard", "front yard" to "front yard")) {
+        for ((camera, prefix) in listOf(
+            "street" to "street",
+            "front_yard" to "front yard",
+            "front yard" to "front yard",
+            "back_yard_east" to "back yard east",
+        )) {
             val row = clip.copy(camera = camera, name = "$prefix $stamps")
             assertEquals("Street · Today $time · 1 min 35 s", row.displayTitle("Street", clock = clock).english())
         }
         val custom = clip.copy(camera = "front_yard", name = "front_yard $stamps")
         assertEquals(custom.name, custom.displayTitle("Front yard", clock = clock).english())
+        val blankCamera = clip.copy(camera = "", name = " $stamps")
+        assertEquals(blankCamera.name, blankCamera.displayTitle("Street", clock = clock).english())
         val utc = clock.withZone(ZoneId.of("UTC"))
         val utcTime = start.atZone(utc.zone).format(timePatterns().clock)
         assertEquals("Street · Today $utcTime · 1 min 35 s", clip.displayTitle("Street", clock = utc).english())
@@ -216,7 +223,10 @@ class ClipsTest {
             "street  $stamps",
             "street 2026-02-30 16:30:00 2026-02-30 16:31:35",
             "street 2024-12-06 16:30:00 2024-12-06 16:31:35",
+            "street 2026-12-06 16:30:01 2026-12-06 16:31:35",
+            "street 2026-12-06 16:30:00 2026-12-06 16:30:00",
             "street 2026-12-06 16:31:35 2026-12-06 16:30:00",
+            "street 2026-12-06 16:30:00 2099-12-06 16:31:35",
         )) {
             assertEquals(name, clip.copy(name = name).displayTitle("Street", clock = clock).english())
         }

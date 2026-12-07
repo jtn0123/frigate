@@ -19,7 +19,11 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -118,6 +122,25 @@ class MediaFilesTest {
         media.trashed.clear()
         media.allowRead = false
         org.junit.Assert.assertNull(files.savedExport(key))
+        media.allowRead = true
+        media.invalidUri = true
+        org.junit.Assert.assertNull(files.savedExport(key))
+    }
+
+    @Test
+    fun exportChangesEmitsInitiallyAndWhenExternalVideosChange() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val emissions = mutableListOf<Unit>()
+        val collecting = launch {
+            files.exportChanges().take(2).toList(emissions)
+        }
+        withTimeout(5_000) {
+            while (emissions.isEmpty()) kotlinx.coroutines.yield()
+        }
+        val videoUri = Uri.withAppendedPath(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "1")
+        context.contentResolver.notifyChange(videoUri, null)
+        withTimeout(5_000) { collecting.join() }
+        assertEquals(2, emissions.size)
     }
 
     @Test
@@ -216,6 +239,7 @@ class FakeMediaStore : ContentProvider() {
     val ready = mutableSetOf<Uri>()
     val trashed = mutableSetOf<Uri>()
     var allowRead = true
+    var invalidUri = false
 
     /** The IS_PENDING value of each update. */
     val published = mutableListOf<Int>()
@@ -256,6 +280,7 @@ class FakeMediaStore : ContentProvider() {
         sortOrder: String?,
     ): Cursor = MatrixCursor(requireNotNull(projection)).apply {
         if (!allowRead) throw SecurityException("Media access revoked")
+        if (invalidUri) throw IllegalArgumentException("Unknown volume")
         if (uri in inserted && uri !in deleted) {
             addRow(
                 projection.map { column ->

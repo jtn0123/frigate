@@ -501,11 +501,12 @@ class ScreenshotTest {
                     TabSheet {
                         ClipSortLabel()
                         listOf(
-                            clip,
-                            clip.copy(name = "Visitor at the gate", inProgress = true),
-                            clip.copy(name = "Garage recording", videoPath = "", failedJob = true),
-                        ).forEach {
-                            SavedClipRow(it, "Front door", null, {}, {}, {}, true)
+                            clip to null,
+                            clip.copy(id = "two", name = "Porch delivery") to ClipState.Saved("content://media/external/video/media/1"),
+                            clip.copy(id = "three", name = "Visitor at the gate", inProgress = true) to null,
+                            clip.copy(id = "four", name = "Garage recording", videoPath = "", failedJob = true) to null,
+                        ).forEach { (row, download) ->
+                            SavedClipRow(row, "Front door", download, {}, {}, {}, true)
                         }
                     }
                 }
