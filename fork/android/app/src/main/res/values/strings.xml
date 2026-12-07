@@ -5,6 +5,8 @@
     <string name="widget_refresh">Refresh</string>
     <string name="widget_loading">Loading…</string>
     <string name="widget_choose_camera">Choose a camera</string>
+    <string name="widget_away_short">Away: open Frigate</string>
+    <string name="widget_certificate_at">%1$s · Cert. error</string>
     <string name="widget_sign_in">Sign in to Frigate</string>
     <string name="widget_away">Away: open Frigate to refresh</string>
     <string name="widget_refreshing">Refreshing…</string>

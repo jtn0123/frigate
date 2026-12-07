@@ -3,6 +3,7 @@ package com.jtn.frigateviewer.ui
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.BitmapFactory
 import android.os.Bundle
 import android.widget.FrameLayout
@@ -25,7 +26,6 @@ import org.robolectric.Shadows.shadowOf
 @Composable
 internal fun WidgetScreenshotSamples(failed: Boolean, at: Long) {
     val context = ApplicationProvider.getApplicationContext<Context>()
-    val manager = AppWidgetManager.getInstance(context)
     val driveway = ScreenshotTest.driveway
     val frame = BitmapFactory.decodeByteArray(driveway, 0, driveway.size)
     val ready = WidgetContent.Ready(WidgetPicture(frame, at, false), 3)
@@ -36,10 +36,16 @@ internal fun WidgetScreenshotSamples(failed: Boolean, at: Long) {
         val content: WidgetContent = ready,
         val camera: WidgetChoice = choice,
         val cached: WidgetPicture? = ready.picture,
+        val fontScale: Float = 1f,
     )
     val failure = WidgetContent.Failed(Failure.CertificateRejected)
     val samples = if (failed) {
-        listOf(Sample(180, 110, failure), Sample(151, 96, failure), Sample(220, 180, failure))
+        listOf(
+            Sample(180, 110, failure),
+            Sample(151, 96, failure),
+            Sample(220, 180, failure),
+            Sample(203, 222, WidgetContent.Failed(Failure.Offline), fontScale = 2f),
+        )
     } else {
         listOf(
             Sample(180, 110),
@@ -58,6 +64,13 @@ internal fun WidgetScreenshotSamples(failed: Boolean, at: Long) {
             AndroidView(
                 modifier = Modifier.size(sample.width.dp, sample.height.dp),
                 factory = {
+                    val sized = if (sample.fontScale == 1f) {
+                        context
+                    } else {
+                        val config = Configuration(context.resources.configuration).apply { fontScale = sample.fontScale }
+                        context.createConfigurationContext(config)
+                    }
+                    val manager = AppWidgetManager.getInstance(sized)
                     shadowOf(manager).addBoundWidget(id + 1, AppWidgetProviderInfo())
                     manager.updateAppWidgetOptions(
                         id + 1,
@@ -66,8 +79,8 @@ internal fun WidgetScreenshotSamples(failed: Boolean, at: Long) {
                             putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, sample.height)
                         },
                     )
-                    views(context, id + 1, sample.camera, sample.content, cached = sample.cached, now = at)
-                        .apply(context, FrameLayout(context))
+                    views(sized, id + 1, sample.camera, sample.content, cached = sample.cached, now = at)
+                        .apply(sized, FrameLayout(sized))
                 },
             )
         }

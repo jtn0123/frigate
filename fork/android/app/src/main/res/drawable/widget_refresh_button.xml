@@ -5,4 +5,5 @@
             <solid android:color="#B3000000" />
         </shape>
     </item>
+    <item android:width="28dp" android:height="28dp" android:gravity="center" android:drawable="@drawable/ic_widget_refresh" />
 </layer-list>

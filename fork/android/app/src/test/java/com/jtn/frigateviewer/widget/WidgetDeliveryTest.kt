@@ -4,8 +4,12 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProviderInfo
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.net.NetworkCapabilities
+import android.os.Looper
+import android.text.format.DateFormat
 import android.widget.ImageView
+import android.widget.RemoteViews
 import android.widget.TextView
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.test.core.app.ApplicationProvider
@@ -35,6 +39,7 @@ import com.jtn.frigateviewer.tunnel.elapse
 import com.jtn.frigateviewer.tunnel.tunnelFile
 import com.jtn.frigateviewer.withinDeadline
 import com.jtn.frigateviewer.work.WidgetWorker
+import java.util.Date
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
@@ -44,7 +49,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -58,6 +66,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -108,6 +117,183 @@ class WidgetDeliveryTest {
     }
 
     @Test
+    fun launcherUpdateAfterWorkFinishesDoesNotStartAnotherFetch() = runBlocking {
+        context.container.settingsStore.update { it.copy(trackReviews = true) }
+        val frame = jpegBytes()
+        server.server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = when (request.url.encodedPath) {
+                "/api/review" -> MockResponse.Builder()
+                    .body(
+                        """[{"id":"a","camera":"camera1","start_time":1,"severity":"alert","has_been_reviewed":false,"thumb_path":"t"}]""",
+                    )
+                    .build()
+                "/api/camera1/latest.jpg", "/api/camera2/latest.jpg" -> MockResponse.Builder().body(Buffer().write(frame)).build()
+                else -> MockResponse.Builder().code(404).build()
+            }
+        }
+        val ids = intArrayOf(1)
+        context.sendBroadcast(
+            Intent(context, CameraWidget::class.java).setAction(AppWidgetManager.ACTION_APPWIDGET_UPDATE)
+                .putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, ids),
+        )
+        shadowOf(Looper.getMainLooper()).idle()
+        val jobs = manager.getWorkInfosByTagFlow(WidgetWorker::class.java.name)
+        val placed = withinDeadline("first placement") { jobs.first { it.isNotEmpty() }.single() }
+        WidgetChoices(context).markAttempt(1, System.currentTimeMillis() - TimeUnit.MINUTES.toMillis(10))
+        WorkManagerTestInitHelper.getTestDriver(context)!!.setAllConstraintsMet(placed.id)
+        withinDeadline("first picture delivered") { jobs.first { it.single().state == WorkInfo.State.SUCCEEDED } }
+
+        fun badge() = shadowOf(widgetManager).getViewFor(1).findViewById<TextView>(R.id.widget_badge)
+        assertEquals("1", badge().text.toString())
+        observeColdStart()
+        assertEquals(android.view.View.VISIBLE, badge().visibility)
+        assertEquals("1", badge().text.toString())
+
+        // The package change which follows the last work finishing can reset the launcher's view.
+        widgetManager.updateAppWidget(1, RemoteViews(context.packageName, R.layout.widget_camera))
+        CameraWidget.prepare(context, ids)
+        assertEquals(listOf(placed.id), withinDeadline("launcher update handled") { jobs.first() }.map { it.id })
+        assertEquals(android.view.View.VISIBLE, badge().visibility)
+        assertEquals("1", badge().text.toString())
+        assertEquals(2, server.server.requestCount)
+        assertEquals(setOf("/api/review", "/api/camera1/latest.jpg"), (1..2).map { server.server.nextRequest().url.encodedPath }.toSet())
+        assertNotNull(shadowOf(widgetManager).getViewFor(1).findViewById<ImageView>(R.id.widget_frame).drawable)
+
+        CameraWidget.prepare(context, intArrayOf(1, 2))
+        val added = withinDeadline("second widget placed") { jobs.first().single { it.id != placed.id } }
+        WorkManagerTestInitHelper.getTestDriver(context)!!.setAllConstraintsMet(added.id)
+        withinDeadline("second widget delivered") { jobs.first { batch -> batch.all { it.state == WorkInfo.State.SUCCEEDED } } }
+        assertEquals(4, server.server.requestCount)
+        assertEquals(setOf("/api/review", "/api/camera2/latest.jpg"), (1..2).map { server.server.nextRequest().url.encodedPath }.toSet())
+    }
+
+    @Test
+    fun hostReplayHonorsSessionAndCameraRefusalsEvenWithASavedDisplay() = runBlocking {
+        val choices = WidgetChoices(context)
+        val settings = context.container.settingsStore.settings.first()
+        val owner = requireNotNull(settings.widgetOwner)
+        val updates = WidgetUpdates(context)
+        updates.local(intArrayOf(1))
+        val pictures = WidgetPictures(context)
+        pictures.save(owner, "camera1", WidgetPicture(requireNotNull(decodeFrame(jpegBytes())), 0, false))
+        choices.markAttempt(1)
+        val access = WidgetAccess(context)
+        access.refuse(settings)
+        suspend fun replay(expected: String) {
+            choices.displays[1] = WidgetContent.Cached(3)
+            assertTrue(updates.local(intArrayOf(1), WidgetUpdateReason.Host).isEmpty())
+            val view = shadowOf(widgetManager).getViewFor(1)
+            assertEquals(expected, view.findViewById<TextView>(R.id.widget_message).text.toString())
+            assertNull(view.findViewById<ImageView>(R.id.widget_frame).drawable)
+            assertEquals(android.view.View.GONE, view.findViewById<TextView>(R.id.widget_badge).visibility)
+            assertNotNull(pictures.read(owner, "camera1"))
+        }
+        replay(context.getString(R.string.widget_sign_in))
+        access.restore()
+        pictures.access.hold(owner, "camera1", WidgetContent.Failed(com.jtn.frigateviewer.data.Failure.Forbidden))
+        replay(context.getString(R.string.widget_access_denied))
+        assertEquals(0, server.server.requestCount)
+    }
+
+    @Test
+    fun tappingRefreshWithinTheHostWindowFetchesImmediately() = runBlocking {
+        CameraWidget.prepare(context, intArrayOf(1))
+        val jobs = manager.getWorkInfosByTagFlow(WidgetWorker::class.java.name)
+        val first = withinDeadline("placed widget") { jobs.first().single() }
+        val driver = requireNotNull(WorkManagerTestInitHelper.getTestDriver(context))
+        driver.setAllConstraintsMet(first.id)
+        withinDeadline("first picture") { jobs.first { it.single().state.isFinished } }
+
+        val view = shadowOf(widgetManager).getViewFor(1)
+        assertTrue(view.findViewById<ImageView>(R.id.widget_refresh).performClick())
+        shadowOf(Looper.getMainLooper()).idle()
+        val next = withinDeadline("refresh button work") { jobs.first { it.size == 2 }.single { it.id != first.id } }
+        driver.setAllConstraintsMet(next.id)
+        withinDeadline("refresh button picture") { jobs.first { batch -> batch.all { it.state == WorkInfo.State.SUCCEEDED } } }
+        assertEquals(2, server.server.requestCount)
+    }
+
+    @Test
+    fun aFailedPictureDoesNotRestartTheLoopAndTheNextScheduledUpdateFetches() = runBlocking {
+        server.server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = MockResponse.Builder().code(400).build()
+        }
+        val ids = intArrayOf(1)
+        CameraWidget.prepare(context, ids)
+        val jobs = manager.getWorkInfosByTagFlow(WidgetWorker::class.java.name)
+        val first = withinDeadline("first attempt") { jobs.first().single() }
+        val driver = requireNotNull(WorkManagerTestInitHelper.getTestDriver(context))
+        driver.setAllConstraintsMet(first.id)
+        withinDeadline("failed frame handled") { jobs.first { it.single().state.isFinished } }
+        CameraWidget.prepare(context, ids)
+        assertEquals(listOf(first.id), withinDeadline("duplicate update") { jobs.first() }.map { it.id })
+        assertEquals(1, server.server.requestCount)
+
+        WidgetChoices(context).markAttempt(1, System.currentTimeMillis() - TimeUnit.MINUTES.toMillis(30))
+        CameraWidget.prepare(context, ids)
+        val next = withinDeadline("scheduled attempt") { jobs.first().single { it.id != first.id } }
+        driver.setAllConstraintsMet(next.id)
+        withinDeadline("scheduled attempt handled") { jobs.first { batch -> batch.all { it.state.isFinished } } }
+        assertEquals(2, server.server.requestCount)
+    }
+
+    @Test
+    fun failedFetchAndColdRestoreKeepTheTimeOfTheLastGoodFrame() = runBlocking {
+        val settings = context.container.settingsStore.settings.first()
+        val owner = requireNotNull(settings.widgetOwner)
+        val updates = WidgetUpdates(context)
+        val ids = intArrayOf(1)
+        updates.local(ids)
+        val saved = WidgetPicture(requireNotNull(decodeFrame(jpegBytes())), System.currentTimeMillis() - TimeUnit.HOURS.toMillis(1), false)
+        val pictures = WidgetPictures(context)
+        pictures.save(owner, "camera1", saved)
+        server.server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = MockResponse.Builder().code(503).build()
+        }
+        assertEquals(setOf(1), updates.refresh(ids))
+        fun status() = shadowOf(widgetManager).getViewFor(1).findViewById<TextView>(R.id.widget_status).text.toString()
+        val stamp = DateFormat.getTimeFormat(context).format(Date(saved.fetchedAt))
+        val failure = status()
+        assertTrue(failure, "$stamp · " in failure)
+        assertEquals(saved.fetchedAt, pictures.read(owner, "camera1")?.fetchedAt)
+
+        observeColdStart()
+        assertEquals(failure, status())
+        CameraWidget.prepare(context, ids, WidgetUpdateReason.Resize)
+        assertEquals(failure, status())
+        widgetManager.updateAppWidget(1, RemoteViews(context.packageName, R.layout.widget_camera))
+        CameraWidget.prepare(context, ids)
+        assertNotNull(shadowOf(widgetManager).getViewFor(1).findViewById<ImageView>(R.id.widget_frame).drawable)
+        assertEquals(failure, status())
+
+        // An older install or an invalidated display can still have a recent attempt.
+        WidgetChoices(context).invalidate(1)
+        CameraWidget.prepare(context, ids)
+        assertTrue(status(), status().contains(context.getString(R.string.widget_interrupted)))
+        assertTrue(manager.getWorkInfosByTag(WidgetWorker::class.java.name).get().isEmpty())
+        assertEquals(1, server.server.requestCount)
+    }
+
+    /** A fresh container starts the privacy observer even when a clip or alert is its only work. */
+    private suspend fun observeColdStart() {
+        val observed = CompletableDeferred<Unit>()
+        val settings = context.container.settingsStore.settings.first()
+        val observer = scope.launch {
+            WidgetUpdates(context).observePrivacy(
+                flow {
+                    emit(settings)
+                    observed.complete(Unit)
+                },
+            )
+        }
+        try {
+            withinDeadline("cold privacy check") { observed.await() }
+        } finally {
+            observer.cancelAndJoin()
+        }
+    }
+
+    @Test
     fun onlyTransientFailuresAreRetriedAndTheThirdAttemptEnds() = runBlocking {
         val bytes = jpegBytes()
         server.server.dispatcher = object : Dispatcher() {
@@ -120,10 +306,13 @@ class WidgetDeliveryTest {
         }
         val name = WidgetWorker.enqueue(context, intArrayOf(1, 2))
         for (attempt in 0..2) {
+            WidgetChoices(context).markAttempt(1, System.currentTimeMillis() - TimeUnit.MINUTES.toMillis(10))
             val worker = TestListenableWorkerBuilder<WidgetWorker>(context)
                 .setInputData(workDataOf(WidgetWorker.BATCH to name)).setRunAttemptCount(attempt).build()
             val expected = if (attempt < 2) ListenableWorker.Result.retry() else ListenableWorker.Result.success()
             assertEquals(expected, worker.doWork())
+            CameraWidget.prepare(context, intArrayOf(1))
+            assertEquals(1, manager.getWorkInfosByTag(WidgetWorker::class.java.name).get().size)
         }
         assertEquals(4, server.server.requestCount)
         val cameras = (1..4).map { server.server.nextRequest().url.pathSegments[1] }
@@ -254,14 +443,14 @@ class WidgetDeliveryTest {
     fun resizingUsesTheCachedPictureAndOnlySchedulesMissingPictures() = runBlocking {
         val updates = WidgetUpdates(context)
         updates.refresh(intArrayOf(1))
-        repeat(3) { CameraWidget.prepare(context, intArrayOf(1), onlyMissing = true) }
+        repeat(3) { CameraWidget.prepare(context, intArrayOf(1), WidgetUpdateReason.Resize) }
         val jobs = manager.getWorkInfosByTagFlow(WidgetWorker::class.java.name)
         assertTrue(withinDeadline("scheduled widget jobs") { jobs.first() }.isEmpty())
         val cached = shadowOf(widgetManager).getViewFor(1)
         assertNotNull(cached.findViewById<ImageView>(R.id.widget_frame).drawable)
         assertTrue(cached.findViewById<TextView>(R.id.widget_status).text.startsWith("Updated"))
         assertEquals(1, server.server.requestCount)
-        CameraWidget.prepare(context, intArrayOf(2), onlyMissing = true)
+        CameraWidget.prepare(context, intArrayOf(2), WidgetUpdateReason.Resize)
         assertEquals(WorkInfo.State.ENQUEUED, withinDeadline("scheduled widget jobs") { jobs.first() }.single().state)
     }
 
@@ -270,8 +459,8 @@ class WidgetDeliveryTest {
         refreshOnForeground(context, null)
         val jobs = manager.getWorkInfosByTagFlow(WidgetWorker::class.java.name)
         val queued = withTimeout(5_000) { jobs.first { it.isNotEmpty() }.single() }
-        CameraWidget.prepare(context, intArrayOf(1))
-        CameraWidget.prepare(context, intArrayOf(1))
+        CameraWidget.prepare(context, intArrayOf(1), WidgetUpdateReason.Requested)
+        CameraWidget.prepare(context, intArrayOf(1), WidgetUpdateReason.Requested)
         assertEquals(queued.id, withinDeadline("scheduled widget jobs") { jobs.first() }.single().id)
         val network = requireNotNull(queued.constraints.requiredNetworkRequest)
         assertFalse(network.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))

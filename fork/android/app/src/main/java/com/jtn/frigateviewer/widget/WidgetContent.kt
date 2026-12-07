@@ -22,6 +22,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 data class WidgetChoice(val camera: String, val label: String)
 
 internal sealed interface WidgetContent {
+    val toReview: Int? get() = null
     val redacted get() = this == SignedOut || this == Locked || this == AwaitingStorage
     data object AwaitingStorage : WidgetContent
     data object Interrupted : WidgetContent
@@ -31,7 +32,8 @@ internal sealed interface WidgetContent {
     data object Locked : WidgetContent
     data object SignedOut : WidgetContent
     data object LoginRedirect : WidgetContent
-    data class Ready(val picture: WidgetPicture, val toReview: Int? = null) : WidgetContent
+    data class Ready(val picture: WidgetPicture, override val toReview: Int? = null) : WidgetContent
+    data class Cached(override val toReview: Int? = null) : WidgetContent
     data class Failed(val reason: Failure) : WidgetContent {
         val unreachable get() = reason == Failure.Offline || reason == Failure.Timeout || reason == Failure.ServerNotFound
         val transient get() = unreachable || (reason is Failure.Http && reason.code in SERVER_ERRORS)

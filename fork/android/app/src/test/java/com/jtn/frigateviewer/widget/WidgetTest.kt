@@ -5,8 +5,11 @@ import android.appwidget.AppWidgetProviderInfo
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Rect
-import android.graphics.drawable.LayerDrawable
+import android.graphics.RectF
+import android.os.Bundle
+import android.util.SizeF
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -167,7 +170,7 @@ class WidgetTest {
         val name = root.bounds(label)
         val refresh = root.refreshAbove(name)
         val available = minOf(dp(48), name.top - dp(1))
-        assertEquals(available, refresh.width())
+        assertEquals(dp(48), refresh.width())
         assertEquals(available, refresh.height())
         assertEquals(1, label.lineCount)
         assertEquals(label.text.toString(), ellipsized, label.layout.getEllipsisCount(0) > 0)
@@ -222,15 +225,112 @@ class WidgetTest {
     }
 
     @Test
-    fun theSpokenStatusSurvivesWhenNoWholeLineFits() {
+    fun shortWidgetsAtMaximumFontKeepTheWholeStatusAndFullSizeRefresh() {
         RuntimeEnvironment.setFontScale(2f)
-        setWidgetSize(151, 96)
-        val root = shown(choice, ready(0)) as ViewGroup
-        root.layoutAt(151, 96)
-        val status = root.text(R.id.widget_status)
-        assertEquals(0, status.maxLines)
-        assertEquals(0, status.height)
-        assertEquals("${choice.label}, ${status.text}", root.contentDescription)
+        for (height in listOf(80, 96)) {
+            setWidgetSize(151, height)
+            val failure = WidgetContent.Failed(Failure.Offline)
+            val root = views(context, 7, choice, failure, ready(0).picture).apply(context, FrameLayout(context)) as ViewGroup
+            root.layoutAt(151, height)
+            assertEquals(View.GONE, root.text(R.id.widget_status).visibility)
+            assertEquals(View.VISIBLE, root.findViewById<View>(R.id.widget_compact_caption).visibility)
+            val status = root.text(R.id.widget_problem)
+            assertTrue(status.text.startsWith("Away"))
+            assertEquals(1, status.lineCount)
+            assertTrue(
+                "Compact line needs ${status.layout.getLineBottom(0)} px in ${root.bounds(status)}",
+                status.layout.getLineBottom(0) <= status.height - status.totalPaddingBottom,
+            )
+            val name = root.bounds(root.text(R.id.widget_label))
+            assertTrue(root.bounds(status).top >= name.bottom)
+            val target = root.bounds(root.findViewById(R.id.widget_refresh))
+            assertEquals(dp(48), target.height())
+            assertEquals(dp(48), target.width())
+            name.right -= root.text(R.id.widget_label).paddingRight
+            assertTrue("Refresh $target must clear the camera name $name", !Rect.intersects(name, target))
+            root.assertRefreshDisc()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "port-525dpi")
+    fun portraitAtMaximumFontScaleUsesTheTallModernSize() {
+        RuntimeEnvironment.setFontScale(2f)
+        val manager = AppWidgetManager.getInstance(context)
+        for ((width, height, lines) in listOf(Triple(203, 222, 3), Triple(177, 177, 2))) {
+            setWidgetSize(width, 96)
+            manager.updateAppWidgetOptions(
+                7,
+                Bundle().apply {
+                    putParcelableArrayList(
+                        AppWidgetManager.OPTION_APPWIDGET_SIZES,
+                        arrayListOf(SizeF(260f, 96f), SizeF(width.toFloat(), height.toFloat())),
+                    )
+                },
+            )
+            val failure = WidgetContent.Failed(Failure.Offline)
+            val picture = ready(0).picture
+            val root = views(
+                context,
+                7,
+                choice,
+                failure,
+                picture,
+                now = picture.fetchedAt,
+            ).apply(context, FrameLayout(context)) as ViewGroup
+            root.layoutAt(width, height)
+            val status = root.text(R.id.widget_status)
+            assertEquals(lines, status.maxLines)
+            assertTrue(" · Away" in status.text)
+            assertTrue(status.lineCount >= 2 && status.layout.getLineBottom(status.lineCount - 1) <= status.height)
+            if (height == 222) assertEquals(0, status.layout.getEllipsisCount(status.lineCount - 1))
+            root.refreshAbove(root.bounds(root.text(R.id.widget_label)))
+        }
+    }
+
+    @Test
+    @Config(sdk = [30], qualifiers = "port")
+    fun portraitUsesTheMaximumHeightFromALegacyLauncher() {
+        RuntimeEnvironment.setFontScale(2f)
+        setWidgetSize(203, 96)
+        AppWidgetManager.getInstance(context).updateAppWidgetOptions(
+            7,
+            Bundle().apply { putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 222) },
+        )
+        assertEquals(3, shown(choice, ready(0)).text(R.id.widget_status).maxLines)
+    }
+
+    @Test
+    @Config(qualifiers = "land")
+    fun landscapeUsesTheShorterModernSizeWithItsMatchingWidth() {
+        setWidgetSize(120, 110)
+        AppWidgetManager.getInstance(context).updateAppWidgetOptions(
+            7,
+            Bundle().apply {
+                putParcelableArrayList(AppWidgetManager.OPTION_APPWIDGET_SIZES, arrayListOf(SizeF(120f, 200f), SizeF(260f, 110f)))
+            },
+        )
+        val status = shown(choice, ready(0)).text(R.id.widget_land_status)
+        assertEquals(View.VISIBLE, status.visibility)
+        assertEquals(2, status.maxLines)
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h700dp-port")
+    fun foldedCoverFitsTheShortPlacementAndIgnoresTheLargerInnerDisplay() {
+        setWidgetSize(180, 96)
+        AppWidgetManager.getInstance(context).updateAppWidgetOptions(
+            7,
+            Bundle().apply {
+                putParcelableArrayList(
+                    AppWidgetManager.OPTION_APPWIDGET_SIZES,
+                    arrayListOf(SizeF(180f, 110f), SizeF(260f, 220f), SizeF(520f, 70f), SizeF(380f, 350f)),
+                )
+            },
+        )
+        val status = shown(choice, ready(0)).text(R.id.widget_status)
+        assertEquals(View.VISIBLE, status.visibility)
+        assertEquals(2, status.maxLines)
     }
 
     @Test
@@ -250,6 +350,34 @@ class WidgetTest {
         assertTrue(scrim.top > root.height / 2)
     }
 
+    @Test
+    fun oneLineKeepsTheWholePictureTimeAndCertificateError() {
+        setWidgetSize(151, 96)
+        val frame = ready(0).picture
+        val failure = WidgetContent.Failed(Failure.CertificateRejected)
+        val root = views(context, 7, choice, failure, frame, now = frame.fetchedAt).apply(context, FrameLayout(context)) as ViewGroup
+        root.layoutAt(151, 96)
+        val status = root.text(R.id.widget_brief_status)
+        val stamp = android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(frame.fetchedAt))
+        assertEquals(context.getString(R.string.widget_certificate_at, stamp), status.text)
+        assertEquals(View.VISIBLE, status.visibility)
+        assertEquals(0, status.layout.getEllipsisCount(0))
+        assertTrue(root.contentDescription.contains(context.getString(R.string.failure_certificate_rejected)))
+    }
+
+    @Test
+    fun compactPictureFadesContinuouslyAboveTheName() {
+        setWidgetSize(135, 180)
+        val white = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
+        val root = shown(choice, WidgetContent.Ready(WidgetPicture(white, 0, false))) as ViewGroup
+        root.layoutAt(135, 180)
+        val rendered = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
+        root.draw(Canvas(rendered))
+        val top = root.bounds(root.findViewById(R.id.widget_scrim)).top
+        val samples = listOf(4, 12, 20).map { Color.red(rendered.getPixel(root.width / 2, top + dp(it))) }
+        assertTrue("The 24dp fade should darken throughout: $samples", samples.zipWithNext().all { (above, below) -> above > below })
+    }
+
     private fun assertFailureLayouts(sizes: List<Triple<Int, Int, Int>>) {
         val picture = ready(0).picture
         // Exercise truncation with a message that still fills the largest layout.
@@ -266,7 +394,8 @@ class WidgetTest {
                 val refresh = root.refreshAbove(label)
                 assertEquals(dp(48), refresh.width())
                 assertEquals(dp(48), refresh.height())
-                val status = root.text(R.id.widget_status)
+                val status = root.text(if (lines == 1) R.id.widget_brief_status else R.id.widget_status)
+                assertEquals(View.VISIBLE, status.visibility)
                 assertEquals(lines, status.lineCount)
                 if (lines < 3) assertTrue("Expected truncation at ${width}x$height", status.layout.getEllipsisCount(lines - 1) > 0)
                 val bounds = root.bounds(status)
@@ -277,8 +406,8 @@ class WidgetTest {
                     textHeight <= status.height - status.totalPaddingBottom,
                 )
                 if (context.resources.configuration.fontScale == 1f) assertTrue(root.height - bounds.bottom >= dp(6))
-                assertTrue(status.text.startsWith("$reason · Updated "))
-                assertEquals("${choice.label}, ${status.text}", root.contentDescription)
+                assertTrue(status.text.endsWith(reason))
+                assertEquals("${choice.label}, Last picture ${status.text}", root.contentDescription)
             }
         }
     }
@@ -311,12 +440,21 @@ class WidgetTest {
         val button = findViewById<ImageView>(R.id.widget_refresh)
         val target = bounds(button)
         assertTrue("Refresh $target must fit above the name $name", target.bottom < name.top)
-        button.draw(Canvas(Bitmap.createBitmap(button.width, button.height, Bitmap.Config.ARGB_8888)))
-        val disc = (button.background as LayerDrawable).getDrawable(0).bounds
-        assertEquals(dp(36), disc.width())
-        assertEquals(dp(36), disc.height())
-        assertTrue(Rect(0, 0, button.width, button.height).contains(disc))
+        assertRefreshDisc()
         return target
+    }
+
+    private fun ViewGroup.assertRefreshDisc() {
+        val button = findViewById<ImageView>(R.id.widget_refresh)
+        val disc = RectF(button.drawable.bounds)
+        button.imageMatrix.mapRect(disc)
+        val size = dp(36).toFloat()
+        assertEquals(size, disc.width(), 0.01f)
+        assertEquals(size, disc.height(), 0.01f)
+        assertTrue(
+            "Refresh icon $disc must fit in ${bounds(button)}",
+            RectF(0f, 0f, button.width.toFloat(), button.height.toFloat()).contains(disc),
+        )
     }
 
     @Test

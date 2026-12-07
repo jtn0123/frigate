@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="WidgetSurface" />
+
+    <item type="id" name="widget_label" />
+    <item type="id" name="widget_status" />
+    <item type="id" name="widget_status_inset" />
+    <item type="id" name="widget_refresh_extra" />
+    <item type="id" name="widget_large_message" />
+    <item type="id" name="widget_compact_caption" />
+    <item type="id" name="widget_refresh_anchor" />
+    <item type="id" name="widget_land_label" />
+    <item type="id" name="widget_land_status" />
+    <item type="id" name="widget_land_status_inset" />
+    <item type="id" name="widget_land_refresh_extra" />
+    <item type="id" name="widget_land_large_message" />
+    <item type="id" name="widget_land_compact_caption" />
+    <item type="id" name="widget_land_refresh_anchor" />
+
+    <item type="id" name="widget_brief_status" />
+    <item type="id" name="widget_land_brief_status" />
+
+    <!-- A launcher merges partial updates before it selects an orientation. -->
+    <style name="WidgetLabel"><item name="android:id">@id/widget_label</item></style>
+    <style name="WidgetStatus"><item name="android:id">@id/widget_status</item></style>
+    <style name="WidgetBriefStatus"><item name="android:id">@id/widget_brief_status</item></style>
+    <style name="WidgetStatusInset"><item name="android:id">@id/widget_status_inset</item></style>
+    <style name="WidgetRefreshExtra"><item name="android:id">@id/widget_refresh_extra</item></style>
+    <style name="WidgetLargeMessage"><item name="android:id">@id/widget_large_message</item></style>
+    <style name="WidgetCompactCaption"><item name="android:id">@id/widget_compact_caption</item></style>
+    <style name="WidgetCaptionAnchor"><item name="android:layout_below">@id/widget_refresh_extra</item></style>
+    <style name="WidgetRefreshAnchor"><item name="android:id">@id/widget_refresh_anchor</item></style>
+    <style name="WidgetRefreshBounds"><item name="android:layout_above">@id/widget_refresh_anchor</item></style>
+</resources>

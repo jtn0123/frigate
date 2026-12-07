@@ -5,6 +5,9 @@ import android.appwidget.AppWidgetProviderInfo
 import android.content.ComponentName
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.os.Bundle
+import android.util.SizeF
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.RemoteViews
 import android.widget.TextView
@@ -46,6 +49,45 @@ class WidgetConfigurationTest {
     }
 
     @Test
+    @Config(sdk = [30, 35])
+    fun hostRotatesAFullWidgetAndAMergedResizeWithoutCallingTheProvider() {
+        val id = ids.first()
+        bind(id)
+        fun size(landHeight: Float, portHeight: Float) = manager.updateAppWidgetOptions(
+            id,
+            Bundle().apply {
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 180)
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, 300)
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, landHeight.toInt())
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, portHeight.toInt())
+                putParcelableArrayList(
+                    AppWidgetManager.OPTION_APPWIDGET_SIZES,
+                    arrayListOf(SizeF(300f, landHeight), SizeF(180f, portHeight)),
+                )
+            },
+        )
+        size(96f, 110f)
+        val frame = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)
+        val full = views(app, id, WidgetChoice("yard", "Yard"), WidgetContent.Ready(WidgetPicture(frame, 0, false), 3))
+        fun checkFits(port: Int, land: Int) {
+            for ((orientation, expected) in listOf("port" to port, "land" to land)) {
+                RuntimeEnvironment.setQualifiers("+$orientation")
+                val root = full.apply(app, FrameLayout(app))
+                val captionIds = CaptionIds(orientation == "land")
+                assertEquals(expected, root.findViewById<TextView>(captionIds.status).maxLines)
+                assertEquals("Yard", root.findViewById<TextView>(captionIds.label).text.toString())
+                assertEquals("3", root.findViewById<TextView>(R.id.widget_badge).text.toString())
+                assertNotNull(root.findViewById<ImageView>(R.id.widget_frame).drawable)
+            }
+        }
+        checkFits(2, 1)
+        size(110f, 180f)
+        // AppWidgetService merges the partial payload into its stored full view before delivery.
+        RemoteViews::class.java.getMethod("mergeRemoteViews", RemoteViews::class.java).invoke(full, resizedCaption(app, id))
+        checkFits(3, 2)
+    }
+
+    @Test
     fun aRejectedCaptionUpdateLeavesThePictureAndStatusAlone() {
         val id = ids.first()
         val picture = WidgetPicture(Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888), System.currentTimeMillis(), false)
@@ -83,8 +125,13 @@ class WidgetConfigurationTest {
         app.onConfigurationChanged(density)
         assertEquals(ids, launcher.published.sorted())
         launcher.published.clear()
-        app.onConfigurationChanged(Configuration(density).apply { orientation = Configuration.ORIENTATION_LANDSCAPE })
+        val rotated = Configuration(density).apply { orientation = Configuration.ORIENTATION_LANDSCAPE }
+        app.onConfigurationChanged(rotated)
         assertEquals(emptyList<Int>(), launcher.published)
+        launcher.published.clear()
+        app.onConfigurationChanged(Configuration(rotated).apply { screenWidthDp += 100 })
+        assertEquals(ids, launcher.published.sorted())
+        assertEquals(descriptions, ids.map { launcher.getViewFor(it).contentDescription })
     }
 }
 
