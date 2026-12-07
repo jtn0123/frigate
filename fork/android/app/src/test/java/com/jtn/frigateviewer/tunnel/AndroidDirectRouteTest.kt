@@ -45,9 +45,14 @@ class AndroidDirectRouteTest {
         val network = ShadowNetwork.newInstance(WIFI_ID)
         val vpn = ProbeWay("VPN", true, { networkAddresses(network, it) })
         val result = probe("https://unavailable.private/", vpn)
-        assertEquals(Reach.NOT_DIRECT, result.reach)
-        assertTrue(result.otherVpn)
-        assertFalse(result.detail, "private DNS details" in result.detail)
+        assertEquals(
+            Probe(
+                Reach.NOT_DIRECT,
+                "not reached VPN to https port 443 at a hostname ending .private (route probe failed (SecurityException))",
+                otherVpn = true,
+            ),
+            result,
+        )
     }
 
     @org.robolectric.annotation.Implements(android.net.Network::class)

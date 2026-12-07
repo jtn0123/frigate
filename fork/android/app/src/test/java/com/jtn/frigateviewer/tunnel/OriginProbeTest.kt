@@ -31,7 +31,11 @@ class OriginProbeTest {
         val vpn = ProbeWay("external VPN", true, way.lookup, sockets)
         val result = probe("http://private.example/", vpn)
         assertEquals(
-            Probe(Reach.NOT_DIRECT, "not reached external VPN to http port 80 at a hostname ending .example (route probe failed)", true),
+            Probe(
+                Reach.NOT_DIRECT,
+                "not reached external VPN to http port 80 at a hostname ending .example (route probe failed (SecurityException))",
+                otherVpn = true,
+            ),
             result,
         )
     }

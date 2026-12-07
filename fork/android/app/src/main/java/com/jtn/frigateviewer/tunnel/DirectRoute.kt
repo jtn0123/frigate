@@ -186,10 +186,10 @@ internal suspend fun probe(
                 failureDetail(e, url.host)
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (expectedFailure: Exception) {
                 // Network and TLS providers can also fail outside the IOException hierarchy.
                 // Their messages can contain private hostnames or certificate details.
-                "route probe failed"
+                "route probe failed (${expectedFailure::class.simpleName})"
             }
         }
     } ?: "no answer in $budgetMs ms"
