@@ -5,11 +5,13 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -29,8 +31,11 @@ import mockwebserver3.MockResponse
 import mockwebserver3.RecordedRequest
 import mockwebserver3.SocketEffect
 import mockwebserver3.junit4.MockWebServerRule
+import okhttp3.HttpUrl
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -59,6 +64,7 @@ class TimelineGapsTest {
     private var vodReply: ((String) -> MockResponse?)? = null
     private val players = mutableListOf<ExoPlayer>()
     private val vodRequests = CopyOnWriteArrayList<String>()
+    private val coverageRequests = CopyOnWriteArrayList<HttpUrl>()
 
     @Volatile private var daysReply = json("""[{"day":"$day"},{"day":"$olderDay"}]""")
 
@@ -70,7 +76,7 @@ class TimelineGapsTest {
         scope.cancel()
     }
 
-    private fun show(start: Long, recordings: (RecordedRequest) -> MockResponse? = { null }): AppViewModel {
+    private fun show(start: Long, expectStrip: Boolean = true, recordings: (RecordedRequest) -> MockResponse? = { null }): AppViewModel {
         val vm = compose.showApp(serverRule.server, temp.root, scope, content = { vm ->
             rootView = LocalView.current
             CompositionLocalProvider(
@@ -88,7 +94,7 @@ class TimelineGapsTest {
                     MockResponse.Builder().onResponseStart(SocketEffect.Stall).build().also { vodRequests += path }
                 }
                 path == "/api/driveway/recordings/summary" -> daysReply
-                path.startsWith("/api/driveway/recordings") -> recordings(request)
+                path.startsWith("/api/driveway/recordings") -> recordings(request).also { coverageRequests += request.url }
                 path == "/api/fork/app/config" -> json("""{"cameras": {"driveway": {"friendly_name": "Driveway"}}}""")
                 path == "/api/review" -> json("[]")
                 path == "/api/review/activity/motion" -> json("[]")
@@ -101,19 +107,29 @@ class TimelineGapsTest {
         } else {
             compose.runOnIdle { vm.nav.push(Overlay.Timeline("driveway", start)) }
         }
-        compose.awaitMain { compose.onAllNodes(hasContentDescription("Timeline")).fetchSemanticsNodes().isNotEmpty() }
+        if (expectStrip) {
+            compose.awaitMain { compose.onAllNodes(hasContentDescription("Timeline")).fetchSemanticsNodes().isNotEmpty() }
+        }
         return vm
     }
 
     private fun coverageFor(spans: List<Pair<Double, Double>>, request: RecordedRequest): MockResponse {
         val after = request.url.queryParameter("after")!!.toDouble()
         val before = request.url.queryParameter("before")!!.toDouble()
-        val matched = spans.filter { (start, end) -> end > after && start < before }.joinToString { (start, end) ->
-            val from = maxOf(start, after)
-            val to = minOf(end, before)
-            """{"start_time": $from, "end_time": $to, "duration": ${((to - from) * 1000).toLong()}}"""
+        val overlaps = spans.filter { (start, end) -> end > after && start < before }
+        val merged = overlaps.joinToString { (start, end) ->
+            """{"start_time": ${maxOf(start, after)}, "end_time": ${minOf(end, before)}, "streams": ["main"]}"""
         }
-        return json("""{"spans": [], "codecs_compatible": true, "timelines": {"auto": [$matched], "main": [], "sub": []}}""")
+        return if (request.url.queryParameter("timelines") == "true") {
+            val auto = overlaps.joinToString { (start, end) ->
+                val from = maxOf(start, after)
+                val to = minOf(end, before)
+                """{"start_time": $from, "end_time": $to, "duration": ${((to - from) * 1000).toLong()}}"""
+            }
+            json("""{"spans": [$merged], "codecs_compatible": true, "timelines": {"auto": [$auto], "main": [], "sub": []}}""")
+        } else {
+            json("""{"spans": [$merged], "codecs_compatible": true}""")
+        }
     }
 
     /** Answers 404 for playlists that have no spans in [spans], matching nginx-vod. */
@@ -156,6 +172,16 @@ class TimelineGapsTest {
         compose.onNodeWithText("This recording is not on the server.").assertDoesNotExist()
         compose.onNodeWithText("Retry").assertDoesNotExist()
         compose.awaitMain { vodRequests.any { it.contains("/start/${yesterdayEveningEnd.toLong() - 300}/") } }
+        val yesterdayStart = yesterday.atStartOfDay(zone).toEpochSecond().toString()
+        val dayLookup = coverageRequests.first { it.queryParameter("after") == yesterdayStart }
+        assertNull("Day-level backward lookup omits timelines", dayLookup.queryParameter("timelines"))
+        assertTrue(
+            "Playable window lookup still asks for realized timelines",
+            coverageRequests.any {
+                it.queryParameter("after") == (yesterdayEveningEnd.toLong() - 300).toString() &&
+                    it.queryParameter("timelines") == "true"
+            },
+        )
 
         previousDayButton().performClick()
         awaitAt(olderMorningEnd.toLong() - 300)
@@ -349,5 +375,42 @@ class TimelineGapsTest {
         compose.waitForIdle()
         assertEquals(clock(now - 6000), at())
         compose.onNodeWithText("No recording at this time").assertDoesNotExist()
+    }
+
+    @Test
+    fun failedCoverageAnd404ShowsSingleRetryAndRecoversSameStart() {
+        val failing = AtomicBoolean(true)
+        vodReply = { path ->
+            if (failing.get()) {
+                json("{}", 404)
+            } else {
+                MockResponse.Builder().onResponseStart(SocketEffect.Stall).build().also { vodRequests += path }
+            }
+        }
+        show(now - 7000) { request ->
+            if (failing.get()) json("{}", 503) else coverageFor(recorded, request)
+        }
+        val failedMessage = "Could not check recordings on the server."
+        compose.awaitText(failedMessage)
+        compose.onNodeWithText("Could not load recording times").assertDoesNotExist()
+        compose.onAllNodesWithText("Retry").assertCountEquals(1)
+
+        failing.set(false)
+        compose.onNodeWithText("Retry").performClick()
+        compose.awaitMain { vodRequests.any { it.contains("/start/${now - 7000}/") } }
+        compose.onNodeWithText(failedMessage).assertDoesNotExist()
+        compose.onNodeWithText("This recording is not on the server.").assertDoesNotExist()
+    }
+
+    @Test
+    fun rollingEmptySummaryShowsWholeScreenLast24HoursEmptyState() {
+        openedAt = now
+        fromCamera = true
+        daysReply = json("[]")
+
+        show(now, expectStrip = false)
+        compose.awaitText("No recordings in the last 24 hours")
+        compose.onNodeWithText("No recordings on this day").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Timeline").assertDoesNotExist()
     }
 }

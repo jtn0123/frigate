@@ -6,6 +6,7 @@ import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
@@ -72,5 +73,39 @@ class RecordingSpanTest {
             assertEquals(500, e.code)
         }
         assertEquals("No second guess after a server error", 1, server.requestCount)
+    }
+
+    @Test
+    fun coverageSpansAsksWithoutTimelinesAndReadsMergedSpans() = runTest {
+        reply(
+            """{"spans": [{"start_time": 100.0, "end_time": 260.0, "streams": ["main"]}],
+                "codecs_compatible": true, "streams": {}}""",
+        )
+
+        val spans = api().coverageSpans("driveway", 100, 300)
+
+        assertEquals(listOf(RecordingSpan(100.0, 260.0, 160_000)), spans)
+        val request = server.nextRequest()
+        assertEquals("/api/driveway/recordings/coverage", request.url.encodedPath)
+        assertEquals("100", request.url.queryParameter("after"))
+        assertEquals("300", request.url.queryParameter("before"))
+        assertNull("Day lookup omits realized timelines", request.url.queryParameter("timelines"))
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun coverageSpansFallsBackToRecordingsOn404AndPropagatesServerErrors() = runTest {
+        reply("""{"detail": "Not Found"}""", code = 404)
+        reply("""[{"start_time": 100.0, "end_time": 110.0, "duration": 10.0}]""")
+
+        assertEquals(listOf(RecordingSpan(100.0, 110.0, 10_000)), api().coverageSpans("driveway", 100, 300))
+
+        reply("{}", code = 500)
+        try {
+            api().coverageSpans("driveway", 100, 300)
+            fail("A server error is the caller's to handle")
+        } catch (e: HttpException) {
+            assertEquals(500, e.code)
+        }
     }
 }
