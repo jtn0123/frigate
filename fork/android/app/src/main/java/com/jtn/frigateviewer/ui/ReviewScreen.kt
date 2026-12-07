@@ -1,10 +1,13 @@
 package com.jtn.frigateviewer.ui
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -17,7 +20,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.DoneAll
@@ -32,9 +37,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -49,7 +52,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -60,7 +66,9 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import com.jtn.frigateviewer.R
@@ -93,46 +101,16 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
         ReviewHeader(vm, session, unreviewed) { confirmMarkAll = true }
 
         val haptics = LocalHapticFeedback.current
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-            val options = if (store.listNotice != null) {
-                listOf(
-                    Severity.ALERT to stringResource(R.string.cam_stat_alerts),
-                    Severity.DETECTION to stringResource(R.string.cam_stat_detections),
-                    Severity.ALL to stringResource(R.string.status_all),
-                )
-            } else {
-                listOf(
-                    Severity.ALERT to
-                        pluralStringResource(R.plurals.rev_filter_alerts, counts.alerts, source.countLabel(counts.alerts)),
-                    Severity.DETECTION to
-                        pluralStringResource(
-                            R.plurals.rev_filter_detections,
-                            counts.detections,
-                            source.countLabel(counts.detections),
-                        ),
-                    Severity.ALL to pluralStringResource(R.plurals.rev_filter_all, counts.all, source.countLabel(counts.all)),
-                )
-            }
-            options.forEachIndexed { index, (severity, label) ->
-                SegmentedButton(
-                    selected = vm.severity == severity,
-                    onClick = {
-                        if (vm.severity != severity) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
-                        vm.chooseReviewSeverity(severity)
-                    },
-                    shape = SegmentedButtonDefaults.itemShape(index, options.size),
-                    colors = SegmentedButtonDefaults.colors(
-                        activeContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        activeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        inactiveContainerColor = Color.Transparent,
-                    ),
-                    border = SegmentedButtonDefaults.borderStroke(
-                        if (vm.severity == severity) Palette.AccentText else MaterialTheme.colorScheme.outline,
-                    ),
-                    icon = {},
-                ) { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-            }
-        }
+        SeverityFilterRow(
+            selected = vm.severity,
+            counts = if (store.listNotice != null) null else counts,
+            capped = source.capped,
+            onSelect = { severity ->
+                if (vm.severity != severity) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                vm.chooseReviewSeverity(severity)
+            },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        )
 
         val cameras = (vm.cameras as? Remote.Ready)?.value.orEmpty()
         val chips = rememberLazyListState()
@@ -386,6 +364,156 @@ private fun ShowOlderFooter(source: ReviewFetches, onShowOlder: () -> Unit) {
     }
 }
 
+/**
+ * Severity filter segments that keep every label and count readable: equal thirds when each
+ * fits on one line, content-weighted on one line or two wrapped lines when needed, and stacked
+ * vertically when large text on a narrow screen would otherwise break a word.
+ */
+@Composable
+internal fun SeverityFilterRow(
+    selected: Severity,
+    counts: ReviewCounts?,
+    capped: Boolean,
+    onSelect: (Severity) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val options = if (counts == null) {
+        listOf(
+            Severity.ALERT to stringResource(R.string.cam_stat_alerts),
+            Severity.DETECTION to stringResource(R.string.cam_stat_detections),
+            Severity.ALL to stringResource(R.string.status_all),
+        )
+    } else {
+        val alertsCount = if (capped) stringResource(R.string.rev_badge_more, counts.alerts) else counts.alerts.toString()
+        val detectionsCount = if (capped) stringResource(R.string.rev_badge_more, counts.detections) else counts.detections.toString()
+        val allCount = if (capped) stringResource(R.string.rev_badge_more, counts.all) else counts.all.toString()
+        listOf(
+            Severity.ALERT to pluralStringResource(R.plurals.rev_filter_alerts, counts.alerts, alertsCount),
+            Severity.DETECTION to pluralStringResource(R.plurals.rev_filter_detections, counts.detections, detectionsCount),
+            Severity.ALL to pluralStringResource(R.plurals.rev_filter_all, counts.all, allCount),
+        )
+    }
+    val textStyle = MaterialTheme.typography.labelLarge
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    BoxWithConstraints(modifier.selectableGroup()) {
+        val borderPx = with(density) { SEVERITY_SEGMENT_BORDER.roundToPx() }
+        val horizontalPaddingPx = with(density) { SEVERITY_SEGMENT_HORIZONTAL_PADDING.roundToPx() }
+        val slackPx = with(density) { SEVERITY_SEGMENT_MEASURE_SLACK.roundToPx() }
+        val minHeightPx = with(density) { SEVERITY_SEGMENT_MIN_HEIGHT.roundToPx() }
+        val extraPerSegment = horizontalPaddingPx * 2 + slackPx
+        val singleLineWidths = options.map { (_, label) ->
+            (measurer.measure(label, style = textStyle, maxLines = 1, softWrap = false).size.width + extraPerSegment)
+                .coerceAtLeast(minHeightPx)
+        }
+        val wrappedWidths = options.map { (_, label) ->
+            val longestWord = label.split(' ').filter(String::isNotEmpty).maxOfOrNull { word ->
+                measurer.measure(word, style = textStyle, maxLines = 1, softWrap = false).size.width
+            } ?: 0
+            (longestWord + extraPerSegment).coerceAtLeast(minHeightPx)
+        }
+        val totalBudget = if (constraints.hasBoundedWidth) {
+            constraints.maxWidth + (options.size - 1) * borderPx
+        } else {
+            singleLineWidths.sum()
+        }
+        val spread: (List<Int>) -> List<Int> = { base ->
+            val extra = totalBudget - base.sum()
+            val perItem = extra / base.size
+            val remainder = extra % base.size
+            base.mapIndexed { index, width -> width + perItem + if (index < remainder) 1 else 0 }
+        }
+        val equalShare = totalBudget / options.size
+        val horizontalWidths = when {
+            singleLineWidths.all { it <= equalShare } -> spread(List(options.size) { 0 })
+            singleLineWidths.sum() <= totalBudget -> spread(singleLineWidths)
+            wrappedWidths.sum() <= totalBudget -> spread(wrappedWidths)
+            else -> null
+        }
+        val selectedIndex = options.indexOfFirst { it.first == selected }
+        val horizontal = horizontalWidths != null
+        val corner = if (horizontal) SEVERITY_SEGMENT_CORNER_HORIZONTAL else SEVERITY_SEGMENT_CORNER_VERTICAL
+        Layout(
+            content = {
+                options.forEachIndexed { index, (severity, label) ->
+                    val isSelected = severity == selected
+                    val shape = when {
+                        index == 0 && horizontal -> RoundedCornerShape(topStart = corner, bottomStart = corner)
+                        index == options.lastIndex && horizontal -> RoundedCornerShape(topEnd = corner, bottomEnd = corner)
+                        index == 0 -> RoundedCornerShape(topStart = corner, topEnd = corner)
+                        index == options.lastIndex -> RoundedCornerShape(bottomStart = corner, bottomEnd = corner)
+                        else -> RectangleShape
+                    }
+                    Surface(
+                        selected = isSelected,
+                        onClick = { onSelect(severity) },
+                        modifier = Modifier.semantics { role = Role.RadioButton },
+                        shape = shape,
+                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                        contentColor = if (isSelected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        border = BorderStroke(
+                            SEVERITY_SEGMENT_BORDER,
+                            if (isSelected) Palette.AccentText else MaterialTheme.colorScheme.outline,
+                        ),
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(
+                                horizontal = SEVERITY_SEGMENT_HORIZONTAL_PADDING,
+                                vertical = SEVERITY_SEGMENT_VERTICAL_PADDING,
+                            ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(label, style = textStyle, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                }
+            },
+        ) { measurables, layoutConstraints ->
+            if (horizontalWidths != null) {
+                val height = measurables.indices.maxOf { i ->
+                    measurables[i].minIntrinsicHeight(horizontalWidths[i])
+                }.coerceAtLeast(minHeightPx)
+                val placeables = measurables.mapIndexed { i, measurable ->
+                    measurable.measure(Constraints.fixed(horizontalWidths[i], height))
+                }
+                val totalWidth = horizontalWidths.sum() - (horizontalWidths.size - 1).coerceAtLeast(0) * borderPx
+                layout(totalWidth, height) {
+                    var x = 0
+                    placeables.forEachIndexed { i, placeable ->
+                        placeable.placeRelative(x, 0, zIndex = if (i == selectedIndex) 1f else 0f)
+                        x += placeable.width - borderPx
+                    }
+                }
+            } else {
+                val width = layoutConstraints.maxWidth
+                val placeables = measurables.map { measurable ->
+                    measurable.measure(Constraints(minWidth = width, maxWidth = width, minHeight = minHeightPx))
+                }
+                val totalHeight = placeables.sumOf { it.height } - (placeables.size - 1).coerceAtLeast(0) * borderPx
+                layout(width, totalHeight) {
+                    var y = 0
+                    placeables.forEachIndexed { i, placeable ->
+                        placeable.placeRelative(0, y, zIndex = if (i == selectedIndex) 1f else 0f)
+                        y += placeable.height - borderPx
+                    }
+                }
+            }
+        }
+    }
+}
+
+private val SEVERITY_SEGMENT_CORNER_HORIZONTAL = 24.dp
+private val SEVERITY_SEGMENT_CORNER_VERTICAL = 16.dp
+private val SEVERITY_SEGMENT_MIN_HEIGHT = 48.dp
+private val SEVERITY_SEGMENT_HORIZONTAL_PADDING = 8.dp
+private val SEVERITY_SEGMENT_VERTICAL_PADDING = 8.dp
+private val SEVERITY_SEGMENT_MEASURE_SLACK = 2.dp
+private val SEVERITY_SEGMENT_BORDER = 1.dp
+
 @Composable
 internal fun ReviewStore.qualifyCounts(label: String): String =
     pageLimitNotice?.takeIf { activityNotice == null }?.let {
@@ -394,6 +522,3 @@ internal fun ReviewStore.qualifyCounts(label: String): String =
 
 @Composable
 internal fun ReviewStore.countLabel(count: Int) = if (capped) stringResource(R.string.rev_badge_more, count) else count.toString()
-
-@Composable
-private fun ReviewFetches.countLabel(count: Int) = if (capped) stringResource(R.string.rev_badge_more, count) else count.toString()

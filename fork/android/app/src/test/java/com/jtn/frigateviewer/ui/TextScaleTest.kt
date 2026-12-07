@@ -1,6 +1,10 @@
 package com.jtn.frigateviewer.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -8,15 +12,19 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertHeightIsEqualTo
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -24,11 +32,14 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import coil3.ImageLoader
+import com.github.takahirom.roborazzi.captureRoboImage
 import com.jtn.frigateviewer.data.ReviewData
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.Session
+import com.jtn.frigateviewer.data.Severity
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -163,5 +174,179 @@ class TextScaleTest {
             }
         }
         assertTrue(top("Detections") > top("Alerts"))
+    }
+
+    private fun assertSeveritySegmentReadable(label: String) {
+        val segment = compose.onNodeWithText(label)
+        segment.assertIsDisplayed().assertHeightIsAtLeast(48.dp)
+        val textLayout = layout(label)
+        assertFalse("$label has visual overflow", textLayout.hasVisualOverflow)
+        assertTrue("$label is cut off", fits(label))
+        (0 until textLayout.lineCount).forEach { line ->
+            assertFalse("$label is ellipsized on line $line", textLayout.isLineEllipsized(line))
+        }
+        val segmentBounds = segment.getUnclippedBoundsInRoot()
+        val textBounds = compose.onNodeWithText(label, useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertTrue("$label left clipped: $textBounds inside $segmentBounds", textBounds.left >= segmentBounds.left)
+        assertTrue("$label right clipped: $textBounds inside $segmentBounds", textBounds.right <= segmentBounds.right)
+        assertTrue("$label top clipped: $textBounds inside $segmentBounds", textBounds.top >= segmentBounds.top)
+        assertTrue("$label bottom clipped: $textBounds inside $segmentBounds", textBounds.bottom <= segmentBounds.bottom)
+    }
+
+    @Test
+    fun severityFiltersFitWithLargeCountsAtTheUsualSize() {
+        var chosen: Severity? = null
+        show(fontScale = 1f) {
+            SeverityFilterRow(
+                selected = Severity.ALL,
+                counts = ReviewCounts(alerts = 22, detections = 999, all = 1021, unreviewed = 22),
+                capped = true,
+                onSelect = { chosen = it },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            )
+        }
+
+        val labels = listOf("Alerts 22+", "Detections 999+", "All 1021+")
+        labels.forEach { label ->
+            assertSeveritySegmentReadable(label)
+            assertEquals("$label stays on one line", 1, layout(label).lineCount)
+        }
+        val segmentBounds = labels.map { compose.onNodeWithText(it).getUnclippedBoundsInRoot() }
+        assertEquals("One horizontal row", 1, segmentBounds.map { it.top }.distinct().size)
+        assertTrue("Left to right", segmentBounds.zipWithNext().all { (left, right) -> right.left >= left.right - 2.dp })
+        compose.onNodeWithText("Detections 999+").performClick()
+        assertEquals(Severity.DETECTION, chosen)
+    }
+
+    @Test
+    fun severityFiltersWrapOntoTwoLinesBeforeStacking() {
+        show(fontScale = 1.5f) {
+            SeverityFilterRow(
+                selected = Severity.DETECTION,
+                counts = ReviewCounts(alerts = 123, detections = 456, all = 579, unreviewed = 123),
+                capped = false,
+                onSelect = {},
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            )
+        }
+
+        val labels = listOf("Alerts 123", "Detections 456", "All 579")
+        labels.forEach { assertSeveritySegmentReadable(it) }
+        val detectionsLayout = layout("Detections 456")
+        assertEquals("Wraps between label and count", 2, detectionsLayout.lineCount)
+        assertEquals(
+            "Detections",
+            "Detections 456".substring(detectionsLayout.getLineStart(0), detectionsLayout.getLineEnd(0, visibleEnd = true)),
+        )
+        assertEquals(
+            "456",
+            "Detections 456".substring(detectionsLayout.getLineStart(1), detectionsLayout.getLineEnd(1, visibleEnd = true)),
+        )
+        val segmentBounds = labels.map { compose.onNodeWithText(it).getUnclippedBoundsInRoot() }
+        assertEquals("Still one horizontal row", 1, segmentBounds.map { it.top }.distinct().size)
+        assertEquals("Equal segment heights", 1, segmentBounds.map { it.bottom - it.top }.distinct().size)
+    }
+
+    @Test
+    fun severityFiltersStayReadableAtTwiceTheTextSize() {
+        show(fontScale = 2f) {
+            SeverityFilterRow(
+                selected = Severity.DETECTION,
+                counts = ReviewCounts(alerts = 99, detections = 999, all = 1098, unreviewed = 99),
+                capped = true,
+                onSelect = {},
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            )
+        }
+
+        val labels = listOf("Alerts 99+", "Detections 999+", "All 1098+")
+        labels.forEach { label ->
+            assertSeveritySegmentReadable(label)
+            val textLayout = layout(label)
+            val parts = label.split(' ')
+            assertEquals("$label splits between name and count", parts.size, textLayout.lineCount)
+            parts.forEachIndexed { line, expected ->
+                assertEquals(
+                    expected,
+                    label.substring(textLayout.getLineStart(line), textLayout.getLineEnd(line, visibleEnd = true)),
+                )
+            }
+        }
+        val segmentBounds = labels.map { compose.onNodeWithText(it).getUnclippedBoundsInRoot() }
+        assertEquals("One horizontal row", 1, segmentBounds.map { it.top }.distinct().size)
+        assertEquals("Equal segment heights", 1, segmentBounds.map { it.bottom - it.top }.distinct().size)
+        assertTrue("Left to right", segmentBounds.zipWithNext().all { (left, right) -> right.left >= left.right - 2.dp })
+    }
+
+    @Test
+    fun severityFiltersStackWhenNarrowAtTwiceTheTextSize() {
+        show(fontScale = 2f) {
+            SeverityFilterRow(
+                selected = Severity.DETECTION,
+                counts = ReviewCounts(alerts = 999, detections = 9999, all = 10998, unreviewed = 999),
+                capped = true,
+                onSelect = {},
+                modifier = Modifier.width(280.dp),
+            )
+        }
+
+        val labels = listOf("Alerts 999+", "Detections 9999+", "All 10998+")
+        labels.forEach { label ->
+            assertSeveritySegmentReadable(label)
+            assertEquals("$label stays on one line", 1, layout(label).lineCount)
+        }
+        val segmentBounds = labels.map { compose.onNodeWithText(it).getUnclippedBoundsInRoot() }
+        assertTrue(
+            "Stacked top to bottom without clipping: $segmentBounds",
+            segmentBounds.zipWithNext().all { (above, below) -> below.top >= above.bottom - 2.dp },
+        )
+    }
+
+    @Test
+    fun severityFiltersWithoutCountsStayReadableAtTwiceTheTextSize() {
+        show(fontScale = 2f) {
+            SeverityFilterRow(
+                selected = Severity.ALERT,
+                counts = null,
+                capped = false,
+                onSelect = {},
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            )
+        }
+
+        listOf("Alerts", "Detections", "All").forEach { label ->
+            assertSeveritySegmentReadable(label)
+            assertEquals("$label stays on one line", 1, layout(label).lineCount)
+        }
+    }
+
+    @Test
+    fun reviewSeverityFiltersLargeText() {
+        show(fontScale = 2f) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Palette.Chrome)
+                    .testTag("severity filters")
+                    .padding(vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                SeverityFilterRow(
+                    selected = Severity.DETECTION,
+                    counts = ReviewCounts(alerts = 22, detections = 999, all = 1021, unreviewed = 22),
+                    capped = true,
+                    onSelect = {},
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                )
+                SeverityFilterRow(
+                    selected = Severity.ALL,
+                    counts = null,
+                    capped = false,
+                    onSelect = {},
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                )
+            }
+        }
+        compose.onNodeWithTag("severity filters").captureRoboImage(roborazziOptions = ScreenshotTest.options)
     }
 }
