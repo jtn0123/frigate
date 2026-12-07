@@ -296,7 +296,9 @@ class CameraStatusTest {
                 else -> null
             }
         }
-        compose.onNode(hasContentDescription("Can't reach Frigate", substring = true)).performClick()
+        compose.awaitText("Can't reach Frigate")
+        compose.onNode(hasContentDescription("No activity in 24h", substring = true)).assertDoesNotExist()
+        compose.onNode(hasContentDescription("Front", substring = true)).performClick()
         compose.onNodeWithText("All quiet").assertDoesNotExist()
         compose.onNodeWithText("0").assertDoesNotExist()
         try {

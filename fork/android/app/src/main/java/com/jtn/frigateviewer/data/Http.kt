@@ -78,8 +78,8 @@ internal fun cookieValue(setCookie: String, name: String): String? {
  */
 internal val baseHttpClient: OkHttpClient by lazy {
     OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        .readTimeout(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         // The live feed and MSE video are WebSockets: without pings a connection that died
         // silently (a phone changing networks, a NAT dropping it) would look open for good.
         .pingInterval(PING_INTERVAL_SECONDS, TimeUnit.SECONDS)
@@ -139,8 +139,12 @@ private class TokenCookieJar(private val auth: AuthToken, private val access: Cl
     }
 }
 
+/** How long a TCP connect or response read may stall before timing out. */
+internal const val CONNECT_TIMEOUT_SECONDS = 8L
+internal const val READ_TIMEOUT_SECONDS = 10L
+
 /** How often an open WebSocket is pinged; one unanswered ping closes it as failed. */
-internal const val PING_INTERVAL_SECONDS = 30L
+internal const val PING_INTERVAL_SECONDS = 5L
 
 /** SHA-256 of the certificate, as colon-separated uppercase hex like browsers show it. */
 fun certificateFingerprint(certificate: X509Certificate): String =

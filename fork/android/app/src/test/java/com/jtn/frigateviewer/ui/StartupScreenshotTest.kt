@@ -296,7 +296,7 @@ class StartupScreenshotTest {
             } else if (restored) {
                 fullHelp.assertExists()
             } else {
-                fullHelp.assertDoesNotExist()
+                fullHelp.assertExists()
                 val notice = compose.onNodeWithText("Can't reach Frigate", substring = true).fetchSemanticsNode().boundsInRoot
                 val retry = compose.onNodeWithText("Retry", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
                 org.junit.Assert.assertEquals(notice.left, retry.left, 1f)
