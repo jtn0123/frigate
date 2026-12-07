@@ -16,7 +16,7 @@ class QueuedServerRuleTest {
         val client = OkHttpClient()
         val statement = object : Statement() {
             override fun evaluate() {
-                val request = Request.Builder().url(rule.server.url("/")).build()
+                val request = Request.Builder().url(rule.server.url("/api/review?token=secret")).build()
                 // An explicitly queued error with the same status is a legitimate fixture response.
                 rule.server.enqueue(MockResponse.Builder().code(599).body("queued").build())
                 client.newCall(request).execute().use { assertEquals("queued", it.body.string()) }
@@ -28,6 +28,6 @@ class QueuedServerRuleTest {
         }
 
         val error = assertThrows(AssertionError::class.java) { rule.apply(statement, Description.EMPTY).evaluate() }
-        assertEquals("Requests with no reply queued expected:<0> but was:<1>", error.message)
+        assertEquals("Requests with no reply queued expected:<[]> but was:<[GET /api/review]>", error.message)
     }
 }

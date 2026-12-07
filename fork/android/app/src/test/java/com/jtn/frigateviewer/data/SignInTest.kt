@@ -17,14 +17,17 @@ import org.junit.Test
 
 /** Signing in to a self-signed server like Frigate's port 8971, and to plain HTTP. */
 class SignInTest {
-    @get:Rule val serverRule = QueuedServerRule()
+    // The server rule is outermost so a failure's HTTP routes are recorded before it closes.
+    @get:Rule(order = 0)
+    val serverRule = QueuedServerRule()
     private val server: MockWebServer get() = serverRule.server
 
     private val serverCert = HeldCertificate.Builder().commonName("frigate.local").addSubjectAlternativeName("frigate.local").build()
     private val fingerprint = certificateFingerprint(serverCert.certificate)
     private val otherFingerprint = certificateFingerprint(HeldCertificate.Builder().build().certificate)
 
-    @get:Rule val httpFailures = HttpFailureRule()
+    @get:Rule(order = 1)
+    val httpFailures = HttpFailureRule()
     private val signIn = observedSignIn()
 
     private fun observedSignIn(routes: CleartextRoutes = CleartextRoutes.unavailable) =
