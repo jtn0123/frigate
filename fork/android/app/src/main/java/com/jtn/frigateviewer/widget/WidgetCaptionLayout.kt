@@ -97,7 +97,9 @@ private fun RemoteViews.placeRefresh(context: Context, ids: CaptionIds, beside: 
 private fun Bundle.widgetSize(config: Configuration, landscape: Boolean): SizeF {
     val portrait = !landscape
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        val sizes = BundleCompat.getParcelableArrayList(this, AppWidgetManager.OPTION_APPWIDGET_SIZES, SizeF::class.java)
+        // Pixel Launcher can report each placement twice. Count distinct sizes before
+        // deciding whether we need the conservative fit for several fold states.
+        val sizes = BundleCompat.getParcelableArrayList(this, AppWidgetManager.OPTION_APPWIDGET_SIZES, SizeF::class.java)?.distinct()
         if (sizes != null && sizes.size > 2) {
             // Options from several fold states have no orientation labels. Fit any placement
             // the current screen can contain, including shorter placements on the cover display.

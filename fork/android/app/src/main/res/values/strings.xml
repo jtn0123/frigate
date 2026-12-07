@@ -5,12 +5,13 @@
     <string name="widget_refresh">Refresh</string>
     <string name="widget_loading">Loading…</string>
     <string name="widget_choose_camera">Choose a camera</string>
-    <string name="widget_away_short">Away: open Frigate</string>
+    <string name="widget_unreachable_short">Offline</string>
     <string name="widget_certificate_at">%1$s · Cert. error</string>
     <string name="widget_sign_in">Sign in to Frigate</string>
-    <string name="widget_away">Away: open Frigate to refresh</string>
+    <string name="widget_unreachable">Can\'t reach Frigate</string>
     <string name="widget_refreshing">Refreshing…</string>
     <string name="widget_camera_offline">Camera offline</string>
+    <string name="widget_picture_at">Picture %1$s</string>
     <string name="widget_last_picture">Last picture %1$s</string>
     <string name="widget_picture_refused">Picture unavailable. Tap refresh to try again.</string>
     <string name="widget_removed">Camera removed. Tap to choose another.</string>

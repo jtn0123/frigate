@@ -235,8 +235,10 @@ class WidgetTest {
             assertEquals(View.GONE, root.text(R.id.widget_status).visibility)
             assertEquals(View.VISIBLE, root.findViewById<View>(R.id.widget_compact_caption).visibility)
             val status = root.text(R.id.widget_problem)
-            assertTrue(status.text.startsWith("Away"))
+            assertEquals("Offline", status.text)
+            assertEquals(0, status.layout.getEllipsisCount(0))
             assertEquals(1, status.lineCount)
+            assertTrue(root.contentDescription.endsWith(" · Can't reach Frigate"))
             assertTrue(
                 "Compact line needs ${status.layout.getLineBottom(0)} px in ${root.bounds(status)}",
                 status.layout.getLineBottom(0) <= status.height - status.totalPaddingBottom,
@@ -281,10 +283,42 @@ class WidgetTest {
             root.layoutAt(width, height)
             val status = root.text(R.id.widget_status)
             assertEquals(lines, status.maxLines)
-            assertTrue(" · Away" in status.text)
+            assertTrue(status.text.endsWith(" · Offline"))
             assertTrue(status.lineCount >= 2 && status.layout.getLineBottom(status.lineCount - 1) <= status.height)
-            if (height == 222) assertEquals(0, status.layout.getEllipsisCount(status.lineCount - 1))
+            assertEquals(0, status.layout.getEllipsisCount(status.lineCount - 1))
             root.refreshAbove(root.bounds(root.text(R.id.widget_label)))
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "port-525dpi")
+    fun pixelLauncherPortraitKeepsTheWholeUpdateTimeAt525Dpi() = assertPixelUpdateTime()
+
+    @Test
+    @Config(sdk = [35], qualifiers = "port-450dpi")
+    fun pixelLauncherPortraitKeepsTheWholeUpdateTimeAt450Dpi() = assertPixelUpdateTime()
+
+    private fun assertPixelUpdateTime() {
+        RuntimeEnvironment.setFontScale(2f)
+        val portrait = SizeF(177f, 177f)
+        val landscape = SizeF(317f, 106f)
+        setWidgetSize(177, 106)
+        val pixelSizes = arrayListOf(portrait, portrait, landscape, landscape)
+        for (sizes in listOf(pixelSizes, arrayListOf(portrait), arrayListOf(landscape, portrait))) {
+            AppWidgetManager.getInstance(context).updateAppWidgetOptions(
+                7,
+                Bundle().apply { putParcelableArrayList(AppWidgetManager.OPTION_APPWIDGET_SIZES, sizes) },
+            )
+            val root = shown(choice, ready(0)) as ViewGroup
+            root.layoutAt(177, 177)
+            val status = root.text(R.id.widget_status)
+            assertEquals(sizes.toString(), 2, status.maxLines)
+            assertEquals(View.VISIBLE, status.visibility)
+            assertEquals("${choice.label}, ${status.text}", root.contentDescription.toString())
+            val stamp = android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(0))
+            assertEquals("Updated $stamp", status.text)
+            assertEquals(0, status.layout.getEllipsisCount(status.lineCount - 1))
+            assertTrue(status.layout.getLineBottom(status.lineCount - 1) <= status.height)
         }
     }
 
@@ -407,7 +441,8 @@ class WidgetTest {
                 )
                 if (context.resources.configuration.fontScale == 1f) assertTrue(root.height - bounds.bottom >= dp(6))
                 assertTrue(status.text.endsWith(reason))
-                assertEquals("${choice.label}, Last picture ${status.text}", root.contentDescription)
+                val stamp = android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(picture.fetchedAt))
+                assertEquals("${choice.label}, Last picture $stamp · $reason", root.contentDescription)
             }
         }
     }
@@ -482,15 +517,17 @@ class WidgetTest {
         assertEquals("Choose a camera", shown(null, WidgetContent.Refreshing).text(R.id.widget_message).text)
         assertEquals("Sign in to Frigate", shown(choice, WidgetContent.SignedOut).text(R.id.widget_message).text)
         val offline = shown(choice, WidgetContent.Failed(Failure.ServerNotFound))
-        assertEquals(context.getString(R.string.widget_away), offline.text(R.id.widget_message).text)
+        assertEquals(context.getString(R.string.widget_unreachable), offline.text(R.id.widget_message).text)
     }
 
     @Test
-    fun awayFromHomeItSaysToOpenTheApp() {
-        val failed = WidgetContent.Failed(Failure.Offline)
-        assertEquals("Away: open Frigate to refresh", shown(choice, failed).text(R.id.widget_message).text)
+    fun anUnreachableServerUsesTheSameMessageForEachConnectionFailure() {
+        for (reason in listOf(Failure.Offline, Failure.Timeout, Failure.ServerNotFound)) {
+            val failed = shown(choice, WidgetContent.Failed(reason))
+            assertEquals("Can't reach Frigate", failed.text(R.id.widget_message).text)
+        }
         for (reason in listOf(Failure.Forbidden, Failure.CertificateChanged, Failure.BadResponse)) {
-            assertFalse(shown(choice, WidgetContent.Failed(reason)).text(R.id.widget_message).text.contains("Away"))
+            assertFalse(shown(choice, WidgetContent.Failed(reason)).text(R.id.widget_message).text == "Can't reach Frigate")
         }
     }
 
