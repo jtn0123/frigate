@@ -7,13 +7,13 @@ import java.io.IOException
 import java.net.HttpURLConnection.HTTP_UNAUTHORIZED
 import java.net.InetAddress
 import java.net.Proxy
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 import javax.net.SocketFactory
-import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
-import kotlinx.coroutines.suspendCancellableCoroutine
-import okhttp3.Call
-import okhttp3.Callback
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.future.await
 import okhttp3.ConnectionPool
 import okhttp3.Dns
 import okhttp3.HttpUrl
@@ -29,7 +29,6 @@ enum class OriginAnswer { VERSION, SIGN_IN, AUTHENTICATED, UNREACHED }
 internal class OriginProblem(message: String) : IOException(message)
 
 private const val LAST_HTTP_ERROR = 599
-private val probeDispatcher = okhttp3.Dispatcher()
 
 /** Each attempt uses a new socket on the chosen network and never follows redirects or sends cookies. */
 internal suspend fun requestVersion(
@@ -40,7 +39,6 @@ internal suspend fun requestVersion(
     budgetMs: Int,
 ): OriginAnswer {
     val client = buildHttpClient(null, fingerprint?.let(::CertificatePin)).newBuilder()
-        .dispatcher(probeDispatcher)
         .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
         .socketFactory(sockets)
         .proxy(Proxy.NO_PROXY)
@@ -53,19 +51,14 @@ internal suspend fun requestVersion(
         .build()
     val version = url.newBuilder().username("").password("").query(null).fragment(null).addPathSegments("api/version").build()
     val call = client.newCall(Request.Builder().url(version).build())
-    return suspendCancellableCoroutine { result ->
-        result.invokeOnCancellation { call.cancel() }
-        call.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) = result.resumeWithException(e)
-
-            override fun onResponse(call: Call, response: Response) {
-                try {
-                    result.resume(response.use(::versionAnswer))
-                } catch (e: IOException) {
-                    result.resumeWithException(e)
-                }
-            }
-        })
+    // A synchronous call on an IO worker bypasses queued media calls and returns provider
+    // exceptions to the probe coroutine, including ones thrown while reading the response.
+    val answer = CompletableFuture.supplyAsync({ call.execute().use(::versionAnswer) }, Dispatchers.IO.asExecutor())
+    return try {
+        answer.await()
+    } catch (cancelled: CancellationException) {
+        call.cancel()
+        throw cancelled
     }
 }
 

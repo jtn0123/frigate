@@ -86,11 +86,11 @@ private fun describe(e: BadConfigException): String {
     val setting = e.location.getName()
     return when (e.reason) {
         BadConfigException.Reason.MISSING_SECTION -> "The file has no [Interface] section, so it is not a whole WireGuard configuration."
-        BadConfigException.Reason.UNKNOWN_SECTION -> quoted(e, SECTION)
+        BadConfigException.Reason.UNKNOWN_SECTION -> quoted(e, AppPattern.SECTION)
             ?.let { "The file has a section WireGuard does not know, $it. Only [Interface] and [Peer] are allowed." }
             ?: NOT_WIREGUARD
         BadConfigException.Reason.UNKNOWN_ATTRIBUTE ->
-            "The file's $section has a setting WireGuard does not know${quoted(e, NAME)?.let { ": $it" }.orEmpty()}."
+            "The file's $section has a setting WireGuard does not know${quoted(e, AppPattern.SETTING_NAME)?.let { ": $it" }.orEmpty()}."
         BadConfigException.Reason.MISSING_ATTRIBUTE -> "The file's $section has no $setting."
         BadConfigException.Reason.INVALID_KEY -> "The file's $section $setting is not a valid WireGuard key."
         BadConfigException.Reason.SYNTAX_ERROR -> "A line in the file's $section is not a setting of the form Name = value."
@@ -105,10 +105,8 @@ private fun sectionName(section: BadConfigException.Section): String = when (sec
 }
 
 /** The parser's text when it is only a name of the [shape] given, or null. */
-private fun quoted(e: BadConfigException, shape: Regex): String? = e.text?.toString()?.trim()?.takeIf { shape.matches(it) }
+private fun quoted(e: BadConfigException, shape: AppPattern): String? = e.text?.toString()?.trim()?.takeIf { shape.regex.matches(it) }
 
 private const val NOT_WIREGUARD = "This is not a WireGuard configuration file."
 private const val BYTE_ORDER_MARK = "\uFEFF"
 private val WG_QUICK_ONLY = setOf("preup", "postup", "predown", "postdown", "table", "saveconfig")
-private val SECTION = AppPattern.SECTION.regex
-private val NAME = AppPattern.SETTING_NAME.regex

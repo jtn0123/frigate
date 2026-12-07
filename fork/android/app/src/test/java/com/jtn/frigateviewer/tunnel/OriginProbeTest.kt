@@ -3,6 +3,8 @@ package com.jtn.frigateviewer.tunnel
 import com.jtn.frigateviewer.data.certificateFingerprint
 import com.jtn.frigateviewer.nextRequest
 import java.net.InetAddress
+import javax.net.SocketFactory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -11,10 +13,37 @@ import okhttp3.tls.HeldCertificate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class OriginProbeTest {
     private val way = ProbeWay("test network", false, { arrayOf(InetAddress.getLoopbackAddress()) })
+
+    @Test
+    fun platformSocketFailureReturnsARedactedExternalVpnResult() = runBlocking {
+        val sockets = object : SocketFactory() {
+            override fun createSocket(): Nothing = throw SecurityException("private.example")
+            override fun createSocket(host: String, port: Int) = createSocket()
+            override fun createSocket(host: InetAddress, port: Int) = createSocket()
+            override fun createSocket(host: String, port: Int, local: InetAddress, localPort: Int) = createSocket()
+            override fun createSocket(host: InetAddress, port: Int, local: InetAddress, localPort: Int) = createSocket()
+        }
+        val vpn = ProbeWay("external VPN", true, way.lookup, sockets)
+        val result = probe("http://private.example/", vpn)
+        assertEquals(
+            Probe(Reach.NOT_DIRECT, "not reached external VPN to http port 80 at a hostname ending .example (route probe failed)", true),
+            result,
+        )
+    }
+
+    @Test
+    fun probeCancellationAndErrorsPropagate() {
+        val url = "http://private.example/"
+        val cancelled = ProbeWay("test", false, { throw CancellationException("route changed") })
+        val broken = ProbeWay("test", false, { throw AssertionError("invariant") })
+        assertThrows(CancellationException::class.java) { runBlocking { probe(url, cancelled) } }
+        assertThrows(AssertionError::class.java) { runBlocking { probe(url, broken) } }
+    }
 
     @Test
     fun aFreshPinnedRequestSendsNoCredentialsAndNeverAdoptsAnotherCertificate() = runBlocking {
@@ -68,8 +97,12 @@ class OriginProbeTest {
                 server.enqueue(MockResponse.Builder().code(code).body("<html>Proxy error</html>").build())
                 assertEquals(Reach.NOT_DIRECT, probe(url, way).reach)
             }
-            server.enqueue(MockResponse.Builder().code(401).body("""{"detail":"Authentication required"}""").build())
-            assertEquals(OriginAnswer.SIGN_IN, probe(url, way).answer)
+            for (key in listOf("detail", "message")) {
+                server.enqueue(MockResponse.Builder().code(401).body("""{ "$key" : "Authentication required" }""").build())
+                assertEquals(OriginAnswer.SIGN_IN, probe(url, way).answer)
+            }
+            server.enqueue(MockResponse.Builder().code(401).body("""{"detail":"Authentication required" """).build())
+            assertEquals(Reach.NOT_DIRECT, probe(url, way).reach)
         }
     }
 
