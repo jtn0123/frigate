@@ -21,6 +21,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnySibling
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
@@ -527,12 +528,21 @@ class TimelineScreenTest {
     fun cameraAtTenPastMidnightHasYesterdayAndTodaysLiveGuard() {
         openedAt = dayStart + 600
         fromCamera = true
-        show(openedAt)
         val end = openedAt - 30
-        compose.awaitMain { eventReads.any { it.queryParameter("after") == (openedAt - 86400).toString() } }
-        assertEquals(end.toString(), eventReads.first().queryParameter("before"))
-        assertEquals(clock(openedAt - 300), at())
-        compose.onNodeWithText("Last 24 hours").performClick()
+        val releaseDays = CountDownLatch(1)
+        holdSummary = releaseDays
+        try {
+            show(openedAt)
+            compose.awaitMain { eventReads.any { it.queryParameter("after") == (openedAt - 86400).toString() } }
+            assertEquals(end.toString(), eventReads.first().queryParameter("before"))
+            assertEquals(clock(openedAt - 300), at())
+            compose.onNodeWithText("Last 24 hours").assertHasNoClickAction()
+        } finally {
+            releaseDays.countDown()
+        }
+        val picker = hasText("Last 24 hours") and hasClickAction() and isEnabled()
+        compose.awaitMain(what = "recorded days to enable the day picker") { compose.onAllNodes(picker).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(picker).performClick()
         compose.onNode(hasText(label(day)) and hasAnyAncestor(isDialog())).performClick()
         compose.awaitMain { eventReads.any { it.queryParameter("after") == dayStart.toString() } }
         compose.onNodeWithText(label(day)).performClick()
