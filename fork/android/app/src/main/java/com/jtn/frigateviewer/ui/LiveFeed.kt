@@ -55,8 +55,19 @@ class LiveFeed(
     var outageSignal by mutableIntStateOf(0)
         private set
 
+    /** Whether the current disconnect confirmed an outage; resets when the feed connects again. */
+    var outageConfirmed by mutableStateOf(false)
+        private set
+
     private var consecutiveUnreachable = 0
-    private var signaledOutage = false
+    private var handledOutageSignal = 0
+
+    /** Returns true once for each new [outageSignal] while disconnected, so re-entering Cameras does not re-trigger. */
+    internal fun consumeOutageSignal(): Boolean {
+        if (outageSignal == handledOutageSignal || connected) return false
+        handledOutageSignal = outageSignal
+        return true
+    }
 
     /**
      * Follows the feed until cancelled, reconnecting after a drop with a growing pause.
@@ -67,7 +78,7 @@ class LiveFeed(
         var pause = RETRY_MIN_MS
         var first = !returning
         consecutiveUnreachable = 0
-        signaledOutage = false
+        outageConfirmed = false
         while (true) {
             val api = api() ?: return
             var failedUnreachable: Failure? = null
@@ -78,7 +89,8 @@ class LiveFeed(
                         wasConnected = true
                         connected = true
                         consecutiveUnreachable = 0
-                        signaledOutage = false
+                        outageConfirmed = false
+                        handledOutageSignal = outageSignal
                         onCommands(event.commands)
                         pause = RETRY_MIN_MS
                         if (!first) onReconnect()
@@ -113,8 +125,8 @@ class LiveFeed(
         }
         consecutiveUnreachable++
         val confirmed = (wasConnected && failure == Failure.Timeout) || consecutiveUnreachable >= OUTAGE_FAILURES
-        if (confirmed && !signaledOutage) {
-            signaledOutage = true
+        if (confirmed && !outageConfirmed) {
+            outageConfirmed = true
             outageSignal++
         }
     }

@@ -114,13 +114,18 @@ class FrigateApiTest {
     @Test
     fun webSocketsArePingedSoADeadConnectionIsNoticed() {
         val plain = buildHttpClient(null, pin = null)
-        assertEquals(5_000, plain.pingIntervalMillis)
+        assertEquals(30_000, plain.pingIntervalMillis)
         assertEquals(8_000, plain.connectTimeoutMillis)
-        assertEquals(10_000, plain.readTimeoutMillis)
+        assertEquals(30_000, plain.readTimeoutMillis)
         assertEquals(
-            5_000,
+            30_000,
             buildHttpClient(AuthToken("http://nvr.lan:5000/", "frigate_token", "t"), CertificatePin("")).pingIntervalMillis,
         )
+        val api = FrigateApi(plain, "http://nvr.lan:5000/")
+        assertEquals(5_000, api.feedClient.pingIntervalMillis)
+        assertEquals(10_000, api.quickClient.readTimeoutMillis)
+        assertEquals(plain.connectionPool, api.feedClient.connectionPool)
+        assertEquals(plain.connectionPool, api.quickClient.connectionPool)
     }
 
     @Test

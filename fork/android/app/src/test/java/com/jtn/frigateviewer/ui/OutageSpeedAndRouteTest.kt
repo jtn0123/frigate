@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.ui
 
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
@@ -7,9 +8,10 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import com.jtn.frigateviewer.data.Failure
+import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.tunnel.FakeBackend
 import com.jtn.frigateviewer.tunnel.FakeRoute
@@ -17,6 +19,8 @@ import com.jtn.frigateviewer.tunnel.Reach
 import com.jtn.frigateviewer.tunnel.RemoteAccess
 import com.jtn.frigateviewer.tunnel.TunnelStatus
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -50,11 +54,14 @@ import org.robolectric.annotation.GraphicsMode
 @RunWith(RobolectricTestRunner::class)
 @Config(qualifiers = "w411dp-h891dp-xxhdpi")
 class OutageSpeedAndRouteTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule(order = 0)
+    val temp = TemporaryFolder()
 
-    @get:Rule val server = MockWebServerRule()
+    @get:Rule(order = 1)
+    val server = MockWebServerRule()
 
-    @get:Rule val temp = TemporaryFolder()
+    @get:Rule(order = 2)
+    val compose = createComposeRule()
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val singleCamera = """{"cameras":{"front":{"friendly_name":"Front"}},"go2rtc":{"streams":{}}}"""
@@ -64,32 +71,28 @@ class OutageSpeedAndRouteTest {
     fun tearDown() = scope.cancel()
 
     @Test
-    fun deadServerShowsNoticePromptlyAndClearsLiveBadges() {
+    fun deadServerConfirmsSilentlyWithoutSpinnerAndTabSwitchDoesNotRefire() {
         val down = AtomicBoolean(false)
         val socket = AtomicReference<WebSocket?>(null)
+        val configCalls = AtomicInteger()
+        val holdConfirm = AtomicReference<CountDownLatch?>(null)
+        val confirmReached = CountDownLatch(1)
+        val wsAttempts = AtomicInteger()
         val vm = compose.showApp(server.server, temp.root, scope) { request ->
             when (request.url.encodedPath) {
-                "/api/fork/app/config" -> if (down.get()) json("{}", 503) else json(singleCamera)
-                "/api/review" -> if (down.get()) json("{}", 503) else json("[]")
-                "/api/front/latest.jpg" -> if (down.get()) {
-                    json("{}", 503)
-                } else {
-                    MockResponse.Builder().body(Buffer().write(ScreenshotTest.driveway)).build()
+                "/api/fork/app/config" -> {
+                    configCalls.incrementAndGet()
+                    holdConfirm.get()?.let { latch ->
+                        confirmReached.countDown()
+                        check(latch.await(10, TimeUnit.SECONDS))
+                    }
+                    if (down.get()) json("{}", 503) else json(singleCamera)
                 }
-                "/ws" -> if (down.get()) {
-                    json("{}", 503)
-                } else {
-                    MockResponse.Builder().webSocketUpgrade(object : WebSocketListener() {
-                        override fun onOpen(webSocket: WebSocket, response: Response) {
-                            socket.set(webSocket)
-                            val payload = """{"front":{"motion":true,"objects":[{"label":"person"},{"label":"car"}]}}"""
-                            webSocket.send("""{"topic":"camera_activity","payload":${JsonPrimitive(payload)}}""")
-                        }
-
-                        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                            webSocket.close(code, null)
-                        }
-                    }).build()
+                "/api/review" -> if (down.get()) json("{}", 503) else json("[]")
+                "/api/front/latest.jpg" -> if (down.get()) json("{}", 503) else drivewayResponse()
+                "/ws" -> {
+                    wsAttempts.incrementAndGet()
+                    if (down.get()) json("{}", 503) else MockResponse.Builder().webSocketUpgrade(activitySocket(socket)).build()
                 }
                 else -> null
             }
@@ -97,19 +100,38 @@ class OutageSpeedAndRouteTest {
         compose.awaitMain { vm.feed.connected && vm.feed.activity["front"]?.objects == listOf("person", "car") }
         compose.onNodeWithText("PERSON +1", useUnmergedTree = true).assertIsDisplayed()
 
-        // Server dies: socket closes and reconnect attempts fail with 503, confirming the outage without waiting 60s.
+        // Pause the silent confirmation request briefly to prove no pull-to-refresh spinner appears.
+        val latch = CountDownLatch(1)
+        holdConfirm.set(latch)
         down.set(true)
+        val beforeDrop = wsAttempts.get()
         socket.get()?.close(1001, "server down")
         compose.awaitMain { !vm.feed.connected }
         compose.onNodeWithText("PERSON +1", useUnmergedTree = true).assertDoesNotExist()
-        compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
+        try {
+            compose.mainClock.advanceTimeBy(2_500)
+            compose.awaitMain { wsAttempts.get() >= beforeDrop + 1 }
+            compose.mainClock.advanceTimeBy(4_500)
+            compose.awaitMain { vm.feed.outageSignal == 1 }
+            assertTrue("Confirmation config read should start", confirmReached.await(5, TimeUnit.SECONDS))
+            compose.runOnIdle {
+                assertFalse("Silent camera confirmation must not show spinner", vm.cameraStatus.refreshing)
+                assertFalse("Silent review confirmation must not show spinner", vm.refreshingReviews)
+            }
+        } finally {
+            holdConfirm.set(null)
+            latch.countDown()
+        }
 
-        compose.mainClock.advanceTimeBy(2_500)
-        compose.awaitMain { !vm.feed.connected }
-        compose.mainClock.advanceTimeBy(4_500)
         compose.awaitText("Can't reach Frigate")
         compose.onNodeWithText("PERSON +1", useUnmergedTree = true).assertDoesNotExist()
         compose.onNodeWithText("MOTION", useUnmergedTree = true).assertDoesNotExist()
+        val callsBeforeSwitch = configCalls.get()
+        compose.runOnIdle { vm.nav.tab = Tab.SETTINGS }
+        compose.waitForIdle()
+        compose.runOnIdle { vm.nav.tab = Tab.CAMERAS }
+        compose.waitForIdle()
+        assertEquals(callsBeforeSwitch, configCalls.get())
     }
 
     @Test
@@ -144,7 +166,61 @@ class OutageSpeedAndRouteTest {
     }
 
     @Test
-    fun singleSlowOrFailedRequestAndBriefBlipDoNotShowOutageNotice() {
+    fun singleSlowReplyOrSingleTimeoutDoesNotFlashNoticeHideBadgesOrCheckRoute() {
+        val slowDelay = AtomicBoolean(false)
+        val socket = AtomicReference<WebSocket?>(null)
+        server.server.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest) = when (request.url.encodedPath) {
+                "/api/fork/app/config" -> MockResponse.Builder()
+                    .apply { if (slowDelay.get()) headersDelay(200, TimeUnit.MILLISECONDS) }
+                    .body(singleCamera)
+                    .build()
+                "/api/review" -> MockResponse.Builder()
+                    .apply { if (slowDelay.get()) headersDelay(200, TimeUnit.MILLISECONDS) }
+                    .body("[]")
+                    .build()
+                "/api/front/latest.jpg" -> drivewayResponse()
+                "/api/version" -> json("0.18.3")
+                "/ws" -> MockResponse.Builder().webSocketUpgrade(activitySocket(socket)).build()
+                else -> json("{}")
+            }
+        }
+        val (vm, remote, route) = appWithRemote("single-timeout.preferences_pb", externalVpn = true)
+        compose.awaitMain { vm.startup.confirmed != null && remote.status == TunnelStatus.Home }
+        compose.awaitMain { vm.feed.connected }
+        compose.onNodeWithText("PERSON +1", useUnmergedTree = true).assertIsDisplayed()
+        val checksBefore = route.checkedWithTunnel.size
+
+        // A slow reply under the timeout shows nothing.
+        slowDelay.set(true)
+        compose.runOnIdle { vm.refreshCamerasSilently() }
+        compose.awaitMain { !vm.startup.reading }
+        compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("PERSON +1", useUnmergedTree = true).assertIsDisplayed()
+
+        // A single Timeout on cameras or reviews must not show the notice, hide badges, or run a route check.
+        compose.runOnIdle {
+            vm.cameraStatus.finish(vm.cameras, Remote.Failed(Failure.Timeout))
+            vm.reviewStore.fetches.status.finish(vm.reviews, Remote.Failed(Failure.Timeout))
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("PERSON +1", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(checksBefore, route.checkedWithTunnel.size)
+
+        // A second consecutive Timeout confirms the outage: notice shows, badges vanish, and one route check runs.
+        route.reach = Reach.NOT_DIRECT
+        compose.runOnIdle { vm.cameraStatus.finish(vm.cameras, Remote.Failed(Failure.Timeout)) }
+        compose.awaitMain { remote.status == TunnelStatus.ExternalUnavailable }
+        compose.awaitText("Can't reach Frigate", substring = true)
+        compose.onNodeWithText("Check your VPN connection.").assertIsDisplayed()
+        compose.onNodeWithText("Open WiFiman").assertIsDisplayed()
+        compose.onNodeWithText("PERSON +1", useUnmergedTree = true).assertDoesNotExist()
+        assertEquals(checksBefore + 1, route.checkedWithTunnel.size)
+    }
+
+    @Test
+    fun singleFailedPictureAndBriefBlipDoNotShowOutageNotice() {
         var now = 1_000_000L
         val pictureFails = AtomicBoolean(false)
         val socket = AtomicReference<WebSocket?>(null)
@@ -155,38 +231,25 @@ class OutageSpeedAndRouteTest {
                 "/api/fork/app/config" -> json(singleCamera)
                 "/api/review" -> json("[]")
                 "/api/front/latest.jpg" -> if (pictureFails.get()) {
-                    MockResponse.Builder().onRequestStart(SocketEffect.CloseSocket()).build()
+                    MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build()
                 } else {
-                    MockResponse.Builder().body(Buffer().write(ScreenshotTest.driveway)).build()
+                    drivewayResponse()
                 }
-                "/ws" -> MockResponse.Builder().webSocketUpgrade(object : WebSocketListener() {
-                    override fun onOpen(webSocket: WebSocket, response: Response) {
-                        wsConnections.incrementAndGet()
-                        socket.set(webSocket)
-                        val payload = """{"front":{"motion":true,"objects":[]}}"""
-                        webSocket.send("""{"topic":"camera_activity","payload":${JsonPrimitive(payload)}}""")
-                    }
-
-                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                        webSocket.close(code, null)
-                    }
-                }).build()
+                "/ws" -> MockResponse.Builder().webSocketUpgrade(activitySocket(socket, wsConnections)).build()
                 else -> null
             }
         }
         compose.awaitMain { vm.feed.connected && vm.snapshots["front"].frame != null }
-        compose.onNodeWithText("MOTION", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("PERSON +1", useUnmergedTree = true).assertIsDisplayed()
 
-        // A single failed picture must not show an outage notice or hide live badges.
         pictureFails.set(true)
         now += 5_000
         compose.mainClock.advanceTimeBy(5_100)
         compose.awaitMain { vm.snapshots["front"].failed }
         pictureFails.set(false)
         compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
-        compose.onNodeWithText("MOTION", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("PERSON +1", useUnmergedTree = true).assertIsDisplayed()
 
-        // A brief WebSocket drop that reconnects on its first retry must not show an outage notice.
         val before = wsConnections.get()
         socket.get()?.close(1001, "brief blip")
         compose.awaitMain { !vm.feed.connected }
@@ -194,7 +257,7 @@ class OutageSpeedAndRouteTest {
         compose.awaitMain { vm.feed.connected && wsConnections.get() > before }
         assertEquals(0, vm.feed.outageSignal)
         compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
-        compose.onNodeWithText("MOTION", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("PERSON +1", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test
@@ -204,16 +267,7 @@ class OutageSpeedAndRouteTest {
             when (request.url.encodedPath) {
                 "/api/fork/app/config" -> json(singleCamera)
                 "/api/review" -> if (reviewDown.get()) json("{}", 503) else json("[]")
-                "/ws" -> MockResponse.Builder().webSocketUpgrade(object : WebSocketListener() {
-                    override fun onOpen(webSocket: WebSocket, response: Response) {
-                        val payload = """{"front":{"motion":true,"objects":[{"label":"person"},{"label":"car"}]}}"""
-                        webSocket.send("""{"topic":"camera_activity","payload":${JsonPrimitive(payload)}}""")
-                    }
-
-                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                        webSocket.close(code, null)
-                    }
-                }).build()
+                "/ws" -> MockResponse.Builder().webSocketUpgrade(activitySocket()).build()
                 else -> null
             }
         }
@@ -228,62 +282,56 @@ class OutageSpeedAndRouteTest {
     }
 
     @Test
-    fun unreachableLoadTriggersExactlyOneRouteCheckAndShowsVpnHelpAndWiFiman() {
+    fun feedOutageTriggersOneRouteCheckAndRecoversAutomaticallyOnClock() {
         val down = AtomicBoolean(false)
+        val socket = AtomicReference<WebSocket?>(null)
+        val wsAttempts = AtomicInteger()
         server.server.dispatcher = object : mockwebserver3.Dispatcher() {
             override fun dispatch(request: mockwebserver3.RecordedRequest) = when (request.url.encodedPath) {
                 "/api/fork/app/config" -> if (down.get()) json("{}", 503) else json(singleCamera)
                 "/api/review" -> if (down.get()) json("{}", 503) else json("[]")
                 "/api/front/latest.jpg" -> MockResponse.Builder().body(Buffer().write(ScreenshotTest.driveway)).build()
                 "/api/version" -> json("0.18.3")
+                "/ws" -> {
+                    wsAttempts.incrementAndGet()
+                    if (down.get()) json("{}", 503) else MockResponse.Builder().webSocketUpgrade(activitySocket(socket)).build()
+                }
                 else -> json("{}")
             }
         }
-        val store = testSettingsStore(File(temp.root, "vpn-auto.preferences_pb"), scope)
-        runBlocking {
-            store.save(ServerSettings(baseUrl = server.server.url("/").toString()))
-            store.tunnelPreferences.setExternalVpn(true)
-        }
-        val route = FakeRoute(Reach.DIRECT)
-        val remote = RemoteAccess(scope, store, FakeBackend(), route, "test.viewer")
-        remote.foreground()
-        val vm = AppViewModel(SavedStateHandle(), store, remoteAccess = remote).also { model ->
-            scope.coroutineContext.job.invokeOnCompletion { model.viewModelScope.cancel() }
-        }
-        compose.setContent { FrigateTheme { App(vm) } }
+        val (vm, remote, route) = appWithRemote("vpn-auto.preferences_pb", externalVpn = true)
         compose.awaitMain { vm.startup.confirmed != null && remote.status == TunnelStatus.Home }
+        compose.awaitMain { vm.feed.connected }
         val checksBeforeOutage = route.checkedWithTunnel.size
 
-        // Server becomes unreachable without visiting Settings or tapping Retry.
+        // Outage starts from the live feed (no manual refresh call from the test).
         down.set(true)
         route.reach = Reach.NOT_DIRECT
-        compose.runOnIdle {
-            vm.refreshCameras()
-            vm.refreshReviews()
-        }
-        compose.awaitMain { remote.status == TunnelStatus.ExternalUnavailable }
+        val beforeDrop = wsAttempts.get()
+        socket.get()?.close(1001, "paused")
+        compose.awaitMain { !vm.feed.connected }
+        compose.mainClock.advanceTimeBy(2_500)
+        compose.awaitMain { wsAttempts.get() >= beforeDrop + 1 }
+        compose.mainClock.advanceTimeBy(4_500)
+        compose.awaitMain { remote.status == TunnelStatus.ExternalUnavailable && vm.cameraStatus.cachedAt != null }
         compose.awaitText("Can't reach Frigate", substring = true)
         compose.onNodeWithText("Check your VPN connection.").assertIsDisplayed()
         compose.onNodeWithText("Open WiFiman").assertIsDisplayed()
         compose.onAllNodesWithText("Retry").assertCountEquals(1)
         assertEquals(checksBeforeOutage + 1, route.checkedWithTunnel.size)
 
-        // Further failed loads during the same outage must not trigger a loop of route checks.
-        compose.runOnIdle { vm.refreshCameras() }
-        compose.awaitMain { !vm.cameraStatus.refreshing }
-        assertEquals(checksBeforeOutage + 1, route.checkedWithTunnel.size)
-
-        // Settings card status reflects the same automatic route check.
+        // Settings card reflects the same automatic route check.
         compose.runOnIdle { vm.nav.tab = Tab.SETTINGS }
         compose.awaitText("Frigate is unreachable. Check your VPN connection.")
 
-        // Returning to Cameras and recovering automatically updates route status back to Home.
+        // Bring the server back with no manual refresh; advance the clock so the live feed reconnects and recovers automatically.
         compose.runOnIdle { vm.nav.tab = Tab.CAMERAS }
         down.set(false)
         route.reach = Reach.DIRECT
-        compose.runOnIdle {
-            vm.refreshCameras()
-            vm.refreshReviews()
+        repeat(6) {
+            if (remote.status == TunnelStatus.Home && vm.cameraStatus.cachedAt == null) return@repeat
+            compose.mainClock.advanceTimeBy(3_000)
+            compose.waitForIdle()
         }
         compose.awaitMain { remote.status == TunnelStatus.Home && vm.cameraStatus.cachedAt == null }
         compose.onNodeWithText("Open WiFiman").assertDoesNotExist()
@@ -291,40 +339,108 @@ class OutageSpeedAndRouteTest {
     }
 
     @Test
-    fun unreachableWithoutVpnToggleStillOffersWiFimanOnNetworkAndHidesInAirplaneMode() {
-        val down = AtomicBoolean(false)
+    fun pictureOnlyCheckDisarmsGuardWhenPicturesRecoverSoLaterRealOutageChecksRoute() {
+        var now = 1_000_000L
+        val pictureDown = AtomicBoolean(false)
+        val serverDown = AtomicBoolean(false)
         server.server.dispatcher = object : mockwebserver3.Dispatcher() {
             override fun dispatch(request: mockwebserver3.RecordedRequest) = when (request.url.encodedPath) {
-                "/api/fork/app/config" -> if (down.get()) json("{}", 503) else json(singleCamera)
-                "/api/review" -> if (down.get()) json("{}", 503) else json("[]")
+                "/api/fork/app/config" -> if (serverDown.get()) {
+                    MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build()
+                } else {
+                    json(singleCamera)
+                }
+                "/api/review" -> if (serverDown.get()) {
+                    MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build()
+                } else {
+                    json("[]")
+                }
+                "/api/front/latest.jpg" -> if (pictureDown.get()) {
+                    MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build()
+                } else {
+                    drivewayResponse()
+                }
                 "/api/version" -> json("0.18.3")
                 else -> json("{}")
             }
         }
-        val store = testSettingsStore(File(temp.root, "no-vpn-toggle.preferences_pb"), scope)
-        runBlocking {
-            store.save(ServerSettings(baseUrl = server.server.url("/").toString()))
+        val (vm, remote, route) = appWithRemote("picture-disarm.preferences_pb", externalVpn = true, snapshots = Snapshots(clock = { now }))
+        compose.awaitMain { vm.startup.confirmed != null && remote.status == TunnelStatus.Home }
+        compose.awaitMain { vm.snapshots["front"].frame != null }
+        val checksBefore = route.checkedWithTunnel.size
+
+        // Pictures alone fail twice while route is still DIRECT -> triggers one route check.
+        pictureDown.set(true)
+        now += 5_000
+        compose.mainClock.advanceTimeBy(5_100)
+        compose.awaitMain { vm.snapshots["front"].consecutiveUnreachable == 1 }
+        now += 5_000
+        compose.mainClock.advanceTimeBy(5_100)
+        compose.awaitMain { route.checkedWithTunnel.size == checksBefore + 1 }
+
+        // Pictures recover -> disarms the outage guard.
+        pictureDown.set(false)
+        repeat(4) {
+            if (vm.snapshots["front"].consecutiveUnreachable == 0) return@repeat
+            now += 5_000
+            compose.mainClock.advanceTimeBy(5_100)
+            compose.waitForIdle()
         }
-        val route = FakeRoute(Reach.NOT_DIRECT)
-        val remote = RemoteAccess(scope, store, FakeBackend(), route, "test.viewer")
-        remote.foreground()
-        val vm = AppViewModel(SavedStateHandle(), store, remoteAccess = remote).also { model ->
-            scope.coroutineContext.job.invokeOnCompletion { model.viewModelScope.cancel() }
+        compose.awaitMain { vm.snapshots["front"].consecutiveUnreachable == 0 }
+
+        // A later real outage still gets its automatic route check and VPN help line.
+        serverDown.set(true)
+        route.reach = Reach.NOT_DIRECT
+        compose.runOnIdle { vm.refreshCameras() }
+        compose.awaitMain { remote.status == TunnelStatus.ExternalUnavailable }
+        compose.onNodeWithText("Check your VPN connection.").assertIsDisplayed()
+        assertEquals(checksBefore + 2, route.checkedWithTunnel.size)
+    }
+
+    @Test
+    fun wifiManShowsOnTransportOutageWithoutToggleAndHidesOn503OrAirplaneMode() {
+        val mode = AtomicReference("ok")
+        server.server.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest) = when (request.url.encodedPath) {
+                "/api/fork/app/config" -> when (mode.get()) {
+                    "503" -> json("{}", 503)
+                    "offline" -> MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build()
+                    else -> json(singleCamera)
+                }
+                "/api/review" -> when (mode.get()) {
+                    "503" -> json("{}", 503)
+                    "offline" -> MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build()
+                    else -> json("[]")
+                }
+                "/api/version" -> json("0.18.3")
+                else -> json("{}")
+            }
         }
-        compose.setContent { FrigateTheme { App(vm) } }
+        val (vm, remote, route) = appWithRemote("no-vpn-toggle.preferences_pb", externalVpn = false, initialReach = Reach.NOT_DIRECT)
         compose.awaitMain { vm.startup.confirmed != null && remote.status == TunnelStatus.NotSetUp }
 
-        down.set(true)
+        // 503 means the phone reached home and Frigate itself is down: hide Open WiFiman.
+        mode.set("503")
         compose.runOnIdle {
             vm.refreshCameras()
             vm.refreshReviews()
         }
+        compose.awaitMain { vm.cameraStatus.lastFailure is Failure.Http && vm.reviewStore.fetches.status.lastFailure is Failure.Http }
         compose.awaitText("Can't reach Frigate", substring = true)
-        compose.onNodeWithText("Open WiFiman").assertIsDisplayed()
+        compose.onNodeWithText("Open WiFiman").assertDoesNotExist()
+
+        // Transport failure on a network offers Open WiFiman even with the VPN toggle off.
+        mode.set("offline")
+        compose.runOnIdle {
+            vm.refreshCameras()
+            vm.refreshReviews()
+        }
+        compose.awaitMain { vm.cameraStatus.lastFailure == Failure.Offline }
+        compose.awaitText("Open WiFiman")
         compose.onNodeWithText("Check your VPN connection.").assertDoesNotExist()
         assertFalse(remote.hasTunnelLog)
 
-        // With no network (airplane mode), Open WiFiman hides.
+        // With no network (airplane mode), Open WiFiman hides again.
         route.reach = Reach.NO_NETWORK
         compose.runOnIdle { remote.check() }
         compose.awaitMain { !remote.hasNetwork }
@@ -363,62 +479,90 @@ class OutageSpeedAndRouteTest {
     }
 
     @Test
-    fun airplaneModeAndServerDownNoticesShareSingleLineLayout() {
-        val down = AtomicBoolean(false)
+    fun airplaneModeAndServerDownNoticesShareLayoutWithRemoteAccess() {
+        val mode = AtomicReference("ok")
         server.server.dispatcher = object : mockwebserver3.Dispatcher() {
             override fun dispatch(request: mockwebserver3.RecordedRequest) = when (request.url.encodedPath) {
-                "/api/fork/app/config" -> if (down.get()) json("{}", 503) else json(singleCamera)
-                "/api/review" -> if (down.get()) json("{}", 503) else json("[]")
+                "/api/fork/app/config" -> if (mode.get() == "ok") json(singleCamera) else json("{}", 503)
+                "/api/review" -> if (mode.get() == "ok") json("[]") else json("{}", 503)
                 "/api/version" -> json("0.18.3")
                 else -> json("{}")
             }
         }
-        val store = testSettingsStore(File(temp.root, "airplane-layout.preferences_pb"), scope)
-        runBlocking {
-            store.save(ServerSettings(baseUrl = server.server.url("/").toString()))
-            store.tunnelPreferences.setExternalVpn(true)
-        }
-        val route = FakeRoute(Reach.DIRECT)
-        val remote = RemoteAccess(scope, store, FakeBackend(), route, "test.viewer")
-        remote.foreground()
-        val vmWithRemote = AppViewModel(SavedStateHandle(), store, remoteAccess = remote).also { model ->
-            scope.coroutineContext.job.invokeOnCompletion { model.viewModelScope.cancel() }
-        }
-        val vmWithoutRemote = AppViewModel(SavedStateHandle(), store, remoteAccess = null).also { model ->
-            scope.coroutineContext.job.invokeOnCompletion { model.viewModelScope.cancel() }
-        }
-        val switchState = androidx.compose.runtime.mutableStateOf(false)
-        compose.setContent {
-            FrigateTheme { App(if (switchState.value) vmWithRemote else vmWithoutRemote) }
-        }
-        compose.awaitMain { vmWithoutRemote.startup.confirmed != null }
-        down.set(true)
+        val (vm, remote, route) = appWithRemote("airplane-layout.preferences_pb", externalVpn = true)
+        compose.awaitMain { vm.startup.confirmed != null && remote.status == TunnelStatus.Home }
+
+        // Server-down (HTTP 503 on a working route, no WiFiman): icon + text + inline Retry.
+        mode.set("503")
         compose.runOnIdle {
-            vmWithoutRemote.refreshCameras()
-            vmWithoutRemote.refreshReviews()
+            vm.refreshCameras()
+            vm.refreshReviews()
         }
         val (serverDownText, serverDownRetry) = noticeBounds()
-        assertTrue("Server-down Retry should sit inline to the right of the text", serverDownRetry.left >= serverDownText.right)
+        compose.onNodeWithText("Open WiFiman").assertDoesNotExist()
+        assertTrue("Server-down Retry should sit inline to the right", serverDownRetry.left >= serverDownText.right)
 
-        // Switch to the airplane-mode state (TunnelStatus.NoNetwork) and compare exact layout.
-        down.set(false)
-        route.reach = Reach.DIRECT
-        compose.runOnIdle { switchState.value = true }
-        compose.awaitMain { vmWithRemote.startup.confirmed != null && remote.status == TunnelStatus.Home }
-        down.set(true)
+        // Airplane mode (NoNetwork, no WiFiman): exact same single-line layout.
         route.reach = Reach.NO_NETWORK
         compose.runOnIdle { remote.check() }
         compose.awaitMain { remote.status == TunnelStatus.NoNetwork }
         val (airplaneText, airplaneRetry) = noticeBounds()
         compose.onNodeWithText("Open WiFiman").assertDoesNotExist()
+        assertEquals("Same icon inset", serverDownText.left, airplaneText.left, 1f)
+        assertEquals("Same Retry vertical center", serverDownRetry.center.y, airplaneRetry.center.y, 2f)
+        assertEquals("Same Retry left", serverDownRetry.left, airplaneRetry.left, 2f)
 
-        assertEquals("Airplane and server-down text should align horizontally", serverDownText.left, airplaneText.left, 1f)
-        assertEquals("Airplane and server-down Retry should share vertical center", serverDownRetry.center.y, airplaneRetry.center.y, 2f)
-        assertEquals("Airplane and server-down Retry should align horizontally", serverDownRetry.left, airplaneRetry.left, 2f)
-        assertTrue("Airplane Retry should sit inline to the right of the text", airplaneRetry.left >= airplaneText.right)
+        // VPN outage on a network: same icon inset, with VPN line and Retry + Open WiFiman below.
+        route.reach = Reach.NOT_DIRECT
+        compose.runOnIdle { remote.check() }
+        compose.awaitMain { remote.status == TunnelStatus.ExternalUnavailable }
+        val (vpnText, vpnRetry) = noticeBounds()
+        compose.onNodeWithText("Open WiFiman").assertIsDisplayed()
+        assertEquals("Same icon inset when WiFiman is shown", airplaneText.left, vpnText.left, 1f)
+        assertEquals("Retry aligns with notice text when paired with WiFiman", vpnText.left, vpnRetry.left, 1f)
     }
 
-    private fun noticeBounds(): Pair<androidx.compose.ui.geometry.Rect, androidx.compose.ui.geometry.Rect> {
+    private fun appWithRemote(
+        fileName: String,
+        externalVpn: Boolean,
+        initialReach: Reach = Reach.DIRECT,
+        snapshots: Snapshots = Snapshots(),
+    ): Triple<AppViewModel, RemoteAccess, FakeRoute> {
+        useDefaultNetwork(networkCapabilities(metered = false))
+        val store = testSettingsStore(File(temp.root, fileName), scope)
+        runBlocking {
+            store.save(ServerSettings(baseUrl = server.server.url("/").toString()))
+            if (externalVpn) store.tunnelPreferences.setExternalVpn(true)
+        }
+        val route = FakeRoute(initialReach)
+        val remote = RemoteAccess(scope, store, FakeBackend(), route, "test.viewer")
+        remote.foreground()
+        val vm = AppViewModel(SavedStateHandle(), store, remoteAccess = remote, snapshots = snapshots).also { model ->
+            scope.coroutineContext.job.invokeOnCompletion { model.viewModelScope.cancel() }
+        }
+        compose.setContent { FrigateTheme { App(vm) } }
+        return Triple(vm, remote, route)
+    }
+
+    private fun activitySocket(
+        socketRef: AtomicReference<WebSocket?>? = null,
+        connections: AtomicInteger? = null,
+    ) = object : WebSocketListener() {
+        override fun onOpen(webSocket: WebSocket, response: Response) {
+            connections?.incrementAndGet()
+            socketRef?.set(webSocket)
+            val payload = """{"front":{"motion":true,"objects":[{"label":"person"},{"label":"car"}]}}"""
+            webSocket.send("""{"topic":"camera_activity","payload":${JsonPrimitive(payload)}}""")
+        }
+
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            webSocket.close(code, null)
+        }
+    }
+
+    private fun drivewayResponse(): MockResponse = MockResponse.Builder().body(Buffer().write(ScreenshotTest.driveway)).build()
+
+    private fun noticeBounds(): Pair<Rect, Rect> {
         compose.awaitText("Can't reach Frigate")
         val text = compose.onNodeWithText("Can't reach Frigate", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         val retry = compose.onNodeWithText("Retry", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot

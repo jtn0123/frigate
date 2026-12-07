@@ -582,6 +582,8 @@ class AppViewModel(
 
     fun refreshCameras(): Job? = refreshCameras(null)
 
+    internal fun refreshCamerasSilently(): Job? = refreshCameras(null, silent = true)
+
     private fun resumeCameraRead() = refreshCameras(null, silent = startup.confirmed != null && !cameraStatus.refreshing)
 
     private fun refreshCameras(verified: LoginConfig?, silent: Boolean = false): Job? {

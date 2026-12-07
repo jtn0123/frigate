@@ -32,7 +32,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,11 +65,16 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
     val cameras = (vm.cameras as? Remote.Ready)?.value
     val settings by session.settingsFlow.collectAsState()
     val columns = settings.gridColumns
+    val effectiveActivityNotice = if (vm.isUnconfirmedReviewTimeout && vm.remoteAccess?.unreachable != true) {
+        null
+    } else {
+        vm.reviewStore.activityNotice
+    }
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(
             title = stringResource(R.string.cameras_title),
             subtitle = cameras?.let { list ->
-                val toReview = if (vm.trackReviews && vm.reviewStore.activityNotice == null) vm.unreviewedAlerts else 0
+                val toReview = if (vm.trackReviews && effectiveActivityNotice == null) vm.unreviewedAlerts else 0
                 vm.reviewStore.qualifyCounts(camerasSubtitle(list.size, toReview).resolve())
             },
         ) {
@@ -93,18 +100,21 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
         val confirmOutage: () -> Unit = {
             if (!serverUnreachable && vm.cameraStatus.cachedAt == null && !vm.cameraStatus.refreshing) {
                 if (vm.remoteAccess?.outage?.reportUnreachable() == null) {
-                    vm.refreshCameras()
-                    vm.refreshReviews()
+                    vm.refreshCamerasSilently()
+                    vm.refreshRecentReviews()
                 }
             }
         }
         LaunchedEffect(vm.feed.outageSignal) {
-            if (vm.feed.outageSignal > 0 && !vm.feed.connected) confirmOutage()
+            if (vm.feed.consumeOutageSignal()) confirmOutage()
         }
         LaunchedEffect(vm.feed.connected) {
-            if (vm.feed.connected && !vm.hasUnreachableGridLoad) {
-                vm.remoteAccess?.outage?.clear()
-                vm.remoteAccess?.outage?.reportReachable()
+            if (vm.feed.connected) {
+                val recovering = vm.cameraStatus.cachedAt != null || vm.remoteAccess?.unreachable == true
+                if (!vm.hasUnreachableGridLoad || recovering) vm.remoteAccess?.outage?.clear()
+                if (recovering && vm.remoteAccess?.outage?.reportReachable() == null) {
+                    vm.refreshCamerasSilently()
+                }
             }
         }
         TabSheet(scrollable = vm.cameras == rejected && vm.remoteAccess?.unreachable == true) {
@@ -142,8 +152,18 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
                                         active.all { vm.snapshots[it.name].consecutiveUnreachable >= PICTURE_OUTAGE_FAILURES }
                                 }
                             }
+                            var hadUnreachablePictures by remember { mutableStateOf(false) }
                             LaunchedEffect(picturesUnreachable) {
-                                if (picturesUnreachable) confirmOutage()
+                                if (picturesUnreachable) {
+                                    hadUnreachablePictures = true
+                                    confirmOutage()
+                                } else if (hadUnreachablePictures) {
+                                    hadUnreachablePictures = false
+                                    if (!vm.hasUnreachableGridLoad) {
+                                        vm.remoteAccess?.outage?.clear()
+                                        vm.remoteAccess?.outage?.reportReachable()
+                                    }
+                                }
                             }
                             LazyVerticalStaggeredGrid(
                                 state = grid,
@@ -160,7 +180,7 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
                                         camera = camera,
                                         visible = camera.name in visible,
                                         summary = vm.reviewSummary(camera.name),
-                                        activityNotice = vm.reviewStore.activityNotice,
+                                        activityNotice = effectiveActivityNotice,
                                         now = if (vm.feed.connected) {
                                             vm.feed.activity[camera.name]?.let(
                                                 ::activityLabel,

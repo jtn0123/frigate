@@ -46,7 +46,7 @@ internal suspend fun FrigateApi.reviewPage(
     severity: Severity = Severity.ALL,
     camera: String? = null,
     labels: Set<String> = emptySet(),
-): ReviewPage = readReviewPage(reviewUrl(severity, camera, after, labels = labels), limit)
+): ReviewPage = readReviewPage(reviewUrl(severity, camera, after, labels = labels), limit, quickRead = true)
 
 /** Publish each page as it arrives. The mixed endpoint fills alerts before detections. */
 internal suspend fun FrigateApi.reviewDay(
@@ -160,9 +160,9 @@ private fun FrigateApi.reviewUrl(
         .apply { reviewed?.let { addQueryParameter("reviewed", if (it) "1" else "0") } }
         .build()
 
-private suspend fun FrigateApi.readReviewPage(base: HttpUrl, limit: Int): ReviewPage {
+private suspend fun FrigateApi.readReviewPage(base: HttpUrl, limit: Int, quickRead: Boolean = false): ReviewPage {
     val url = base.newBuilder().setQueryParameter("limit", limit.toString()).build()
-    return call(Request.Builder().url(url).build()) { response ->
+    return call(Request.Builder().url(url).build(), quickRead = quickRead) { response ->
         val offset = response.headers.getDate("Date")?.time?.minus(response.receivedResponseAtMillis)
         ReviewPage(json.decodeFromString<List<ReviewItem>>(response.body.string()).sortedByDescending { it.startTime }, offset)
     }

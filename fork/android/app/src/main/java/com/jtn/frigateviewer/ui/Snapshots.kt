@@ -63,6 +63,7 @@ data class Snapshot(
     fun resuming(now: Long, interval: Long) = copy(
         cached = cached || (frame != null && now - takenAt > STALE_INTERVALS * interval),
         intervalMs = interval,
+        consecutiveUnreachable = 0,
     )
 
     private companion object {

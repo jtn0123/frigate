@@ -1,6 +1,7 @@
 package com.jtn.frigateviewer.ui
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -29,10 +30,15 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
     var lastFailure by mutableStateOf<Failure?>(null)
         private set
 
+    /** Consecutive [Failure.Timeout] results while keeping cached data; resets on success or another failure. */
+    var consecutiveTimeouts by mutableIntStateOf(0)
+        private set
+
     fun restore(time: Long) {
         updatedAt = time
         cachedAt = time
         lastFailure = null
+        consecutiveTimeouts = 0
     }
 
     fun begin() {
@@ -45,6 +51,7 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
         val retain = previous is Remote.Ready && result is Remote.Failed && result.failure.canKeepCached
         cachedAt = if (retain) updatedAt else null
         lastFailure = if (retain) result.failure else null
+        consecutiveTimeouts = if (retain && result.failure == Failure.Timeout) consecutiveTimeouts + 1 else 0
         return if (retain) previous else result
     }
 
@@ -54,7 +61,10 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
 
     /** Keeps a cached list's failure reason in sync when a later paged read fails. */
     fun updateCachedFailure(failure: Failure) {
-        if (cachedAt != null) lastFailure = failure
+        if (cachedAt != null) {
+            lastFailure = failure
+            consecutiveTimeouts = if (failure == Failure.Timeout) consecutiveTimeouts + 1 else 0
+        }
     }
 
     fun reset() {
@@ -62,6 +72,7 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
         updatedAt = null
         cachedAt = null
         lastFailure = null
+        consecutiveTimeouts = 0
     }
 }
 

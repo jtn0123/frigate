@@ -43,7 +43,7 @@ suspend fun FrigateApi.snapshot(camera: String, height: Int, includePlaceholder:
         .addQueryParameter("height", height.toString())
         .addQueryParameter("cache", System.currentTimeMillis().toString())
         .build()
-    return call(Request.Builder().url(address).build()) { response ->
+    return call(Request.Builder().url(address).build(), quickRead = true) { response ->
         if (response.priorResponse != null &&
             (response.body.contentType()?.subtype == "html" || "login" in response.request.url.pathSegments)
         ) {
