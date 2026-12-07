@@ -7,6 +7,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
 import android.graphics.drawable.LayerDrawable
+import android.os.Bundle
+import android.util.SizeF
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -222,15 +224,69 @@ class WidgetTest {
     }
 
     @Test
-    fun theSpokenStatusSurvivesWhenNoWholeLineFits() {
+    fun theShortestExpandedWidgetKeepsAVisibleAndSpokenStatus() {
         RuntimeEnvironment.setFontScale(2f)
         setWidgetSize(151, 96)
         val root = shown(choice, ready(0)) as ViewGroup
         root.layoutAt(151, 96)
         val status = root.text(R.id.widget_status)
-        assertEquals(0, status.maxLines)
-        assertEquals(0, status.height)
+        assertEquals(1, status.maxLines)
+        assertTrue(status.height > 0)
         assertEquals("${choice.label}, ${status.text}", root.contentDescription)
+    }
+
+    @Test
+    @Config(qualifiers = "port-525dpi")
+    fun portraitAtMaximumFontScaleUsesTheTallModernSize() {
+        RuntimeEnvironment.setFontScale(2f)
+        val manager = AppWidgetManager.getInstance(context)
+        for ((width, height, lines) in listOf(Triple(203, 222, 3), Triple(177, 177, 2))) {
+            setWidgetSize(width, 96)
+            manager.updateAppWidgetOptions(
+                7,
+                Bundle().apply {
+                    putParcelableArrayList(
+                        AppWidgetManager.OPTION_APPWIDGET_SIZES,
+                        arrayListOf(SizeF(260f, 96f), SizeF(width.toFloat(), height.toFloat())),
+                    )
+                },
+            )
+            val failure = WidgetContent.Failed(Failure.Offline)
+            val root = views(context, 7, choice, failure, ready(0).picture).apply(context, FrameLayout(context)) as ViewGroup
+            root.layoutAt(width, height)
+            val status = root.text(R.id.widget_status)
+            assertEquals(lines, status.maxLines)
+            assertTrue(status.text.startsWith("Away"))
+            assertTrue(status.lineCount >= 2 && status.layout.getLineBottom(status.lineCount - 1) <= status.height)
+            root.refreshAbove(root.bounds(root.text(R.id.widget_label)))
+        }
+    }
+
+    @Test
+    @Config(sdk = [30], qualifiers = "port")
+    fun portraitUsesTheMaximumHeightFromALegacyLauncher() {
+        RuntimeEnvironment.setFontScale(2f)
+        setWidgetSize(203, 96)
+        AppWidgetManager.getInstance(context).updateAppWidgetOptions(
+            7,
+            Bundle().apply { putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 222) },
+        )
+        assertEquals(3, shown(choice, ready(0)).text(R.id.widget_status).maxLines)
+    }
+
+    @Test
+    @Config(qualifiers = "land")
+    fun landscapeUsesTheShorterModernSizeWithItsMatchingWidth() {
+        setWidgetSize(120, 110)
+        AppWidgetManager.getInstance(context).updateAppWidgetOptions(
+            7,
+            Bundle().apply {
+                putParcelableArrayList(AppWidgetManager.OPTION_APPWIDGET_SIZES, arrayListOf(SizeF(120f, 200f), SizeF(260f, 110f)))
+            },
+        )
+        val status = shown(choice, ready(0)).text(R.id.widget_status)
+        assertEquals(View.VISIBLE, status.visibility)
+        assertEquals(2, status.maxLines)
     }
 
     @Test
@@ -276,7 +332,7 @@ class WidgetTest {
                     textHeight <= status.height - status.totalPaddingBottom,
                 )
                 if (context.resources.configuration.fontScale == 1f) assertTrue(root.height - bounds.bottom >= dp(6))
-                assertTrue(status.text.startsWith("$reason · Updated "))
+                assertTrue(status.text.startsWith("$reason · Last picture "))
                 assertEquals("${choice.label}, ${status.text}", root.contentDescription)
             }
         }

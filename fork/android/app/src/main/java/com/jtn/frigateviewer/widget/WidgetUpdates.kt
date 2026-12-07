@@ -31,6 +31,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+internal enum class WidgetUpdateReason { Host, Resize, Requested }
+
 internal class WidgetUpdates(private val context: Context, private val frameBudgetMs: Long = UPDATE_TIMEOUT_MS) {
     private val choices = WidgetChoices(context)
     private val access = WidgetAccess(context)
@@ -71,7 +73,17 @@ internal class WidgetUpdates(private val context: Context, private val frameBudg
         while (true) {
             settings.map { it.widgetOwner }.distinctUntilChanged()
                 // Unlocking a Keystore key does not emit new DataStore preferences.
-                .takeWhile { current { latest -> latest.storage != StorageState.TEMPORARY } }
+                .takeWhile {
+                    current { latest ->
+                        // Restore a cold launcher's picture after checking the current owner and access.
+                        val missing = CameraWidget.ids(context).filterNot(WidgetChoices.lastDisplay::containsKey)
+                        if (missing.isNotEmpty()) {
+                            val state = latest.localState(context, access)
+                            missing.forEach { id -> show(id, restoredState(id, state)) }
+                        }
+                        latest.storage != StorageState.TEMPORARY
+                    }
+                }
                 .catch { error ->
                     if (error !is Exception || error is CancellationException) throw error
                     Log.w("FrigateWidget", "Privacy observation interrupted: ${error.javaClass.simpleName}")
@@ -84,38 +96,48 @@ internal class WidgetUpdates(private val context: Context, private val frameBudg
     }
 
     /** Full, clickable local views before scheduling network-constrained work. */
-    suspend fun local(ids: IntArray, onlyMissing: Boolean = false): IntArray = current { settings ->
+    suspend fun local(ids: IntArray, reason: WidgetUpdateReason = WidgetUpdateReason.Requested): IntArray = current { settings ->
         val saved = settings.localContent()
-        val local = if (access.blocked(settings)) WidgetContent.SignedOut else saved
-        val state = if (local == WidgetContent.Requested && context.disconnected()) {
-            WidgetContent.Failed(Failure.Offline)
-        } else {
-            local
-        }
-        ids.filter { id ->
-            val choice = choices[id]
-            val cached = if (onlyMissing && choice != null && !local.redacted) {
-                choices.owner?.let { pictures.visible(it, choice.camera) }
-            } else {
-                null
-            }
-            if (cached != null && choice != null) {
-                resize(id, choice, cached)
-                false
-            } else {
-                show(id, state)
-                choice != null && (saved == WidgetContent.Requested || saved == WidgetContent.AwaitingStorage)
-            }
-        }.toIntArray()
+        val canFetch = saved == WidgetContent.Requested || saved == WidgetContent.AwaitingStorage
+        val state = settings.localState(context, access)
+        ids.filter { id -> prepare(id, reason, state, canFetch) }.toIntArray()
     }
 
-    private fun resize(id: Int, choice: WidgetChoice, cached: WidgetPicture) = CameraWidget.guarded(context, manager, id) {
-        if (choices.hasPublished(id)) {
-            // Keep the last badge, failure and click actions when only the launcher bounds changed.
-            manager.partiallyUpdateAppWidget(id, resizedCaption(context, id))
-        } else {
-            manager.updateAppWidget(id, views(context, id, choice, WidgetContent.Ready(cached)))
+    private fun prepare(id: Int, reason: WidgetUpdateReason, state: WidgetContent, canFetch: Boolean): Boolean {
+        val choice = choices[id]
+        if (reason == WidgetUpdateReason.Resize && !state.redacted && resizeFromCache(id, choice)) return false
+        if (reason == WidgetUpdateReason.Host && choices.attemptedRecently(id)) {
+            // A package change clears the host's RemoteViews. Replay locally even after a failed attempt.
+            show(id, restoredState(id, state))
+            return false
         }
+        show(id, state)
+        val fetch = choice != null && canFetch
+        if (fetch) choices.markAttempt(id)
+        return fetch
+    }
+
+    private fun restoredState(id: Int, local: WidgetContent): WidgetContent {
+        if (local.redacted) return local
+        val camera = choices[id]?.camera
+        val owner = choices.owner
+        val refusal = if (owner != null && camera != null) pictures.access.refusal(owner, camera) else null
+        if (refusal != null) return refusal
+        return if (local == WidgetContent.Requested) WidgetChoices.lastDisplay[id] ?: WidgetContent.Cached() else local
+    }
+
+    private fun resizeFromCache(id: Int, choice: WidgetChoice?): Boolean {
+        if (choice == null) return false
+        val cached = choices.owner?.let { pictures.visible(it, choice.camera) } ?: return false
+        CameraWidget.guarded(context, manager, id) {
+            if (choices.hasPublished(id)) {
+                // Keep the last badge, failure and click actions when only the launcher bounds changed.
+                manager.partiallyUpdateAppWidget(id, resizedCaption(context, id))
+            } else {
+                manager.updateAppWidget(id, views(context, id, choice, WidgetContent.Ready(cached)))
+            }
+        }
+        return true
     }
 
     private fun show(id: Int, state: WidgetContent) {
@@ -127,6 +149,11 @@ internal class WidgetUpdates(private val context: Context, private val frameBudg
                 null
             }
             manager.updateAppWidget(id, views(context, id, choice, state, cached))
+            WidgetChoices.lastDisplay[id] = when (state) {
+                is WidgetContent.Ready -> WidgetContent.Cached(state.toReview)
+                is WidgetContent.CameraOffline -> WidgetContent.CameraOffline()
+                else -> state
+            }
         }
     }
 
@@ -136,16 +163,20 @@ internal class WidgetUpdates(private val context: Context, private val frameBudg
             val targets = ids.asList().mapNotNull { id -> choices[id]?.let { Target(id, it, choices.revision(id)) } }
             Batch(settings, choices.epoch, targets, access.blocked(settings))
         }
-        if (batch.settings.storage == StorageState.TEMPORARY) return@coroutineScope batch.targets.map { it.id }.toSet()
-        val session = try {
-            if (!batch.settings.appLock) context.container.resumeSession(batch.settings, this) else null
-        } catch (_: IllegalArgumentException) {
-            current {
-                if (choices.epoch == batch.epoch) ids.forEach { show(it, WidgetContent.Failed(Failure.InvalidAddress)) }
+        try {
+            if (batch.settings.storage == StorageState.TEMPORARY) return@coroutineScope batch.targets.map { it.id }.toSet()
+            val session = try {
+                if (!batch.settings.appLock) context.container.resumeSession(batch.settings, this) else null
+            } catch (_: IllegalArgumentException) {
+                current {
+                    if (choices.epoch == batch.epoch) ids.forEach { show(it, WidgetContent.Failed(Failure.InvalidAddress)) }
+                }
+                null
             }
-            null
+            session?.let { batch.run(it) }.orEmpty()
+        } finally {
+            batch.finished()
         }
-        session?.let { batch.run(it) }.orEmpty()
     }
 
     private inner class Batch(
@@ -159,6 +190,13 @@ internal class WidgetUpdates(private val context: Context, private val frameBudg
         private val pending = targets.toMutableSet()
 
         private fun valid(targets: Collection<Target>) = targets.filter { choices.epoch == epoch && choices.revision(it.id) == it.revision }
+
+        // A constrained job or a retry may have waited much longer than the freshness window.
+        fun finished() = synchronized(WidgetChoices.lock) {
+            if (choices.epoch == epoch) {
+                targets.filter { choices[it.id] == it.choice }.forEach { choices.markAttempt(it.id) }
+            }
+        }
 
         suspend fun run(session: Session): Set<Int> {
             if (blocked && !reopen(session)) return retry
@@ -323,6 +361,15 @@ private fun ServerSettings.localContent() = when {
     !canResume -> WidgetContent.SignedOut
     appLock -> WidgetContent.Locked
     else -> WidgetContent.Requested
+}
+
+private fun ServerSettings.localState(context: Context, access: WidgetAccess): WidgetContent {
+    val local = localContent()
+    return when {
+        access.blocked(this) -> WidgetContent.SignedOut
+        local == WidgetContent.Requested && context.disconnected() -> WidgetContent.Failed(Failure.Offline)
+        else -> local
+    }
 }
 
 private fun Context.disconnected() = getSystemService(ConnectivityManager::class.java).activeNetwork == null

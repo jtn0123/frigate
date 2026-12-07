@@ -17,14 +17,20 @@ class WidgetChoices(private val context: Context) {
         val paused = next == null
         if (paused == awaitingStorage && (paused || next == owner)) return false
         if (next != null && next != owner) WidgetPictures(context).clear()
+        lastDisplay.clear()
         prefs.edit {
             putBoolean("awaiting_storage", paused)
             if (next != null) putString("owner", next)
             putLong("epoch", epoch + 1)
-            prefs.all.keys.filter { it.startsWith("updated_") }.forEach(::remove)
+            prefs.all.keys.filter { it.startsWith("updated_") || it.startsWith("attempt_") }.forEach(::remove)
         }
         return true
     }
+
+    internal fun attemptedRecently(id: Int, now: Long = System.currentTimeMillis()): Boolean =
+        prefs.contains("attempt_$id") && now - prefs.getLong("attempt_$id", 0) in 0 until CameraWidget.FRESH_MS
+
+    internal fun markAttempt(id: Int, now: Long = System.currentTimeMillis()) = prefs.edit { putLong("attempt_$id", now) }
 
     internal fun hasPublished(id: Int) = prefs.contains("updated_$id")
 
@@ -46,6 +52,7 @@ class WidgetChoices(private val context: Context) {
     }
 
     internal fun invalidate(id: Int) {
+        lastDisplay.remove(id)
         prefs.edit {
             remove("updated_$id")
             putLong("revision_$id", revision(id) + 1)
@@ -60,6 +67,7 @@ class WidgetChoices(private val context: Context) {
                 remove("camera_$id")
                 remove("label_$id")
                 remove("boot_$id")
+                remove("attempt_$id")
             }
             if (camera != null && prefs.all.none { (key, value) -> key.startsWith("camera_") && value == camera }) {
                 owner?.let { WidgetPictures(context).remove(it, camera) }
@@ -69,5 +77,8 @@ class WidgetChoices(private val context: Context) {
 
     internal companion object {
         val lock = Any()
+
+        // Only presentation metadata. Each replay reads the current owner's permitted picture from disk.
+        val lastDisplay = mutableMapOf<Int, WidgetContent>()
     }
 }

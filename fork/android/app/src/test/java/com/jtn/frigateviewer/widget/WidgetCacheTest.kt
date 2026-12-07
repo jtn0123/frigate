@@ -202,7 +202,7 @@ class WidgetCacheTest {
         store.clearSession()
         val next = store.save(settings)
         assertTrue(next.widgetOwner != owner)
-        WidgetUpdates(context).local(ids, onlyMissing = true)
+        WidgetUpdates(context).local(ids, WidgetUpdateReason.Resize)
         assertNull(image())
         assertNull(pictures.read(owner, "yard"))
     }
@@ -269,7 +269,7 @@ class WidgetCacheTest {
         assertTrue(requested.await(5, TimeUnit.SECONDS))
         locked.set(true)
         try {
-            assertEquals(ids.toList(), updates.local(ids, onlyMissing = true).toList())
+            assertEquals(ids.toList(), updates.local(ids, WidgetUpdateReason.Resize).toList())
             assertEquals(ids.toSet(), updates.refresh(ids))
             assertTrue(WidgetChoices(context).epoch > epoch)
             ids.forEach {
@@ -380,7 +380,7 @@ class WidgetCacheTest {
                     assertNotNull(image())
                     assertTrue(requireNotNull(pictures.read(owner, "yard")).offline)
                     assertEquals("Camera offline", text(7, R.id.widget_status))
-                    WidgetUpdates(context).local(ids, onlyMissing = true)
+                    WidgetUpdates(context).local(ids, WidgetUpdateReason.Resize)
                     assertNotNull(image())
                 } else {
                     assertNull(image())
@@ -536,7 +536,7 @@ class WidgetCacheTest {
         server.server.enqueue(MockResponse.Builder().code(503).build())
         assertEquals(ids.toSet(), updates.refresh(intArrayOf(7)))
         val restarted = WidgetUpdates(context)
-        restarted.local(ids, onlyMissing = true)
+        restarted.local(ids, WidgetUpdateReason.Resize)
         for (id in ids) assertNull(image(id))
         assertEquals(original.fetchedAt, pictures.read(owner, "yard")?.fetchedAt)
 
@@ -556,7 +556,7 @@ class WidgetCacheTest {
         assertTrue(updates.refresh(ids).isEmpty())
         assertEquals(2, server.server.requestCount)
         assertTrue(text(7, R.id.widget_message).contains("denied"))
-        WidgetUpdates(context).local(ids, onlyMissing = true)
+        WidgetUpdates(context).local(ids, WidgetUpdateReason.Resize)
         for (id in ids) assertNull(image(id))
         assertEquals(original.fetchedAt, pictures.read(owner, "yard")?.fetchedAt)
 
@@ -717,7 +717,7 @@ class WidgetCacheTest {
                     putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, height)
                 },
             )
-            runBlocking { updates.local(intArrayOf(7), onlyMissing = true) }
+            runBlocking { updates.local(intArrayOf(7), WidgetUpdateReason.Resize) }
             val view = shadowOf(manager).getViewFor(7)
             // Robolectric does not implement partiallyUpdateAppWidget. Apply the launcher payload to its existing view.
             resizedCaption(context, 7).reapply(context, view)

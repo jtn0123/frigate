@@ -41,7 +41,7 @@ internal fun views(
     setTextViewText(R.id.widget_message, message)
     setViewVisibility(R.id.widget_message, if (picture == null) View.VISIBLE else View.GONE)
     if (picture == null) setImageViewResource(R.id.widget_frame, 0) else setImageViewBitmap(R.id.widget_frame, picture.bitmap)
-    val count = (content as? WidgetContent.Ready)?.toReview.takeIf { picture != null } ?: 0
+    val count = content.toReview.takeIf { picture != null } ?: 0
     val badge = showBadge(context, count)
     val description = listOf(label, if (picture == null) message else caption, badge).filter(String::isNotEmpty).joinToString(", ")
     setContentDescription(android.R.id.background, description)
@@ -63,7 +63,8 @@ internal fun WidgetContent.CameraOffline.newerPreview(cached: WidgetPicture?): W
 
 private fun Context.emptyMessage(choice: WidgetChoice?, content: WidgetContent): String = when {
     choice == null -> getString(R.string.widget_choose_camera)
-    content is WidgetContent.CameraOffline || content is WidgetContent.Ready -> getString(R.string.widget_no_picture)
+    content is WidgetContent.CameraOffline || content is WidgetContent.Ready || content is WidgetContent.Cached ->
+        getString(R.string.widget_no_picture)
     else -> status(content)
 }
 
@@ -86,10 +87,12 @@ private fun Context.caption(picture: WidgetPicture, now: Long, content: WidgetCo
     val time = DateFormat.getTimeFormat(this).format(fetched)
     val day = fetched.toInstant().atZone(zone).toLocalDate()
     val stamp = if (day == today) time else getString(R.string.widget_date_time, dayLabel(day, today).resolve(resources), time)
-    return listOfNotNull(
-        status(content).takeIf(String::isNotEmpty),
-        getString(if (content is WidgetContent.CameraOffline) R.string.widget_last_picture else R.string.widget_updated, stamp),
-    ).joinToString(" · ")
+    val label = if (content is WidgetContent.Ready || content is WidgetContent.Cached) {
+        R.string.widget_updated
+    } else {
+        R.string.widget_last_picture
+    }
+    return listOfNotNull(status(content).takeIf(String::isNotEmpty), getString(label, stamp)).joinToString(" · ")
 }
 
 private fun RemoteViews.showBadge(context: Context, count: Int): String {
@@ -113,7 +116,7 @@ private fun Context.status(content: WidgetContent): String = when (content) {
     WidgetContent.Interrupted -> getString(R.string.widget_interrupted)
     WidgetContent.Requested -> getString(R.string.widget_requested)
     WidgetContent.Refreshing -> getString(R.string.widget_refreshing)
-    is WidgetContent.Ready -> ""
+    is WidgetContent.Ready, is WidgetContent.Cached -> ""
     is WidgetContent.Failed -> failureStatus(content)
 }
 

@@ -26,19 +26,28 @@ import kotlinx.coroutines.launch
  * the picture opens the camera.
  */
 class CameraWidget : AppWidgetProvider() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == AppWidgetManager.ACTION_APPWIDGET_UPDATE && intent.getBooleanExtra(EXPLICIT_REFRESH, false)) {
+            val ids = intent.getIntArrayExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS) ?: return
+            update(context, AppWidgetManager.getInstance(context), ids, WidgetUpdateReason.Requested)
+        } else {
+            super.onReceive(context, intent)
+        }
+    }
+
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
-        update(context, manager, ids, onlyMissing = false)
+        update(context, manager, ids, WidgetUpdateReason.Host)
     }
 
     override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, newOptions: Bundle) {
-        update(context, manager, intArrayOf(id), onlyMissing = true)
+        update(context, manager, intArrayOf(id), WidgetUpdateReason.Resize)
     }
 
-    private fun update(context: Context, manager: AppWidgetManager, ids: IntArray, onlyMissing: Boolean) {
+    private fun update(context: Context, manager: AppWidgetManager, ids: IntArray, reason: WidgetUpdateReason) {
         val pending = goAsync()
         scope.launch {
             try {
-                prepare(context.applicationContext, ids, onlyMissing)
+                prepare(context.applicationContext, ids, reason)
             } catch (error: IllegalArgumentException) {
                 Log.w(LOG_TAG, "Invalid widget settings: ${error.javaClass.simpleName}")
                 ids.forEach { showError(context, manager, it) }
@@ -56,6 +65,7 @@ class CameraWidget : AppWidgetProvider() {
         /** Extra naming the camera to open, for [MainActivity]. */
         const val EXTRA_CAMERA = "com.jtn.frigateviewer.camera"
 
+        private const val EXPLICIT_REFRESH = "com.jtn.frigateviewer.widget.EXPLICIT_REFRESH"
         private const val LOG_TAG = "FrigateWidget"
 
         /** Logged, not thrown: an update that fails unexpectedly must not take the app's process down with it. */
@@ -83,6 +93,7 @@ class CameraWidget : AppWidgetProvider() {
         private fun updateIntent(context: Context, ids: IntArray) =
             Intent(context, CameraWidget::class.java)
                 .setAction(AppWidgetManager.ACTION_APPWIDGET_UPDATE)
+                .putExtra(EXPLICIT_REFRESH, true)
                 .putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, ids)
 
         /**
@@ -105,8 +116,8 @@ class CameraWidget : AppWidgetProvider() {
             }.onFailure { Log.w(LOG_TAG, "Widget $id could not show its error") }
         }
 
-        internal suspend fun prepare(context: Context, ids: IntArray, onlyMissing: Boolean = false) {
-            val targets = WidgetUpdates(context).local(ids, onlyMissing)
+        internal suspend fun prepare(context: Context, ids: IntArray, reason: WidgetUpdateReason = WidgetUpdateReason.Host) {
+            val targets = WidgetUpdates(context).local(ids, reason)
             if (targets.isNotEmpty()) WidgetWorker.enqueue(context, targets)
         }
 
