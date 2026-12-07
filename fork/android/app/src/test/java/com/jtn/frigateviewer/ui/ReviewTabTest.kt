@@ -79,18 +79,29 @@ class ReviewTabTest {
     }
 
     @Test
-    fun certificateErrorOffersSignOutFromReview() {
-        val vm = compose.showApp(serverRule.server, temp.root, scope)
+    fun retryRestoresThePickedDayAfterACertificateError() {
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        val picked = today.minusDays(2)
+        val start = picked.atTime(12, 0).atZone(zone).toEpochSecond()
+        val row = """[{"id":"picked","camera":"front","severity":"alert","start_time":$start,"thumb_path":"/t.webp"}]"""
+        val vm = compose.showApp(serverRule.server, temp.root, scope) { req ->
+            if (req.url.encodedPath == "/api/review" && req.url.queryParameter("before") != null) json(row) else null
+        }
         val client = buildHttpClient(null, null).newBuilder().addInterceptor { throw SSLPeerUnverifiedException("hostname") }.build()
         val untrusted = FrigateApi(client, serverRule.server.url("/").toString())
         compose.runOnIdle {
             vm.nav.tab = Tab.REVIEW
-            vm.reviewStore.refresh(untrusted)
+            vm.reviewStore.calendar.selectDay(untrusted, picked, today, zone)
         }
-        compose.awaitText("Can’t verify the server’s certificate")
-        compose.onNodeWithText("Sign out, then sign in again to check the certificate.").assertExists()
-        compose.onNodeWithText("Sign out").performScrollTo().performClick()
-        compose.awaitMain(what = "signed out") { vm.session == null }
+        compose.awaitText("Could not verify the server's certificate")
+        compose.onNodeWithText("Change server").performScrollTo().performClick()
+        compose.onNodeWithText("Change server?").assertExists()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.onNodeWithText("Retry").performScrollTo().performClick()
+        compose.awaitMain(what = "the picked day's row") { vm.filteredReviews.singleOrNull()?.id == "picked" }
+        compose.onNodeWithText("Could not verify the server's certificate").assertDoesNotExist()
+        assertEquals(picked, compose.runOnIdle { vm.reviewStore.calendar.pickedDay })
     }
 
     @Test

@@ -69,10 +69,10 @@
     <string name="failure_invalid_address">Invalid server address</string>
     <string name="failure_certificate_changed">The server\'s certificate changed. Sign in again to check the new one before trusting it.</string>
     <string name="failure_certificate_untrusted">The server\'s certificate is not trusted yet. Sign in again to check it before trusting it.</string>
-    <string name="failure_certificate_rejected">Certificate not trusted. Turn on \"Self-signed certificate\" for Frigate\'s default port 8971.</string>
+    <string name="login_certificate_rejected">Certificate not trusted. Turn on \"Self-signed certificate\" for Frigate\'s default port 8971.</string>
 
-    <string name="review_certificate_title">Can’t verify the server’s certificate</string>
-    <string name="review_certificate_detail">Sign out, then sign in again to check the certificate.</string>
+    <string name="failure_certificate_rejected">Could not verify the server\'s certificate</string>
+    <string name="failure_certificate_retry">Check the server address and your phone\'s date and time, then try again.</string>
 
     <!-- Marking review items (ui/ReviewStore.kt); the last argument is why it failed. -->
     <string name="review_mark_one_failed">Could not mark this event reviewed (%1$s)</string>

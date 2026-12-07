@@ -58,7 +58,9 @@ internal fun showCameraRemoteHelp(vm: AppViewModel): Boolean {
     val remote = vm.remoteAccess
     val cameras = (vm.cameras as? Remote.Ready)?.value
     if (remote != null) ObserveCameraPictures(vm, remote, cameras)
-    val failure = (vm.cameras as? Remote.Failed)?.takeIf { it.failure in NETWORK_FAILURES || remote?.unreachable == true }
+    val failure = (vm.cameras as? Remote.Failed)?.takeIf {
+        it.failure != Failure.CertificateRejected && (it.failure in NETWORK_FAILURES || remote?.unreachable == true)
+    }
     val cachedAt = vm.cameraStatus.cachedAt
     val message = if (vm.cameraStatus.refreshing) R.string.status_saved_cameras else R.string.status_cameras_cached
     val restored = cachedAt != null && vm.startup.confirmed == null

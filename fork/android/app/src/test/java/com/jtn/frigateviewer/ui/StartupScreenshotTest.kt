@@ -1,11 +1,14 @@
 package com.jtn.frigateviewer.ui
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.Density
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.github.takahirom.roborazzi.captureRoboImage
@@ -29,6 +32,8 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
 import okio.Buffer
 import org.junit.After
 import org.junit.Rule
@@ -57,6 +62,29 @@ class StartupScreenshotTest {
     @After
     fun tearDown() {
         storeScope.cancel()
+    }
+
+    @Test
+    fun certificateError() = certificateErrorAtScale(1f)
+
+    @Test
+    fun certificateErrorLargeText() = certificateErrorAtScale(2f)
+
+    private fun certificateErrorAtScale(fontScale: Float) {
+        MockWebServer().use { server ->
+            val certificate = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
+            server.useHttps(HandshakeCertificates.Builder().heldCertificate(certificate).build().sslSocketFactory())
+            server.start()
+            compose.showApp(server, temp.root, storeScope, settings = { it.copy(username = "admin", token = "fixture") }, content = { vm ->
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+                    FrigateTheme { App(vm) }
+                }
+            })
+            compose.awaitText("Could not verify the server's certificate")
+            compose.onNodeWithText("Retry").assertHasClickAction()
+            compose.onNodeWithText("Sign out").assertHasClickAction()
+            compose.onRoot().captureRoboImage(roborazziOptions = ScreenshotTest.options)
+        }
     }
 
     @Test

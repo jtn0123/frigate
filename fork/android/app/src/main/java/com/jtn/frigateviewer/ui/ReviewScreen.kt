@@ -21,7 +21,6 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material3.AlertDialog
@@ -64,7 +63,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import com.jtn.frigateviewer.R
-import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.data.Severity
@@ -170,16 +168,6 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
 
         TabSheet(Modifier.padding(top = 4.dp)) {
             val reviews = store.listReviews
-            if (reviews is Remote.Failed && reviews.failure == Failure.CertificateRejected) {
-                EmptyState(
-                    Icons.Outlined.Lock,
-                    stringResource(R.string.review_certificate_title),
-                    detail = stringResource(R.string.review_certificate_detail),
-                    tint = Palette.Alert,
-                    action = EmptyAction(stringResource(R.string.set_sign_out), vm::logout),
-                )
-                return@TabSheet
-            }
             if (reviews is Remote.Ready) {
                 val cachedAt = source.status.cachedAt
                 if (cachedAt != null) CachedUpdateLine(R.string.status_activity_cached, cachedAt, refresh)
