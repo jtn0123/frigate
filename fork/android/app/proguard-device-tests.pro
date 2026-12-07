@@ -823,6 +823,10 @@
 }
 -keep class com.jtn.frigateviewer.tunnel.RemoteAccess {
 }
+-keep class com.jtn.frigateviewer.tunnel.TunnelLogKt {
+  public static java.lang.String describeHost(java.lang.String);
+  public static java.lang.String maskAddresses(java.lang.String);
+}
 -keep class com.jtn.frigateviewer.tunnel.WireGuardBackend {
   public <init>(android.content.Context);
   public boolean hasPermission();
@@ -894,6 +898,9 @@
 -keep class kotlin.ResultKt {
   public static java.lang.Object createFailure(java.lang.Throwable);
   public static void throwOnFailure(java.lang.Object);
+}
+-keep class kotlin.TuplesKt {
+  public static kotlin.Pair to(java.lang.Object, java.lang.Object);
 }
 -keep class kotlin.Unit {
   kotlin.Unit INSTANCE;
