@@ -45,6 +45,7 @@ import mockwebserver3.junit4.MockWebServerRule
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -409,6 +410,40 @@ class AlertDeliveryTest {
             // Recreated process: the observer never saw the old login in memory.
             AlertWork.observe(app, flowOf(saved.copy(signedOut = true)), flowOf(0L))
             assertEquals(WorkInfo.State.CANCELLED, work.getWorkInfoById(periodic.id).get(5, TimeUnit.SECONDS)?.state)
+        } finally {
+            WorkManagerTestInitHelper.closeWorkDatabase()
+        }
+    }
+
+    @Test
+    fun alertObserverCreatesSilentChannelOnOptInWithoutPostingAndPreservesUserSettings() = runBlocking {
+        val config = Configuration.Builder().setExecutor(SynchronousExecutor()).setTaskExecutor(SynchronousExecutor()).build()
+        WorkManagerTestInitHelper.initializeTestWorkManager(app, config)
+        try {
+            val empty = savedSettings()
+            AlertWork.observe(app, flowOf(empty), flowOf(0L))
+            assertNull(manager.getNotificationChannel("camera_alerts"))
+            assertTrue(manager.activeNotifications.isEmpty())
+
+            allow()
+            optIn("yard")
+            val enabled = savedSettings()
+            AlertWork.observe(app, flowOf(enabled), flowOf(0L))
+            val channel = manager.getNotificationChannel("camera_alerts")
+            assertNotNull(channel)
+            assertEquals(NotificationManager.IMPORTANCE_LOW, channel.importance)
+            assertFalse(channel.canShowBadge())
+            assertNull(channel.sound)
+            assertTrue(manager.activeNotifications.isEmpty())
+
+            channel.importance = NotificationManager.IMPORTANCE_DEFAULT
+            AlertWork.observe(app, flowOf(enabled.copy(cameraAlerts = emptyMap())), flowOf(0L))
+            assertEquals(NotificationManager.IMPORTANCE_DEFAULT, manager.getNotificationChannel("camera_alerts")?.importance)
+            assertTrue(manager.activeNotifications.isEmpty())
+
+            AlertWork.observe(app, flowOf(enabled), flowOf(0L))
+            assertEquals(NotificationManager.IMPORTANCE_DEFAULT, manager.getNotificationChannel("camera_alerts")?.importance)
+            assertTrue(manager.activeNotifications.isEmpty())
         } finally {
             WorkManagerTestInitHelper.closeWorkDatabase()
         }

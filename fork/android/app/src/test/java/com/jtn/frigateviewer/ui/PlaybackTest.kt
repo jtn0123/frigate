@@ -19,11 +19,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -42,6 +45,8 @@ import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import androidx.test.core.app.ApplicationProvider
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import com.jtn.frigateviewer.data.AndroidMediaFiles
 import com.jtn.frigateviewer.data.AuthException
 import com.jtn.frigateviewer.data.FakeMediaStore
@@ -225,6 +230,41 @@ class PlaybackTest {
         compose.runOnIdle { player.playing = true }
         idleMain()
         compose.onNodeWithText("Save this frame").assertDoesNotExist()
+    }
+
+    @Test
+    fun savePausedFrameCanBeDismissedAndReturnsAfterPlaybackResumes() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val url = serverRule.server.url("/vod/porch/start/100/end/105/index.m3u8").toString()
+        val api = session().api
+        val player = FakePlayer(url)
+        compose.setContent { SavePausedFrame(api, null, player, AndroidMediaFiles(context)) }
+        compose.onNodeWithText("Save this frame").assertHeightIsAtLeast(48.dp)
+        val dismiss = compose.onNodeWithContentDescription("Hide Save this frame")
+        dismiss.assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).performClick()
+        compose.onNodeWithText("Save this frame").assertDoesNotExist()
+
+        compose.runOnIdle { player.playing = true }
+        idleMain()
+        compose.runOnIdle { player.playing = false }
+        idleMain()
+        compose.onNodeWithText("Save this frame").assertExists()
+    }
+
+    @Test
+    fun savePausedFrameReturnsAfterSeekingWhilePaused() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val url = serverRule.server.url("/vod/porch/start/100/end/105/index.m3u8").toString()
+        val api = session().api
+        val player = FakePlayer(url)
+        compose.setContent { SavePausedFrame(api, null, player, AndroidMediaFiles(context)) }
+        compose.onNodeWithContentDescription("Hide Save this frame").performClick()
+        compose.onNodeWithText("Save this frame").assertDoesNotExist()
+
+        // Fast seek inside the buffer keeps STATE_READY and playWhenReady == false.
+        compose.runOnIdle { player.seekTo(2_500L) }
+        idleMain()
+        compose.onNodeWithText("Save this frame").assertExists()
     }
 
     @Test
@@ -472,11 +512,17 @@ class PlaybackTest {
 
     /** A player that plays when told, with nothing to load. */
     private class FakePlayer(private val url: String? = null) : SimpleBasePlayer(Looper.getMainLooper()) {
+        private var positionMs = 1250L
         var playing = false
             set(value) {
                 field = value
                 invalidateState()
             }
+
+        override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
+            this.positionMs = positionMs
+            return Futures.immediateVoidFuture()
+        }
 
         override fun getState(): State = State.Builder()
             .setAvailableCommands(Player.Commands.Builder().addAllCommands().build())
@@ -487,7 +533,7 @@ class PlaybackTest {
                     ).setDurationUs(5_000_000L).setMediaItem(url?.let(MediaItem::fromUri) ?: MediaItem.EMPTY).build(),
                 ),
             )
-            .setContentPositionMs(1250)
+            .setContentPositionMs(positionMs)
             .setVideoSize(androidx.media3.common.VideoSize(320, 180))
             .setPlayWhenReady(playing, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
             .setPlaybackState(if (playing || url != null) Player.STATE_READY else Player.STATE_IDLE)

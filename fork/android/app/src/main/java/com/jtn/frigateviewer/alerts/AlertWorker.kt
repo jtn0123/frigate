@@ -63,6 +63,7 @@ internal object AlertWork {
             if (cameras.isEmpty() && !schedule.getBoolean("scheduled", false)) return@collect
             notifications.clearExcept(generation, cameras, loginRequired)
             if (cameras.isNotEmpty()) {
+                notifications.ensureChannel()
                 schedule.edit(commit = true) { putBoolean("scheduled", true) }
                 val request = PeriodicWorkRequestBuilder<AlertWorker>(MINUTES, TimeUnit.MINUTES).setConstraints(network).build()
                 WorkManager.getInstance(context).enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.KEEP, request).await()

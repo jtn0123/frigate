@@ -27,7 +27,6 @@ import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material.icons.outlined.VideoLibrary
-import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -167,10 +166,11 @@ fun SettingsScreen(vm: AppViewModel, session: Session) {
                         stringResource(R.string.set_app_version),
                         stringResource(R.string.set_version_build, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
                     )
-                    Info(
-                        Icons.Outlined.Videocam,
-                        stringResource(R.string.set_live_video),
+                    Text(
                         stringResource(R.string.set_live_video_detail),
+                        Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Palette.TextSecondary,
                     )
                 }
                 Group(title = null) {

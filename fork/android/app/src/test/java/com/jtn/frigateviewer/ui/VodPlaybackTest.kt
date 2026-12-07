@@ -1,23 +1,30 @@
 package com.jtn.frigateviewer.ui
 
 import android.view.View
+import android.view.ViewGroup
+import androidx.annotation.OptIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
 import androidx.test.core.app.ApplicationProvider
 import com.jtn.frigateviewer.data.AndroidMediaFiles
 import com.jtn.frigateviewer.data.MediaFiles
@@ -388,5 +395,84 @@ class VodPlaybackTest {
             val timeView = checkNotNull(rootView?.rootView?.findViewById<View>(androidx.media3.ui.R.id.exo_time))
             assertEquals(View.VISIBLE, timeView.visibility)
         }
+    }
+
+    @OptIn(UnstableApi::class)
+    @Test
+    fun saveFrameClearsPortraitPlayerControlsAndCanBeDismissed() {
+        playlist = { MockResponse.Builder().onResponseStart(SocketEffect.Stall).build() }
+        val vm = show(AndroidMediaFiles(ApplicationProvider.getApplicationContext())) { player ->
+            object : ExoPlayer by player {
+                override fun getPlaybackState() = Player.STATE_READY
+                override fun getPlayWhenReady() = false
+                override fun getVideoSize() = VideoSize(320, 180)
+            }
+        }
+        compose.runOnIdle { vm.nav.openRecording("driveway", 15) }
+        val playerView = compose.runOnIdle {
+            checkNotNull(findPlayerView(checkNotNull(rootView))).apply {
+                setControllerAnimationEnabled(false)
+                controllerShowTimeoutMs = 0
+                showController()
+            }
+        }
+        compose.waitForIdle()
+        val frame = compose.onNodeWithText("Save this frame").fetchSemanticsNode().boundsInRoot
+        val buttonsTop = compose.runOnIdle {
+            val rootPos = IntArray(2).also { checkNotNull(rootView).getLocationInWindow(it) }
+            listOf(
+                androidx.media3.ui.R.id.exo_prev,
+                androidx.media3.ui.R.id.exo_rew_with_amount,
+                androidx.media3.ui.R.id.exo_play_pause,
+            ).mapNotNull { id ->
+                playerView.findViewById<View>(id)?.takeIf { it.height > 0 }?.let { button ->
+                    val pos = IntArray(2).also { button.getLocationInWindow(it) }
+                    (pos[1] - rootPos[1]).toFloat()
+                }
+            }.also { assertTrue("Player control buttons laid out", it.isNotEmpty()) }.min()
+        }
+        assertTrue("Save frame (${frame.bottom}) stays above player buttons ($buttonsTop)", frame.bottom <= buttonsTop)
+        compose.onNodeWithContentDescription("Hide Save this frame").performClick()
+        compose.onNodeWithText("Save this frame").assertDoesNotExist()
+    }
+
+    @OptIn(UnstableApi::class)
+    @Test
+    fun saveFrameHidesWhileControlsOverlapACompactViewport() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val real = ExoPlayer.Builder(context).build()
+        val paused = object : ExoPlayer by real {
+            override fun getPlaybackState() = Player.STATE_READY
+            override fun getPlayWhenReady() = false
+            override fun getVideoSize() = VideoSize(320, 180)
+        }
+        val session = Session(ServerSettings(baseUrl = serverRule.server.url("/").toString()), onTokenRenewed = {})
+        val playback = VodPlayback(paused, api = session.api)
+        try {
+            compose.setContent {
+                rootView = LocalView.current
+                VodVideo(playback, Modifier.size(360.dp, 100.dp), media = AndroidMediaFiles(context))
+            }
+            val playerView = compose.runOnIdle {
+                checkNotNull(findPlayerView(checkNotNull(rootView))).apply {
+                    setControllerAnimationEnabled(false)
+                    controllerShowTimeoutMs = 0
+                    showController()
+                }
+            }
+            compose.waitForIdle()
+            compose.onNodeWithText("Save this frame").assertDoesNotExist()
+            compose.runOnIdle { playerView.hideController() }
+            compose.waitForIdle()
+            compose.onNodeWithText("Save this frame").assertExists()
+        } finally {
+            compose.runOnIdle { real.release() }
+        }
+    }
+
+    private fun findPlayerView(root: View): PlayerView? = when (root) {
+        is PlayerView -> root
+        is ViewGroup -> (0 until root.childCount).firstNotNullOfOrNull { findPlayerView(root.getChildAt(it)) }
+        else -> null
     }
 }

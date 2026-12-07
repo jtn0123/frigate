@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.ui
 
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -55,7 +56,10 @@ class HealthScreenTest {
         compose.onNode(
             androidx.compose.ui.test.hasText("App version") and androidx.compose.ui.test.hasText(build),
         ).performScrollTo().assertExists()
-        compose.onNodeWithText("Live video from Frigate, with still pictures as a fallback").assertExists()
+        compose.onNodeWithText("Live video comes from your Frigate server. If it cannot play, you see still pictures instead.")
+            .performScrollTo()
+            .assertExists()
+            .assertHasNoClickAction()
         compose.onNodeWithText("Server health").performScrollTo().performClick()
         compose.awaitText("3d 4h")
 

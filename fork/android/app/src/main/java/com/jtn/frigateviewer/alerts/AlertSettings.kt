@@ -36,6 +36,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.Session
+import com.jtn.frigateviewer.data.StorageState
 import com.jtn.frigateviewer.data.remote
 import com.jtn.frigateviewer.ui.Group
 import com.jtn.frigateviewer.ui.Info
@@ -57,14 +58,18 @@ internal fun AlertSettings(session: Session, preferences: AlertPreferences, labe
         LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { permitted = notifications.permitted }
         AlertSection(expanded, settings.cameraAlerts.size, paused = settings.appLock || !permitted, onExpand = { expanded = !expanded }) {
             val checked = settings.lastAlertCheckMs
-            val last = if (checked > 0) {
-                val seconds = checked / 1000.0
-                val stamp = stringResource(R.string.widget_date_time, dayLabel(seconds).resolve(), formatTime(seconds))
-                stringResource(R.string.alert_last_checked, stamp)
-            } else {
-                stringResource(R.string.alert_never_checked)
+            val last = when {
+                settings.cameraAlerts.isEmpty() -> null
+                checked > 0 -> {
+                    val seconds = checked / 1000.0
+                    val stamp = stringResource(R.string.widget_date_time, dayLabel(seconds).resolve(), formatTime(seconds))
+                    stringResource(R.string.alert_last_checked, stamp)
+                }
+                else -> stringResource(R.string.alert_never_checked)
             }
-            Text(last, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyMedium, color = Palette.TextSecondary)
+            if (last != null) {
+                Text(last, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyMedium, color = Palette.TextSecondary)
+            }
             AlertChoices(session, preferences, label, notifications, permitted) { permitted = it }
         }
     }
@@ -119,7 +124,10 @@ private fun AlertChoices(
     }
     fun select(camera: String, enabled: Boolean) {
         scope.launch {
-            if (!enabled || notifications.permitted) preferences.setEnabled(session.settings, camera, enabled, recorder?.serverNowMs())
+            if (!enabled || notifications.permitted) {
+                val state = preferences.setEnabled(session.settings, camera, enabled, recorder?.serverNowMs())
+                if (enabled && state == StorageState.READY && !session.settings.appLock) notifications.ensureChannel()
+            }
         }
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
