@@ -94,13 +94,15 @@ class WidgetUpdateTest {
     @Test
     fun onlyCertificateFailuresShowACertificateWarningOnTheWidget() = runTest {
         for ((exception, reason) in listOf(
-            SSLException("TLS stream closed") to Failure.BadResponse,
+            SSLException("Read error: Connection reset by peer") to Failure.Offline,
             SSLException("TLS stream closed", java.io.EOFException()) to Failure.Offline,
             SSLPeerUnverifiedException("hostname") to Failure.CertificateRejected,
         )) {
             val client = buildHttpClient(null, null).newBuilder().addInterceptor { throw exception }.build()
             val api = FrigateApi(client, serverRule.server.url("/").toString())
-            assertEquals(WidgetContent.Failed(reason), api.loadFrame("front"))
+            val frame = api.loadFrame("front") as WidgetContent.Failed
+            assertEquals(reason, frame.reason)
+            assertEquals(reason == Failure.Offline, frame.transient)
         }
     }
 

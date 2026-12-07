@@ -9,6 +9,7 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.security.cert.CertPathValidatorException
 import java.security.cert.CertificateException
+import javax.net.ssl.SSLException
 import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
 import kotlinx.coroutines.runBlocking
@@ -89,7 +90,8 @@ class ResultTest {
 
     @Test
     fun aDroppedConnectionIsOfflineEvenWhenTheNetworkLibraryWrapsIt() {
-        for (cause in listOf(SocketException("reset"), EOFException(), ProtocolException())) {
+        val tlsReset = SSLException("Read error: Connection reset by peer")
+        for (cause in listOf(SocketException("reset"), EOFException(), ProtocolException(), tlsReset)) {
             assertEquals(Failure.Offline, failureOf(cause))
             assertEquals(Failure.Offline, failureOf(IOException("connection failed", cause)))
         }

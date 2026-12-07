@@ -9,7 +9,7 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.security.cert.CertPathValidatorException
 import java.security.cert.CertificateException
-import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLException
 import javax.net.ssl.SSLPeerUnverifiedException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -97,9 +97,9 @@ private fun requestFailure(e: Exception): Failure = when (e) {
     else -> if (e.isDroppedConnection()) Failure.Offline else Failure.Other
 }.also { reportRequestFailure(e, it) }
 
-// Some TLS providers report a closed peer with only a handshake exception.
+// Android can report a reset during the handshake or a later read with only an SSLException.
 private fun Exception.isDroppedConnection() = causeChain().any {
-    it is SocketException || it is EOFException || it is ProtocolException || it is SSLHandshakeException
+    it is SocketException || it is EOFException || it is ProtocolException || it is SSLException
 }
 
 private fun foregroundFailure(e: Exception): Failure? = when (e) {
