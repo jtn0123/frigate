@@ -1,6 +1,8 @@
 package com.jtn.frigateviewer.ui
 
 import android.os.Looper
+import com.jtn.frigateviewer.data.ServerSettings
+import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.runMainLooper
 import com.jtn.frigateviewer.tunnel.FakeBackend
 import com.jtn.frigateviewer.tunnel.FakeRoute
@@ -21,7 +23,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
 import mockwebserver3.junit4.MockWebServerRule
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
@@ -40,14 +41,52 @@ class RouteEvictionTest {
     @get:Rule val folder = TemporaryFolder()
 
     @Test
+    fun replacingTheSessionDuringEvictionDiscardsOnlyTheOldRouteCallback() {
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        val store = testSettingsStore(File(folder.root, "prefs.preferences_pb"), scope)
+        val remote = RemoteAccess(scope, store, FakeBackend(), FakeRoute(Reach.DIRECT), "test")
+        val settings = ServerSettings(baseUrl = server.server.url("/").toString(), username = "first")
+        var current = Session(settings)
+        val replacement = Session(settings.copy(username = "second"))
+        assertSame(current.client.connectionPool, replacement.client.connectionPool)
+        val pending = LinkedBlockingQueue<Runnable>()
+        val io = Executor { pending.add(it) }.asCoroutineDispatcher()
+        val observed = mutableListOf<RouteDecision>()
+        try {
+            scope.launch {
+                remote.observeCameraRoutes({ current }, {}, io) { decision, _ -> observed += decision }
+            }
+            remote.observations.settled(TunnelStatus.Home)
+            runMainLooper()
+            assertEquals(1, pending.size)
+            current = replacement
+            runBlocking(Dispatchers.IO) { pending.remove().run() }
+            runMainLooper()
+            assertTrue("The previous session's route resumed reads for its replacement", observed.isEmpty())
+
+            remote.observations.settled(TunnelStatus.Home)
+            runMainLooper()
+            runBlocking(Dispatchers.IO) { pending.remove().run() }
+            runMainLooper()
+            assertEquals(listOf(remote.routeDecision.value), observed)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun onlyTheLatestRouteRestartsReadsAfterTheIoThreadEvictsIdleConnections() {
         val scope = CoroutineScope(Dispatchers.Main.immediate)
         val store = testSettingsStore(File(folder.root, "prefs.preferences_pb"), scope)
         val remote = RemoteAccess(scope, store, FakeBackend(), FakeRoute(Reach.DIRECT), "test")
-        val pool = OkHttpClient().also { client ->
+        val session = Session(ServerSettings(baseUrl = server.server.url("/").toString()))
+        val pool = session.client.also { client ->
             server.server.enqueue(MockResponse.Builder().body("ok").build())
             val request = Request.Builder().url(server.server.url("/")).build()
-            runBlocking(Dispatchers.IO) { client.newCall(request).execute().use { assertEquals("ok", it.body.string()) } }
+            runBlocking(Dispatchers.IO) {
+                client.connectionPool.evictAll()
+                client.newCall(request).execute().use { assertEquals("ok", it.body.string()) }
+            }
         }.connectionPool
         val pending = LinkedBlockingQueue<Runnable>()
         val io = Executor { pending.add(it) }.asCoroutineDispatcher()
@@ -55,7 +94,7 @@ class RouteEvictionTest {
         var readsCancelled = false
         try {
             scope.launch {
-                remote.observeCameraRoutes({ pool }, { readsCancelled = true }, io) { decision, newlyReady ->
+                remote.observeCameraRoutes({ session }, { readsCancelled = true }, io) { decision, newlyReady ->
                     assertSame(Looper.getMainLooper(), Looper.myLooper())
                     assertEquals(0, pool.connectionCount())
                     observed += decision to newlyReady

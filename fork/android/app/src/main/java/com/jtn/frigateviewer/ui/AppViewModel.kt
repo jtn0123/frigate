@@ -72,7 +72,6 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
-import okhttp3.ConnectionPool
 
 /**
  * A self-signed certificate waiting for the user to trust it before the
@@ -784,7 +783,7 @@ class AppViewModel(
         remoteAccess?.let { access ->
             viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
                 access.observeCameraRoutes(
-                    currentPool = { session?.client?.connectionPool },
+                    currentSession = { session },
                     cancelStaleReads = {
                         cameraLoad?.cancel()
                         profiles.reset()
@@ -931,7 +930,7 @@ internal fun Deferred<Boolean>.transportResult(
 }
 
 internal suspend fun RemoteAccess.observeCameraRoutes(
-    currentPool: () -> ConnectionPool?,
+    currentSession: () -> Session?,
     cancelStaleReads: () -> Unit,
     io: CoroutineDispatcher = Dispatchers.IO,
     update: (RouteDecision, Boolean) -> Unit,
@@ -941,12 +940,12 @@ internal suspend fun RemoteAccess.observeCameraRoutes(
         val ready = readyGeneration
         val newlyReady = decision.routeReady && ready != previousReady
         if (newlyReady && decision.status != TunnelStatus.Inactive) cancelStaleReads()
-        val pool = currentPool()
-        if (pool != null && decision.status != TunnelStatus.Inactive) {
+        val owner = currentSession()
+        if (owner != null && decision.status != TunnelStatus.Inactive) {
             // A TLS close can write to the network. Await it in this single StateFlow
             // collector so a burst retains only the latest decision while the pool drains.
-            withContext(io) { pool.evictAll() }
-            if (routeDecision.value != decision || currentPool() !== pool) return@collect
+            withContext(io) { owner.client.connectionPool.evictAll() }
+            if (routeDecision.value != decision || currentSession() !== owner) return@collect
         }
         if (decision.routeReady) previousReady = ready
         update(decision, newlyReady)

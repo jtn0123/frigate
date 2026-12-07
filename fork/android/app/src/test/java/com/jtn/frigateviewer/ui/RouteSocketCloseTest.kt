@@ -28,6 +28,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Rule
 import org.junit.Test
@@ -77,6 +78,7 @@ class RouteSocketCloseTest {
                 client.newCall(request).execute().use { assertEquals("ok", it.body.string()) }
             }
             assertEquals(1, pool.idleConnectionCount())
+            assertNull("The recording socket must still be open at the route change", closedBy.get())
             remote.observations.checking()
             waitOnMain("route eviction closed the idle socket") { closedBy.get() != null && pool.connectionCount() == 0 }
             assertNotSame("Socket.close() ran on the Android main thread", Looper.getMainLooper().thread, closedBy.get())
