@@ -167,6 +167,17 @@ class RemoteAccess(
     /** Whether another app's VPN carries the app's connections now. */
     val otherVpnOn: Boolean get() = route.otherVpnOn(ownTunnelUp = connection.config != null)
 
+    /** Whether any network is available now, without counting the app's own tunnel. */
+    internal val hasNetworkNow: Boolean get() = route.hasNetwork(ownTunnelUp = connection.config != null)
+
+    /** Whether another app's VPN was active at the last check or resume; observable in Compose. */
+    var otherVpnActive by mutableStateOf(route.otherVpnOn(ownTunnelUp = false))
+        internal set
+
+    /** Whether a network was available at the last check or resume; observable in Compose. */
+    var hasNetwork by mutableStateOf(route.hasNetwork(ownTunnelUp = false))
+        internal set
+
     internal var foreground = false
         private set
 
@@ -348,6 +359,7 @@ class RemoteAccess(
         }
         currentCoroutineContext().ensureActive()
         if (outcome !in REACHABLE && routeReady) observations.invalidate()
+        refreshNetworkState()
         status = outcome
         observations.settled(outcome, target)
         return foreground && outcome.needsRecovery(routeReady)
@@ -493,6 +505,12 @@ class RemoteAccess(
             TunnelStatus.Connected,
         )
     }
+}
+
+/** Updates the observable network flags from the live route state. */
+internal fun RemoteAccess.refreshNetworkState() {
+    otherVpnActive = otherVpnOn
+    hasNetwork = hasNetworkNow
 }
 
 /**

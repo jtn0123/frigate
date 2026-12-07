@@ -144,7 +144,7 @@ class StartupScreenshotTest {
         compose.setContent { FrigateTheme { App(vm) } }
         compose.awaitText("Frigate is unreachable.", substring = true)
         val retry = compose.onNodeWithText("Retry", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-        val log = compose.onNodeWithText("Tunnel log", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val log = compose.onNodeWithText("Connection log", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         org.junit.Assert.assertEquals(log.left, retry.left, 1f)
         val status = compose.onNodeWithText("Frigate is unreachable.", substring = true).fetchSemanticsNode().boundsInRoot
         org.junit.Assert.assertEquals(status.left, retry.left, 1f)

@@ -15,8 +15,8 @@
     <string name="wg_no_store">WiFiman and its store page could not be opened.</string>
     <string name="wg_handshake">VPN server answered</string>
     <string name="wg_reached">Frigate answered</string>
-    <string name="wg_sign_in">Frigate requires sign-in</string>
-    <string name="wg_session_login">Frigate asked for a new sign-in</string>
+    <string name="wg_sign_in">Server requires a login</string>
+    <string name="wg_session_login">Saved sign-in expired, sign in again</string>
     <string name="wg_picture">Camera picture loaded</string>
     <string name="wg_start_anyway">Start the tunnel anyway</string>
     <string name="wg_start_anyway_detail">Use WireGuard for this visit, even if the server answers directly.</string>

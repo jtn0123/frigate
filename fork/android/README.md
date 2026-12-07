@@ -82,7 +82,7 @@ signing out clears the private thumbnails. Use a Frigate address the VPN routes 
 such as the recorder's LAN address.
 
 **Using Teleport or another VPN app.** In **Settings > Remote access**, choose **Use
-another VPN app (such as Teleport)** for route status and retry without importing a
+another VPN app** for route status and retry without importing a
 WireGuard file. If the server is unreachable at sign-in or on Cameras, **Open WiFiman**
 opens Ubiquiti's app, or its Google Play listing. Connect Teleport in WiFiman and return
 to the viewer. It checks the route and retries the pending load.
@@ -93,9 +93,9 @@ explicit switch. Cancel to keep the existing VPN. **Open Android VPN settings** 
 you inspect always-on or managed VPN policy. With an imported profile, **Start the tunnel anyway** uses
 WireGuard for this visit even if the direct check answered or automatic use is off.
 
-When it does not connect, **Settings > Remote access > Tunnel log** shows each step: the
+When it does not connect, **Settings > Remote access > Connection log** shows each step: the
 direct check (which network, how long, what failed), the tunnel starting, and the bytes
-sent and received while it waits for the VPN peer. The log distinguishes a peer
+sent and received while it waits for the VPN server. The log distinguishes a server
 handshake, an answer from Frigate, an anonymous request that requires sign-in, and a
 loaded camera picture. Route generations identify which observations belong together.
 A 5xx response over verified HTTPS can identify the configured origin during an outage.
@@ -108,7 +108,7 @@ While the viewer is open, it retries a temporary VPN startup failure or a failed
 endpoint lookup, or sends another Frigate probe, after waits of 5, 10, 20, 40
 and 40 seconds. This also generates handshake traffic on an idle sign-in screen.
 Retry starts a fresh round.
-The sign-in screen also has a **Tunnel log** button. **Copy** or **Share**
+The sign-in screen also has a **Connection log** button. **Copy** or **Share**
 gives a report with WireGuard's own log lines added. It never contains the keys, and
 addresses in it, IPv4 and IPv6, are cut to their kind and last number (`public …14`); host
 names are cut to their ending (`a hostname ending .org`). WireGuard's

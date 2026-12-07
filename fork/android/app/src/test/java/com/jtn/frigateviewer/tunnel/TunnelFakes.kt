@@ -131,6 +131,8 @@ internal class FakeRoute(@Volatile var reach: Reach, @Volatile var otherVpn: Boo
 
     override fun otherVpnOn(ownTunnelUp: Boolean) = otherVpn
 
+    override fun hasNetwork(ownTunnelUp: Boolean) = reach != Reach.NO_NETWORK
+
     override fun watch(ownTunnelUp: () -> Boolean, onChange: () -> Unit): AutoCloseable {
         this.onChange = onChange
         return AutoCloseable { this.onChange = null }

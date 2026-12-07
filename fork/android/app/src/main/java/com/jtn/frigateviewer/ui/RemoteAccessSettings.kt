@@ -46,6 +46,8 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.StorageFailure
 import com.jtn.frigateviewer.tunnel.RemoteAccess
@@ -54,6 +56,7 @@ import com.jtn.frigateviewer.tunnel.TunnelStatus
 import com.jtn.frigateviewer.tunnel.consentResult
 import com.jtn.frigateviewer.tunnel.describeHost
 import com.jtn.frigateviewer.tunnel.import
+import com.jtn.frigateviewer.tunnel.refreshNetworkState
 import com.jtn.frigateviewer.tunnel.remove
 import com.jtn.frigateviewer.tunnel.setEnabled
 import com.jtn.frigateviewer.tunnel.tunnelEndpoint
@@ -250,7 +253,7 @@ internal fun ConsentAction(remote: RemoteAccess, offerManualStart: Boolean = fal
             )
         }
     }
-    val otherBlocksPermission = remote.status == TunnelStatus.NeedsPermission && remote.otherVpnOn
+    val otherBlocksPermission = remote.status == TunnelStatus.NeedsPermission && remote.otherVpnActive
     if (consentUnavailable || remote.status == TunnelStatus.OtherVpnInTheWay || otherBlocksPermission) {
         TextButton(
             onClick = { context.startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS)) },
@@ -261,12 +264,13 @@ internal fun ConsentAction(remote: RemoteAccess, offerManualStart: Boolean = fal
         }
     }
     if (offerManualStart && remote.canStartManually) {
-        val otherVpnActive = remote.otherVpnOn
+        LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { remote.refreshNetworkState() }
+        val otherVpnActive = remote.otherVpnActive
         Info(
             Icons.Outlined.PlayCircleOutline,
             stringResource(R.string.wg_start_anyway),
             stringResource(if (otherVpnActive) R.string.wg_start_anyway_detail_other_vpn else R.string.wg_start_anyway_detail),
-            onClick = { askForPermission(takeOver = otherVpnActive, force = true) },
+            onClick = { askForPermission(takeOver = remote.otherVpnOn, force = true) },
             actionLabel = stringResource(R.string.wg_start_anyway),
         )
     }

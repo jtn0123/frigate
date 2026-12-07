@@ -70,7 +70,7 @@ class RemoteAccessScreenshotTest {
             tunnel = null,
             externalVpn = true,
             reach = Reach.NO_NETWORK,
-            awaitText = "No network connection. Frigate connects when you are back online.",
+            awaitText = "No network connection. The app connects when you are back online.",
         )
     }
 
