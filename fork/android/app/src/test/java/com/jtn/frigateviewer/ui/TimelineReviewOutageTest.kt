@@ -145,11 +145,15 @@ class TimelineReviewOutageTest {
     fun reviewDoesNotShowNoticeOnSingleSlowRequestOrWsOnlyDrop() {
         val now = System.currentTimeMillis() / 1000
         val wsDown = AtomicBoolean(false)
+        val configCalls = AtomicInteger()
         val socket = AtomicReference<WebSocket?>(null)
         val wsAttempts = AtomicInteger()
         val vm = compose.showApp(server.server, temp.root, scope) { request ->
             when (request.url.encodedPath) {
-                "/api/fork/app/config" -> json(singleCamera)
+                "/api/fork/app/config" -> {
+                    configCalls.incrementAndGet()
+                    json(singleCamera)
+                }
                 "/api/review" -> json("[${reviewJson("a1", now - 30)}]")
                 "/ws" -> {
                     wsAttempts.incrementAndGet()
@@ -168,10 +172,14 @@ class TimelineReviewOutageTest {
         compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Alerts 1").assertIsDisplayed()
 
-        // If only /ws fails while HTTP still answers 200 OK, the confirming read clears without a false alarm.
+        // If only /ws fails while HTTP still answers 200 OK, the confirming config read runs and clears without a false alarm.
+        val configsBeforeDrop = configCalls.get()
         wsDown.set(true)
         confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
-        compose.awaitMain { !vm.startup.reading && vm.cameraStatus.cachedAt == null }
+        compose.awaitMain(what = "silent confirming config read finishes") {
+            configCalls.get() > configsBeforeDrop && !vm.startup.reading && vm.cameraStatus.cachedAt == null
+        }
+        assertEquals("Confirming read must actually run on WS-only outage", configsBeforeDrop + 1, configCalls.get())
         compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
 
         // Two consecutive Review timeouts confirm the outage and show the single notice.

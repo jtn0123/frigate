@@ -226,21 +226,24 @@ private fun TimelinePlayback(
     val lookupFailed = activeGap == null && !resolvingCoverage && clock?.isLinear == true
     val motionFailed = motion as? Remote.Failed
     val eventsFailed = events as? Remote.Failed
-    val confirmedTimeout = sharedOutage || vm.feed.outageConfirmed
-    val timeoutCount = listOf(
+    val lookupFailures = listOf(
         coverageFailure.takeIf { lookupFailed },
         summaryFailure,
         motionFailed?.failure,
         eventsFailed?.failure,
-    ).count { it == Failure.Timeout }
+    )
+    val timeoutCount = lookupFailures.count { it == Failure.Timeout }
+    val unreachableLookups = lookupFailures.count { it?.isUnreachable == true }
+    val confirmedTimeout = sharedOutage || vm.feed.outageConfirmed
     val coverageUnreachable = lookupFailed && isConfirmedTimelineUnreachable(coverageFailure, confirmedTimeout, timeoutCount)
     val summaryUnreachable = isConfirmedTimelineUnreachable(summaryFailure, confirmedTimeout, timeoutCount)
     val motionUnreachable = isConfirmedTimelineUnreachable(motionFailed?.failure, confirmedTimeout, timeoutCount)
     val eventsUnreachable = isConfirmedTimelineUnreachable(eventsFailed?.failure, confirmedTimeout, timeoutCount)
     val apiUnreachable = coverageUnreachable || summaryUnreachable || motionUnreachable || eventsUnreachable
     val serverUnreachable = apiUnreachable || sharedOutage
-    val retryScope = rememberCoroutineScope()
-    val retryTimelineData: () -> Unit = {
+    // Stop a buffering player only on a confirmed outage, never on one data endpoint's 502/503/504 while VOD plays.
+    val confirmedOutage = sharedOutage || unreachableLookups >= OUTAGE_CONFIRM_TIMEOUTS
+    val reloadTimelineData: () -> Unit = {
         if (activeGap == null && (clock?.from != windowStart || clock?.isLinear == true)) {
             if (clock?.isLinear == true) clock = null
             coverageAttempt++
@@ -248,6 +251,10 @@ private fun TimelinePlayback(
         if (summaryIncomplete) onRetrySummary()
         if (motion !is Remote.Ready) vm.motion.retry(session.api, range)
         if (events !is Remote.Ready) retryEvents()
+    }
+    val retryScope = rememberCoroutineScope()
+    val retryTimelineManual: () -> Unit = {
+        reloadTimelineData()
         if (sharedOutageRaw) {
             dismissedSharedOutage = true
             retryScope.launch {
@@ -275,7 +282,7 @@ private fun TimelinePlayback(
         continueAtEnd = canContinue,
         serverUnreachable = serverUnreachable,
         onDeferredRewind = { rewindRequested = true },
-        onRetry = retryTimelineData,
+        onRetry = retryTimelineManual,
         onEnded = {
             if (!scrubbing && playFrom == windowStart) {
                 known?.let { at.longValue = it.wallAt(it.totalMs).toLong().coerceAtMost(latest) }
@@ -295,13 +302,14 @@ private fun TimelinePlayback(
             playback.player.stop()
         }
     }
-    LaunchedEffect(playback, serverUnreachable, activeGap, playback.playbackState, playback.error) {
-        val canPauseBuffering = serverUnreachable && activeGap == null && playback.error == null
+    LaunchedEffect(playback, confirmedOutage, activeGap, playback.playbackState, playback.error) {
+        val canPauseBuffering = confirmedOutage && activeGap == null && playback.error == null
         if (canPauseBuffering && playback.playbackState == Player.STATE_BUFFERING) {
             playback.outagePaused = true
             playback.player.stop()
-        } else if (!serverUnreachable && playback.outagePaused) {
+        } else if (!confirmedOutage && playback.outagePaused) {
             playback.outagePaused = false
+            reloadTimelineData()
             if (activeGap == null && playback.error == null) {
                 playback.player.prepare()
             }
@@ -410,11 +418,11 @@ private fun TimelinePlayback(
     val hasNext by remember(sorted, at) { derivedStateOf { nextReview(sorted, at.longValue) != null } }
     val nearLiveEdge = now - windowEnd <= LIVE_RETRY_SECONDS
     val retryCoverage: () -> Unit = {
-        retryTimelineData()
+        retryTimelineManual()
         if (playback.error != null) playback.retry()
     }
     val retryUnreachable: () -> Unit = {
-        retryTimelineData()
+        retryTimelineManual()
         when {
             playback.error != null || playback.outagePaused -> playback.retry()
             // Cancel a stuck buffering load immediately instead of waiting for ExoPlayer's retries.
@@ -428,7 +436,9 @@ private fun TimelinePlayback(
     val playerError = playback.playerError ?: playback.player.playerError
     val missing = playback.error != null && missingPlaylist(playerError)
     val playerUnreachable = playback.error != null && isUnreachablePlaybackError(playerError, serverUnreachable = serverUnreachable)
-    val videoShowsUnreachable = activeGap == null && (playerUnreachable || playback.outagePaused || (missing && serverUnreachable))
+    val videoShowsUnreachable = activeGap == null && (
+        playerUnreachable || playback.outagePaused || (missing && (confirmedOutage || coverageUnreachable))
+        )
     val videoShowsRetryableError = activeGap == null && (
         playback.outagePaused ||
             (playback.error != null && (!missing || (!resolvingCoverage && (lookupFailed || nearLiveEdge))))
@@ -437,8 +447,10 @@ private fun TimelinePlayback(
     val suppressUnreachableLines = videoShowsUnreachable || showInlineUnreachable
     val showTimesUnavailable = activeGap == null && clock?.isLinear == true && !videoShowsRetryableError && !coverageUnreachable
     ObserveSharedOutage(vm) {
-        if (apiUnreachable || playback.outagePaused || playerUnreachable) {
-            retryTimelineData()
+        val sharedCleared = vm.remoteAccess?.unreachable != true && !vm.hasUnreachableGridLoad
+        val needsRecovery = apiUnreachable || playback.outagePaused || playerUnreachable
+        if (sharedCleared && needsRecovery) {
+            reloadTimelineData()
             if (playback.error != null || playback.outagePaused) playback.retry()
         }
     }
@@ -461,7 +473,7 @@ private fun TimelinePlayback(
                 )
             }
         }
-        serverUnreachable -> {
+        confirmedOutage -> {
             {
                 TimelineVideoMessage(
                     icon = Icons.Outlined.CloudOff,

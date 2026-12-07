@@ -62,17 +62,11 @@ internal fun wifiManIntent(launch: (String) -> Intent?): Intent =
 
 private val NETWORK_FAILURES = setOf(Failure.Offline, Failure.Timeout, Failure.ServerNotFound)
 
-private const val LOAD_OUTAGE_TIMEOUTS = 2
-
 internal val AppViewModel.isUnconfirmedCameraTimeout: Boolean
-    get() = cameraStatus.lastFailure == Failure.Timeout &&
-        cameraStatus.consecutiveTimeouts < LOAD_OUTAGE_TIMEOUTS &&
-        !feed.matchesConfirmedOutage(cameraStatus.timeoutOutageSignal)
+    get() = cameraStatus.isUnconfirmedTimeout(feed)
 
 internal val AppViewModel.isUnconfirmedReviewTimeout: Boolean
-    get() = reviewStore.fetches.status.lastFailure == Failure.Timeout &&
-        reviewStore.fetches.status.consecutiveTimeouts < LOAD_OUTAGE_TIMEOUTS &&
-        !feed.matchesConfirmedOutage(reviewStore.fetches.status.timeoutOutageSignal)
+    get() = reviewStore.fetches.status.isUnconfirmedTimeout(feed)
 
 internal val AppViewModel.hasUnreachableCameraLoad: Boolean
     get() = (cameraStatus.lastFailure?.isUnreachable == true && !isUnconfirmedCameraTimeout) ||

@@ -120,8 +120,12 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
         }
     }
 
+    val reviews = store.listReviews
+    val cachedAt = store.listCachedAt.takeUnless { unconfirmedListTimeout }
+    val showBanner = reviews is Remote.Ready && source.olderFailure == null && (cachedAt != null || sharedOutage)
+
     Column(Modifier.fillMaxSize()) {
-        ReviewHeader(vm, session, unreviewed, effectiveNotice) { confirmMarkAll = true }
+        ReviewHeader(vm, session, unreviewed, effectiveNotice, showBanner) { confirmMarkAll = true }
 
         val haptics = LocalHapticFeedback.current
         SeverityFilterRow(
@@ -170,22 +174,18 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
         }
 
         TabSheet(Modifier.padding(top = 4.dp)) {
-            val reviews = store.listReviews
-            if (reviews is Remote.Ready && source.olderFailure == null) {
-                val cachedAt = store.listCachedAt.takeUnless { unconfirmedListTimeout }
+            if (showBanner) {
                 val bannerAt = cachedAt ?: store.lastSyncedAt.takeIf { sharedOutage }
-                if (bannerAt != null || sharedOutage) {
-                    val now = maxOf(LocalNow.current, source.lastFailedAt ?: 0L)
-                    val updatedAt = bannerAt ?: now
-                    val unreachable = sharedOutage || source.status.lastFailure?.isUnreachable == true
-                    val failed = sharedOutage || source.status.lastFailure != null
-                    CompositionLocalProvider(LocalNow provides now) {
-                        RetryLine(
-                            cachedStatusText(updatedAt = updatedAt, unreachable = unreachable, failed = failed),
-                            Modifier.padding(horizontal = 16.dp),
-                            onRetry = refresh,
-                        )
-                    }
+                val now = maxOf(LocalNow.current, source.lastFailedAt ?: 0L)
+                val updatedAt = bannerAt ?: now
+                val unreachable = sharedOutage || source.status.lastFailure?.isUnreachable == true
+                val failed = sharedOutage || source.status.lastFailure != null
+                CompositionLocalProvider(LocalNow provides now) {
+                    RetryLine(
+                        cachedStatusText(updatedAt = updatedAt, unreachable = unreachable, failed = failed),
+                        Modifier.padding(horizontal = 16.dp),
+                        onRetry = refresh,
+                    )
                 }
             }
             RemoteContent(reviews, onRetry = refresh, placeholder = { ReviewListSkeleton() }) {
@@ -256,13 +256,16 @@ private fun ReviewHeader(
     session: Session,
     unreviewed: Int,
     notice: UiText?,
+    showBanner: Boolean,
     requestMarkAll: () -> Unit,
 ) {
     val store = vm.reviewStore
     val zone = ZoneId.systemDefault()
     val today = store.today(LocalNow.current, zone)
     val selectedDay = store.calendar.pickedDay?.let { dayLabel(it, today).resolve() } ?: stringResource(R.string.rev_last_24_hours)
-    val detail = store.headerDetail(vm.trackReviews, notice)?.resolve()
+    // When the cached banner already shows the notice, omit the duplicate from the day line without falling back to "All caught up".
+    val rawDetail = store.headerDetail(vm.trackReviews, notice)
+    val detail = rawDetail?.takeUnless { showBanner && it == notice }?.resolve()
     val status = detail?.let { stringResource(R.string.review_day_status, selectedDay, it) } ?: selectedDay
     ScreenHeader(
         title = stringResource(R.string.rev_tab_review),
@@ -600,6 +603,7 @@ internal fun SeverityFilterRow(
     }
 }
 
+/** Written during placement and read during draw; selection changes recompose and re-place it before draw. */
 private class SelectedSegmentBounds {
     var left = 0f
     var top = 0f
