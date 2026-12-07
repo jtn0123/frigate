@@ -13,7 +13,7 @@
     <string name="status_update_failed">Couldn\'t update</string>
     <string name="status_update_failed_cached">Couldn\'t update · Last updated %1$s</string>
     <string name="status_updating">Updating…</string>
-    <string name="status_updating_cached">Updating · Last updated %1$s</string>
+    <string name="status_updating_cached">Updating · Saved %1$s</string>
     <string name="status_activity_loading">Checking activity…</string>
     <string name="status_activity_failed">Activity unavailable</string>
     <string name="status_health_cached">Health update failed · Last updated %1$s</string>

@@ -196,13 +196,14 @@ class OutageUiTest {
                 vm.refreshReviews()
             }
             compose.awaitMain { vm.cameraStatus.cachedAt != null && vm.reviewStore.cachedAt != null }
-            compose.onNodeWithText("Couldn't update", substring = true).assertIsDisplayed()
+            compose.onAllNodesWithText("Couldn't update", substring = true).assertCountEquals(1)
             compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
             compose.onAllNodesWithText("Retry").assertCountEquals(1)
 
             compose.runOnIdle { vm.nav.tab = Tab.REVIEW }
             compose.awaitText("Last 24 hours · Couldn't update")
-            compose.onNodeWithText("Couldn't update").assertIsDisplayed()
+            compose.onAllNodesWithText("Couldn't update").assertCountEquals(1)
+            compose.onAllNodesWithText("Retry").assertCountEquals(1)
             compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
 
             mode.set("ok")
@@ -240,7 +241,7 @@ class OutageUiTest {
         }
         try {
             compose.setContent { FrigateTheme { App(vm) } }
-            compose.awaitText("Updating · Last updated 5m ago")
+            compose.awaitText("Updating · Saved 5m ago")
             compose.onNode(hasContentDescription("Front", substring = true)).assertExists()
             compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
             compose.onNodeWithText("Retry").assertDoesNotExist()

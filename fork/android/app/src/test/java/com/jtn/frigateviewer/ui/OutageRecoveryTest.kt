@@ -143,6 +143,9 @@ class OutageRecoveryTest {
         }
         compose.setContent { FrigateTheme { App(vm) } }
         compose.awaitText("Can't reach Frigate")
+        compose.onAllNodesWithText("Can't reach Frigate", substring = true).assertCountEquals(1)
+        compose.onNodeWithText("Check your VPN connection.").assertIsDisplayed()
+        compose.onNodeWithText("Frigate is unreachable.", substring = true).assertDoesNotExist()
         compose.onNodeWithText("The server reported HTTP error 503").assertDoesNotExist()
         compose.onNodeWithText("Could not connect to the server").assertDoesNotExist()
         compose.onAllNodesWithText("Retry").assertCountEquals(1)
@@ -216,6 +219,7 @@ class OutageRecoveryTest {
                 vm.cameraStatus.cachedAt == null &&
                 vm.reviewStore.cachedAt == null
         }
+        org.junit.Assert.assertEquals(configsBefore + 1, configCalls.get())
     }
 
     @Test
@@ -356,5 +360,52 @@ class OutageRecoveryTest {
         compose.awaitMain { vm.reviewStore.listFetches.olderFailure == null && !vm.refreshingReviews }
         list.performScrollToIndex(1)
         compose.onNodeWithText("Show older").assertIsDisplayed()
+    }
+
+    @Test
+    fun refreshFailureAfterFailedShowOlderClearsOlderFailureAndShowsTopRetry() {
+        val history = BusyReviewDay(System.currentTimeMillis() / 1000)
+        val status = AtomicInteger(200)
+        val calls = AtomicInteger()
+        val vm = compose.showApp(server.server, temp.root, scope) { req ->
+            if (req.url.encodedPath == "/api/review") {
+                calls.incrementAndGet()
+                val code = status.get()
+                if (code == 200) history.page(req) else json("{}", code)
+            } else {
+                null
+            }
+        }
+        compose.runOnIdle {
+            vm.nav.tab = Tab.REVIEW
+            vm.cameraFilter = "driveway"
+        }
+        compose.awaitMain { vm.reviewStore.listFetches.pageLimitReached && !vm.refreshingReviews }
+        val list = compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+        list.performScrollToIndex(1)
+
+        // Show older fails with 500 while head is healthy.
+        status.set(500)
+        compose.onNodeWithText("Show older").performClick()
+        compose.awaitMain { vm.reviewStore.listFetches.olderFailure != null && !vm.refreshingReviews }
+        compose.onNodeWithText("Couldn't load older items").assertIsDisplayed()
+        compose.onAllNodesWithText("Retry").assertCountEquals(1)
+
+        // A later list refresh fails with 503: list failure wins, olderFailure clears, header and banner agree.
+        status.set(503)
+        compose.runOnIdle { vm.refreshReviews() }
+        compose.awaitMain { vm.reviewStore.cachedAt != null && vm.reviewStore.listFetches.olderFailure == null && !vm.refreshingReviews }
+        compose.onNodeWithText("Last 24 hours · Can't reach Frigate").assertIsDisplayed()
+        compose.onAllNodesWithText("Can't reach Frigate").assertCountEquals(1)
+        compose.onNodeWithText("Couldn't load older items").assertDoesNotExist()
+        compose.onAllNodesWithText("Retry").assertCountEquals(1)
+
+        // Tapping that single Retry reloads the list and clears the outage.
+        val beforeRetry = calls.get()
+        status.set(200)
+        compose.onNodeWithText("Retry").performClick()
+        compose.awaitMain { calls.get() > beforeRetry && vm.reviewStore.cachedAt == null && !vm.refreshingReviews }
+        compose.onAllNodesWithText("Retry").assertCountEquals(0)
+        compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
     }
 }

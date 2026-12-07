@@ -321,7 +321,7 @@ private val BADGE_ROOM = 40.dp
 private const val RECENT_UPDATE_MS = 60_000L
 
 @Composable
-internal fun cachedStatusText(failure: Failure?, updatedAt: Long, unreachable: Boolean = failure?.isUnreachable == true): String {
+internal fun cachedStatusText(updatedAt: Long, unreachable: Boolean, failed: Boolean): String {
     val recent = LocalNow.current - updatedAt < RECENT_UPDATE_MS
     return when {
         unreachable -> if (recent) {
@@ -329,7 +329,7 @@ internal fun cachedStatusText(failure: Failure?, updatedAt: Long, unreachable: B
         } else {
             stringResource(R.string.status_cant_reach_cached, timeAgo(updatedAt / 1000.0, LocalNow.current).resolve())
         }
-        failure == null -> if (recent) {
+        !failed -> if (recent) {
             stringResource(R.string.status_updating)
         } else {
             stringResource(R.string.status_updating_cached, timeAgo(updatedAt / 1000.0, LocalNow.current).resolve())
@@ -345,7 +345,11 @@ internal fun cachedStatusText(failure: Failure?, updatedAt: Long, unreachable: B
 @Composable
 internal fun CachedStatusLine(status: RefreshStatus, updatedAt: Long, onRetry: () -> Unit) {
     RetryLine(
-        cachedStatusText(status.lastFailure, updatedAt),
+        cachedStatusText(
+            updatedAt = updatedAt,
+            unreachable = status.lastFailure?.isUnreachable == true,
+            failed = status.lastFailure != null,
+        ),
         Modifier.padding(horizontal = 16.dp),
         onRetry = onRetry,
     )

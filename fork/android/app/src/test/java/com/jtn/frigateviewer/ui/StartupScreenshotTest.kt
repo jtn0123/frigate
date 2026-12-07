@@ -290,7 +290,7 @@ class StartupScreenshotTest {
             compose.awaitText("Can't reach Frigate", substring = true)
             compose.awaitText("Open WiFiman")
             compose.onNode(hasContentDescription("Driveway", substring = true)).assertExists()
-            val fullHelp = compose.onNodeWithText("Frigate is unreachable.", substring = true)
+            val fullHelp = compose.onNodeWithText("Check your VPN connection.")
             if (otherVpn != null) {
                 assertGridConsent(otherVpn)
             } else if (restored) {

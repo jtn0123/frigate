@@ -68,8 +68,14 @@ internal fun showCameraRemoteHelp(vm: AppViewModel, onRetry: () -> Unit = vm::re
     val cachedAt = vm.cameraStatus.cachedAt
     val restored = cachedAt != null && vm.startup.confirmed == null
     val routeBlocked = remote?.unreachable == true && (vm.cameras == Remote.Loading || restored)
+    val retryAfterRoute: (Boolean, Boolean) -> Unit = { published, becameReady ->
+        if (!published) vm.refreshCameras()
+        vm.refreshReviews()
+        if (!becameReady) vm.snapshots.reloadAll()
+    }
     if (remote != null && (failure != null || routeBlocked)) {
         val showOnlyRoute = cameras == null && failure?.failure != Failure.CertificateRejected
+        val showsCantReach = (showOnlyRoute && failure?.failure?.isUnreachable == true) || (cachedAt != null && remote.unreachable)
         Column(
             (if (showOnlyRoute) Modifier.fillMaxSize() else Modifier.fillMaxWidth()).padding(horizontal = 20.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -80,7 +86,7 @@ internal fun showCameraRemoteHelp(vm: AppViewModel, onRetry: () -> Unit = vm::re
                 Text(text, textAlign = TextAlign.Center)
             }
             if (cachedAt != null) CachedCameraText(vm.cameraStatus, cachedAt, remote.unreachable, TextAlign.Center)
-            RouteHelp(remote, centered = true, afterCheck = onRetry)
+            RouteHelp(remote, centered = true, shortUnreachable = showsCantReach, onRouteResult = retryAfterRoute)
         }
         return showOnlyRoute
     }
@@ -89,11 +95,11 @@ internal fun showCameraRemoteHelp(vm: AppViewModel, onRetry: () -> Unit = vm::re
             Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp)) {
                 CachedCameraText(vm.cameraStatus, cachedAt, unreachable = true, TextAlign.Start)
                 RouteConsent(remote, compact = true)
-                RouteActions(remote, Alignment.Start, afterCheck = onRetry, compact = true, onCheck = vm.cameraStatus::begin)
+                RouteActions(remote, Alignment.Start, compact = true, onCheck = vm.cameraStatus::begin, onRouteResult = retryAfterRoute)
             }
-        } else if (vm.cameraStatus.lastFailure == null) {
+        } else if (vm.cameraStatus.lastFailure == null && (vm.cameraStatus.refreshing || vm.startup.reading)) {
             Text(
-                cachedStatusText(failure = null, updatedAt = cachedAt, unreachable = false),
+                cachedStatusText(updatedAt = cachedAt, unreachable = false, failed = false),
                 Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                 style = MaterialTheme.typography.bodySmall,
                 color = Palette.TextSecondary,
@@ -108,7 +114,11 @@ internal fun showCameraRemoteHelp(vm: AppViewModel, onRetry: () -> Unit = vm::re
 @Composable
 private fun CachedCameraText(status: RefreshStatus, updatedAt: Long, unreachable: Boolean, align: TextAlign) {
     Text(
-        cachedStatusText(status.lastFailure, updatedAt, unreachable = unreachable || status.lastFailure?.isUnreachable == true),
+        cachedStatusText(
+            updatedAt = updatedAt,
+            unreachable = unreachable || status.lastFailure?.isUnreachable == true,
+            failed = status.lastFailure != null,
+        ),
         style = MaterialTheme.typography.bodySmall,
         color = Palette.TextSecondary,
         textAlign = align,
@@ -161,16 +171,27 @@ internal val RemoteAccess.unreachable get() = status == TunnelStatus.ExternalUna
     status is TunnelStatus.Failed
 
 @Composable
-internal fun RouteHelp(remote: RemoteAccess, centered: Boolean, afterCheck: (() -> Unit)? = null) {
+internal fun RouteHelp(
+    remote: RemoteAccess,
+    centered: Boolean,
+    shortUnreachable: Boolean = false,
+    onRouteResult: ((published: Boolean, becameReady: Boolean) -> Unit)? = null,
+    retryLogin: (() -> Unit)? = null,
+) {
     if (remote.status != TunnelStatus.NotSetUp) {
+        val status = when {
+            shortUnreachable && remote.status == TunnelStatus.ExternalUnavailable -> uiText(R.string.wg_external_check_vpn)
+            shortUnreachable && remote.status == TunnelStatus.FrigateUnreachable -> uiText(R.string.wg_peer_only_short)
+            else -> statusText(remote.status)
+        }
         Text(
-            statusText(remote.status).resolve(),
+            status.resolve(),
             if (centered) Modifier else Modifier.padding(horizontal = 4.dp),
             textAlign = if (centered) TextAlign.Center else TextAlign.Start,
         )
     }
     RouteConsent(remote)
-    RouteActions(remote, if (centered) Alignment.CenterHorizontally else Alignment.Start, afterCheck)
+    RouteActions(remote, if (centered) Alignment.CenterHorizontally else Alignment.Start, retryLogin, onRouteResult = onRouteResult)
 }
 
 @Composable
@@ -186,9 +207,10 @@ private val RouteActionPadding = PaddingValues(horizontal = 4.dp, vertical = 8.d
 private fun RouteActions(
     remote: RemoteAccess,
     alignment: Alignment.Horizontal,
-    afterCheck: (() -> Unit)? = null,
+    retryLogin: (() -> Unit)? = null,
     compact: Boolean = false,
     onCheck: () -> Unit = {},
+    onRouteResult: ((published: Boolean, becameReady: Boolean) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     var unavailable by remember { mutableStateOf(false) }
@@ -201,9 +223,14 @@ private fun RouteActions(
         onCheck()
         scope.launch {
             try {
+                val beforeDecision = remote.routeDecision.value
+                val beforeReady = remote.readyGeneration
                 remote.check(reusePending = true).join()
-                // Publishing a new route already schedules the pending camera/profile read.
-                afterCheck?.invoke()
+                val published = remote.routeDecision.value != beforeDecision
+                val becameReady = remote.readyGeneration != beforeReady
+                // A newly published route already starts camera (and, when newly ready, picture) reloads in AppViewModel.
+                onRouteResult?.invoke(published, becameReady)
+                retryLogin?.invoke()
             } finally {
                 checking = false
             }

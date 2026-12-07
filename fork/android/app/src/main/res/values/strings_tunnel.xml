@@ -4,8 +4,10 @@
     <string name="wg_external_detail">Connect in Teleport or another VPN app, then return to Frigate.</string>
     <string name="wg_android_settings">Open Android VPN settings</string>
     <string name="wg_external_unavailable">Frigate is unreachable. Check your VPN connection.</string>
+    <string name="wg_external_check_vpn">Check your VPN connection.</string>
     <string name="wg_no_handshake">The VPN server has not answered yet.</string>
     <string name="wg_peer_only">The VPN server answered, but Frigate is unreachable.</string>
+    <string name="wg_peer_only_short">The VPN server answered, but Frigate did not.</string>
     <string name="wg_idle">Keep the tunnel open after leaving</string>
     <plurals name="wg_minutes">
         <item quantity="one">%d minute</item>

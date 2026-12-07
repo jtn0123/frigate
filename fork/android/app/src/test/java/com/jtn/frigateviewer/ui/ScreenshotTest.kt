@@ -145,6 +145,8 @@ class ScreenshotTest {
             val vm = AppViewModel(SavedStateHandle(), store, remoteAccess = remote)
             compose.setContent { FrigateTheme { App(vm) } }
             compose.awaitText("Can't reach Frigate")
+            compose.awaitText("Check your VPN connection.")
+            compose.onNodeWithText("Frigate is unreachable.", substring = true).assertDoesNotExist()
             compose.awaitText("Open WiFiman")
             val retry = compose.onNodeWithText("Retry").fetchSemanticsNode().boundsInRoot
             val open = compose.onNodeWithText("Open WiFiman").fetchSemanticsNode().boundsInRoot

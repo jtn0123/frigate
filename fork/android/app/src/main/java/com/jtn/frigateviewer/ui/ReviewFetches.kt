@@ -127,7 +127,7 @@ internal class ReviewFetches(
     private fun finishRows(previous: Remote<List<ReviewItem>>, rows: Remote<List<ReviewItem>>) {
         val next = status.finish(previous, rows)
         if (next is Remote.Failed) paging.reset()
-        if (rows is Remote.Ready || next is Remote.Failed) olderFailure = null
+        olderFailure = null
         show(next, true)
     }
 
@@ -147,6 +147,7 @@ internal class ReviewFetches(
                 val rows = result.map { page -> paging.olderRows(page, previous, next) }
                 if (rows is Remote.Failed && rows.failure.canKeepCached && previous is Remote.Ready) {
                     olderFailure = rows.failure
+                    status.updateCachedFailure(rows.failure)
                 } else {
                     finishRows(previous, rows)
                 }

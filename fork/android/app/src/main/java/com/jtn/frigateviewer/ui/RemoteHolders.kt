@@ -52,6 +52,11 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
         refreshing = false
     }
 
+    /** Keeps a cached list's failure reason in sync when a later paged read fails. */
+    fun updateCachedFailure(failure: Failure) {
+        if (cachedAt != null) lastFailure = failure
+    }
+
     fun reset() {
         refreshing = false
         updatedAt = null
