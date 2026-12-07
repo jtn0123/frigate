@@ -6,6 +6,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -149,6 +150,13 @@ class ReviewOutageTest {
             compose.onAllNodesWithTag(THUMBNAIL_PLACEHOLDER_TAG, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithContentDescription("Picture unavailable", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithContentDescription("Person alert", substring = true)
+            .assert(
+                androidx.compose.ui.test.SemanticsMatcher("row label includes Picture unavailable") { node ->
+                    node.config[androidx.compose.ui.semantics.SemanticsProperties.ContentDescription]
+                        .any { "Picture unavailable" in it }
+                },
+            )
         compose.onNodeWithTag(THUMBNAIL_LOADED_TAG, useUnmergedTree = true).assertDoesNotExist()
 
         // Enter outage, then recover: tapping Retry reloads both the list and the failed thumbnail.
@@ -164,6 +172,13 @@ class ReviewOutageTest {
             compose.onAllNodesWithTag(THUMBNAIL_LOADED_TAG, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithTag(THUMBNAIL_PLACEHOLDER_TAG, useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithContentDescription("Person alert", substring = true)
+            .assert(
+                androidx.compose.ui.test.SemanticsMatcher("row label omits Picture unavailable once loaded") { node ->
+                    node.config[androidx.compose.ui.semantics.SemanticsProperties.ContentDescription]
+                        .none { "Picture unavailable" in it }
+                },
+            )
     }
 
     @Test
@@ -413,9 +428,9 @@ class ReviewOutageTest {
         compose.runOnIdle { vm.refreshReviews() }
         compose.awaitMain { !vm.refreshingReviews && vm.reviewCounts.detections == 1 }
         compose.awaitText("Last 24 hours · 1 alert on other cameras")
-        compose.onNodeWithText("Alerts 1").performClick()
+        compose.onNodeWithText("Alerts 0").performClick()
         compose.awaitText("Last 24 hours · 1 alert on other cameras")
-        compose.onNodeWithText("All 2").performClick()
+        compose.onNodeWithText("All 0").performClick()
         compose.awaitText("Last 24 hours · 1 alert on other cameras")
         compose.onNodeWithText("All caught up", substring = true).assertDoesNotExist()
     }
@@ -455,7 +470,7 @@ class ReviewOutageTest {
         }
         compose.awaitMain { !vm.refreshingReviews && vm.reviewCounts.alerts == 1 }
         compose.awaitText("Last 24 hours · All caught up")
-        compose.onNodeWithText("All 1").performClick()
+        compose.onNodeWithText("All 0").performClick()
         compose.awaitText("Last 24 hours · All caught up")
         compose.onNodeWithText("Detections 0").performClick()
         compose.awaitText("Last 24 hours · No detections")

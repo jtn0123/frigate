@@ -138,6 +138,10 @@ class ReviewStore(
         },
     )
 
+    init {
+        calendar.history.status.outageSignal = { fetches.status.outageSignal() }
+    }
+
     private val serverNow: Long get() = fetches.serverNow()
 
     val pageLimitNotice get() = fetches.limitNotice
@@ -149,6 +153,14 @@ class ReviewStore(
             fetches.status.cachedAt?.let { fetched -> lastLiveAt?.let { maxOf(fetched, it) } ?: fetched }
         } else {
             calendar.history.status.cachedAt
+        }
+
+    /** Most recent successful sync or live push for the active list, even before a list fetch fails. */
+    internal val lastSyncedAt: Long?
+        get() = if (!calendar.bounded) {
+            listOfNotNull(fetches.lastSucceededAt, lastLiveAt).maxOrNull()
+        } else {
+            calendar.history.lastSucceededAt
         }
 
     /** Only a complete, current list can confirm an empty camera. */
@@ -334,13 +346,31 @@ data class CameraSummary(val unreviewedAlerts: Int, val latest: ReviewItem?) {
     }
 }
 
-/** Each severity's items on the chosen camera, for the filter's labels, and the unreviewed among those shown. */
+/** Each severity's items on the chosen camera, and the unreviewed counts among them and those shown. */
 @Immutable
-data class ReviewCounts(val alerts: Int, val detections: Int, val all: Int, val unreviewed: Int) {
+data class ReviewCounts(
+    val alerts: Int,
+    val detections: Int,
+    val all: Int,
+    val unreviewed: Int,
+    val unreviewedAlerts: Int = alerts,
+    val unreviewedDetections: Int = detections,
+) {
+    val unreviewedAll: Int get() = unreviewedAlerts + unreviewedDetections
+
     companion object {
         fun of(inScope: List<ReviewItem>, shown: List<ReviewItem>): ReviewCounts {
             val alerts = inScope.count { it.isAlert }
-            return ReviewCounts(alerts, inScope.size - alerts, inScope.size, shown.count { !it.reviewed })
+            val unreviewedAlerts = inScope.count { it.isAlert && !it.reviewed }
+            val unreviewedDetections = inScope.count { !it.isAlert && !it.reviewed }
+            return ReviewCounts(
+                alerts = alerts,
+                detections = inScope.size - alerts,
+                all = inScope.size,
+                unreviewed = shown.count { !it.reviewed },
+                unreviewedAlerts = unreviewedAlerts,
+                unreviewedDetections = unreviewedDetections,
+            )
         }
     }
 }

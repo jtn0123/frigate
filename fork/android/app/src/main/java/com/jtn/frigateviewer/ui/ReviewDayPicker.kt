@@ -38,7 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.jtn.frigateviewer.R
@@ -59,7 +59,14 @@ internal fun previousReviewDate(days: List<LocalDate>?, picked: LocalDate?, toda
     }
 
 @Composable
-internal fun ReviewDayPicker(store: ReviewStore, api: FrigateApi, today: LocalDate, zone: ZoneId, status: String) {
+internal fun ReviewDayPicker(
+    store: ReviewStore,
+    api: FrigateApi,
+    today: LocalDate,
+    zone: ZoneId,
+    status: String,
+    hideLimitNotice: Boolean = store.listNotice != null,
+) {
     var choosing by remember { mutableStateOf(false) }
     var calendar by remember { mutableStateOf(false) }
     val choose: (LocalDate) -> Unit = { day ->
@@ -82,11 +89,11 @@ internal fun ReviewDayPicker(store: ReviewStore, api: FrigateApi, today: LocalDa
         IconButton(onClick = { previous?.let(choose) }, enabled = previous != null) {
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, stringResource(R.string.timeline_previous_day))
         }
-        TextButton(onClick = { choosing = true }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(0.dp)) {
+        TextButton(onClick = { choosing = true }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(vertical = 4.dp)) {
             Icon(Icons.Outlined.CalendarMonth, stringResource(R.string.review_pick_day))
             Column(Modifier.padding(start = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(status, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (store.listNotice == null) store.listFetches.limitNotice?.let { Text(it.resolve(), softWrap = false) }
+                Text(status, textAlign = TextAlign.Center)
+                if (!hideLimitNotice) store.listFetches.limitNotice?.let { Text(it.resolve(), softWrap = false) }
             }
         }
         IconButton(onClick = { if (next != null) choose(next) else store.calendar.reset() }, enabled = picked != null) {

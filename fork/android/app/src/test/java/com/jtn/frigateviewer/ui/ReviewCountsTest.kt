@@ -65,13 +65,22 @@ class ReviewCountsTest {
         serverRule.server.enqueue(MockResponse.Builder().body(sample(1_000)).build())
         runBlocking { store.refresh(api)!!.join() }
 
-        // Severity counts are of the chosen camera's items; unreviewed, of those shown.
-        assertEquals(ReviewCounts(alerts = 3, detections = 1, all = 4, unreviewed = 2), store.counts)
+        // Severity counts track totals and unreviewed per severity for the chosen camera; unreviewed, of those shown.
+        assertEquals(
+            ReviewCounts(alerts = 3, detections = 1, all = 4, unreviewed = 2, unreviewedAlerts = 2, unreviewedDetections = 1),
+            store.counts,
+        )
         assertSame("Read again, not counted again", store.counts, store.counts)
         store.cameraFilter = "back"
-        assertEquals(ReviewCounts(alerts = 1, detections = 1, all = 2, unreviewed = 0), store.counts)
+        assertEquals(
+            ReviewCounts(alerts = 1, detections = 1, all = 2, unreviewed = 0, unreviewedAlerts = 0, unreviewedDetections = 1),
+            store.counts,
+        )
         store.severity = Severity.ALL
-        assertEquals(ReviewCounts(alerts = 1, detections = 1, all = 2, unreviewed = 1), store.counts)
+        assertEquals(
+            ReviewCounts(alerts = 1, detections = 1, all = 2, unreviewed = 1, unreviewedAlerts = 0, unreviewedDetections = 1),
+            store.counts,
+        )
     }
 
     @Test
@@ -132,6 +141,55 @@ class ReviewCountsTest {
                 assertEquals(unread.count { it.camera == camera }, vm.reviewSummary(camera).unreviewedAlerts)
             }
         }
+    }
+
+    @Test
+    fun segmentCountsAgreeWithHeaderAndBadgeWhenSomeItemsAreReviewed() {
+        val now = System.currentTimeMillis() / 1000
+        val ongoing = """{"id":"a4","camera":"front","start_time":${now - 10},"end_time":null,
+            "has_been_reviewed":false,"severity":"alert","thumb_path":"/t/a4.webp",
+            "data":{"objects":["person"],"zones":[],"audio":[]}}"""
+        val items = listOf(
+            ongoing,
+            review("a3", "front", "alert", now - 30, reviewed = false),
+            review("a2", "front", "alert", now - 60, reviewed = true),
+            review("d2", "front", "detection", now - 90, reviewed = false),
+            review("d1", "front", "detection", now - 120, reviewed = true),
+        ).joinToString(",", "[", "]")
+        val vm = compose.showApp(serverRule.server, temp.root, scope) { request ->
+            when (request.url.encodedPath) {
+                "/api/fork/app/config" -> json("""{"cameras": {"front": {"friendly_name": "Front"}}}""")
+                "/api/review" -> json(items)
+                else -> null
+            }
+        }
+        compose.runOnIdle { vm.nav.tab = Tab.REVIEW }
+
+        // 2 unreviewed alerts (including the ongoing one) + 1 reviewed alert; 1 unreviewed detection + 1 reviewed detection.
+        compose.awaitText("Last 24 hours · 2 to review")
+        compose.onNodeWithText("Alerts 2").assertExists()
+        compose.onNodeWithText("Detections 1").assertExists()
+        compose.onNodeWithText("All 3").assertExists()
+        compose.onNodeWithText("2", useUnmergedTree = true).assertExists()
+
+        // Switching to All matches header "3 to review" with "All 3".
+        compose.onNodeWithText("All 3").performClick()
+        compose.awaitText("Last 24 hours · 3 to review")
+
+        // Marking one unreviewed alert reviewed updates badge, header, and segment counts together.
+        compose.runOnIdle { vm.markReviewed(vm.reviewById("a3")!!) }
+        compose.awaitText("Last 24 hours · 2 to review")
+        compose.onNodeWithText("Alerts 1").assertExists()
+        compose.onNodeWithText("Detections 1").assertExists()
+        compose.onNodeWithText("All 2").assertExists()
+        compose.onNodeWithText("1", useUnmergedTree = true).assertExists()
+
+        // Turning off review tracking shows total counts (including reviewed items) in the segments.
+        compose.runOnIdle { vm.setTrackReviews(false) }
+        compose.awaitMain { !vm.trackReviews }
+        compose.onNodeWithText("Alerts 3").assertExists()
+        compose.onNodeWithText("Detections 2").assertExists()
+        compose.onNodeWithText("All 5").assertExists()
     }
 
     private companion object {

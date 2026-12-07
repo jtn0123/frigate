@@ -52,9 +52,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
@@ -68,6 +73,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import com.jtn.frigateviewer.R
@@ -87,7 +93,14 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
     val refresh: () -> Unit = {
         store.recordingDays.load(session.api, ReviewDayScope(store.cameraFilter, today, zone), refresh = true)
         source.refresh(session.api)
+        if (vm.remoteAccess?.unreachable == true) vm.remoteAccess.check(reusePending = true)
+        if (vm.hasUnreachableCameraLoad) vm.refreshCamerasSilently()
     }
+    ObserveSharedOutage(vm)
+    val sharedOutage = vm.remoteAccess?.unreachable == true || vm.hasUnreachableCameraLoad
+    val unconfirmedListTimeout = source.status.isUnconfirmedTimeout(vm.feed) && !sharedOutage
+    val listNotice = store.listNotice.takeUnless { unconfirmedListTimeout && store.listReviews is Remote.Ready }
+    val effectiveNotice = listNotice ?: if (sharedOutage) uiText(R.string.status_cant_reach) else null
     val items = vm.filteredReviews
     // Counted once per change of the list or filters, not each minute as the times move on.
     val counts = vm.reviewCounts
@@ -97,7 +110,7 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
     var collapsedDays by rememberSaveable { mutableStateOf(emptyList<Long>()) }
     var thumbnailRetry by remember { mutableIntStateOf(0) }
     var hadOutage by remember { mutableStateOf(false) }
-    val outage = store.listNotice != null
+    val outage = effectiveNotice != null
     LaunchedEffect(outage) {
         if (outage) {
             hadOutage = true
@@ -108,18 +121,19 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        ReviewHeader(vm, session, unreviewed) { confirmMarkAll = true }
+        ReviewHeader(vm, session, unreviewed, effectiveNotice) { confirmMarkAll = true }
 
         val haptics = LocalHapticFeedback.current
         SeverityFilterRow(
             selected = vm.severity,
-            counts = if (store.listNotice != null) null else counts,
+            counts = if (effectiveNotice != null) null else counts,
             capped = source.capped,
             onSelect = { severity ->
                 if (vm.severity != severity) haptics.performHapticFeedback(HapticFeedbackType.SegmentTick)
                 vm.chooseReviewSeverity(severity)
             },
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            trackReviews = vm.trackReviews,
         )
 
         val cameras = (vm.cameras as? Remote.Ready)?.value.orEmpty()
@@ -157,12 +171,20 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
 
         TabSheet(Modifier.padding(top = 4.dp)) {
             val reviews = store.listReviews
-            if (reviews is Remote.Ready) {
-                val cachedAt = store.listCachedAt
-                if (cachedAt != null && source.olderFailure == null) {
+            if (reviews is Remote.Ready && source.olderFailure == null) {
+                val cachedAt = store.listCachedAt.takeUnless { unconfirmedListTimeout }
+                val bannerAt = cachedAt ?: store.lastSyncedAt.takeIf { sharedOutage }
+                if (bannerAt != null || sharedOutage) {
                     val now = maxOf(LocalNow.current, source.lastFailedAt ?: 0L)
+                    val updatedAt = bannerAt ?: now
+                    val unreachable = sharedOutage || source.status.lastFailure?.isUnreachable == true
+                    val failed = sharedOutage || source.status.lastFailure != null
                     CompositionLocalProvider(LocalNow provides now) {
-                        CachedStatusLine(source.status, cachedAt, refresh)
+                        RetryLine(
+                            cachedStatusText(updatedAt = updatedAt, unreachable = unreachable, failed = failed),
+                            Modifier.padding(horizontal = 16.dp),
+                            onRetry = refresh,
+                        )
                     }
                 }
             }
@@ -172,7 +194,7 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
                     val list = rememberLazyListState()
                     LaunchedEffect(list) { vm.nav.tabReselected.collect { if (it == Tab.REVIEW) list.scrollToItem(0) } }
                     LazyColumn(Modifier.fillMaxSize(), state = list, contentPadding = PaddingValues(bottom = 16.dp)) {
-                        if (items.isEmpty() && store.listNotice == null) {
+                        if (items.isEmpty() && effectiveNotice == null) {
                             item { ReviewEmpty(vm, if (source.pageLimitReached) Modifier else Modifier.fillParentMaxSize()) }
                         }
                         byDay.forEach { (date, dayItems) ->
@@ -229,12 +251,18 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
 }
 
 @Composable
-private fun ReviewHeader(vm: AppViewModel, session: Session, unreviewed: Int, requestMarkAll: () -> Unit) {
+private fun ReviewHeader(
+    vm: AppViewModel,
+    session: Session,
+    unreviewed: Int,
+    notice: UiText?,
+    requestMarkAll: () -> Unit,
+) {
     val store = vm.reviewStore
     val zone = ZoneId.systemDefault()
     val today = store.today(LocalNow.current, zone)
     val selectedDay = store.calendar.pickedDay?.let { dayLabel(it, today).resolve() } ?: stringResource(R.string.rev_last_24_hours)
-    val detail = store.headerDetail(vm.trackReviews)?.resolve()
+    val detail = store.headerDetail(vm.trackReviews, notice)?.resolve()
     val status = detail?.let { stringResource(R.string.review_day_status, selectedDay, it) } ?: selectedDay
     ScreenHeader(
         title = stringResource(R.string.rev_tab_review),
@@ -250,7 +278,7 @@ private fun ReviewHeader(vm: AppViewModel, session: Session, unreviewed: Int, re
             }
         }
     }
-    ReviewDayPicker(store, session.api, today, zone, status)
+    ReviewDayPicker(store, session.api, today, zone, status, hideLimitNotice = notice != null)
 }
 
 internal fun ReviewStore.today(now: Long, zone: ZoneId = ZoneId.systemDefault()) =
@@ -387,6 +415,7 @@ internal fun SeverityFilterRow(
     capped: Boolean,
     onSelect: (Severity) -> Unit,
     modifier: Modifier = Modifier,
+    trackReviews: Boolean = true,
 ) {
     val options = if (counts == null) {
         listOf(
@@ -398,11 +427,14 @@ internal fun SeverityFilterRow(
         val countText: @Composable (Int) -> String = { count ->
             if (capped) stringResource(R.string.rev_badge_more, count) else count.toString()
         }
+        val alertsCount = if (trackReviews) counts.unreviewedAlerts else counts.alerts
+        val detectionsCount = if (trackReviews) counts.unreviewedDetections else counts.detections
+        val allCount = if (trackReviews) counts.unreviewedAll else counts.all
         listOf(
-            Severity.ALERT to pluralStringResource(R.plurals.rev_filter_alerts, counts.alerts, countText(counts.alerts)),
+            Severity.ALERT to pluralStringResource(R.plurals.rev_filter_alerts, alertsCount, countText(alertsCount)),
             Severity.DETECTION to
-                pluralStringResource(R.plurals.rev_filter_detections, counts.detections, countText(counts.detections)),
-            Severity.ALL to pluralStringResource(R.plurals.rev_filter_all, counts.all, countText(counts.all)),
+                pluralStringResource(R.plurals.rev_filter_detections, detectionsCount, countText(detectionsCount)),
+            Severity.ALL to pluralStringResource(R.plurals.rev_filter_all, allCount, countText(allCount)),
         )
     }
     val textStyle = MaterialTheme.typography.labelLarge
@@ -445,18 +477,56 @@ internal fun SeverityFilterRow(
         val selectedIndex = options.indexOfFirst { it.first == selected }
         val horizontal = horizontalWidths != null
         val corner = if (horizontal) SEVERITY_SEGMENT_CORNER_HORIZONTAL else SEVERITY_SEGMENT_CORNER_VERTICAL
+        val selectedBorderColor = Palette.AccentText
+        val selectedBounds = remember { SelectedSegmentBounds() }
+        val segmentShape: (Int) -> androidx.compose.ui.graphics.Shape = { index ->
+            when {
+                index == 0 && horizontal -> RoundedCornerShape(topStart = corner, bottomStart = corner)
+                index == options.lastIndex && horizontal -> RoundedCornerShape(topEnd = corner, bottomEnd = corner)
+                index == 0 -> RoundedCornerShape(topStart = corner, topEnd = corner)
+                index == options.lastIndex -> RoundedCornerShape(bottomStart = corner, bottomEnd = corner)
+                else -> RectangleShape
+            }
+        }
         Layout(
+            modifier = Modifier.drawWithContent {
+                drawContent()
+                if (selectedIndex in options.indices && selectedBounds.width > 0f && selectedBounds.height > 0f) {
+                    val stroke = SEVERITY_SEGMENT_BORDER.toPx()
+                    val half = stroke / 2f
+                    val drawLeft = if (layoutDirection == LayoutDirection.Rtl) {
+                        size.width - selectedBounds.left - selectedBounds.width
+                    } else {
+                        selectedBounds.left
+                    }
+                    val insetCorner = (corner.toPx() - half).coerceAtLeast(0f)
+                    val insetShape = when {
+                        selectedIndex == 0 && horizontal -> RoundedCornerShape(topStart = insetCorner, bottomStart = insetCorner)
+                        selectedIndex == options.lastIndex && horizontal ->
+                            RoundedCornerShape(topEnd = insetCorner, bottomEnd = insetCorner)
+                        selectedIndex == 0 -> RoundedCornerShape(topStart = insetCorner, topEnd = insetCorner)
+                        selectedIndex == options.lastIndex ->
+                            RoundedCornerShape(bottomStart = insetCorner, bottomEnd = insetCorner)
+                        else -> RectangleShape
+                    }
+                    val insetSize = Size(
+                        (selectedBounds.width - stroke).coerceAtLeast(0f),
+                        (selectedBounds.height - stroke).coerceAtLeast(0f),
+                    )
+                    translate(left = drawLeft + half, top = selectedBounds.top + half) {
+                        drawOutline(
+                            outline = insetShape.createOutline(insetSize, layoutDirection, this),
+                            color = selectedBorderColor,
+                            style = Stroke(width = stroke),
+                        )
+                    }
+                }
+            },
             content = {
                 options.forEachIndexed { index, (severity, label) ->
                     val isSelected = severity == selected
-                    val shape = when {
-                        index == 0 && horizontal -> RoundedCornerShape(topStart = corner, bottomStart = corner)
-                        index == options.lastIndex && horizontal -> RoundedCornerShape(topEnd = corner, bottomEnd = corner)
-                        index == 0 -> RoundedCornerShape(topStart = corner, topEnd = corner)
-                        index == options.lastIndex -> RoundedCornerShape(bottomStart = corner, bottomEnd = corner)
-                        else -> RectangleShape
-                    }
-                    val borderColor = if (isSelected) Palette.AccentText else MaterialTheme.colorScheme.outline
+                    val shape = segmentShape(index)
+                    val borderColor = if (isSelected) selectedBorderColor else MaterialTheme.colorScheme.outline
                     val backgroundColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
                     val contentColor = if (isSelected) {
                         MaterialTheme.colorScheme.onPrimaryContainer
@@ -501,7 +571,11 @@ internal fun SeverityFilterRow(
                 layout(totalWidth, height) {
                     var x = 0
                     placeables.forEachIndexed { i, placeable ->
-                        placeable.placeRelative(x, 0, zIndex = if (i == selectedIndex) 1f else 0f)
+                        // Place all segments at the same zIndex so screen-reader traversal stays in left-to-right order.
+                        placeable.placeRelative(x, 0)
+                        if (i == selectedIndex) {
+                            selectedBounds.set(x.toFloat(), 0f, placeable.width.toFloat(), placeable.height.toFloat())
+                        }
                         x += placeable.width - borderPx
                     }
                 }
@@ -514,12 +588,29 @@ internal fun SeverityFilterRow(
                 layout(width, totalHeight) {
                     var y = 0
                     placeables.forEachIndexed { i, placeable ->
-                        placeable.placeRelative(0, y, zIndex = if (i == selectedIndex) 1f else 0f)
+                        placeable.placeRelative(0, y)
+                        if (i == selectedIndex) {
+                            selectedBounds.set(0f, y.toFloat(), placeable.width.toFloat(), placeable.height.toFloat())
+                        }
                         y += placeable.height - borderPx
                     }
                 }
             }
         }
+    }
+}
+
+private class SelectedSegmentBounds {
+    var left = 0f
+    var top = 0f
+    var width = 0f
+    var height = 0f
+
+    fun set(left: Float, top: Float, width: Float, height: Float) {
+        this.left = left
+        this.top = top
+        this.width = width
+        this.height = height
     }
 }
 
