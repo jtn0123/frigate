@@ -18,8 +18,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.jtn.frigateviewer.R
 
 /** Plain message over black for a timeline gap or a past recording the server no longer has. */
 @Composable
@@ -55,7 +59,11 @@ internal fun TimelineVideoMessage(
 /** Quiet loading placeholder shown if the playlist fails before coverage finishes checking for a gap. */
 @Composable
 internal fun TimelineCheckingVideo() {
+    val description = stringResource(R.string.timeline_checking_recordings)
     Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator(color = Color.White)
+        CircularProgressIndicator(
+            color = Color.White,
+            modifier = Modifier.semantics { contentDescription = description },
+        )
     }
 }

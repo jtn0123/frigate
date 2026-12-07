@@ -165,8 +165,8 @@ internal suspend fun firstPlayableWindow(
 
 /**
  * Find the window to play from [start] inside [[dayFrom], [dayEnd]).
- * When nothing exists at or after [start], walks backward to locate earlier footage:
- * lands on it automatically when [preferLatest] is true (live edge or stepping to a past day),
+ * When nothing exists at or after [start], checks [[dayFrom], [start]) in one request:
+ * lands on the day's last footage when [preferLatest] is true (live edge or stepping to a past day),
  * or reports a [CoverageLookup.Gap] with a jump target otherwise.
  */
 internal suspend fun resolveTimelineWindow(
@@ -190,34 +190,33 @@ private suspend fun resolveEarlierFootage(
     leadSeconds: Long,
     recordings: suspend (Long, Long) -> List<RecordingSpan>?,
 ): CoverageLookup {
-    var cursor = start.coerceAtMost(dayEnd)
-    while (cursor > dayFrom) {
-        val chunkStart = maxOf(dayFrom, cursor - WINDOW_SPAN_SECONDS)
-        val spans = recordings(chunkStart, cursor)
-            ?: return CoverageLookup.Playable(TimelineClock(start, playlistEnd(start, dayEnd), emptyList()))
-        val clock = TimelineClock(chunkStart, cursor, spans)
-        if (!clock.isLinear) {
-            val target = (clock.wallAt(clock.totalMs).toLong() - leadSeconds).coerceIn(dayFrom, dayEnd - 1)
-            return if (preferLatest) {
-                CoverageLookup.Playable(windowAtTarget(target, dayEnd, clock, spans, recordings))
-            } else {
-                CoverageLookup.Gap(target)
-            }
-        }
-        cursor = chunkStart
+    val before = start.coerceAtMost(dayEnd)
+    if (before <= dayFrom) return CoverageLookup.Gap(null)
+    val spans = recordings(dayFrom, before)
+        ?: return CoverageLookup.Playable(TimelineClock(start, playlistEnd(start, dayEnd), emptyList()))
+    val earlier = TimelineClock(dayFrom, before, spans)
+    val target = if (earlier.isLinear) {
+        null
+    } else {
+        (earlier.wallAt(earlier.totalMs).toLong() - leadSeconds).coerceIn(dayFrom, dayEnd - 1)
     }
-    return CoverageLookup.Gap(null)
+    return when {
+        target == null -> CoverageLookup.Gap(null)
+        preferLatest -> CoverageLookup.Playable(windowAtTarget(target, dayEnd, earlier, spans, recordings))
+        else -> CoverageLookup.Gap(target)
+    }
 }
 
 private suspend fun windowAtTarget(
     target: Long,
     dayEnd: Long,
-    fallback: TimelineClock,
-    fallbackSpans: List<RecordingSpan>,
+    earlier: TimelineClock,
+    earlierSpans: List<RecordingSpan>,
     recordings: suspend (Long, Long) -> List<RecordingSpan>?,
 ): TimelineClock {
     val targetEnd = playlistEnd(target, dayEnd)
-    if (target == fallback.from && targetEnd == fallback.to) return fallback
+    if (target == earlier.from && targetEnd == earlier.to) return earlier
     val exact = recordings(target, targetEnd)
-    return TimelineClock(target, targetEnd, exact ?: fallbackSpans).takeUnless { it.isLinear } ?: fallback
+    val exactClock = exact?.let { TimelineClock(target, targetEnd, it) }?.takeUnless { it.isLinear }
+    return exactClock ?: TimelineClock(target, targetEnd, earlierSpans)
 }

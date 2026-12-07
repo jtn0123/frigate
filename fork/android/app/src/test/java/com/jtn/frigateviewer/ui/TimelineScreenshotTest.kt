@@ -39,7 +39,7 @@ class TimelineScreenshotTest {
                         icon = Icons.Outlined.VideocamOff,
                         iconTint = Color.White.copy(alpha = 0.72f),
                         message = stringResource(R.string.timeline_no_recording_at_time),
-                        actionLabel = stringResource(R.string.timeline_go_to_nearest),
+                        actionLabel = stringResource(R.string.timeline_go_to_last),
                         onAction = {},
                     )
                 }

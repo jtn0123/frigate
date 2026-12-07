@@ -5,7 +5,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -18,6 +20,7 @@ import java.time.ZoneId
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -190,7 +193,7 @@ class TimelineGapsTest {
         compose.onNodeWithText("This recording is not on the server.").assertDoesNotExist()
         compose.onNodeWithText("Retry").assertDoesNotExist()
 
-        compose.onNodeWithText("Go to nearest recording").performClick()
+        compose.onNodeWithText("Go to last recording").performClick()
         awaitAt(now - 5300)
         compose.onNodeWithText("No recording at this time").assertDoesNotExist()
         compose.awaitMain { vodRequests.any { it.contains("/start/${now - 5300}/") } }
@@ -204,7 +207,7 @@ class TimelineGapsTest {
         compose.awaitText("No recordings on this day")
         compose.onNodeWithText("This recording is not on the server.").assertDoesNotExist()
         compose.onNodeWithText("Retry").assertDoesNotExist()
-        compose.onNodeWithText("Go to nearest recording").assertDoesNotExist()
+        compose.onNodeWithText("Go to last recording").assertDoesNotExist()
     }
 
     @Test
@@ -245,6 +248,7 @@ class TimelineGapsTest {
             }
             previousDayButton().performClick()
             compose.awaitMain(what = "404 on the initial 23:55 playlist") { players.single().playerError != null }
+            compose.onNodeWithContentDescription("Checking for recordings").assertExists()
             compose.onNodeWithText("This recording is not on the server.").assertDoesNotExist()
             compose.onNodeWithText("Retry").assertDoesNotExist()
         } finally {
@@ -252,5 +256,98 @@ class TimelineGapsTest {
         }
         awaitAt(eveningEnd.toLong() - 300)
         compose.onNodeWithText("This recording is not on the server.").assertDoesNotExist()
+    }
+
+    @Test
+    fun previousDayFailedBackwardLookupShowsConnectionRetryAndPreservesLatestLanding() {
+        val yesterday = day.minusDays(1)
+        val yesterdayStart = yesterday.atStartOfDay(zone).toEpochSecond()
+        val eveningStart = yesterday.atTime(19, 0).atZone(zone).toEpochSecond().toDouble()
+        val eveningEnd = yesterday.atTime(19, 48).atZone(zone).toEpochSecond().toDouble()
+        val allSpans = recorded + (eveningStart to eveningEnd)
+        val failBackward = AtomicBoolean(true)
+        daysReply = json("""[{"day":"$day"},{"day":"$yesterday"}]""")
+        vodReply = vodFor(allSpans)
+
+        show(now - 7000) { request ->
+            val after = request.url.queryParameter("after")!!.toLong()
+            if (after == yesterdayStart && failBackward.get()) json("{}", 503) else coverageFor(allSpans, request)
+        }
+        previousDayButton().performClick()
+        val failedMessage = "Could not check recordings on the server."
+        compose.awaitText(failedMessage)
+        compose.onNodeWithText("This recording is not on the server.").assertDoesNotExist()
+        compose.onNodeWithText("No recording at this time").assertDoesNotExist()
+
+        failBackward.set(false)
+        compose.onNode(hasText("Retry") and hasAnySibling(hasText(failedMessage))).performClick()
+        awaitAt(eveningEnd.toLong() - 300)
+        compose.onNodeWithText("No recording at this time").assertDoesNotExist()
+        compose.awaitMain { vodRequests.any { it.contains("/start/${eveningEnd.toLong() - 300}/") } }
+    }
+
+    @Test
+    fun rollingEmpty24HoursSaysLast24HoursWithoutRetry() {
+        openedAt = now
+        fromCamera = true
+        vodReply = vodFor(emptyList())
+
+        show(now) { coverageFor(emptyList(), it) }
+        compose.awaitText("No recordings in the last 24 hours")
+        compose.onNodeWithText("No recordings on this day").assertDoesNotExist()
+        compose.onNodeWithText("This recording is not on the server.").assertDoesNotExist()
+        compose.onNodeWithText("Retry").assertDoesNotExist()
+        compose.onNodeWithText("Go to last recording").assertDoesNotExist()
+    }
+
+    @Test
+    fun missingPlaylistNearLiveEdgeKeepsRetry() {
+        openedAt = now
+        fromCamera = true
+        val liveSpans = listOf((now - 300).toDouble() to (now - 30).toDouble())
+        recordingMissing = true
+
+        show(now) { coverageFor(liveSpans, it) }
+        compose.awaitText("This recording is not on the server.")
+        compose.onNodeWithText("Retry").assertExists()
+    }
+
+    @Test
+    fun non404PlayerErrorOnPastDayKeepsRetry() {
+        vodReply = { json("{}", 500) }
+        show(now - 7100) { coverageFor(recorded, it) }
+        awaitAt(now - 7000)
+
+        compose.awaitText("The server could not send this recording.")
+        compose.onNodeWithText("Retry").assertExists()
+    }
+
+    @Test
+    fun scrubbingDuringInFlightCoverageDropsStaleResult() {
+        val holdInitial = CountDownLatch(1)
+        val initialStarted = CountDownLatch(1)
+        val initialStart = now - 6500
+        try {
+            show(initialStart) { request ->
+                val after = request.url.queryParameter("after")!!.toLong()
+                if (after == initialStart) {
+                    initialStarted.countDown()
+                    holdInitial.await(20, TimeUnit.SECONDS)
+                    coverageFor(emptyList(), request)
+                } else {
+                    coverageFor(recorded, request)
+                }
+            }
+            compose.awaitMain(what = "initial coverage request in flight") { initialStarted.count == 0L }
+            val node = compose.onNodeWithContentDescription("Timeline").performScrollTo().fetchSemanticsNode()
+            val back = node.config[SemanticsActions.CustomActions].first { it.label == "Back 5 minutes" }
+            compose.runOnIdle { back.action() }
+            awaitAt(now - 6000)
+        } finally {
+            holdInitial.countDown()
+        }
+        compose.waitForIdle()
+        assertEquals(clock(now - 6000), at())
+        compose.onNodeWithText("No recording at this time").assertDoesNotExist()
     }
 }

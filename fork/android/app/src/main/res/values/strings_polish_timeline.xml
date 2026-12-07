@@ -1,5 +1,8 @@
 <resources>
     <string name="timeline_times_unavailable">Could not load recording times</string>
+    <string name="timeline_lookup_failed">Could not check recordings on the server.</string>
+    <string name="timeline_checking_recordings">Checking for recordings</string>
     <string name="timeline_no_recording_at_time">No recording at this time</string>
-    <string name="timeline_go_to_nearest">Go to nearest recording</string>
+    <string name="timeline_go_to_last">Go to last recording</string>
+    <string name="timeline_empty_rolling">No recordings in the last 24 hours</string>
 </resources>

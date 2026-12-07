@@ -200,13 +200,20 @@ class TimelineClockTest {
         val dayEnd = 86_400L
         val eveningStart = 19 * 3_600.0
         val eveningEnd = 19 * 3_600.0 + 48 * 60.0
+        val requests = mutableListOf<Pair<Long, Long>>()
         val result = resolveTimelineWindow(dayEnd - 300, dayStart, dayEnd, preferLatest = true, leadSeconds = 300) { from, to ->
+            requests += from to to
             if (eveningEnd > from && eveningStart < to) listOf(span(eveningStart, eveningEnd)) else emptyList()
         }
         val playable = result as CoverageLookup.Playable
         assertFalse(playable.clock.isLinear)
         assertEquals(eveningEnd.toLong() - 300, playable.clock.from)
         assertWall(eveningEnd - 300, playable.clock.wallAt(0))
+        val target = eveningEnd.toLong() - 300
+        assertEquals(
+            listOf((dayEnd - 300) to dayEnd, dayStart to (dayEnd - 300), target to (target + 7_200)),
+            requests,
+        )
     }
 
     @Test
@@ -242,28 +249,44 @@ class TimelineClockTest {
         val dayEnd = 86_400L
         val eveningStart = 19 * 3_600.0
         val eveningEnd = 19 * 3_600.0 + 48 * 60.0
+        val scrubAt = eveningEnd.toLong() + 60
+        val requests = mutableListOf<Pair<Long, Long>>()
         val result = resolveTimelineWindow(
-            eveningEnd.toLong() + 60,
+            scrubAt,
             dayStart,
             dayEnd,
             preferLatest = false,
             leadSeconds = 300,
         ) { from, to ->
+            requests += from to to
             if (eveningEnd > from && eveningStart < to) listOf(span(eveningStart, eveningEnd)) else emptyList()
         }
         assertEquals(CoverageLookup.Gap(eveningEnd.toLong() - 300), result)
+        assertEquals("One request covers the whole earlier part of the day", 1, requests.count { it.first == dayStart })
+        assertEquals(dayStart to scrubAt, requests.last())
     }
 
     @Test
     fun resolveTimelineWindowReportsEmptyDayWhenNoFootageExists() = runBlocking {
+        val tailRequests = mutableListOf<Pair<Long, Long>>()
         assertEquals(
             CoverageLookup.Gap(null),
-            resolveTimelineWindow(86_100, 0, 86_400, preferLatest = true, leadSeconds = 300) { _, _ -> emptyList() },
+            resolveTimelineWindow(86_100, 0, 86_400, preferLatest = true, leadSeconds = 300) { from, to ->
+                tailRequests += from to to
+                emptyList()
+            },
         )
+        assertEquals(listOf(86_100L to 86_400L, 0L to 86_100L), tailRequests)
+
+        val startRequests = mutableListOf<Pair<Long, Long>>()
         assertEquals(
             CoverageLookup.Gap(null),
-            resolveTimelineWindow(40_000, 0, 86_400, preferLatest = false, leadSeconds = 300) { _, _ -> emptyList() },
+            resolveTimelineWindow(0, 0, 7_200, preferLatest = false, leadSeconds = 300) { from, to ->
+                startRequests += from to to
+                emptyList()
+            },
         )
+        assertEquals(listOf(0L to 7_200L), startRequests)
     }
 
     @Test
@@ -287,17 +310,21 @@ class TimelineClockTest {
         assertWall(0.0, reused.clock.wallAt(0))
         assertEquals(2, calls)
 
-        // If the follow-up exact lookup fails, the already fetched spans still produce a playable window.
+        // If the follow-up exact lookup fails or comes back empty, playback still starts in the last five minutes.
         val eveningStart = 19 * 3_600.0
         val eveningEnd = 19 * 3_600.0 + 48 * 60.0
-        val fallback = resolveTimelineWindow(86_100, 0, 86_400, preferLatest = true, leadSeconds = 300) { from, to ->
-            when {
-                from == eveningEnd.toLong() - 300 -> null
-                eveningEnd > from && eveningStart < to -> listOf(span(eveningStart, eveningEnd))
-                else -> emptyList()
-            }
-        } as CoverageLookup.Playable
-        assertFalse(fallback.clock.isLinear)
-        assertWall(eveningEnd - 300, fallback.clock.wallAt(0))
+        val target = eveningEnd.toLong() - 300
+        for (followUp in listOf<List<RecordingSpan>?>(null, emptyList())) {
+            val fallback = resolveTimelineWindow(86_100, 0, 86_400, preferLatest = true, leadSeconds = 300) { from, to ->
+                when {
+                    from == target -> followUp
+                    eveningEnd > from && eveningStart < to -> listOf(span(eveningStart, eveningEnd))
+                    else -> emptyList()
+                }
+            } as CoverageLookup.Playable
+            assertFalse(fallback.clock.isLinear)
+            assertEquals(target, fallback.clock.from)
+            assertWall(eveningEnd - 300, fallback.clock.wallAt(0))
+        }
     }
 }

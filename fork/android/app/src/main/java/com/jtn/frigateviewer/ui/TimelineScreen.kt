@@ -84,6 +84,7 @@ fun TimelineScreen(vm: AppViewModel, session: Session, camera: Camera, entry: Ov
     val clock = LocalClock.current
     val now by rememberSaveable { mutableLongStateOf(clock() / 1000) }
     var picked by rememberSaveable { mutableStateOf<Long?>(null) }
+    // Remembers how the current day was chosen (tail via Previous vs start via Next or dialog).
     var pickedFromTail by rememberSaveable { mutableStateOf(false) }
     val rolling = entry.rolling && picked == null
     val day = remember(entry, picked, now, zone) {
@@ -136,7 +137,8 @@ fun TimelineScreen(vm: AppViewModel, session: Session, camera: Camera, entry: Ov
                 if (day.end <= day.from) {
                     EmptyState(Icons.Outlined.Schedule, stringResource(R.string.timeline_still_recording))
                 } else {
-                    EmptyState(Icons.Outlined.VideocamOff, stringResource(R.string.timeline_empty_day))
+                    val emptyText = if (rolling) R.string.timeline_empty_rolling else R.string.timeline_empty_day
+                    EmptyState(Icons.Outlined.VideocamOff, stringResource(emptyText))
                 }
             }
         }
@@ -163,6 +165,7 @@ private fun TimelinePlayback(
     val latest = end - 1
     val at = rememberSaveable(day) { mutableLongStateOf(start.coerceIn(from, latest)) }
     var playFrom by rememberSaveable(day) { mutableLongStateOf(at.longValue) }
+    // Per-day landing intent; stays true across failed coverage retries and clears once a lookup succeeds or the user scrubs.
     var preferLatest by rememberSaveable(day) { mutableStateOf(landAtEnd) }
     var scrubbing by remember(day) { mutableStateOf(false) }
     val windowStart = playFrom
@@ -247,17 +250,18 @@ private fun TimelinePlayback(
         }
         val result = resolveTimelineWindow(lookup, from, end, preferLatest, FIVE_MINUTES, fetchSpans)
         if (playFrom != windowStart || advance) return@LaunchedEffect
-        preferLatest = false
         resolvedFor = windowStart
         when (result) {
             is CoverageLookup.Playable -> {
                 val next = result.clock
+                if (!next.isLinear) preferLatest = false
                 clock = next
                 gap = null
                 if (!scrubbing && (next.from != playFrom || at.longValue == playFrom)) at.longValue = next.wallAt(0).toLong()
                 playFrom = next.from
             }
             is CoverageLookup.Gap -> {
+                preferLatest = false
                 clock = null
                 gap = result
             }
@@ -296,20 +300,33 @@ private fun TimelinePlayback(
     val missingVideo: (@Composable () -> Unit)? = when {
         activeGap != null -> {
             {
-                val nearest = activeGap.nearestStart
+                val lastTarget = activeGap.nearestStart
+                val emptyText = if (rolling) R.string.timeline_empty_rolling else R.string.timeline_empty_day
                 TimelineVideoMessage(
                     icon = Icons.Outlined.VideocamOff,
                     iconTint = Color.White.copy(alpha = GAP_ICON_ALPHA),
-                    message = stringResource(
-                        if (nearest != null) R.string.timeline_no_recording_at_time else R.string.timeline_empty_day,
-                    ),
-                    actionLabel = if (nearest != null) stringResource(R.string.timeline_go_to_nearest) else null,
-                    onAction = nearest?.let { target -> { play(target) } },
+                    message = stringResource(if (lastTarget != null) R.string.timeline_no_recording_at_time else emptyText),
+                    actionLabel = if (lastTarget != null) stringResource(R.string.timeline_go_to_last) else null,
+                    onAction = lastTarget?.let { target -> { play(target) } },
                 )
             }
         }
         resolvingCoverage -> {
             { TimelineCheckingVideo() }
+        }
+        clock?.isLinear == true -> {
+            {
+                TimelineVideoMessage(
+                    icon = Icons.Outlined.ErrorOutline,
+                    iconTint = Palette.Alert,
+                    message = stringResource(R.string.timeline_lookup_failed),
+                    actionLabel = stringResource(R.string.retry),
+                    onAction = {
+                        coverageAttempt++
+                        playback.retry()
+                    },
+                )
+            }
         }
         !nearLiveEdge -> {
             {
