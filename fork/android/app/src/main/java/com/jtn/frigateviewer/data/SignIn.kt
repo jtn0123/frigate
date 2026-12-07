@@ -31,10 +31,16 @@ sealed interface SignInResult {
  * connection, so signing in costs one TLS handshake, or two when the
  * certificate has to be read and shown first.
  */
-class SignIn(
+class SignIn internal constructor(
+    private val apiFor: (Session) -> FrigateApi,
     private val routes: CleartextRoutes = CleartextRoutes.unavailable,
     private val certificateOf: suspend (baseUrl: String) -> String = FrigateApi::serverCertificate,
 ) {
+    constructor(
+        routes: CleartextRoutes = CleartextRoutes.unavailable,
+        certificateOf: suspend (baseUrl: String) -> String = FrigateApi::serverCertificate,
+    ) : this(Session::api, routes, certificateOf)
+
     /**
      * [previous] are the saved settings: their pin counts only for the same
      * address with self-signed on, and their preferences carry over.
@@ -88,7 +94,7 @@ class SignIn(
         val login = if (user.isBlank()) {
             null
         } else {
-            Session(probe, probe.cleartextAccess(routes, passwordLogin = true)).api.login(user.trim(), password)
+            apiFor(Session(probe, probe.cleartextAccess(routes, passwordLogin = true))).login(user.trim(), password)
         }
         val settings = previous.copy(
             baseUrl = probe.baseUrl,
@@ -102,7 +108,7 @@ class SignIn(
             noLoginConfirmed = if (user.isBlank()) previous.noLoginConfirmed + probe.baseUrl else previous.noLoginConfirmed,
         )
         // Prove the credentials work before they are saved.
-        return SignInResult.SignedIn(settings, Session(settings, settings.cleartextAccess(routes)).api.config())
+        return SignInResult.SignedIn(settings, apiFor(Session(settings, settings.cleartextAccess(routes))).config())
     }
 }
 

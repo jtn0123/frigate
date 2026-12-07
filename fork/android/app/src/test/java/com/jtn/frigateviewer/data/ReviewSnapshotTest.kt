@@ -1,9 +1,9 @@
 package com.jtn.frigateviewer.data
 
+import com.jtn.frigateviewer.QueuedServerRule
 import com.jtn.frigateviewer.nextRequest
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
-import mockwebserver3.junit4.MockWebServerRule
 import okio.Buffer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -13,7 +13,7 @@ import org.junit.Test
 
 /** The picture shared for a review item: its first object's snapshot, or the recorded frame from when it began. */
 class ReviewSnapshotTest {
-    @get:Rule val serverRule = MockWebServerRule()
+    @get:Rule val serverRule = QueuedServerRule()
 
     private val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 1, 2, 3)
 

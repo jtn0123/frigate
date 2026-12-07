@@ -7,10 +7,12 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.viewModelScope
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.Camera
 import com.jtn.frigateviewer.data.ServerSettings
+import com.jtn.frigateviewer.data.SettingsStore
 import com.jtn.frigateviewer.data.StartupGrid
 import com.jtn.frigateviewer.data.pictureOwner
 import com.jtn.frigateviewer.tunnel.FakeBackend
@@ -23,6 +25,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -46,6 +49,11 @@ class StartupScreenshotTest {
 
     private val storeScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
+    private fun viewModel(store: SettingsStore, remote: RemoteAccess) =
+        AppViewModel(SavedStateHandle(), store, remoteAccess = remote).also { vm ->
+            storeScope.coroutineContext.job.invokeOnCompletion { vm.viewModelScope.cancel() }
+        }
+
     @After
     fun tearDown() {
         storeScope.cancel()
@@ -60,7 +68,7 @@ class StartupScreenshotTest {
         }
         val remote = RemoteAccess(storeScope, store, FakeBackend(), FakeRoute(Reach.NOT_DIRECT), "test.viewer")
         remote.foreground()
-        val vm = AppViewModel(SavedStateHandle(), store, remoteAccess = remote)
+        val vm = viewModel(store, remote)
         compose.setContent { FrigateTheme { App(vm) } }
         compose.awaitText("Frigate is unreachable.", substring = true)
         val retry = compose.onNodeWithText("Retry", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
@@ -100,6 +108,22 @@ class StartupScreenshotTest {
         compose.onRoot().captureRoboImage(roborazziOptions = ScreenshotTest.options)
     }
 
+    private fun awaitConfirmedPreview(vm: AppViewModel, remote: RemoteAccess) {
+        try {
+            compose.awaitMain(what = "confirmed camera roster and first driveway preview") {
+                val preview = vm.snapshots["driveway"]
+                org.junit.Assert.assertFalse("The first driveway preview failed before the simulated outage", preview.failed)
+                vm.startup.confirmed != null && preview.frame != null
+            }
+        } catch (error: AssertionError) {
+            val preview = vm.snapshots["driveway"]
+            val state = "routeSettled=${remote.routeDecision.value.isSettled}, rosterConfirmed=${vm.startup.confirmed != null}, " +
+                "previewReceived=${preview.frame != null}, previewFailed=${preview.failed}"
+            error.addSuppressed(AssertionError("Camera startup state: $state"))
+            throw error
+        }
+    }
+
     private fun cameraRouteOutage(restored: Boolean, otherVpn: Boolean? = null) {
         MockWebServer().use { server ->
             val offline = AtomicBoolean(restored)
@@ -135,10 +159,10 @@ class StartupScreenshotTest {
             val route = FakeRoute(if (restored) Reach.NOT_DIRECT else Reach.DIRECT)
             val remote = RemoteAccess(storeScope, store, FakeBackend().apply { permitted = false }, route, "test.viewer")
             remote.foreground()
-            val vm = AppViewModel(SavedStateHandle(), store, remoteAccess = remote)
+            val vm = viewModel(store, remote)
             compose.setContent { FrigateTheme { App(vm) } }
             if (!restored) {
-                compose.awaitMain { vm.startup.confirmed != null && vm.snapshots["driveway"].frame != null }
+                awaitConfirmedPreview(vm, remote)
                 offline.set(true)
                 route.otherVpn = otherVpn == true
                 route.reach = Reach.NOT_DIRECT

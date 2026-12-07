@@ -5,6 +5,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import com.jtn.frigateviewer.QueuedServerRule
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Severity
 import com.jtn.frigateviewer.data.buildHttpClient
@@ -16,7 +17,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
-import mockwebserver3.junit4.MockWebServerRule
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
@@ -31,7 +31,7 @@ import org.robolectric.RobolectricTestRunner
 class ReviewCountsTest {
     @get:Rule val compose = createComposeRule()
 
-    @get:Rule val serverRule = MockWebServerRule()
+    @get:Rule val serverRule = QueuedServerRule()
 
     @get:Rule val temp = TemporaryFolder()
 
@@ -60,7 +60,7 @@ class ReviewCountsTest {
 
     @Test
     fun countsFollowTheCameraAndSeverity() {
-        val store = ReviewStore(CoroutineScope(Dispatchers.Unconfined)) {}
+        val store = ReviewStore(scope) {}
         val api = FrigateApi(buildHttpClient(null, pin = null), serverRule.server.url("/").toString())
         serverRule.server.enqueue(MockResponse.Builder().body(sample(1_000)).build())
         runBlocking { store.refresh(api)!!.join() }

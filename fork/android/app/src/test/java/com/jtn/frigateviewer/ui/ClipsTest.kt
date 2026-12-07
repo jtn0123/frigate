@@ -26,6 +26,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.text.input.ImeAction
 import androidx.core.app.ActivityOptionsCompat
+import com.jtn.frigateviewer.QueuedServerRule
 import com.jtn.frigateviewer.data.ClipRange
 import com.jtn.frigateviewer.data.ClipRequest
 import com.jtn.frigateviewer.data.ExportInfo
@@ -53,7 +54,6 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
-import mockwebserver3.junit4.MockWebServerRule
 import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -73,7 +73,7 @@ import org.robolectric.RobolectricTestRunner
 class ClipsTest {
     @get:Rule val compose = createComposeRule()
 
-    @get:Rule val serverRule = MockWebServerRule()
+    @get:Rule val serverRule = QueuedServerRule()
 
     @get:Rule val temp = TemporaryFolder()
 
