@@ -341,10 +341,20 @@ class RemoteAccessSettingsTest {
 
     @Test
     fun anExternalVpnCanBeChosenWithoutImportingAnything() {
-        val remote = show(null, reach = Reach.DIRECT, otherVpn = true)
+        val route = FakeRoute(Reach.DIRECT, otherVpn = true)
+        runBlocking { store.save(ServerSettings(baseUrl = "http://192.168.1.20:5000/")) }
+        val remote = RemoteAccess(main, store, backend, route, "com.jtn.frigateviewer", handshakeMs = 100).also { it.start() }
+        remote.foreground()
+        compose.setContent { Column { RemoteAccessSettings(remote, onShowLog = {}) } }
         compose.onNodeWithText("Use another VPN app").performClick()
         compose.awaitText("The server answers through another VPN, so the tunnel is off.")
+        compose.onNodeWithText("Retry").assertDoesNotExist()
+        route.reach = Reach.NOT_DIRECT
+        compose.runOnIdle { remote.check() }
+        compose.awaitText("Frigate is unreachable. Check your VPN connection.")
+        val checksBefore = route.checkedWithTunnel.size
         compose.onNodeWithText("Retry").performClick()
+        compose.awaitMain { route.checkedWithTunnel.size > checksBefore }
         assertNull(remote.tunnel)
         assertEquals(0, backend.permissionAsks.get())
     }
@@ -353,12 +363,12 @@ class RemoteAccessSettingsTest {
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Config(qualifiers = "w411dp-h891dp-xxhdpi")
     fun externalVpnStatusAndRetryAlignWithOtherRowTitles() {
-        show(tunnel = null, reach = Reach.NO_NETWORK)
+        show(tunnel = null, reach = Reach.NOT_DIRECT)
         compose.onNodeWithText("Use another VPN app").performClick()
-        compose.awaitText("No network connection. The app connects when you are back online.")
+        compose.awaitText("Frigate is unreachable. Check your VPN connection.")
         val toggleTitle = compose.onNodeWithText("Use another VPN app", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         val status = compose.onNodeWithText(
-            "No network connection. The app connects when you are back online.",
+            "Frigate is unreachable. Check your VPN connection.",
             useUnmergedTree = true,
         ).fetchSemanticsNode().boundsInRoot
         val retry = compose.onNodeWithText("Retry", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot

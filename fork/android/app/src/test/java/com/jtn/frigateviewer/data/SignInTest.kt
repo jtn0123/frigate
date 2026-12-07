@@ -258,4 +258,24 @@ class SignInTest {
         val settings = (result as SignInResult.SignedIn).settings
         assertFalse(base() in settings.noLoginConfirmed)
     }
+
+    @Test
+    fun signingInUsesFreshConnectionPoolInsteadOfSharedPool() = runTest {
+        useTls()
+        // Warm baseHttpClient's shared pool with a prior session request.
+        server.enqueue(MockResponse.Builder().body("0.18.3").build())
+        val previous = Session(ServerSettings(baseUrl = base(), selfSignedCert = true, certificatePin = fingerprint))
+        assertEquals("0.18.3", previous.api.version())
+        assertEquals(0, server.nextRequest().connectionIndex)
+
+        // A fresh sign-in opens its own connection rather than reusing the prior session's pool,
+        // and still shares that connection between /api/login and /api/fork/app/config.
+        enqueueLoginAndConfig()
+        signIn.signIn(ServerSettings(), url(), "admin", "secret", selfSignedCert = true, trustedFingerprint = fingerprint)
+
+        val requests = List(2) { server.nextRequest() }
+        assertEquals("Login and config share one fresh connection", setOf(1), requests.map { it.connectionIndex }.toSet())
+        assertEquals(listOf(0, 1), requests.map { it.exchangeIndex })
+        previous.client.connectionPool.evictAll()
+    }
 }

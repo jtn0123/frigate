@@ -188,6 +188,9 @@ internal class ReviewFetches(
         return scope.launch { fetchAll(api, started) }.also { running = it }
     }
 
+    /** The active catch-up job, if one is running or waiting. */
+    internal val pendingCatchUp: Job? get() = catchingUp?.takeIf { it.isActive }
+
     /**
      * Catches up with what changed lately, after the live feed reconnects,
      * the route to the server changes, or the fallback poll. Calls closer
@@ -203,7 +206,8 @@ internal class ReviewFetches(
         }
         val started = generation
         return scope.launch {
-            var wait = lastFetchAt?.let { it + MIN_GAP_MS - elapsed() } ?: 0
+            // Recover immediately after a failed review load instead of holding shared outage notices for MIN_GAP_MS.
+            var wait = if (status.failedResult != null) 0L else lastFetchAt?.let { it + MIN_GAP_MS - elapsed() } ?: 0
             do {
                 if (wait > 0) delay(wait)
                 // Asked for before this point, so covered by this fetch.

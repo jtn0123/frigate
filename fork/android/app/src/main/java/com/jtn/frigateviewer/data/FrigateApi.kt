@@ -24,6 +24,7 @@ import kotlinx.serialization.json.put
 import okhttp3.CacheControl
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -94,7 +95,11 @@ class FrigateApi(private val client: OkHttpClient, baseUrl: String) {
      * which is not followed.
      */
     suspend fun logout() = withContext(Dispatchers.IO) {
-        client.newBuilder().followRedirects(false).callTimeout(LOGOUT_TIMEOUT_SECONDS, TimeUnit.SECONDS).build()
+        client.newBuilder()
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+            .followRedirects(false)
+            .callTimeout(LOGOUT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .build()
             .newCall(Request.Builder().url(url("api/logout")).build())
             .execute()
             .close()

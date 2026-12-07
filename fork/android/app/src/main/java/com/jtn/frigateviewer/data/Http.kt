@@ -16,6 +16,7 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
+import okhttp3.ConnectionPool
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
@@ -106,8 +107,14 @@ fun buildHttpClient(auth: AuthToken?, pin: CertificatePin?, routes: CleartextRou
     return buildSessionClient(auth, pin, access)
 }
 
-internal fun buildSessionClient(auth: AuthToken?, pin: CertificatePin?, access: CleartextAccess?): OkHttpClient {
+internal fun buildSessionClient(
+    auth: AuthToken?,
+    pin: CertificatePin?,
+    access: CleartextAccess?,
+    connectionPool: ConnectionPool? = null,
+): OkHttpClient {
     val builder = baseHttpClient.newBuilder()
+    if (connectionPool != null) builder.connectionPool(connectionPool)
     // OkHttp asks the cookie jar on each hop of a redirect, WebSockets included, so the token goes only where it belongs.
     if (auth != null) builder.cookieJar(TokenCookieJar(auth, access))
     access?.configure(builder)

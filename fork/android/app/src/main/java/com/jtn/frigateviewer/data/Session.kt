@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import okhttp3.ConnectionPool
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 
@@ -21,11 +22,16 @@ class Session private constructor(
     val settingsFlow: StateFlow<ServerSettings> = settingsState.asStateFlow()
     val settings: ServerSettings get() = settingsState.value
 
-    private constructor(settings: ServerSettings, auth: AuthToken, access: CleartextAccess?) : this(
+    private constructor(
+        settings: ServerSettings,
+        auth: AuthToken,
+        access: CleartextAccess?,
+        connectionPool: ConnectionPool? = null,
+    ) : this(
         MutableStateFlow(settings),
         auth,
         // With no saved pin a self-signed server is not trusted; signing in again shows its certificate.
-        buildSessionClient(auth, if (settings.selfSignedCert) CertificatePin(settings.certificatePin) else null, access),
+        buildSessionClient(auth, if (settings.selfSignedCert) CertificatePin(settings.certificatePin) else null, access, connectionPool),
         access,
     )
 
@@ -39,8 +45,12 @@ class Session private constructor(
         settings.cleartextAccess(CleartextRoutes.unavailable),
     )
 
-    internal constructor(settings: ServerSettings, access: CleartextAccess?, renewed: (String) -> Unit = {}) :
-        this(settings, AuthToken(settings.baseUrl, settings.tokenCookie, settings.token, renewed), access)
+    internal constructor(
+        settings: ServerSettings,
+        access: CleartextAccess?,
+        connectionPool: ConnectionPool? = null,
+        renewed: (String) -> Unit = {},
+    ) : this(settings, AuthToken(settings.baseUrl, settings.tokenCookie, settings.token, renewed), access, connectionPool)
 
     internal fun isolated(token: String = this.token) = Session(settings.copy(token = token), access = cleartext)
 

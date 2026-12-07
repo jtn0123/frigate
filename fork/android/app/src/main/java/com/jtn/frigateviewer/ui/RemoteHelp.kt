@@ -384,7 +384,12 @@ internal fun RouteHelp(
     val status = when {
         shortUnreachable && remote.status == TunnelStatus.ExternalUnavailable -> uiText(R.string.wg_external_check_vpn)
         shortUnreachable && remote.status == TunnelStatus.FrigateUnreachable -> uiText(R.string.wg_peer_only_short)
-        shortUnreachable && (remote.status == TunnelStatus.NotSetUp || remote.status == TunnelStatus.Off) ->
+        shortUnreachable && (
+            remote.status == TunnelStatus.NotSetUp ||
+                remote.status == TunnelStatus.Off ||
+                remote.status == TunnelStatus.Home ||
+                remote.status == TunnelStatus.OtherVpn
+            ) ->
             uiText(R.string.wg_external_check_vpn).takeIf { allowWiFiman && remote.canOfferWiFiman }
         remote.status != TunnelStatus.NotSetUp -> statusText(remote.status)
         else -> null

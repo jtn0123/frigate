@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -89,7 +90,12 @@ internal fun ReviewDayPicker(
         IconButton(onClick = { previous?.let(choose) }, enabled = previous != null) {
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, stringResource(R.string.timeline_previous_day))
         }
-        TextButton(onClick = { choosing = true }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(vertical = 4.dp)) {
+        TextButton(
+            onClick = { choosing = true },
+            modifier = Modifier.weight(1f),
+            shape = RoundedCornerShape(8.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+        ) {
             Icon(Icons.Outlined.CalendarMonth, stringResource(R.string.review_pick_day))
             Column(Modifier.padding(start = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(status, textAlign = TextAlign.Center)

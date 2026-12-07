@@ -12,8 +12,10 @@ import com.jtn.frigateviewer.data.SignIn
 import com.jtn.frigateviewer.data.SignInResult
 import com.jtn.frigateviewer.tunnel.RemoteAccess
 import com.jtn.frigateviewer.tunnel.RouteDecision
+import com.jtn.frigateviewer.tunnel.TunnelStatus
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -66,36 +68,57 @@ internal class ViewerLogin(
         skipNextRouteCheck = false
         loggingIn = true
         scope.launch {
+            var externalRecheck: Job? = null
             try {
-                if (recheck && sameServerAddress(url, settings().baseUrl)) {
-                    remoteAccess?.takeIf { it.unreachable }?.check(reusePending = true)?.join()
-                }
+                externalRecheck = startRouteRecheck(recheck, url)
                 val loginRoute = route()
                 val result = signIn.signIn(settings(), url, user, password, selfSignedCert, trustedFingerprint, consentKey)
-                loginError = null
-                when (result) {
-                    is SignInResult.NeedsTrust ->
-                        pendingCertificate = PendingCertificate(result.fingerprint, result.changed, url, user, password)
-                    is SignInResult.NeedsHttpConsent ->
-                        pendingHttpLogin =
-                            PendingHttpLogin(result.host, url, user, password, result.networkKey, result.kind)
-                    is SignInResult.SignedIn -> connected(result, loginRoute)
-                }
+                externalRecheck?.join()
+                handleSignInResult(result, if (externalRecheck != null) route() else loginRoute, url, user, password)
             } catch (_: AuthException) {
-                loginError = if (user.isBlank()) {
-                    uiText(R.string.login_needs_user)
-                } else {
-                    uiText(R.string.login_wrong_password)
-                }
+                loginError = uiText(if (user.isBlank()) R.string.login_needs_user else R.string.login_wrong_password)
             } catch (e: InsecureLoginException) {
                 loginError = uiText(R.string.login_insecure_http, e.host)
             } catch (e: IOException) {
+                externalRecheck?.join()
                 loginError = describeLoginError(e)
             } catch (e: IllegalArgumentException) {
                 // An address that cannot be parsed, or a reply that is not Frigate's.
                 loginError = describeLoginError(e)
             } finally {
                 loggingIn = false
+            }
+        }
+    }
+
+    private suspend fun startRouteRecheck(recheck: Boolean, url: String): Job? {
+        val remote = remoteAccess?.takeIf { recheck && sameServerAddress(url, settings().baseUrl) && it.unreachable }
+            ?: return null
+        // External VPN mode does not manage routing, so run its route probe alongside sign-in
+        // instead of adding the probe wait before the login request.
+        if (remote.externalVpn && !remote.manualStart) return remote.check(reusePending = true)
+        remote.check(reusePending = true).join()
+        return null
+    }
+
+    private suspend fun handleSignInResult(
+        result: SignInResult,
+        loginRoute: RouteDecision,
+        url: String,
+        user: String,
+        password: String,
+    ) {
+        loginError = null
+        when (result) {
+            is SignInResult.NeedsTrust ->
+                pendingCertificate = PendingCertificate(result.fingerprint, result.changed, url, user, password)
+            is SignInResult.NeedsHttpConsent ->
+                pendingHttpLogin = PendingHttpLogin(result.host, url, user, password, result.networkKey, result.kind)
+            is SignInResult.SignedIn -> {
+                if (remoteAccess?.externalVpn == true && remoteAccess.status == TunnelStatus.ExternalUnavailable) {
+                    remoteAccess.outage.observeReachable()
+                }
+                connected(result, loginRoute)
             }
         }
     }

@@ -2,7 +2,9 @@ package com.jtn.frigateviewer.data
 
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** What signing in came to. Failures are thrown: [AuthException] for a refused login. */
@@ -91,24 +93,35 @@ class SignIn internal constructor(
 
     /** Logs in to the server [probe] names, trusting the certificate it pins, and checks the result works. */
     private suspend fun signIn(previous: ServerSettings, probe: ServerSettings, user: String, password: String): SignInResult {
-        val login = if (user.isBlank()) {
-            null
-        } else {
-            apiFor(Session(probe, probe.cleartextAccess(routes, passwordLogin = true))).login(user.trim(), password)
+        // Each sign-in attempt uses its own pool so it cannot pick up a dead HTTP/2 connection
+        // left behind by a signed-out session, while still reusing one TLS handshake across login and config.
+        val pool = ConnectionPool()
+        return try {
+            val login = if (user.isBlank()) {
+                null
+            } else {
+                apiFor(Session(probe, probe.cleartextAccess(routes, passwordLogin = true), connectionPool = pool))
+                    .login(user.trim(), password)
+            }
+            val settings = previous.copy(
+                baseUrl = probe.baseUrl,
+                username = user.trim(),
+                token = login?.token.orEmpty(),
+                tokenCookie = login?.cookieName ?: ServerSettings.DEFAULT_TOKEN_COOKIE,
+                selfSignedCert = probe.selfSignedCert,
+                certificatePin = probe.certificatePin,
+                signedOut = false,
+                trustedNetworks = probe.trustedNetworks,
+                noLoginConfirmed = if (user.isBlank()) previous.noLoginConfirmed + probe.baseUrl else previous.noLoginConfirmed,
+            )
+            // Prove the credentials work before they are saved.
+            SignInResult.SignedIn(
+                settings,
+                apiFor(Session(settings, settings.cleartextAccess(routes), connectionPool = pool)).config(),
+            )
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) { pool.evictAll() }
         }
-        val settings = previous.copy(
-            baseUrl = probe.baseUrl,
-            username = user.trim(),
-            token = login?.token.orEmpty(),
-            tokenCookie = login?.cookieName ?: ServerSettings.DEFAULT_TOKEN_COOKIE,
-            selfSignedCert = probe.selfSignedCert,
-            certificatePin = probe.certificatePin,
-            signedOut = false,
-            trustedNetworks = probe.trustedNetworks,
-            noLoginConfirmed = if (user.isBlank()) previous.noLoginConfirmed + probe.baseUrl else previous.noLoginConfirmed,
-        )
-        // Prove the credentials work before they are saved.
-        return SignInResult.SignedIn(settings, apiFor(Session(settings, settings.cleartextAccess(routes))).config())
     }
 }
 

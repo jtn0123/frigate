@@ -308,13 +308,13 @@ private fun TimelinePlayback(
     LaunchedEffect(playback, confirmedOutage, activeGap, playback.playbackState, playback.error) {
         val canPauseBuffering = confirmedOutage && activeGap == null && playback.error == null
         if (canPauseBuffering && playback.playbackState == Player.STATE_BUFFERING) {
-            playback.outagePaused = true
-            playback.player.stop()
+            playback.pauseForOutage()
         } else if (!confirmedOutage && playback.outagePaused) {
-            playback.outagePaused = false
             reloadTimelineData()
             if (activeGap == null && playback.error == null) {
-                playback.player.prepare()
+                playback.resumeFromOutage()
+            } else {
+                playback.outagePaused = false
             }
         }
     }
@@ -396,11 +396,13 @@ private fun TimelinePlayback(
         val offset = known?.positionAt(at.longValue.toDouble())
         when {
             offset != null && playback.error == null && gap == null -> {
+                playback.recordSeekPosition(offset)
                 playback.player.seekTo(offset)
                 at.longValue = known.wallAt(offset).toLong()
             }
             playFrom == at.longValue -> {
                 if (gap == null) {
+                    playback.recordSeekPosition(0L)
                     playback.player.seekTo(0)
                     if (playback.error != null) {
                         playback.performRetry()
@@ -431,8 +433,9 @@ private fun TimelinePlayback(
             // Cancel a stuck buffering load immediately instead of waiting for ExoPlayer's retries.
             activeGap == null && playback.player.playbackState != Player.STATE_READY &&
                 playback.player.playbackState != Player.STATE_ENDED -> {
+                playback.captureRecoveryPosition()
                 playback.player.stop()
-                playback.player.prepare()
+                playback.resumeFromOutage()
             }
         }
     }
