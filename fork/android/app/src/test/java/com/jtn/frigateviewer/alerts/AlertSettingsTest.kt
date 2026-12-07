@@ -2,6 +2,7 @@ package com.jtn.frigateviewer.alerts
 
 import android.Manifest
 import android.app.Application
+import android.app.NotificationManager
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
@@ -56,6 +57,8 @@ import mockwebserver3.junit4.MockWebServerRule
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -119,8 +122,12 @@ class AlertSettingsTest {
             MockResponse.Builder().addHeader("Date", "Thu, 01 Jan 1970 00:01:40 GMT")
                 .body("""{"allowed_cameras":["yard"]}""").build(),
         )
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val manager = app.getSystemService(NotificationManager::class.java)
         compose.onNodeWithText("Choose cameras").performClick()
         compose.awaitText("YARD")
+        compose.onNodeWithText("No successful check yet").assertDoesNotExist()
+        assertNull(manager.getNotificationChannel("camera_alerts"))
         val toggle = compose.onNodeWithText("YARD")
         toggle.assertIsOff()
         assertEquals(0, requests)
@@ -128,19 +135,49 @@ class AlertSettingsTest {
         assertEquals(1, requests)
         compose.runOnIdle { registry.dispatchResult(code, false) }
         toggle.assertIsOff()
+        assertNull(manager.getNotificationChannel("camera_alerts"))
         compose.onNodeWithText("Allow notifications in Android settings").assertExists()
         toggle.performClick()
         assertEquals(2, requests)
-        shadowOf(ApplicationProvider.getApplicationContext<Application>()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
         compose.runOnIdle { registry.dispatchResult(code, true) }
         compose.awaitText("Alert notifications on")
+        compose.onNodeWithText("No successful check yet").assertExists()
+        assertSilentChannelCreated(manager)
         toggle.assertIsOn()
         val enabled = savedSettings().cameraAlerts.getValue("yard")
         assertTrue(enabled.enabledServerMs!! in 100_000L..160_000L)
         saveObjectFiltersWithKeyboardAndButton()
+        assertChannelPreservedAcrossOptOut(manager, toggle)
+        assertEquals(2, requests)
+    }
+
+    private fun assertSilentChannelCreated(manager: NotificationManager) {
+        val channel = manager.getNotificationChannel("camera_alerts")
+        assertNotNull(channel)
+        assertEquals(NotificationManager.IMPORTANCE_LOW, channel.importance)
+        assertFalse(channel.canShowBadge())
+        assertNull(channel.sound)
+        assertTrue(manager.activeNotifications.isEmpty())
+    }
+
+    private fun assertChannelPreservedAcrossOptOut(
+        manager: NotificationManager,
+        toggle: androidx.compose.ui.test.SemanticsNodeInteraction,
+    ) {
+        // Turning all cameras off keeps user-tuned channel settings and posts no notification.
+        manager.getNotificationChannel("camera_alerts")!!.importance = NotificationManager.IMPORTANCE_DEFAULT
         toggle.performClick()
         compose.awaitText("Alert notifications off")
-        assertEquals(2, requests)
+        compose.onNodeWithText("No successful check yet").assertDoesNotExist()
+        assertEquals(NotificationManager.IMPORTANCE_DEFAULT, manager.getNotificationChannel("camera_alerts")?.importance)
+        assertTrue(manager.activeNotifications.isEmpty())
+        toggle.performClick()
+        compose.awaitText("Alert notifications on")
+        assertEquals(NotificationManager.IMPORTANCE_DEFAULT, manager.getNotificationChannel("camera_alerts")?.importance)
+        assertTrue(manager.activeNotifications.isEmpty())
+        toggle.performClick()
+        compose.awaitText("Alert notifications off")
     }
 
     private fun savedSettings() = store.settings.awaitValue("saved alert settings", between = { runMainLooper() })

@@ -24,6 +24,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -225,6 +226,24 @@ class PlaybackTest {
         compose.runOnIdle { player.playing = true }
         idleMain()
         compose.onNodeWithText("Save this frame").assertDoesNotExist()
+    }
+
+    @Test
+    fun savePausedFrameCanBeDismissedAndReturnsAfterPlaybackResumes() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val url = serverRule.server.url("/vod/porch/start/100/end/105/index.m3u8").toString()
+        val api = session().api
+        val player = FakePlayer(url)
+        compose.setContent { SavePausedFrame(api, null, player, AndroidMediaFiles(context)) }
+        compose.onNodeWithText("Save this frame").assertExists()
+        compose.onNodeWithContentDescription("Dismiss save frame").performClick()
+        compose.onNodeWithText("Save this frame").assertDoesNotExist()
+
+        compose.runOnIdle { player.playing = true }
+        idleMain()
+        compose.runOnIdle { player.playing = false }
+        idleMain()
+        compose.onNodeWithText("Save this frame").assertExists()
     }
 
     @Test

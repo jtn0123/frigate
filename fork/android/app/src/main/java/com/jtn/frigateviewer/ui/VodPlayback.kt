@@ -31,6 +31,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -42,8 +43,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -70,6 +75,7 @@ import java.net.HttpURLConnection.HTTP_BAD_GATEWAY
 import java.net.HttpURLConnection.HTTP_FORBIDDEN
 import java.net.HttpURLConnection.HTTP_NOT_FOUND
 import java.net.HttpURLConnection.HTTP_UNAUTHORIZED
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 /** A recording's player, and why it could not play when it could not. */
@@ -301,6 +307,12 @@ internal fun VodVideo(
     key(playback) {
         val zoom = playback.zoom
         var view by remember { mutableStateOf<PlayerView?>(null) }
+        var controlsVisible by remember { mutableStateOf(false) }
+        var centerControlsTop by remember { mutableStateOf<Int?>(null) }
+        var saveSlotTop by remember { mutableIntStateOf(0) }
+        val density = LocalDensity.current
+        val minBubbleHeight = remember(density) { with(density) { 52.dp.roundToPx() } }
+        var measuredBubbleHeight by remember(density) { mutableIntStateOf(0) }
         Box(modifier) {
             AndroidView(
                 factory = { ctx ->
@@ -312,6 +324,30 @@ internal fun VodVideo(
                                 setContent { Box(Modifier.fillMaxSize().zoomGestures(zoom) { this@playerView.performClick() }) }
                             },
                         )
+                        fun centerButtonsTop(): Int? {
+                            val controls = findViewById<View>(androidx.media3.ui.R.id.exo_center_controls) ?: return null
+                            return if (controls.height > 0) controls.topIn(this) + controls.paddingTop else null
+                        }
+                        setControllerVisibilityListener(
+                            PlayerView.ControllerVisibilityListener { visibility ->
+                                controlsVisible = visibility == View.VISIBLE
+                                centerControlsTop = centerButtonsTop()
+                            },
+                        )
+                        findViewById<View>(androidx.media3.ui.R.id.exo_center_controls)?.addOnLayoutChangeListener {
+                                _,
+                                _,
+                                _,
+                                _,
+                                _,
+                                _,
+                                _,
+                                _,
+                                _,
+                            ->
+                            centerControlsTop = centerButtonsTop()
+                        }
+                        controlsVisible = isControllerFullyVisible
                         view = this
                     }
                 },
@@ -340,13 +376,14 @@ internal fun VodVideo(
             } else {
                 val playerView = view
                 if (playerView != null) {
-                    val controlsInset = if (fullscreenBar) {
+                    val zoomInset = if (fullscreenBar) {
                         Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
                             .padding(start = 4.dp, top = 60.dp, end = 4.dp)
                     } else {
                         Modifier.padding(top = 48.dp)
                     }
-                    Box(Modifier.align(Alignment.TopEnd).then(controlsInset)) {
+                    val saveInset = if (fullscreenBar) zoomInset else Modifier
+                    Box(Modifier.align(Alignment.TopEnd).then(zoomInset)) {
                         OverlayIconButton(
                             if (zoom.zoomed) Icons.Outlined.ZoomOut else Icons.Outlined.ZoomIn,
                             stringResource(if (zoom.zoomed) R.string.frame_reset_zoom else R.string.cam_zoom_in),
@@ -356,14 +393,25 @@ internal fun VodVideo(
                         }
                     }
                     if (playback.api != null && media != null) {
-                        SavePausedFrame(
-                            playback.api,
-                            playerView.videoSurfaceView as? TextureView,
-                            playback.player,
-                            media,
-                            Modifier.align(Alignment.TopStart).then(controlsInset),
-                            cameraLabel = frameCamera,
-                        )
+                        val bubbleHeight = maxOf(minBubbleHeight, measuredBubbleHeight)
+                        val buttonsTop = centerControlsTop
+                        val clearsControls = !controlsVisible || buttonsTop == null || saveSlotTop + bubbleHeight <= buttonsTop
+                        Box(
+                            Modifier
+                                .align(Alignment.TopStart)
+                                .then(saveInset)
+                                .onGloballyPositioned { coords -> saveSlotTop = coords.positionInParent().y.roundToInt() },
+                        ) {
+                            SavePausedFrame(
+                                playback.api,
+                                playerView.videoSurfaceView as? TextureView,
+                                playback.player,
+                                media,
+                                Modifier.onSizeChanged { if (it.height > 0) measuredBubbleHeight = it.height },
+                                cameraLabel = frameCamera,
+                                visible = clearsControls,
+                            )
+                        }
                     }
                 }
             }
@@ -424,6 +472,17 @@ private fun StopWhileBackgrounded(player: Player, intent: VodResume) {
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
+}
+
+/** Distance in pixels from [ancestor]'s top edge down to this view's top edge. */
+private fun View.topIn(ancestor: View): Int {
+    var top = 0
+    var current: View? = this
+    while (current != null && current !== ancestor) {
+        top += current.top
+        current = current.parent as? View
+    }
+    return if (current === ancestor) top else 0
 }
 
 /** An automatic handoff is appropriate only when playback reached its end with play still requested. */

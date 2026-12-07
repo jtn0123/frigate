@@ -80,7 +80,8 @@ internal class AlertNotifications(private val context: Context) {
         else -> context.resources.getQuantityString(R.plurals.alert_summary_objects, batch.count, batch.count, labels)
     }
 
-    private fun ensureChannel() {
+    fun ensureChannel() {
+        if (manager.getNotificationChannel(CHANNEL) != null) return
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, context.getString(R.string.alert_title), NotificationManager.IMPORTANCE_LOW).apply {
                 description = context.getString(R.string.alert_channel_detail)
