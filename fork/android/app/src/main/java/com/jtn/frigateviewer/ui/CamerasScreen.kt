@@ -238,15 +238,15 @@ internal fun CameraTile(
     }
     // Its picture is out of date, so a screen reader says so as well as the tag on it. Derived,
     // so each new picture does not compose the tile again, only a change of what is said.
-    // While an outage notice shows above the grid, drop the tile's own stale-picture age so tiles
-    // stay quiet and never disagree with the notice; keep server-confirmed offline and unavailable labels.
+    // While an outage notice shows above the grid, drop only the tile's stale-picture age so tiles
+    // stay quiet and never disagree with the notice; keep offline, cached, and unavailable labels.
     val snapshots = LocalSnapshots.current
     val showPictureAge = !outage
     val pictureStatus by remember(snapshots, camera.name, camera.enabled, showPictureAge) {
         derivedStateOf {
             snapshots?.get(camera.name)
-                ?.takeIf { camera.enabled && (showPictureAge || it.offlinePreview || it.frame == null) }
-                ?.label
+                ?.takeIf { camera.enabled }
+                ?.label(showStaleAge = showPictureAge)
                 ?.resolve(res)
         }
     }

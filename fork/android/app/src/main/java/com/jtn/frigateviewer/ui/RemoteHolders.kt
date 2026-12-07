@@ -72,7 +72,11 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
         refreshing = true
     }
 
-    fun <T> finish(previous: Remote<T>, result: Remote<T>): Remote<T> {
+    fun <T> finish(
+        previous: Remote<T>,
+        result: Remote<T>,
+        startedNetworkGeneration: Int = networkGeneration(),
+    ): Remote<T> {
         refreshing = false
         if (result is Remote.Ready) updatedAt = clock()
         val retain = previous is Remote.Ready && result is Remote.Failed && result.failure.canKeepCached
@@ -82,7 +86,7 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
         val timedOut = retain && result.failure == Failure.Timeout
         consecutiveTimeouts = if (timedOut) consecutiveTimeouts + 1 else 0
         timeoutOutageSignal = if (timedOut) outageSignal() else 0
-        failureNetworkGeneration = if (result is Remote.Failed) networkGeneration() else -1
+        failureNetworkGeneration = if (result is Remote.Failed) startedNetworkGeneration else -1
         onStateChanged()
         return if (retain) previous else result
     }
@@ -92,14 +96,14 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
     }
 
     /** Keeps a cached list's failure reason in sync when a later paged read fails. */
-    fun updateCachedFailure(failure: Failure) {
+    fun updateCachedFailure(failure: Failure, startedNetworkGeneration: Int = networkGeneration()) {
         if (cachedAt != null) {
             lastFailure = failure
             failedResult = failure
             val timedOut = failure == Failure.Timeout
             consecutiveTimeouts = if (timedOut) consecutiveTimeouts + 1 else 0
             timeoutOutageSignal = if (timedOut) outageSignal() else 0
-            failureNetworkGeneration = networkGeneration()
+            failureNetworkGeneration = startedNetworkGeneration
             onStateChanged()
         }
     }
@@ -131,6 +135,7 @@ internal fun AppViewModel.wireOutageSignals(liveFeed: LiveFeed) {
     val sync = { syncObservedOutage(remote) }
     startup.status.onStateChanged = sync
     reviewStore.fetches.status.onStateChanged = sync
+    startup.onEnd = { remote.outage.reportObserved(ObservedOutage.NONE) }
 }
 
 internal fun AppViewModel.syncObservedOutage(remote: RemoteAccess) {
@@ -140,7 +145,7 @@ internal fun AppViewModel.syncObservedOutage(remote: RemoteAccess) {
         remote.outage.reportObserved(ObservedOutage.NONE)
         return
     }
-    val outage = if (hasTransportUnreachableOnCurrentNetwork) ObservedOutage.UNREACHABLE else ObservedOutage.SERVER_ERROR
+    val outage = if (hasTransportUnreachableOnCurrentNetwork) ObservedOutage.UNREACHABLE else ObservedOutage.UNCONFIRMED
     remote.outage.reportObserved(outage, remote.networkGeneration)
 }
 

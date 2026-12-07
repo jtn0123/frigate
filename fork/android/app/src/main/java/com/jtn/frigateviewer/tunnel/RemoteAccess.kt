@@ -21,7 +21,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /** Outage observed by app loads while remote access is not managing the route. */
-enum class ObservedOutage { NONE, SERVER_ERROR, UNREACHABLE }
+enum class ObservedOutage { NONE, UNCONFIRMED, UNREACHABLE }
 
 /** Where the tunnel stands, for Settings. */
 sealed interface TunnelStatus {
@@ -648,19 +648,23 @@ private class NetworkTracker(initial: RouteNetwork) {
         private set
     var generation by mutableIntStateOf(0)
         private set
+    private var initialized = false
     private var lastKey: Any? = null
-    private var pendingChange = false
+    private var bumpedByWatch = false
 
     fun markChanged() {
-        pendingChange = true
+        bumpedByWatch = true
+        generation++
     }
 
     fun update(next: RouteNetwork, key: Any?) {
-        val transitioned = pendingChange || state.hasNetwork != next.hasNetwork || (lastKey != null && key != lastKey)
-        pendingChange = false
+        val transitioned = initialized && (state != next || key != lastKey)
+        initialized = true
+        val alreadyBumped = bumpedByWatch
+        bumpedByWatch = false
         lastKey = key
         state = next
-        if (transitioned) generation++
+        if (transitioned && !alreadyBumped) generation++
     }
 }
 

@@ -130,8 +130,12 @@ internal class ReviewFetches(
         refreshing = false
     }
 
-    private fun finishRows(previous: Remote<List<ReviewItem>>, rows: Remote<List<ReviewItem>>) {
-        val next = status.finish(previous, rows)
+    private fun finishRows(
+        previous: Remote<List<ReviewItem>>,
+        rows: Remote<List<ReviewItem>>,
+        startedNetworkGeneration: Int = status.networkGeneration(),
+    ) {
+        val next = status.finish(previous, rows, startedNetworkGeneration)
         if (next is Remote.Failed) paging.reset()
         olderFailure = null
         lastFailedAt = if (status.cachedAt != null) clock() else null
@@ -148,16 +152,17 @@ internal class ReviewFetches(
         val started = generation
         return scope.launch {
             try {
+                val startedNetwork = status.networkGeneration()
                 val result = read { api.olderReviews(window(), next, limit) { serverNow() / 1000 - REVIEW_DAY_SECONDS } }
                 if (started != generation) return@launch
                 val previous = held()
                 val rows = result.map { page -> paging.olderRows(page, previous, next) }
                 if (rows is Remote.Failed && rows.failure.canKeepCached && previous is Remote.Ready) {
                     olderFailure = rows.failure
-                    status.updateCachedFailure(rows.failure)
+                    status.updateCachedFailure(rows.failure, startedNetwork)
                     if (status.cachedAt != null) lastFailedAt = clock()
                 } else {
-                    finishRows(previous, rows)
+                    finishRows(previous, rows, startedNetwork)
                 }
             } finally {
                 if (started == generation) refreshing = false
@@ -209,6 +214,7 @@ internal class ReviewFetches(
         val newest = list?.maxOfOrNull { it.startTime }
         val fullDue = lastFullAt.let { it == null || elapsed() - it >= FULL_EVERY_MS }
         val whole = newest == null || fullDue
+        val startedNetwork = status.networkGeneration()
         val fresh = if (whole) {
             null
         } else {
@@ -238,17 +244,19 @@ internal class ReviewFetches(
                                 serverNow() / 1000.0 - REVIEW_DAY_SECONDS,
                             )
                         },
+                        startedNetwork,
                     ),
                     true,
                 )
             }
-            fresh is Remote.Failed -> finishRows(held(), fresh)
+            fresh is Remote.Failed -> finishRows(held(), fresh, startedNetwork)
         }
     }
 
     /** Runs a whole fetch; [refreshing] is already set. */
     private suspend fun fetchAll(api: FrigateApi, started: Int, keepExpanded: Boolean = false) {
         try {
+            val startedNetwork = status.networkGeneration()
             val at = elapsed()
             lastFetchAt = at
             val hadCompleteDay = held() is Remote.Ready && !capped
@@ -261,7 +269,7 @@ internal class ReviewFetches(
                         val previous = held()
                         val next = Remote.Ready(page.withCached((previous as? Remote.Ready)?.value.orEmpty()))
                         // Older cached rows keep their last successful timestamp until the refresh finishes.
-                        show(if (previous is Remote.Ready) next else status.finish(previous, next), false)
+                        show(if (previous is Remote.Ready) next else status.finish(previous, next, startedNetwork), false)
                     }
                 }
             }
@@ -272,7 +280,7 @@ internal class ReviewFetches(
                 val cutoff = if (keepExpanded) serverNow() / 1000.0 - REVIEW_DAY_SECONDS else Double.NEGATIVE_INFINITY
                 paging.refreshedRows(page, previous, keepExpanded, cutoff)
             }
-            finishRows(previous, rows)
+            finishRows(previous, rows, startedNetwork)
         } finally {
             if (started == generation) refreshing = false
         }

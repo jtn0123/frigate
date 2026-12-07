@@ -74,7 +74,7 @@ fun LiveFrame(
             showSpinner -> CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
         }
         // A cached offline frame is labeled even before the first tile measurement.
-        snapshot.label?.takeIf { current != null && (showStaleLabel || snapshot.offlinePreview) }?.let { label ->
+        snapshot.label(showStaleAge = showStaleLabel)?.takeIf { current != null }?.let { label ->
             OverlayTag(
                 label.resolve(),
                 Modifier.align(Alignment.Center),

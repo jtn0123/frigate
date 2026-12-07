@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.ui
 
+import android.graphics.BitmapFactory
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
@@ -11,13 +12,17 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
+import com.jtn.frigateviewer.data.Camera
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ServerSettings
+import com.jtn.frigateviewer.data.StartupGrid
 import com.jtn.frigateviewer.data.TunnelSettings
+import com.jtn.frigateviewer.data.pictureOwner
 import com.jtn.frigateviewer.runMainLooper
 import com.jtn.frigateviewer.tunnel.FakeBackend
 import com.jtn.frigateviewer.tunnel.FakeRoute
+import com.jtn.frigateviewer.tunnel.ObservedOutage
 import com.jtn.frigateviewer.tunnel.Reach
 import com.jtn.frigateviewer.tunnel.RemoteAccess
 import com.jtn.frigateviewer.tunnel.TunnelStatus
@@ -26,6 +31,7 @@ import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,7 +48,9 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.Buffer
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -219,6 +227,246 @@ class CamerasOutagePolishTest {
         // Settings > Remote access shows the same unreachable status on the disabled tunnel row.
         compose.runOnIdle { vm.nav.tab = Tab.SETTINGS }
         compose.awaitText("Frigate is unreachable. Check your VPN connection.")
+    }
+
+    @Test
+    fun wifiToMobileSwitchViaWatchCallbackAndBackgroundVpnChangeBumpGeneration() {
+        val mode = AtomicReference("ok")
+        val holdReload = AtomicReference<CountDownLatch?>(null)
+        val reloadStarted = AtomicReference(CountDownLatch(1))
+        server.server.dispatcher = latchedOutageDispatcher(mode, holdReload, reloadStarted)
+        val (vm, remote, route) = appWithRemote("wifi-mobile.preferences_pb", externalVpn = false, initialReach = Reach.DIRECT)
+        route.network = "wifi"
+        compose.awaitMain { vm.startup.confirmed != null && remote.status == TunnelStatus.NotSetUp }
+
+        // Fail on Wi-Fi: WiFiman and VPN hint show.
+        mode.set("offline")
+        compose.runOnIdle {
+            vm.refreshCameras()
+            vm.refreshReviews()
+        }
+        compose.awaitText("Open WiFiman")
+        compose.onNodeWithText("Check your VPN connection.").assertIsDisplayed()
+
+        // Switch Wi-Fi -> mobile via watch callback: generation bumps immediately in markChanged(), hiding WiFiman
+        // until the mobile reload fails.
+        val latch = CountDownLatch(1)
+        reloadStarted.set(CountDownLatch(1))
+        holdReload.set(latch)
+        val beforeGen = remote.networkGeneration
+        try {
+            route.network = "mobile"
+            route.onChange?.invoke()
+            compose.awaitMain { remote.networkGeneration == beforeGen + 1 }
+            compose.onNodeWithText("Open WiFiman").assertDoesNotExist()
+            compose.onNodeWithText("Check your VPN connection.").assertDoesNotExist()
+            compose.awaitMain { reloadStarted.get().count == 0L }
+            compose.onNodeWithText("Open WiFiman").assertDoesNotExist()
+        } finally {
+            holdReload.set(null)
+            latch.countDown()
+        }
+        compose.awaitText("Open WiFiman")
+        compose.onNodeWithText("Check your VPN connection.").assertIsDisplayed()
+
+        // Background VPN change (null key + otherVpn flip) is detected by update() on foreground return.
+        val genBeforeBg = remote.networkGeneration
+        compose.runOnIdle { remote.background() }
+        compose.awaitMain { remote.status == TunnelStatus.Inactive }
+        route.otherVpn = true
+        route.network = null
+        compose.runOnIdle { remote.foreground() }
+        compose.awaitMain { remote.status == TunnelStatus.NotSetUp && remote.otherVpnActive }
+        assertEquals(genBeforeBg + 1, remote.networkGeneration)
+        compose.runOnIdle { remote.background() }
+        compose.awaitMain { remote.status == TunnelStatus.Inactive }
+        route.otherVpn = false
+        compose.runOnIdle { remote.foreground() }
+        compose.awaitMain { remote.status == TunnelStatus.NotSetUp && !remote.otherVpnActive }
+        assertEquals(genBeforeBg + 2, remote.networkGeneration)
+    }
+
+    @Test
+    fun lateOldNetworkReviewFailureDoesNotOfferWiFimanOnNewNetwork() {
+        val holdReview = AtomicReference<CountDownLatch?>(null)
+        val reviewStarted = CountDownLatch(1)
+        val reviewFails = AtomicBoolean(false)
+        server.server.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest) = when (request.url.encodedPath) {
+                "/api/fork/app/config" -> json(singleCamera)
+                "/api/review" -> {
+                    holdReview.get()?.let { latch ->
+                        reviewStarted.countDown()
+                        check(latch.await(10, TimeUnit.SECONDS))
+                    }
+                    if (reviewFails.get()) MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build() else json("[]")
+                }
+                "/api/version" -> json("0.18.3")
+                else -> json("{}")
+            }
+        }
+        val (vm, remote, route) = appWithRemote("late-failure.preferences_pb", externalVpn = false, initialReach = Reach.DIRECT)
+        route.network = "wifi"
+        compose.awaitMain { vm.startup.confirmed != null && vm.reviews is Remote.Ready }
+
+        // Start a review fetch on Wi-Fi, switch to mobile while it is in flight, then fail the old Wi-Fi fetch.
+        val latch = CountDownLatch(1)
+        holdReview.set(latch)
+        reviewFails.set(true)
+        val beforeGen = remote.networkGeneration
+        try {
+            compose.runOnIdle { vm.refreshReviews() }
+            assertTrue("Old-network review read should start", reviewStarted.await(5, TimeUnit.SECONDS))
+            route.network = "mobile"
+            route.onChange?.invoke()
+            compose.awaitMain { remote.networkGeneration == beforeGen + 1 }
+        } finally {
+            holdReview.set(null)
+            latch.countDown()
+        }
+        compose.awaitMain { vm.reviewStore.fetches.status.lastFailure == Failure.Offline }
+        assertEquals(beforeGen, vm.reviewStore.fetches.status.failureNetworkGeneration)
+        compose.awaitText("Can't reach Frigate", substring = true)
+        compose.onNodeWithText("Open WiFiman").assertDoesNotExist()
+        compose.onNodeWithText("Check your VPN connection.").assertDoesNotExist()
+    }
+
+    @Test
+    fun coldStartWithoutCacheShowsWiFimanAfterWatchChangeWithoutRetry() {
+        val configCalls = AtomicInteger()
+        server.server.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest) = when (request.url.encodedPath) {
+                "/api/fork/app/config" -> {
+                    configCalls.incrementAndGet()
+                    MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build()
+                }
+                "/api/review" -> MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build()
+                "/api/version" -> json("0.18.3")
+                else -> json("{}")
+            }
+        }
+        val (vm, remote, route) = appWithRemote("cold-watch.preferences_pb", externalVpn = false, initialReach = Reach.NOT_DIRECT)
+        route.network = "wifi"
+        compose.awaitMain { vm.cameras is Remote.Failed && remote.status == TunnelStatus.NotSetUp }
+
+        // Watch callback bumps generation immediately; a failure on the new network during the 1s settle
+        // stays current after settle finishes so WiFiman and the VPN hint show without tapping Retry.
+        val beforeCalls = configCalls.get()
+        route.network = "mobile"
+        route.onChange?.invoke()
+        compose.awaitMain { remote.networkGeneration >= 1 }
+        compose.runOnIdle { vm.refreshCameras() }
+        compose.awaitMain { configCalls.get() > beforeCalls && vm.cameras is Remote.Failed }
+        val genDuringSettle = remote.networkGeneration
+        compose.mainClock.advanceTimeBy(1_200)
+        compose.waitForIdle()
+        assertEquals(genDuringSettle, remote.networkGeneration)
+        compose.awaitText("Can't reach Frigate")
+        compose.onNodeWithText("Check your VPN connection.").assertIsDisplayed()
+        compose.onNodeWithText("Open WiFiman").assertIsDisplayed()
+    }
+
+    @Test
+    fun outageKeepsCachedPictureLabelAndRestoresLastSeenAfterRecovery() {
+        var now = 1_000_000L
+        val outageDown = AtomicBoolean(true)
+        val pictureDown = AtomicBoolean(true)
+        val snapshots = Snapshots(clock = { now })
+        server.server.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest) = when (request.url.encodedPath) {
+                "/api/fork/app/config" -> if (outageDown.get()) json("{}", 503) else json(singleCamera)
+                "/api/review" -> if (outageDown.get()) json("{}", 503) else json("[]")
+                "/api/front/latest.jpg" -> if (pictureDown.get()) json("{}", 503) else drivewayResponse()
+                "/api/version" -> json("0.18.3")
+                else -> json("{}")
+            }
+        }
+        useDefaultNetwork(networkCapabilities(metered = false))
+        val store = testSettingsStore(File(temp.root, "cached-recovery.preferences_pb"), scope)
+        store.startup.frames.directory = temp.newFolder()
+        runBlocking {
+            val owner = store.save(ServerSettings(baseUrl = server.server.url("/").toString()))
+            val saved = Camera("front", "Front", 1, true, emptyMap(), 16, 9)
+            store.startup.save(owner, StartupGrid(owner.pictureOwner, now - 120_000L, listOf(saved)))
+            val bitmap = BitmapFactory.decodeByteArray(ScreenshotTest.driveway, 0, ScreenshotTest.driveway.size)
+            requireNotNull(store.startup.frames.pictures(owner)).save("front", bitmap, now - 120_000L, offline = false)
+        }
+        val vm = AppViewModel(SavedStateHandle(), store, snapshots = snapshots).also { model ->
+            scope.coroutineContext.job.invokeOnCompletion { model.viewModelScope.cancel() }
+        }
+        compose.setContent { FrigateTheme { App(vm) } }
+
+        // Restored cached picture during an outage keeps "Last available image" visible and spoken, not "Last seen".
+        compose.awaitMain { vm.cameraStatus.lastFailure != null && vm.snapshots["front"].failed && vm.snapshots["front"].cached }
+        compose.onNodeWithText("Last available image", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("Last seen", substring = true, useUnmergedTree = true).assertDoesNotExist()
+        val cachedDesc = compose.onNode(hasContentDescription("Front", substring = true))
+            .fetchSemanticsNode().config[SemanticsProperties.ContentDescription].single()
+        assertTrue(cachedDesc, "last available image" in cachedDesc)
+
+        // Recover server and picture, then fail only the camera picture: "Last seen" returns outside the outage.
+        outageDown.set(false)
+        pictureDown.set(false)
+        compose.runOnIdle {
+            vm.refreshCameras()
+            vm.refreshReviews()
+            vm.snapshots.reloadAll()
+        }
+        compose.awaitMain { vm.cameraStatus.cachedAt == null && !vm.snapshots["front"].cached && !vm.snapshots["front"].failed }
+        pictureDown.set(true)
+        now += 90_000L
+        compose.mainClock.advanceTimeBy(5_100)
+        compose.awaitMain { vm.snapshots["front"].staleMs != null }
+        compose.onNodeWithText("Last seen 1m ago", useUnmergedTree = true).assertIsDisplayed()
+        val recoveredDesc = compose.onNode(hasContentDescription("Front", substring = true))
+            .fetchSemanticsNode().config[SemanticsProperties.ContentDescription].single()
+        assertTrue(recoveredDesc, "last seen 1m ago" in recoveredDesc)
+    }
+
+    @Test
+    fun settingsCardClearsOnSignOutAndServerSwitch() {
+        val offline = AtomicBoolean(false)
+        server.server.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest) = when (request.url.encodedPath) {
+                "/api/fork/app/config" -> if (offline.get()) {
+                    MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build()
+                } else {
+                    json(singleCamera)
+                }
+                "/api/review" -> if (offline.get()) {
+                    MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build()
+                } else {
+                    json("[]")
+                }
+                "/api/version" -> json("0.18.3")
+                else -> json("{}")
+            }
+        }
+        val (vm, remote, _) = appWithRemote("signout-clear.preferences_pb", externalVpn = false, initialReach = Reach.DIRECT)
+        compose.awaitMain { vm.startup.confirmed != null && remote.status == TunnelStatus.NotSetUp }
+
+        offline.set(true)
+        compose.runOnIdle {
+            vm.refreshCameras()
+            vm.refreshReviews()
+        }
+        compose.awaitMain { remote.observedOutage == ObservedOutage.UNREACHABLE }
+        compose.runOnIdle { vm.nav.tab = Tab.SETTINGS }
+        compose.awaitText("Frigate is unreachable. Check your VPN connection.")
+
+        // Signing out resets observedOutage immediately, and signing into a working server stays quiet.
+        offline.set(false)
+        compose.runOnIdle { vm.logout() }
+        compose.awaitMain { vm.session == null }
+        assertEquals(ObservedOutage.NONE, remote.observedOutage)
+        assertNull(remote.unmanagedOutageStatus)
+
+        compose.runOnIdle { vm.login(server.server.url("/").toString(), "", "", selfSignedCert = false) }
+        compose.awaitMain { vm.session != null && vm.startup.confirmed != null }
+        compose.runOnIdle { vm.nav.tab = Tab.SETTINGS }
+        compose.waitForIdle()
+        compose.onNodeWithText("Frigate is unreachable.", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
     }
 
     private fun appWithRemote(

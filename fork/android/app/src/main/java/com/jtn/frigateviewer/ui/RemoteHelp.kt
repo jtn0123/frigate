@@ -357,7 +357,7 @@ internal fun LoginRemoteHelp(vm: AppViewModel, retry: () -> Unit) {
     }
     val pending = NETWORK_FAILURES.any { vm.loginError == it.text } || (remote.unreachable && vm.loginError is UiText.Plain)
     if (pending || remote.unreachable) {
-        RouteHelp(remote, centered = false) { if (pending) retry() }
+        RouteHelp(remote, centered = false, shortUnreachable = pending) { if (pending) retry() }
     }
 }
 
