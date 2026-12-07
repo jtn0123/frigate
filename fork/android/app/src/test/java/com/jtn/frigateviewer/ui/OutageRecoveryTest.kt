@@ -342,11 +342,12 @@ class OutageRecoveryTest {
         val list = compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
         list.performScrollToIndex(1)
 
-        // Head refresh fails with 500, then Show older fails with 500: never "Can't reach Frigate", only one Retry.
+        // Head refresh fails with 500, then Show older fails with 500: never "Can't reach Frigate", only one notice and one Retry.
         fail500.set(true)
         compose.runOnIdle { vm.refreshReviews() }
         compose.awaitMain { vm.reviewStore.cachedAt != null && !vm.refreshingReviews }
-        compose.onNodeWithText("Last 24 hours · Couldn't update").assertIsDisplayed()
+        compose.onNodeWithText("Last 24 hours").assertIsDisplayed()
+        compose.onAllNodesWithText("Couldn't update", substring = true).assertCountEquals(1)
         compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
         compose.onAllNodesWithText("Retry").assertCountEquals(1)
 
@@ -392,12 +393,12 @@ class OutageRecoveryTest {
         compose.onNodeWithText("Couldn't load older items").assertIsDisplayed()
         compose.onAllNodesWithText("Retry").assertCountEquals(1)
 
-        // A later list refresh fails with 503: list failure wins, olderFailure clears, header and banner agree.
+        // A later list refresh fails with 503: list failure wins, olderFailure clears, single banner notice without header duplicate.
         status.set(503)
         compose.runOnIdle { vm.refreshReviews() }
         compose.awaitMain { vm.reviewStore.cachedAt != null && vm.reviewStore.listFetches.olderFailure == null && !vm.refreshingReviews }
-        compose.onNodeWithText("Last 24 hours · Can't reach Frigate").assertIsDisplayed()
-        compose.onAllNodesWithText("Can't reach Frigate").assertCountEquals(1)
+        compose.onNodeWithText("Last 24 hours").assertIsDisplayed()
+        compose.onAllNodesWithText("Can't reach Frigate", substring = true).assertCountEquals(1)
         compose.onNodeWithText("Couldn't load older items").assertDoesNotExist()
         compose.onAllNodesWithText("Retry").assertCountEquals(1)
 

@@ -43,11 +43,19 @@ import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import coil3.ImageLoader
 import com.github.takahirom.roborazzi.captureRoboImage
+import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.ReviewData
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.data.Severity
+import com.jtn.frigateviewer.data.buildHttpClient
+import java.time.LocalDate
+import java.time.ZoneId
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -206,7 +214,11 @@ class TextScaleTest {
 
     private fun assertSeverityRadioSemantics(labels: List<String>, selectedLabel: String) {
         val radioRole = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)
-        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup)).assertExists()
+        val group = compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup)).fetchSemanticsNode()
+        val actualOrder = group.children.map { child ->
+            child.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text }.orEmpty()
+        }
+        assertEquals("Segments keep Alerts, Detections, All reading order regardless of selection", labels, actualOrder)
         labels.forEach { label ->
             val segment = compose.onNodeWithText(label)
             segment.assert(radioRole).assertHasClickAction()
@@ -330,6 +342,7 @@ class TextScaleTest {
             assertSeveritySegmentReadable(label)
             assertEquals("$label stays on one line", 1, layout(label).lineCount)
         }
+        assertSeverityRadioSemantics(labels, selectedLabel = "Detections 9999+")
         val segmentBounds = labels.map { compose.onNodeWithText(it).getUnclippedBoundsInRoot() }
         assertTrue(
             "Stacked top to bottom without clipping: $segmentBounds",
@@ -392,5 +405,74 @@ class TextScaleTest {
             }
         }
         compose.onNodeWithTag("severity filters").captureRoboImage(roborazziOptions = ScreenshotTest.options)
+    }
+
+    @Test
+    fun reviewHeaderOtherCamerasFitsWithoutEllipsisAt360dpAndLargeText() {
+        val status = "Last 24 hours · 33 alerts on other cameras"
+        val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        try {
+            val store = ReviewStore(scope) {}
+            val api = FrigateApi(buildHttpClient(null, pin = null), "http://nvr.lan:5000/")
+            val today = LocalDate.of(2024, 3, 8)
+            val zone = ZoneId.systemDefault()
+            var fontScale by mutableStateOf(1f)
+            show(fontScale = 1f) {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+                    ReviewDayPicker(store, api, today, zone, status)
+                }
+            }
+
+            // At 360dp font scale 1.0, wraps cleanly without truncation or ellipsis.
+            val normalLayout = layout(status)
+            assertFalse("Header has visual overflow at font 1.0", normalLayout.hasVisualOverflow)
+            assertTrue("Header text fits at font 1.0", fits(status))
+            (0 until normalLayout.lineCount).forEach { line ->
+                assertFalse("Line $line ellipsized at font 1.0", normalLayout.isLineEllipsized(line))
+            }
+            assertTrue("Fits within two lines at 360dp font 1.0", normalLayout.lineCount <= 2)
+
+            // At 360dp font scale 2.0, still readable with no ellipsis or clipping.
+            compose.runOnIdle { fontScale = 2f }
+            compose.waitForIdle()
+            val largeLayout = layout(status)
+            assertFalse("Header has visual overflow at font 2.0", largeLayout.hasVisualOverflow)
+            assertTrue("Header text fits at font 2.0", fits(status))
+            (0 until largeLayout.lineCount).forEach { line ->
+                assertFalse("Line $line ellipsized at font 2.0", largeLayout.isLineEllipsized(line))
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun reviewHeaderOtherCameras() {
+        val status = "Last 24 hours · 33 alerts on other cameras"
+        val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        try {
+            val store = ReviewStore(scope) {}
+            val api = FrigateApi(buildHttpClient(null, pin = null), "http://nvr.lan:5000/")
+            val today = LocalDate.of(2024, 3, 8)
+            val zone = ZoneId.systemDefault()
+            show(fontScale = 1f) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(Palette.Chrome)
+                        .testTag("review header")
+                        .padding(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    ReviewDayPicker(store, api, today, zone, status)
+                    CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                        ReviewDayPicker(store, api, today, zone, status)
+                    }
+                }
+            }
+            compose.onNodeWithTag("review header").captureRoboImage(roborazziOptions = ScreenshotTest.options)
+        } finally {
+            scope.cancel()
+        }
     }
 }

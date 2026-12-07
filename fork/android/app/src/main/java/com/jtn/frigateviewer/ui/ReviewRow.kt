@@ -163,6 +163,8 @@ private fun ReviewRowContent(
     val title = item.title(LocalObjectAttributes.current)
     val where = whereLine(item, cameraLabel, showCamera).resolve()
     val res = LocalResources.current
+    val thumbnailUrl = session.api.thumbnailUrl(item)
+    var thumbnailFailed by remember(thumbnailUrl, imageLoader) { mutableStateOf(false) }
     Row(
         Modifier
             .fillMaxWidth()
@@ -189,6 +191,9 @@ private fun ReviewRowContent(
                     if (trackReviews) {
                         val state = res.getString(if (item.reviewed) R.string.rev_row_reviewed else R.string.rev_row_not_reviewed)
                         append(res.getString(R.string.list_part, state))
+                    }
+                    if (thumbnailFailed) {
+                        append(res.getString(R.string.list_part, res.getString(R.string.rev_thumbnail_unavailable)))
                     }
                 }
                 onClick {
@@ -222,10 +227,11 @@ private fun ReviewRowContent(
     ) {
         Box(Modifier.height(THUMB_HEIGHT).aspectRatio(16f / 9f)) {
             ReviewThumbnail(
-                url = session.api.thumbnailUrl(item),
+                url = thumbnailUrl,
                 imageLoader = imageLoader,
                 reviewed = reviewed,
                 retryKey = retryKey,
+                onFailedChanged = { thumbnailFailed = it },
             )
             if (peek.owner === owner) {
                 ReviewPeekPopup(session, item.id, peek.held) { peek.close(owner) }
@@ -301,7 +307,13 @@ internal fun whereLine(item: ReviewItem, cameraLabel: String, showCamera: Boolea
  * pictures at most once per recovery (including one that was still loading when recovery ran).
  */
 @Composable
-private fun ReviewThumbnail(url: String, imageLoader: ImageLoader, reviewed: Boolean, retryKey: Int) {
+private fun ReviewThumbnail(
+    url: String,
+    imageLoader: ImageLoader,
+    reviewed: Boolean,
+    retryKey: Int,
+    onFailedChanged: (Boolean) -> Unit,
+) {
     var state by remember(url, imageLoader) { mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty) }
     var attempt by remember(url, imageLoader) { mutableIntStateOf(0) }
     var attemptRetryKey by remember(url, imageLoader) { mutableIntStateOf(retryKey) }
@@ -328,7 +340,10 @@ private fun ReviewThumbnail(url: String, imageLoader: ImageLoader, reviewed: Boo
                 imageLoader = imageLoader,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                onState = { state = it },
+                onState = {
+                    state = it
+                    onFailedChanged(it is AsyncImagePainter.State.Error)
+                },
                 modifier = Modifier
                     .fillMaxSize()
                     .then(if (state is AsyncImagePainter.State.Success) Modifier.testTag(THUMBNAIL_LOADED_TAG) else Modifier),

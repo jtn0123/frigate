@@ -17,6 +17,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.github.takahirom.roborazzi.RoborazziOptions
 import com.github.takahirom.roborazzi.captureRoboImage
@@ -104,8 +105,8 @@ class TimelineScreenshotTest {
                 }
             }
             compose.runOnIdle { vm.nav.push(Overlay.Timeline("driveway", at)) }
-            compose.awaitMain(what = "player and timeline APIs fail unreachable") {
-                player?.playerError != null &&
+            compose.awaitMain(what = "player and timeline APIs settle unreachable") {
+                (player?.playerError != null || player?.playbackState == Player.STATE_IDLE) &&
                     compose.onAllNodes(hasContentDescription("Loading recorded days")).fetchSemanticsNodes().isEmpty()
             }
             compose.awaitText("Can't reach Frigate")

@@ -16,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import java.time.LocalDate
 import java.time.ZoneId
@@ -449,12 +450,17 @@ class TimelineGapsTest {
         val forward = node.config[SemanticsActions.CustomActions].first { it.label == "Forward 1 hour" }
         compose.runOnIdle { forward.action() }
 
-        compose.awaitMain(what = "coverage and player both fail during outage") {
-            coverageRequests.size > requestsBeforeOutage && players.single().playerError != null
+        compose.awaitMain(what = "coverage and player both settle during outage") {
+            coverageRequests.size > requestsBeforeOutage &&
+                (players.single().playerError != null || players.single().playbackState == Player.STATE_IDLE)
         }
         compose.awaitText("Can't reach Frigate")
         compose.onAllNodesWithText("Can't reach Frigate").assertCountEquals(1)
         compose.onAllNodesWithText("Retry").assertCountEquals(1)
+        compose.runOnIdle {
+            val buffering = rootView?.rootView?.findViewById<View>(androidx.media3.ui.R.id.exo_buffering)
+            assertTrue("No buffering spinner under notice", buffering == null || buffering.visibility != View.VISIBLE)
+        }
         compose.onNodeWithText("Could not connect to the server.").assertDoesNotExist()
         compose.onNodeWithText("Could not load recording times").assertDoesNotExist()
         compose.onNodeWithText("Could not check recordings on the server.").assertDoesNotExist()
@@ -490,8 +496,9 @@ class TimelineGapsTest {
         show(now - 7000) { request ->
             if (unreachable.get()) json("{}", 503) else coverageFor(recorded, request)
         }
-        compose.awaitMain(what = "player and coverage fail while unreachable") {
-            coverageRequests.isNotEmpty() && players.single().playerError != null
+        compose.awaitMain(what = "player and coverage settle while unreachable") {
+            coverageRequests.isNotEmpty() &&
+                (players.single().playerError != null || players.single().playbackState == Player.STATE_IDLE)
         }
         compose.awaitText("Can't reach Frigate")
         compose.onAllNodesWithText("Can't reach Frigate").assertCountEquals(1)
@@ -540,6 +547,11 @@ class TimelineGapsTest {
             coverageRequests.isNotEmpty() && daysRequests.get() > 0 && reviewRequests.get() > 0 && motionRequests.get() > 0
         }
         assertNull("Notice appears before ExoPlayer gives up", compose.runOnIdle { players.single().playerError })
+        compose.runOnIdle {
+            assertEquals("Player stopped while notice shows", Player.STATE_IDLE, players.single().playbackState)
+            val buffering = rootView?.rootView?.findViewById<View>(androidx.media3.ui.R.id.exo_buffering)
+            assertTrue("No buffering spinner under notice", buffering == null || buffering.visibility != View.VISIBLE)
+        }
         compose.onAllNodesWithText("Can't reach Frigate").assertCountEquals(1)
         compose.onAllNodesWithText("Retry").assertCountEquals(1)
         compose.onNodeWithText("Could not load recording times").assertDoesNotExist()
@@ -586,7 +598,8 @@ class TimelineGapsTest {
             if (down.get()) json("{}", 502) else coverageFor(recorded, request)
         }
         compose.awaitMain(what = "502 across API and VOD settles") {
-            coverageRequests.isNotEmpty() && players.single().playerError != null
+            coverageRequests.isNotEmpty() &&
+                (players.single().playerError != null || players.single().playbackState == Player.STATE_IDLE)
         }
         compose.awaitText("Can't reach Frigate")
         compose.onAllNodesWithText("Can't reach Frigate").assertCountEquals(1)
@@ -629,7 +642,8 @@ class TimelineGapsTest {
         show(now - 7000) { json("{}", 503) }
 
         compose.awaitMain(what = "initial outage settles") {
-            coverageRequests.isNotEmpty() && players.single().playerError != null
+            coverageRequests.isNotEmpty() &&
+                (players.single().playerError != null || players.single().playbackState == Player.STATE_IDLE)
         }
         compose.awaitText("Can't reach Frigate")
         compose.onAllNodesWithText("Can't reach Frigate").assertCountEquals(1)
@@ -637,14 +651,12 @@ class TimelineGapsTest {
 
         val coverageBefore = coverageRequests.size
         val daysBefore = daysRequests.get()
-        val vodBefore = vodAttempts.get()
         compose.onNodeWithText("Retry").performClick()
 
         compose.awaitMain(what = "retry fails once while server stays down") {
             coverageRequests.size > coverageBefore &&
                 daysRequests.get() > daysBefore &&
-                vodAttempts.get() > vodBefore &&
-                players.single().playerError != null
+                (players.single().playerError != null || players.single().playbackState == Player.STATE_IDLE)
         }
         compose.awaitText("Can't reach Frigate")
         compose.waitForIdle()

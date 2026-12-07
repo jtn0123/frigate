@@ -103,12 +103,15 @@ internal class VodPlayback(
     var error by mutableStateOf<UiText?>(null)
     var playerError by mutableStateOf<PlaybackException?>(null)
     var noRecording by mutableStateOf(false)
+    var playbackState by mutableIntStateOf(player.playbackState)
+    var outagePaused by mutableStateOf(false)
     val isServerUnreachable: Boolean get() = serverUnreachable.value
 
     /** Tries again from where it stopped. */
     fun retry() {
         error = null
         playerError = null
+        outagePaused = false
         player.prepare()
         player.play()
     }
@@ -292,6 +295,7 @@ internal fun rememberVodPlayback(
         val offset = if (player.currentMediaItem == null) resume.positionMs else 0L
         playback.error = null
         playback.playerError = null
+        playback.outagePaused = false
         player.setMediaSource(source, offset)
         if (resume.stoppedForBackground) {
             resume.positionMs = offset
@@ -301,9 +305,16 @@ internal fun rememberVodPlayback(
         }
     }
     DisposableEffect(player) {
+        playback.playbackState = player.playbackState
         val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                playback.playbackState = playbackState
+                if (playbackState == Player.STATE_READY) playback.outagePaused = false
+            }
+
             override fun onPlayerError(e: PlaybackException) {
                 if (refusesSession(e)) sessionLost()
+                playback.outagePaused = false
                 playback.playerError = e
                 playback.error = if (timelineCamera != null) {
                     timelinePlaybackError(e, latestUnreachable.value)
@@ -425,18 +436,21 @@ internal fun VodVideo(
                     // Timeline windows are internal slices; hide the playlist counter so it never disagrees with the wall clock.
                     it.findViewById<View>(androidx.media3.ui.R.id.exo_time)?.visibility =
                         if (playback.hidePlaylistTime) View.GONE else View.VISIBLE
-                    // Play and seek do nothing for a player that failed; Retry is the way on.
-                    it.useController = error == null
-                    it.keepScreenOn = playing && error == null
+                    // Play and seek do nothing for a player that failed or stopped for an outage; Retry is the way on.
+                    val blocked = error != null || playback.outagePaused
+                    it.useController = !blocked
+                    it.keepScreenOn = playing && !blocked
                 },
                 // The view of the layout being left lets go, and the next one takes the picture.
                 onRelease = { it.player = null },
                 modifier = Modifier.fillMaxSize(),
             )
-            if (error != null) {
-                val unreachable = playback.timelineErrors &&
-                    isUnreachablePlaybackError(cause, serverUnreachable = playback.isServerUnreachable)
-                val displayError = if (unreachable) uiText(R.string.status_cant_reach) else error
+            if (error != null || playback.outagePaused) {
+                val unreachable = playback.outagePaused || (
+                    playback.timelineErrors &&
+                        isUnreachablePlaybackError(cause, serverUnreachable = playback.isServerUnreachable)
+                    )
+                val displayError = if (unreachable) uiText(R.string.status_cant_reach) else checkNotNull(error)
                 val icon = if (unreachable) Icons.Outlined.CloudOff else Icons.Outlined.ErrorOutline
                 VodError(displayError, onRetry = playback::performRetry, Modifier.fillMaxSize(), icon = icon)
             } else {

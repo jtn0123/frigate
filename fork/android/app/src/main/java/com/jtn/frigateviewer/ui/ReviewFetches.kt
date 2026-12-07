@@ -96,6 +96,10 @@ internal class ReviewFetches(
     var lastFailedAt by mutableStateOf<Long?>(null)
         private set
 
+    /** When the last successful fetch completed; kept even when current for shared outage ages. */
+    var lastSucceededAt by mutableStateOf<Long?>(null)
+        private set
+
     /** The running whole fetch, cancelled by [reset]. */
     private var running: Job? = null
 
@@ -127,6 +131,7 @@ internal class ReviewFetches(
         status.reset()
         olderFailure = null
         lastFailedAt = null
+        lastSucceededAt = null
         refreshing = false
     }
 
@@ -136,6 +141,7 @@ internal class ReviewFetches(
         startedNetworkGeneration: Int = status.networkGeneration(),
     ) {
         val next = status.finish(previous, rows, startedNetworkGeneration)
+        if (rows is Remote.Ready) lastSucceededAt = clock()
         if (next is Remote.Failed) paging.reset()
         olderFailure = null
         lastFailedAt = if (status.cachedAt != null) clock() else null
@@ -234,6 +240,7 @@ internal class ReviewFetches(
             fresh is Remote.Ready -> {
                 olderFailure = null
                 lastFailedAt = null
+                lastSucceededAt = clock()
                 show(
                     status.finish(
                         held(),
@@ -269,6 +276,7 @@ internal class ReviewFetches(
                         val previous = held()
                         val next = Remote.Ready(page.withCached((previous as? Remote.Ready)?.value.orEmpty()))
                         // Older cached rows keep their last successful timestamp until the refresh finishes.
+                        if (previous !is Remote.Ready) lastSucceededAt = clock()
                         show(if (previous is Remote.Ready) next else status.finish(previous, next, startedNetwork), false)
                     }
                 }
@@ -371,8 +379,7 @@ private fun merge(current: List<ReviewItem>, fresh: List<ReviewItem>, cutoff: Do
  * reports alerts hidden by the current filter plainly, and says "All caught up" only when no
  * unreviewed alerts remain anywhere in the day.
  */
-internal fun ReviewStore.headerDetail(trackReviews: Boolean): UiText? {
-    val notice = listNotice
+internal fun ReviewStore.headerDetail(trackReviews: Boolean, notice: UiText? = listNotice): UiText? {
     val counts = this.counts
     val otherCameraAlerts = (unreviewedDayAlerts - unreviewedScopeAlerts).coerceAtLeast(0)
     return when {
