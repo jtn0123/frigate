@@ -1,9 +1,11 @@
 package com.jtn.frigateviewer.ui
 
+import android.view.View
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -68,6 +70,7 @@ class VodPlaybackTest {
     /** Whether the phone is held sideways, as the screens see it. */
     private var landscape by mutableStateOf(false)
     private var playlist: (() -> MockResponse)? = null
+    private var rootView: View? = null
 
     @After
     fun tearDown() {
@@ -93,6 +96,7 @@ class VodPlaybackTest {
         scope,
         media = media,
         content = { vm ->
+            rootView = LocalView.current
             CompositionLocalProvider(
                 LocalLifecycleOwner provides owner,
                 LocalPlayerFactory provides { builder -> wrapPlayer(builder.build()).also(players::add) },
@@ -374,5 +378,15 @@ class VodPlaybackTest {
         val title = compose.onNodeWithText(label).fetchSemanticsNode().boundsInRoot
         val exit = compose.onNodeWithContentDescription("Exit fullscreen").fetchSemanticsNode().boundsInRoot
         assertTrue("The title ends before the button", title.right <= exit.left)
+    }
+
+    @Test
+    fun regularRecordingKeepsPlaylistTimeCounterVisible() {
+        playlist = { MockResponse.Builder().onResponseStart(SocketEffect.Stall).build() }
+        openRecording()
+        compose.runOnIdle {
+            val timeView = checkNotNull(rootView?.rootView?.findViewById<View>(androidx.media3.ui.R.id.exo_time))
+            assertEquals(View.VISIBLE, timeView.visibility)
+        }
     }
 }

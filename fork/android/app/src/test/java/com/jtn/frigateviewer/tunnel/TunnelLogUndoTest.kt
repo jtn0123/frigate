@@ -4,7 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Clearing the log and putting it back, for the Tunnel log's Undo. */
+/** Clearing the log and putting it back, for the Connection log's Undo. */
 class TunnelLogUndoTest {
     private var now = 0L
     private val log = TunnelLog(capacity = 3, clock = { now++ }, repeatMs = 0)
