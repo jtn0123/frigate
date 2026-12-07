@@ -137,7 +137,6 @@ internal class ReviewFetches(
         if (refreshing || held() !is Remote.Ready) return null
         catchingUp?.cancel()
         catchingUp = null
-        olderFailure = null
         refreshing = true
         val started = generation
         return scope.launch {
@@ -146,8 +145,11 @@ internal class ReviewFetches(
                 if (started != generation) return@launch
                 val previous = held()
                 val rows = result.map { page -> paging.olderRows(page, previous, next) }
-                finishRows(previous, rows)
-                if (rows is Remote.Failed && held() is Remote.Ready) olderFailure = rows.failure
+                if (rows is Remote.Failed && rows.failure.canKeepCached && previous is Remote.Ready) {
+                    olderFailure = rows.failure
+                } else {
+                    finishRows(previous, rows)
+                }
             } finally {
                 if (started == generation) refreshing = false
             }

@@ -1,42 +1,32 @@
 package com.jtn.frigateviewer.ui
 
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasContentDescription
-import androidx.compose.ui.test.hasScrollToIndexAction
-import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
-import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.Camera
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.StartupGrid
 import com.jtn.frigateviewer.data.pictureOwner
-import com.jtn.frigateviewer.tunnel.FakeBackend
-import com.jtn.frigateviewer.tunnel.FakeRoute
-import com.jtn.frigateviewer.tunnel.Reach
-import com.jtn.frigateviewer.tunnel.RemoteAccess
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -44,8 +34,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import mockwebserver3.MockResponse
 import mockwebserver3.junit4.MockWebServerRule
 import okhttp3.OkHttpClient
+import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -86,7 +78,7 @@ class OutageUiTest {
     }
 
     @Test
-    fun tileChipIsRedOnlyForServerOfflineAndNeutralWithAgeDuringOutage() {
+    fun tileChipIsRedOnlyForServerOfflineAndStaysRedDuringOutage() {
         var now = 1_000_000L
         val snapshots = Snapshots(clock = { now })
         runBlocking {
@@ -120,12 +112,23 @@ class OutageUiTest {
         assertTrue(unreachableDesc, "last seen 1m ago" in unreachableDesc)
         assertFalse(unreachableDesc, "offline" in unreachableDesc)
 
+        // Server explicitly marks the camera offline: red chip.
         runBlocking {
             snapshots.refresh("driveway", 5_000) { PreviewFrame(ScreenshotTest.driveway, offline = true) }
         }
         compose.waitForIdle()
         compose.onNodeWithText("Camera offline · Last available image", useUnmergedTree = true).assertIsDisplayed()
         assertEquals(alertColor, textColor("Camera offline · Last available image"))
+
+        // A later server outage must keep the server-confirmed offline camera red.
+        runBlocking {
+            now += 120_000
+            snapshots.refresh("driveway", 5_000) { throw IOException("server down") }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("Camera offline · Last available image", useUnmergedTree = true).assertIsDisplayed()
+        assertEquals(alertColor, textColor("Camera offline · Last available image"))
+        compose.onNodeWithText("Last seen", substring = true, useUnmergedTree = true).assertDoesNotExist()
     }
 
     @Test
@@ -136,7 +139,7 @@ class OutageUiTest {
             snapshots.refresh("driveway", 5_000) { PreviewFrame(ScreenshotTest.driveway, offline = false) }
         }
         now += 90_000
-        val follower = kotlinx.coroutines.CoroutineScope(Dispatchers.Main.immediate).launch {
+        val follower = CoroutineScope(Dispatchers.Main.immediate).launch {
             snapshots.follow("driveway", 5_000) { kotlinx.coroutines.awaitCancellation() }
         }
         try {
@@ -164,77 +167,96 @@ class OutageUiTest {
     }
 
     @Test
-    fun forbiddenReviewShowsUnavailableInsteadOfCantReach() {
+    fun nonUnreachableCachedErrorsNeverSayCantReachFrigate() {
+        val now = System.currentTimeMillis() / 1000
+        val alert = """[{"id":"r1","camera":"front","start_time":$now,"end_time":null,
+            "has_been_reviewed":false,"severity":"alert","thumb_path":"/media/frigate/clips/review/r1.webp"}]"""
+        val mode = AtomicReference("ok")
         val vm = compose.showApp(server.server, temp.root, scope) { request ->
             when (request.url.encodedPath) {
-                "/api/fork/app/config" -> json(config)
-                "/api/review" -> json("{}", 403)
+                "/api/fork/app/config" -> when (mode.get()) {
+                    "500" -> json("{}", 500)
+                    "html" -> MockResponse.Builder().code(200).body("<html>login</html>").build()
+                    else -> json(config)
+                }
+                "/api/review" -> when (mode.get()) {
+                    "500" -> json("{}", 500)
+                    "html" -> MockResponse.Builder().code(200).body("<html>login</html>").build()
+                    else -> json(alert)
+                }
                 else -> null
             }
         }
-        compose.runOnIdle { vm.nav.tab = Tab.REVIEW }
-        compose.awaitText("Last 24 hours · Activity unavailable")
-        compose.onNodeWithText("Could not load this").assertIsDisplayed()
-        compose.onNodeWithText("Can't reach Frigate").assertDoesNotExist()
+
+        for (case in listOf("500", "html")) {
+            mode.set(case)
+            compose.runOnIdle {
+                vm.nav.tab = Tab.CAMERAS
+                vm.refreshCameras()
+                vm.refreshReviews()
+            }
+            compose.awaitMain { vm.cameraStatus.cachedAt != null && vm.reviewStore.cachedAt != null }
+            compose.onNodeWithText("Couldn't update", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
+            compose.onAllNodesWithText("Retry").assertCountEquals(1)
+
+            compose.runOnIdle { vm.nav.tab = Tab.REVIEW }
+            compose.awaitText("Last 24 hours · Couldn't update")
+            compose.onNodeWithText("Couldn't update").assertIsDisplayed()
+            compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
+
+            mode.set("ok")
+            compose.runOnIdle {
+                vm.refreshCameras()
+                vm.refreshReviews()
+            }
+            compose.awaitMain { vm.cameraStatus.cachedAt == null && vm.reviewStore.cachedAt == null }
+        }
     }
 
     @Test
-    fun staleActivityBadgesHideDuringOutageAndShowWhenHealthy() {
-        val snapshots = Snapshots()
-        runBlocking {
-            snapshots.refresh("driveway", 5_000) { PreviewFrame(ScreenshotTest.driveway, offline = false) }
-        }
-        var outage by mutableStateOf(false)
-        var activityNotice by mutableStateOf<UiText?>(null)
-        compose.setContent {
-            CompositionLocalProvider(LocalSnapshots provides snapshots) {
-                FrigateTheme {
-                    CameraTile(
-                        api = failingApi(),
-                        camera = driveway,
-                        summary = CameraSummary.NONE,
-                        activityNotice = activityNotice,
-                        now = "Motion",
-                        compact = false,
-                        trackReviews = true,
-                        visible = false,
-                        outage = outage,
-                    ) {}
+    fun healthyColdStartWithSavedGridShowsNeutralUpdatingWithoutRetry() {
+        val releaseConfig = CountDownLatch(1)
+        val fiveMinutesAgo = System.currentTimeMillis() - 5 * 60_000L
+        server.server.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest) = when (request.url.encodedPath) {
+                "/api/fork/app/config" -> {
+                    check(releaseConfig.await(10, TimeUnit.SECONDS))
+                    json(config)
                 }
+                "/api/review" -> json("[]")
+                "/api/version" -> json("0.18.3")
+                else -> json("{}")
             }
         }
-        compose.onNodeWithText("MOTION", useUnmergedTree = true).assertIsDisplayed()
-        compose.onNode(hasContentDescription("Motion now", substring = true)).assertExists()
-
-        // Activity outage hides the stale live badge.
-        activityNotice = uiText(R.string.status_cant_reach)
-        compose.waitForIdle()
-        compose.onNodeWithText("MOTION", useUnmergedTree = true).assertDoesNotExist()
-        compose.onNode(hasContentDescription("Motion now", substring = true)).assertDoesNotExist()
-
-        // Initial loading keeps live activity visible.
-        activityNotice = uiText(R.string.status_activity_loading)
-        compose.waitForIdle()
-        compose.onNodeWithText("MOTION", useUnmergedTree = true).assertIsDisplayed()
-
-        // Camera list or route outage hides the stale live badge.
-        activityNotice = null
-        outage = true
-        compose.waitForIdle()
-        compose.onNodeWithText("MOTION", useUnmergedTree = true).assertDoesNotExist()
-
-        // Snapshot failure alone hides the stale live badge too.
-        outage = false
-        runBlocking { snapshots.refresh("driveway", 5_000) { throw IOException("down") } }
-        compose.waitForIdle()
-        compose.onNodeWithText("MOTION", useUnmergedTree = true).assertDoesNotExist()
+        val store = testSettingsStore(File(temp.root, "saved-cold.preferences_pb"), scope)
+        runBlocking {
+            val owner = store.save(ServerSettings(baseUrl = server.server.url("/").toString()))
+            val saved = Camera("front", "Front", 1, true, emptyMap(), 16, 9)
+            store.startup.save(owner, StartupGrid(owner.pictureOwner, fiveMinutesAgo, listOf(saved)))
+        }
+        val vm = AppViewModel(SavedStateHandle(), store).also { model ->
+            scope.coroutineContext.job.invokeOnCompletion { model.viewModelScope.cancel() }
+        }
+        try {
+            compose.setContent { FrigateTheme { App(vm) } }
+            compose.awaitText("Updating · Last updated 5m ago")
+            compose.onNode(hasContentDescription("Front", substring = true)).assertExists()
+            compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
+            compose.onNodeWithText("Retry").assertDoesNotExist()
+        } finally {
+            releaseConfig.countDown()
+        }
+        compose.awaitMain { vm.startup.confirmed != null && vm.cameraStatus.cachedAt == null }
+        compose.onNodeWithText("Updating", substring = true).assertDoesNotExist()
     }
 
     @Test
-    fun camerasGridShowsOneNoticeAndOneRetryThatReloadsBoth() {
+    fun camerasGridShowsOneNoticeAndOneRetryThatReloadsCamerasActivityAndPictures() {
         val down = AtomicBoolean(false)
         val configCalls = AtomicInteger()
         val reviewCalls = AtomicInteger()
+        val pictureCalls = AtomicInteger()
         val vm = compose.showApp(server.server, temp.root, scope) { request ->
             when (request.url.encodedPath) {
                 "/api/fork/app/config" -> {
@@ -245,9 +267,18 @@ class OutageUiTest {
                     reviewCalls.incrementAndGet()
                     if (down.get()) json("{}", 503) else json("[]")
                 }
+                "/api/front/latest.jpg" -> {
+                    pictureCalls.incrementAndGet()
+                    if (down.get()) {
+                        json("{}", 503)
+                    } else {
+                        MockResponse.Builder().body(Buffer().write(ScreenshotTest.driveway)).build()
+                    }
+                }
                 else -> null
             }
         }
+        compose.awaitMain { pictureCalls.get() >= 1 }
 
         down.set(true)
         compose.runOnIdle {
@@ -256,7 +287,9 @@ class OutageUiTest {
         }
         compose.awaitMain { vm.cameraStatus.cachedAt != null && vm.reviewStore.cachedAt != null }
         compose.onAllNodesWithText("Retry").assertCountEquals(1)
-        compose.onAllNodesWithText("Can't reach Frigate · Last updated", substring = true).assertCountEquals(1)
+        // Under a minute old, omit "Last updated just now".
+        compose.onAllNodesWithText("Can't reach Frigate").assertCountEquals(1)
+        compose.onNodeWithText("Last updated just now", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Camera list update failed", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Activity update failed", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Saved cameras", substring = true).assertDoesNotExist()
@@ -264,11 +297,13 @@ class OutageUiTest {
 
         val configsBefore = configCalls.get()
         val reviewsBefore = reviewCalls.get()
+        val picturesBefore = pictureCalls.get()
         down.set(false)
         compose.onNodeWithText("Retry").performClick()
         compose.awaitMain {
             configCalls.get() > configsBefore &&
                 reviewCalls.get() > reviewsBefore &&
+                pictureCalls.get() > picturesBefore &&
                 vm.cameraStatus.cachedAt == null &&
                 vm.reviewStore.activityNotice == null
         }
@@ -318,117 +353,17 @@ class OutageUiTest {
     }
 
     @Test
-    fun tunnelOutageOverCachedGridHidesDuplicateActivityNotice() {
-        server.server.dispatcher = object : mockwebserver3.Dispatcher() {
-            override fun dispatch(request: mockwebserver3.RecordedRequest) = json("{}", 503)
-        }
-        val store = testSettingsStore(File(temp.root, "tunnel-outage.preferences_pb"), scope)
-        runBlocking {
-            val owner = store.save(ServerSettings(baseUrl = server.server.url("/").toString()))
-            store.tunnelPreferences.setExternalVpn(true)
-            store.startup.save(owner, StartupGrid(owner.pictureOwner, System.currentTimeMillis(), listOf(driveway)))
-        }
-        val remote = RemoteAccess(scope, store, FakeBackend(), FakeRoute(Reach.NOT_DIRECT), "test.viewer")
-        remote.foreground()
-        val vm = AppViewModel(SavedStateHandle(), store, remoteAccess = remote).also { model ->
-            scope.coroutineContext.job.invokeOnCompletion { model.viewModelScope.cancel() }
-        }
-        compose.setContent { FrigateTheme { App(vm) } }
-        compose.awaitMain { vm.reviews is Remote.Failed && vm.cameraStatus.cachedAt != null }
-        compose.awaitText("Can't reach Frigate · Last updated", substring = true)
-        compose.onAllNodesWithText("Retry").assertCountEquals(1)
-        compose.onNodeWithText("Activity unavailable", substring = true).assertDoesNotExist()
-    }
-
-    @Test
-    fun reviewCachedOutageUsesUnifiedWordingInHeaderAndBanner() {
-        val now = System.currentTimeMillis() / 1000
-        val alert = """[{"id":"r1","camera":"front","start_time":$now,"end_time":null,
-            "has_been_reviewed":false,"severity":"alert","thumb_path":"/media/frigate/clips/review/r1.webp"}]"""
-        val down = AtomicBoolean(false)
+    fun forbiddenReviewShowsUnavailableInsteadOfCantReach() {
         val vm = compose.showApp(server.server, temp.root, scope) { request ->
             when (request.url.encodedPath) {
                 "/api/fork/app/config" -> json(config)
-                "/api/review" -> if (down.get()) json("{}", 503) else json(alert)
+                "/api/review" -> json("{}", 403)
                 else -> null
             }
         }
         compose.runOnIdle { vm.nav.tab = Tab.REVIEW }
-        compose.awaitText("Last 24 hours · 1 to review")
-
-        down.set(true)
-        compose.runOnIdle { vm.refreshReviews() }
-        compose.awaitMain { vm.reviewStore.cachedAt != null && !vm.refreshingReviews }
-        compose.onNodeWithText("Last 24 hours · Can't reach Frigate").assertIsDisplayed()
-        compose.onNodeWithText("Can't reach Frigate · Last updated", substring = true).assertIsDisplayed()
-        compose.onNodeWithText("Activity unavailable", substring = true).assertDoesNotExist()
-        compose.onNodeWithText("Activity update failed", substring = true).assertDoesNotExist()
-    }
-
-    @Test
-    fun showOlderDuringOutageShowsFailureWithRetryAndRecovers() {
-        val history = BusyReviewDay(System.currentTimeMillis() / 1000)
-        val down = AtomicBoolean(false)
-        val vm = compose.showApp(server.server, temp.root, scope) { req ->
-            if (req.url.encodedPath == "/api/review") {
-                if (down.get()) json("{}", 503) else history.page(req)
-            } else {
-                null
-            }
-        }
-        compose.runOnIdle {
-            vm.nav.tab = Tab.REVIEW
-            vm.cameraFilter = "driveway"
-        }
-        compose.awaitMain { vm.reviewStore.listFetches.pageLimitReached && !vm.refreshingReviews }
-        val list = compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
-        list.performScrollToIndex(1)
-        compose.onNodeWithText("Show older").assertIsDisplayed()
-
-        down.set(true)
-        compose.onNodeWithText("Show older").performClick()
-        compose.awaitMain { vm.reviewStore.listFetches.olderFailure != null && !vm.refreshingReviews }
-        compose.onNodeWithText("Show older").assertDoesNotExist()
-        val olderRetry = hasText("Retry") and hasAnySibling(hasText("Can't reach Frigate"))
-        compose.onNodeWithText("Can't reach Frigate").assertIsDisplayed()
-        compose.onNode(olderRetry).assertIsDisplayed()
-
-        down.set(false)
-        compose.onNode(olderRetry).performClick()
-        compose.awaitMain { vm.filteredReviews.singleOrNull()?.camera == "driveway" }
-        compose.onNode(hasContentDescription("Person: Alex", substring = true)).assertIsDisplayed()
-        compose.onNodeWithText("Show older").assertDoesNotExist()
+        compose.awaitText("Last 24 hours · Activity unavailable")
+        compose.onNodeWithText("Could not load this").assertIsDisplayed()
         compose.onNodeWithText("Can't reach Frigate").assertDoesNotExist()
-    }
-
-    @Test
-    fun showOlderServerErrorShowsDistinctMessageAndClearsOnRefresh() {
-        val history = BusyReviewDay(System.currentTimeMillis() / 1000)
-        val fail500 = AtomicBoolean(false)
-        val vm = compose.showApp(server.server, temp.root, scope) { req ->
-            if (req.url.encodedPath == "/api/review") {
-                if (fail500.get()) json("{}", 500) else history.page(req)
-            } else {
-                null
-            }
-        }
-        compose.runOnIdle {
-            vm.nav.tab = Tab.REVIEW
-            vm.cameraFilter = "driveway"
-        }
-        compose.awaitMain { vm.reviewStore.listFetches.pageLimitReached && !vm.refreshingReviews }
-        val list = compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
-        list.performScrollToIndex(1)
-
-        fail500.set(true)
-        compose.onNodeWithText("Show older").performClick()
-        compose.awaitMain { vm.reviewStore.listFetches.olderFailure != null && !vm.refreshingReviews }
-        compose.onNodeWithText("Couldn't load older items").assertIsDisplayed()
-
-        fail500.set(false)
-        compose.runOnIdle { vm.refreshReviews() }
-        compose.awaitMain { vm.reviewStore.listFetches.olderFailure == null && !vm.refreshingReviews }
-        list.performScrollToIndex(1)
-        compose.onNodeWithText("Show older").assertIsDisplayed()
     }
 }

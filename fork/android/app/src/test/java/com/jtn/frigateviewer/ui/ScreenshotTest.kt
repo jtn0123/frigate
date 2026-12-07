@@ -144,7 +144,7 @@ class ScreenshotTest {
             remote.foreground()
             val vm = AppViewModel(SavedStateHandle(), store, remoteAccess = remote)
             compose.setContent { FrigateTheme { App(vm) } }
-            compose.awaitText("The server reported HTTP error 503")
+            compose.awaitText("Can't reach Frigate")
             compose.awaitText("Open WiFiman")
             val retry = compose.onNodeWithText("Retry").fetchSemanticsNode().boundsInRoot
             val open = compose.onNodeWithText("Open WiFiman").fetchSemanticsNode().boundsInRoot

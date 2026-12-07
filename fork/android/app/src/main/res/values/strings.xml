@@ -55,7 +55,7 @@
     <string name="camera_tile_no_activity">No activity in 24h</string>
     <string name="camera_tile_disabled_part">, disabled</string>
     <!-- %1$s is the picture's status tag in lower case: ", picture last seen 2m ago". -->
-    <string name="camera_tile_offline_part">, picture %1$s</string>
+    <string name="camera_tile_picture_part">, picture %1$s</string>
     <!-- %1$s is what the camera sees: ", Person now". -->
     <string name="camera_tile_now_part">, %1$s now</string>
     <string name="camera_disabled">Disabled</string>

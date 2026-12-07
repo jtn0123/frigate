@@ -17,6 +17,11 @@ class RefreshStatusTest {
 
         assertEquals(Remote.Ready("cameras"), after)
         assertEquals(1_000L, status.cachedAt)
+        assertEquals(Failure.Cancelled, status.lastFailure)
+
+        status.restore(500L)
+        assertEquals(500L, status.cachedAt)
+        assertNull(status.lastFailure)
     }
 
     @Test
@@ -29,5 +34,6 @@ class RefreshStatusTest {
 
         assertEquals(refused, after)
         assertNull(status.cachedAt)
+        assertNull(status.lastFailure)
     }
 }

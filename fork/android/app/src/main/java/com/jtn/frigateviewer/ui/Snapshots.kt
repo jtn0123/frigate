@@ -94,7 +94,10 @@ class Snapshots(
 
     private val routeRevision = MutableStateFlow(0L)
 
-    fun routeChanged() = routeRevision.update { it + 1 }
+    /** Restarts every active picture loop immediately, skipping any failure backoff. */
+    fun reloadAll() = routeRevision.update { it + 1 }
+
+    fun routeChanged() = reloadAll()
 
     operator fun get(camera: String): Snapshot = states[camera] ?: Snapshot()
 

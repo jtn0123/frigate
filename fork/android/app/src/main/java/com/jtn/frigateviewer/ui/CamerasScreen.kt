@@ -28,13 +28,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,70 +84,73 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
             }
         }
         val rejected = Remote.Failed(Failure.CertificateRejected)
-        val retryBoth: () -> Unit = {
+        val retryAll: () -> Unit = {
             vm.refreshCameras()
             vm.refreshReviews()
-            vm.snapshots.routeChanged()
+            vm.snapshots.reloadAll()
         }
-        val outage = vm.cameraStatus.cachedAt != null || vm.remoteAccess?.unreachable == true
+        val serverUnreachable = vm.remoteAccess?.unreachable == true ||
+            vm.cameraStatus.lastFailure?.isUnreachable == true ||
+            (vm.cameras as? Remote.Failed)?.failure?.isUnreachable == true
         TabSheet(scrollable = vm.cameras == rejected && vm.remoteAccess?.unreachable == true) {
-            CompositionLocalProvider(LocalCamerasRetry provides retryBoth) {
-                if (showCameraRemoteHelp(vm)) return@CompositionLocalProvider
-                val cameraNoticeShown = vm.cameraStatus.cachedAt != null ||
-                    vm.cameras is Remote.Failed ||
-                    (vm.remoteAccess?.unreachable == true && vm.cameras == Remote.Loading)
-                if (!cameraNoticeShown) ActivityNotice(vm, onRetry = retryBoth)
-                RemoteContent(vm.cameras, onRetry = retryBoth, placeholder = { CameraGridSkeleton(columns) }) { list ->
-                    PullToRefreshBox(
-                        isRefreshing = vm.cameraStatus.refreshing || vm.refreshingReviews,
-                        onRefresh = {
-                            vm.refreshCameras()
-                            vm.refreshReviews()
-                        },
-                    ) {
-                        if (list.isEmpty()) {
-                            EmptyState(
-                                Icons.Outlined.VideocamOff,
-                                stringResource(R.string.no_cameras),
-                                detail = stringResource(R.string.cameras_none_detail),
-                                action = EmptyAction(stringResource(R.string.refresh)) { vm.refreshCameras() },
-                            )
-                        } else {
-                            BoxWithConstraints {
-                                // Phones get the chosen 1 or 2 columns; tablets fit as many as the width allows.
-                                val cells = if (maxWidth < 600.dp) {
-                                    StaggeredGridCells.Fixed(columns)
-                                } else {
-                                    StaggeredGridCells.Adaptive(if (columns == 1) 420.dp else 260.dp)
-                                }
-                                val grid = rememberLazyStaggeredGridState()
-                                LaunchedEffect(grid) { vm.nav.tabReselected.collect { if (it == Tab.CAMERAS) grid.scrollToItem(0) } }
-                                val visible by remember(grid) {
-                                    derivedStateOf { grid.layoutInfo.visibleItemsInfo.mapTo(mutableSetOf()) { it.key } }
-                                }
-                                LazyVerticalStaggeredGrid(
-                                    state = grid,
-                                    columns = cells,
-                                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 16.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalItemSpacing = 10.dp,
-                                    modifier = Modifier.fillMaxSize(),
-                                ) {
-                                    items(list, key = { it.name }) { camera ->
-                                        CameraTile(
-                                            api = session.api,
-                                            capped = vm.reviewStore.capped,
-                                            camera = camera,
-                                            visible = camera.name in visible,
-                                            summary = vm.reviewSummary(camera.name),
-                                            activityNotice = vm.reviewStore.activityNotice,
-                                            now = vm.feed.activity[camera.name]?.let(::activityLabel)?.resolve(),
-                                            compact = columns > 1,
-                                            trackReviews = vm.trackReviews,
-                                            outage = outage,
-                                            onClick = { vm.nav.openCamera(camera.name) },
-                                        )
-                                    }
+            if (showCameraRemoteHelp(vm, onRetry = retryAll)) return@TabSheet
+            val cameraNoticeShown = vm.cameraStatus.cachedAt != null ||
+                vm.cameras is Remote.Failed ||
+                (vm.remoteAccess?.unreachable == true && vm.cameras == Remote.Loading)
+            if (!cameraNoticeShown) ActivityNotice(vm, onRetry = retryAll)
+            RemoteContent(vm.cameras, onRetry = retryAll, placeholder = { CameraGridSkeleton(columns) }) { list ->
+                PullToRefreshBox(
+                    isRefreshing = vm.cameraStatus.refreshing || vm.refreshingReviews,
+                    onRefresh = retryAll,
+                ) {
+                    if (list.isEmpty()) {
+                        EmptyState(
+                            Icons.Outlined.VideocamOff,
+                            stringResource(R.string.no_cameras),
+                            detail = stringResource(R.string.cameras_none_detail),
+                            action = EmptyAction(stringResource(R.string.refresh)) { vm.refreshCameras() },
+                        )
+                    } else {
+                        BoxWithConstraints {
+                            // Phones get the chosen 1 or 2 columns; tablets fit as many as the width allows.
+                            val cells = if (maxWidth < 600.dp) {
+                                StaggeredGridCells.Fixed(columns)
+                            } else {
+                                StaggeredGridCells.Adaptive(if (columns == 1) 420.dp else 260.dp)
+                            }
+                            val grid = rememberLazyStaggeredGridState()
+                            LaunchedEffect(grid) { vm.nav.tabReselected.collect { if (it == Tab.CAMERAS) grid.scrollToItem(0) } }
+                            val visible by remember(grid) {
+                                derivedStateOf { grid.layoutInfo.visibleItemsInfo.mapTo(mutableSetOf()) { it.key } }
+                            }
+                            LazyVerticalStaggeredGrid(
+                                state = grid,
+                                columns = cells,
+                                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalItemSpacing = 10.dp,
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                                items(list, key = { it.name }) { camera ->
+                                    CameraTile(
+                                        api = session.api,
+                                        capped = vm.reviewStore.capped,
+                                        camera = camera,
+                                        visible = camera.name in visible,
+                                        summary = vm.reviewSummary(camera.name),
+                                        activityNotice = vm.reviewStore.activityNotice,
+                                        now = if (vm.feed.connected) {
+                                            vm.feed.activity[camera.name]?.let(
+                                                ::activityLabel,
+                                            )?.resolve()
+                                        } else {
+                                            null
+                                        },
+                                        compact = columns > 1,
+                                        trackReviews = vm.trackReviews,
+                                        outage = serverUnreachable,
+                                        onClick = { vm.nav.openCamera(camera.name) },
+                                    )
                                 }
                             }
                         }
@@ -190,17 +191,13 @@ internal fun CameraTile(
     // Its picture is out of date, so a screen reader says so as well as the tag on it. Derived,
     // so each new picture does not compose the tile again, only a change of what is said.
     val snapshots = LocalSnapshots.current
-    val offline by remember(snapshots, camera.name, camera.enabled) {
+    val pictureStatus by remember(snapshots, camera.name, camera.enabled) {
         derivedStateOf { snapshots?.get(camera.name)?.label?.takeIf { camera.enabled }?.resolve(res) }
     }
     val offlinePreview by remember(snapshots, camera.name) {
         derivedStateOf(structuralEqualityPolicy()) { snapshots?.get(camera.name)?.offlinePreview == true }
     }
-    val snapshotFailed by remember(snapshots, camera.name) {
-        derivedStateOf(structuralEqualityPolicy()) { snapshots?.get(camera.name)?.failed == true }
-    }
-    val activityFailed = activityNotice != null && activityNotice != uiText(R.string.status_activity_loading)
-    val detection = now.takeIf { camera.enabled && !offlinePreview && !outage && !activityFailed && !snapshotFailed }
+    val detection = now.takeIf { camera.enabled && !offlinePreview && !outage }
     // Ask Frigate for frames the size the tile shows, not one size for every layout.
     BoxWithConstraints(
         Modifier
@@ -216,7 +213,7 @@ internal fun CameraTile(
                 contentDescription = buildString {
                     append(camera.label)
                     if (!camera.enabled) append(res.getString(R.string.camera_tile_disabled_part))
-                    offline?.let { append(res.getString(R.string.camera_tile_offline_part, it.lowercase())) }
+                    pictureStatus?.let { append(res.getString(R.string.camera_tile_picture_part, it.lowercase())) }
                     if (detection != null) append(res.getString(R.string.camera_tile_now_part, detection))
                     if (toReview > 0) {
                         val alerts = res.getQuantityString(R.plurals.alerts_to_review, toReview, toReview)
@@ -320,16 +317,46 @@ private val SNAPSHOT_HEIGHTS = listOf(180, 270, 360, 540, 720)
 /** Room the alert count takes at a tile's corner, up to "99+". */
 private val BADGE_ROOM = 40.dp
 
-/** Lets the Cameras grid's single cached-update Retry reload both cameras and activity. */
-private val LocalCamerasRetry = staticCompositionLocalOf<(() -> Unit)?> { null }
+/** Under a minute, omit "Last updated just now" so failure notices stay plain. */
+private const val RECENT_UPDATE_MS = 60_000L
+
+@Composable
+internal fun cachedStatusText(failure: Failure?, updatedAt: Long, unreachable: Boolean = failure?.isUnreachable == true): String {
+    val recent = LocalNow.current - updatedAt < RECENT_UPDATE_MS
+    return when {
+        unreachable -> if (recent) {
+            stringResource(R.string.status_cant_reach)
+        } else {
+            stringResource(R.string.status_cant_reach_cached, timeAgo(updatedAt / 1000.0, LocalNow.current).resolve())
+        }
+        failure == null -> if (recent) {
+            stringResource(R.string.status_updating)
+        } else {
+            stringResource(R.string.status_updating_cached, timeAgo(updatedAt / 1000.0, LocalNow.current).resolve())
+        }
+        else -> if (recent) {
+            stringResource(R.string.status_update_failed)
+        } else {
+            stringResource(R.string.status_update_failed_cached, timeAgo(updatedAt / 1000.0, LocalNow.current).resolve())
+        }
+    }
+}
+
+@Composable
+internal fun CachedStatusLine(status: RefreshStatus, updatedAt: Long, onRetry: () -> Unit) {
+    RetryLine(
+        cachedStatusText(status.lastFailure, updatedAt),
+        Modifier.padding(horizontal = 16.dp),
+        onRetry = onRetry,
+    )
+}
 
 @Composable
 internal fun CachedUpdateLine(message: Int, updatedAt: Long, onRetry: () -> Unit) {
-    val retry = LocalCamerasRetry.current ?: onRetry
     RetryLine(
         stringResource(message, timeAgo(updatedAt / 1000.0, LocalNow.current).resolve()),
         Modifier.padding(horizontal = 16.dp),
-        onRetry = retry,
+        onRetry = onRetry,
     )
 }
 
@@ -337,7 +364,7 @@ internal fun CachedUpdateLine(message: Int, updatedAt: Long, onRetry: () -> Unit
 internal fun ActivityNotice(vm: AppViewModel, onRetry: () -> Unit = vm::refreshReviews) {
     val cachedAt = vm.reviewStore.cachedAt
     if (cachedAt != null) {
-        CachedUpdateLine(R.string.status_activity_cached, cachedAt, onRetry)
+        CachedStatusLine(vm.reviewStore.fetches.status, cachedAt, onRetry)
     } else {
         vm.reviewStore.activityNotice?.let { ActivityNotice(it, onRetry) }
     }

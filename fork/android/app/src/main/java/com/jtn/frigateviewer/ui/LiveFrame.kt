@@ -29,9 +29,9 @@ import com.jtn.frigateviewer.data.snapshot
  * A camera's current view, refreshed from `latest.jpg` every [intervalMs]
  * while the screen is visible and [active]. The previous frame stays up until
  * the next one decodes, so there is no flicker between refreshes, and stays
- * up while inactive. Once the picture is more than twice [intervalMs] out of
- * date it is marked with its age, so a frozen picture does not pass for a
- * live one. Only a server-confirmed offline camera gets a red Offline chip.
+ * up while inactive. Restored or stale pictures carry a neutral white tag
+ * ("Last available image" or "Last seen Nm ago"), while a server-confirmed
+ * offline camera gets a red Offline chip.
  */
 @Composable
 fun LiveFrame(

@@ -58,7 +58,7 @@ internal fun wifiManIntent(launch: (String) -> Intent?): Intent =
 private val NETWORK_FAILURES = setOf(Failure.Offline, Failure.Timeout, Failure.ServerNotFound)
 
 @Composable
-internal fun showCameraRemoteHelp(vm: AppViewModel): Boolean {
+internal fun showCameraRemoteHelp(vm: AppViewModel, onRetry: () -> Unit = vm::refreshCameras): Boolean {
     val remote = vm.remoteAccess
     val cameras = (vm.cameras as? Remote.Ready)?.value
     if (remote != null) ObserveCameraPictures(vm, remote, cameras)
@@ -66,7 +66,6 @@ internal fun showCameraRemoteHelp(vm: AppViewModel): Boolean {
         it.failure in NETWORK_FAILURES || remote?.unreachable == true
     }
     val cachedAt = vm.cameraStatus.cachedAt
-    val message = if (vm.cameraStatus.refreshing) R.string.status_saved_cameras else R.string.status_cameras_cached
     val restored = cachedAt != null && vm.startup.confirmed == null
     val routeBlocked = remote?.unreachable == true && (vm.cameras == Remote.Loading || restored)
     if (remote != null && (failure != null || routeBlocked)) {
@@ -76,30 +75,40 @@ internal fun showCameraRemoteHelp(vm: AppViewModel): Boolean {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
         ) {
-            if (showOnlyRoute && failure != null) Text(failure.text.resolve(), textAlign = TextAlign.Center)
-            if (cachedAt != null) CachedCameraText(message, cachedAt, TextAlign.Center)
-            RouteHelp(remote, centered = true)
+            if (showOnlyRoute && failure != null) {
+                val text = if (failure.failure.isUnreachable) stringResource(R.string.status_cant_reach) else failure.text.resolve()
+                Text(text, textAlign = TextAlign.Center)
+            }
+            if (cachedAt != null) CachedCameraText(vm.cameraStatus, cachedAt, remote.unreachable, TextAlign.Center)
+            RouteHelp(remote, centered = true, afterCheck = onRetry)
         }
         return showOnlyRoute
     }
     if (cachedAt != null) {
         if (remote?.unreachable == true) {
             Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp)) {
-                CachedCameraText(message, cachedAt, TextAlign.Start)
+                CachedCameraText(vm.cameraStatus, cachedAt, unreachable = true, TextAlign.Start)
                 RouteConsent(remote, compact = true)
-                RouteActions(remote, Alignment.Start, compact = true, onCheck = vm.cameraStatus::begin)
+                RouteActions(remote, Alignment.Start, afterCheck = onRetry, compact = true, onCheck = vm.cameraStatus::begin)
             }
+        } else if (vm.cameraStatus.lastFailure == null) {
+            Text(
+                cachedStatusText(failure = null, updatedAt = cachedAt, unreachable = false),
+                Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = Palette.TextSecondary,
+            )
         } else {
-            CachedUpdateLine(message, cachedAt, vm::refreshCameras)
+            CachedStatusLine(vm.cameraStatus, cachedAt, onRetry)
         }
     }
     return false
 }
 
 @Composable
-private fun CachedCameraText(message: Int, updatedAt: Long, align: TextAlign) {
+private fun CachedCameraText(status: RefreshStatus, updatedAt: Long, unreachable: Boolean, align: TextAlign) {
     Text(
-        stringResource(message, timeAgo(updatedAt / 1000.0, LocalNow.current).resolve()),
+        cachedStatusText(status.lastFailure, updatedAt, unreachable = unreachable || status.lastFailure?.isUnreachable == true),
         style = MaterialTheme.typography.bodySmall,
         color = Palette.TextSecondary,
         textAlign = align,
@@ -152,7 +161,7 @@ internal val RemoteAccess.unreachable get() = status == TunnelStatus.ExternalUna
     status is TunnelStatus.Failed
 
 @Composable
-internal fun RouteHelp(remote: RemoteAccess, centered: Boolean, retryLogin: (() -> Unit)? = null) {
+internal fun RouteHelp(remote: RemoteAccess, centered: Boolean, afterCheck: (() -> Unit)? = null) {
     if (remote.status != TunnelStatus.NotSetUp) {
         Text(
             statusText(remote.status).resolve(),
@@ -161,7 +170,7 @@ internal fun RouteHelp(remote: RemoteAccess, centered: Boolean, retryLogin: (() 
         )
     }
     RouteConsent(remote)
-    RouteActions(remote, if (centered) Alignment.CenterHorizontally else Alignment.Start, retryLogin)
+    RouteActions(remote, if (centered) Alignment.CenterHorizontally else Alignment.Start, afterCheck)
 }
 
 @Composable
@@ -177,7 +186,7 @@ private val RouteActionPadding = PaddingValues(horizontal = 4.dp, vertical = 8.d
 private fun RouteActions(
     remote: RemoteAccess,
     alignment: Alignment.Horizontal,
-    retryLogin: (() -> Unit)? = null,
+    afterCheck: (() -> Unit)? = null,
     compact: Boolean = false,
     onCheck: () -> Unit = {},
 ) {
@@ -194,7 +203,7 @@ private fun RouteActions(
             try {
                 remote.check(reusePending = true).join()
                 // Publishing a new route already schedules the pending camera/profile read.
-                retryLogin?.invoke()
+                afterCheck?.invoke()
             } finally {
                 checking = false
             }

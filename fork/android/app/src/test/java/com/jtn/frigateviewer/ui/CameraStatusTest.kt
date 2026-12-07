@@ -311,7 +311,8 @@ class CameraStatusTest {
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("All quiet"))
         compose.onNodeWithText("All quiet").assertExists()
         compose.runOnIdle { vm.refreshReviews() }
-        compose.awaitText("Can't reach Frigate", substring = true)
+        compose.awaitText("Couldn't update", substring = true)
+        compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
         compose.onNodeWithText("All quiet").assertDoesNotExist()
         compose.onNodeWithText("0").assertDoesNotExist()
     }

@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Search
@@ -170,7 +171,7 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
             val reviews = store.listReviews
             if (reviews is Remote.Ready) {
                 val cachedAt = source.status.cachedAt
-                if (cachedAt != null) CachedUpdateLine(R.string.status_activity_cached, cachedAt, refresh)
+                if (cachedAt != null && source.olderFailure == null) CachedStatusLine(source.status, cachedAt, refresh)
             }
             RemoteContent(reviews, onRetry = refresh, placeholder = { ReviewListSkeleton() }) {
                 PullToRefreshBox(isRefreshing = source.refreshing, onRefresh = refresh, modifier = Modifier.weight(1f)) {
@@ -209,23 +210,7 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
                             }
                         }
                         if (source.pageLimitReached) {
-                            item {
-                                val failure = source.olderFailure
-                                if (failure != null) {
-                                    val message = if (failure.isUnreachable) {
-                                        stringResource(R.string.status_cant_reach)
-                                    } else {
-                                        stringResource(R.string.review_show_older_failed)
-                                    }
-                                    RetryLine(message, Modifier.padding(horizontal = 16.dp)) { source.showOlder(session.api) }
-                                } else {
-                                    TextButton(
-                                        onClick = { source.showOlder(session.api) },
-                                        enabled = !source.refreshing,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) { Text(stringResource(R.string.review_show_older)) }
-                                }
-                            }
+                            item { ShowOlderFooter(source) { source.showOlder(session.api) } }
                         }
                     }
                 }
@@ -368,6 +353,37 @@ private fun ReviewEmpty(vm: AppViewModel, modifier: Modifier) {
             else -> null
         },
     )
+}
+
+@Composable
+private fun ShowOlderFooter(source: ReviewFetches, onShowOlder: () -> Unit) {
+    val failure = source.olderFailure
+    if (failure != null) {
+        val message = if (failure.isUnreachable) {
+            stringResource(R.string.status_cant_reach)
+        } else {
+            stringResource(R.string.review_show_older_failed)
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Outlined.CloudOff, contentDescription = null, tint = Palette.Alert, modifier = Modifier.size(18.dp))
+            Text(
+                message,
+                style = MaterialTheme.typography.bodySmall,
+                color = Palette.TextSecondary,
+                modifier = Modifier.weight(1f).padding(start = 8.dp),
+            )
+            TextButton(onClick = onShowOlder, enabled = !source.refreshing) { Text(stringResource(R.string.retry)) }
+        }
+    } else {
+        TextButton(
+            onClick = onShowOlder,
+            enabled = !source.refreshing,
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text(stringResource(R.string.review_show_older)) }
+    }
 }
 
 @Composable
