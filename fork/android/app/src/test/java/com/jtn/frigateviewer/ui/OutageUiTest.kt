@@ -1,6 +1,9 @@
 package com.jtn.frigateviewer.ui
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -87,6 +90,7 @@ class OutageUiTest {
             snapshots.refresh("driveway", 5_000) { throw IOException("down") }
         }
         var alertColor = Color.Unspecified
+        var outage by mutableStateOf(false)
         compose.setContent {
             CompositionLocalProvider(LocalSnapshots provides snapshots) {
                 FrigateTheme {
@@ -100,6 +104,7 @@ class OutageUiTest {
                         compact = false,
                         trackReviews = true,
                         visible = false,
+                        outage = outage,
                     ) {}
                 }
             }
@@ -120,11 +125,12 @@ class OutageUiTest {
         compose.onNodeWithText("Camera offline · Last available image", useUnmergedTree = true).assertIsDisplayed()
         assertEquals(alertColor, textColor("Camera offline · Last available image"))
 
-        // A later server outage must keep the server-confirmed offline camera red.
+        // A later server outage must keep the server-confirmed offline camera red even when tile ages hide.
         runBlocking {
             now += 120_000
             snapshots.refresh("driveway", 5_000) { throw IOException("server down") }
         }
+        compose.runOnIdle { outage = true }
         compose.waitForIdle()
         compose.onNodeWithText("Camera offline · Last available image", useUnmergedTree = true).assertIsDisplayed()
         assertEquals(alertColor, textColor("Camera offline · Last available image"))

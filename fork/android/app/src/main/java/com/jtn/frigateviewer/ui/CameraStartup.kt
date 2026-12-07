@@ -31,6 +31,8 @@ internal class CameraStartup(private val cache: StartupCache, initial: Snapshots
     private var scope: CoroutineScope? = null
     private var retryJob: Job? = null
     private var retryDelay = FIRST_RETRY_MS
+    private var startedNetworkGeneration: Int? = null
+    internal var onEnd: () -> Unit = {}
 
     fun begin(settings: ServerSettings, cached: StartupGrid?, scope: CoroutineScope) {
         if (this.scope != null) end()
@@ -53,14 +55,17 @@ internal class CameraStartup(private val cache: StartupCache, initial: Snapshots
         cancelRetry()
         scope = null
         reading = false
+        startedNetworkGeneration = null
         status.reset()
         cameras = Remote.Loading
         retryDelay = FIRST_RETRY_MS
+        onEnd()
     }
 
     fun readStarted(silent: Boolean) {
         cancelRetry()
         reading = true
+        startedNetworkGeneration = status.networkGeneration()
         if (!silent) status.begin()
         if (cameras !is Remote.Ready) cameras = Remote.Loading
     }
@@ -82,7 +87,9 @@ internal class CameraStartup(private val cache: StartupCache, initial: Snapshots
         val previous = cameras
         val result = cameraList(config, profile)
         val retained = if (result is Remote.Failed && result.failure.canKeepCached) restrict(config, profile) else previous
-        cameras = status.finish(retained, result)
+        val networkGen = startedNetworkGeneration ?: status.networkGeneration()
+        startedNetworkGeneration = null
+        cameras = status.finish(retained, result, networkGen)
         val cachedAt = status.cachedAt
         if (cachedAt == null) {
             retryDelay = FIRST_RETRY_MS

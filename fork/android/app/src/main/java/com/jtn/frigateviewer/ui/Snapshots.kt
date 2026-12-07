@@ -52,13 +52,15 @@ data class Snapshot(
         get() = (checkedAt - takenAt).takeIf { frame != null && failed && it > STALE_INTERVALS * intervalMs }
 
     val label: UiText?
-        get() = when {
-            offlinePreview -> uiText(R.string.preview_camera_offline)
-            failed && staleMs != null -> stalePictureLabel(checkedAt - takenAt)
-            cached -> uiText(R.string.preview_last_available)
-            failed && frame == null -> uiText(R.string.cam_unavailable)
-            else -> null
-        }
+        get() = label(showStaleAge = true)
+
+    fun label(showStaleAge: Boolean): UiText? = when {
+        offlinePreview -> uiText(R.string.preview_camera_offline)
+        showStaleAge && failed && staleMs != null -> stalePictureLabel(checkedAt - takenAt)
+        cached -> uiText(R.string.preview_last_available)
+        failed && frame == null -> uiText(R.string.cam_unavailable)
+        else -> null
+    }
 
     fun resuming(now: Long, interval: Long) = copy(
         cached = cached || (frame != null && now - takenAt > STALE_INTERVALS * interval),

@@ -43,6 +43,7 @@ fun LiveFrame(
     active: Boolean = true,
     contentScale: ContentScale = ContentScale.Fit,
     showSpinner: Boolean = true,
+    showStaleLabel: Boolean = true,
 ) {
     val snapshots = LocalSnapshots.current ?: remember { Snapshots() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -73,7 +74,7 @@ fun LiveFrame(
             showSpinner -> CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
         }
         // A cached offline frame is labeled even before the first tile measurement.
-        snapshot.label?.takeIf { current != null }?.let { label ->
+        snapshot.label(showStaleAge = showStaleLabel)?.takeIf { current != null }?.let { label ->
             OverlayTag(
                 label.resolve(),
                 Modifier.align(Alignment.Center),
