@@ -41,10 +41,13 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -111,6 +114,15 @@ class WidgetCacheTest {
     private fun image(id: Int = 7) = shadowOf(manager).getViewFor(id).findViewById<ImageView>(R.id.widget_frame).drawable
     private fun text(id: Int, field: Int) = shadowOf(manager).getViewFor(id).findViewById<TextView>(field).text.toString()
     private fun picture() = WidgetPicture(requireNotNull(decodeFrame(jpegBytes())), System.currentTimeMillis() - 720_000, false)
+
+    private suspend fun withPrivacyObserver(settings: Flow<ServerSettings>, block: suspend () -> Unit) {
+        val observer = scope.launch { updates.observePrivacy(settings) }
+        try {
+            block()
+        } finally {
+            observer.cancelAndJoin()
+        }
+    }
 
     @Test
     fun firstRunOfflineAndColdLauncherAfterUpdateAndReboot() {
@@ -185,12 +197,12 @@ class WidgetCacheTest {
             retry.complete(Unit)
             emitAll(store.settings)
         }
-        val observer = scope.launch { updates.observePrivacy(flaky) }
-        withTimeout(5_000) { retry.await() }
-        store.save(settings.copy(appLock = true))
-        withTimeout(5_000) { while (ids.any { image(it) != null }) delay(10) }
-        assertNull(pictures.read(owner, "yard"))
-        observer.cancel()
+        withPrivacyObserver(flaky) {
+            withTimeout(5_000) { retry.await() }
+            store.save(settings.copy(appLock = true))
+            withTimeout(5_000) { while (ids.any { image(it) != null }) delay(10) }
+            assertNull(pictures.read(owner, "yard"))
+        }
     }
 
     @Test
@@ -223,8 +235,7 @@ class WidgetCacheTest {
         pictures.save(owner, "yard", picture())
         updates.local(ids)
         assertNotNull(image())
-        val observer = scope.launch { updates.observePrivacy(held.settings) }
-        try {
+        withPrivacyObserver(held.settings) {
             assertTrue(runCatching { held.clearSession() }.exceptionOrNull() is IOException)
             withTimeout(5_000) { while (ids.any { image(it) != null }) delay(10) }
             assertNull(pictures.read(owner, "yard"))
@@ -232,8 +243,6 @@ class WidgetCacheTest {
             assertTrue(updates.refresh(ids).isEmpty())
             assertEquals(0, server.server.requestCount)
             assertEquals(context.getString(R.string.widget_sign_in), text(7, R.id.widget_message))
-        } finally {
-            observer.cancelAndJoin()
         }
     }
 
@@ -284,15 +293,14 @@ class WidgetCacheTest {
         assertNull(image())
         assertEquals(saved.fetchedAt, pictures.read(owner, "yard")?.fetchedAt)
         val unavailable = CompletableDeferred<Unit>()
-        val observer = scope.launch {
-            updates.observePrivacy(intermittent.settings.onCompletion { unavailable.complete(Unit) })
+        // Unlock before the retry delay starts so load cannot push it into longer backoffs.
+        val recovered = intermittent.settings.onCompletion { if (unavailable.complete(Unit)) locked.set(false) }
+        withPrivacyObserver(recovered) {
+            // A successful re-read after unlock needs no preference change or launcher tap.
+            withTimeout(5_000) { unavailable.await() }
+            withTimeout(5_000) { while (ids.any { image(it) == null }) delay(10) }
+            assertEquals(saved.fetchedAt, pictures.read(owner, "yard")?.fetchedAt)
         }
-        // A successful re-read after unlock needs no preference change or launcher tap.
-        withTimeout(5_000) { unavailable.await() }
-        locked.set(false)
-        withTimeout(5_000) { while (ids.any { image(it) == null }) delay(10) }
-        assertEquals(saved.fetchedAt, pictures.read(owner, "yard")?.fetchedAt)
-        observer.cancelAndJoin()
     }
 
     @Test
@@ -613,42 +621,45 @@ class WidgetCacheTest {
 
     @Test
     fun privacyChangesDuringNetworkReadPreventLatePublication() = runBlocking {
-        val observer = scope.launch { updates.observePrivacy(store.settings) }
-        for (next in listOf(
-            settings.copy(appLock = true),
-            settings.copy(signedOut = true),
-            settings.copy(username = "other", token = "other"),
-        )) {
-            settings = store.save(settings)
-            updates.local(ids)
-            pictures.save(owner, "yard", picture())
-            updates.local(ids)
-            assertNotNull(image())
-            val requested = CountDownLatch(1)
-            val respond = CountDownLatch(1)
-            val bytes = jpegBytes()
-            server.server.dispatcher = object : Dispatcher() {
-                override fun dispatch(request: RecordedRequest): MockResponse {
-                    requested.countDown()
-                    check(respond.await(10, TimeUnit.SECONDS))
-                    return MockResponse.Builder().body(Buffer().write(bytes)).build()
+        val observed = MutableStateFlow<String?>(null)
+        withPrivacyObserver(store.settings.onEach { observed.value = it.widgetOwner }) {
+            for (next in listOf(
+                settings.copy(appLock = true),
+                settings.copy(signedOut = true),
+                settings.copy(username = "other", token = "other"),
+            )) {
+                settings = store.save(settings)
+                // Let the observer receive the restored owner so DataStore cannot conflate it with [next].
+                withTimeout(5_000) { observed.first { it == owner } }
+                updates.local(ids)
+                pictures.save(owner, "yard", picture())
+                updates.local(ids)
+                assertNotNull(image())
+                val requested = CountDownLatch(1)
+                val respond = CountDownLatch(1)
+                val bytes = jpegBytes()
+                server.server.dispatcher = object : Dispatcher() {
+                    override fun dispatch(request: RecordedRequest): MockResponse {
+                        requested.countDown()
+                        check(respond.await(10, TimeUnit.SECONDS))
+                        return MockResponse.Builder().body(Buffer().write(bytes)).build()
+                    }
                 }
+                val fetch = async(Dispatchers.IO) { updates.refresh(ids) }
+                try {
+                    assertTrue(requested.await(10, TimeUnit.SECONDS))
+                    store.save(next)
+                    withTimeout(5_000) { while (image() != null) delay(10) }
+                } finally {
+                    respond.countDown()
+                }
+                withinDeadline("held widget frame") { fetch.await() }
+                assertNull(image())
+                assertNull(image(9))
+                assertNull(pictures.read(owner, "yard"))
+                assertEquals(View.VISIBLE, shadowOf(manager).getViewFor(9).findViewById<View>(R.id.widget_message).visibility)
             }
-            val fetch = async(Dispatchers.IO) { updates.refresh(ids) }
-            try {
-                assertTrue(requested.await(10, TimeUnit.SECONDS))
-                store.save(next)
-                withTimeout(5_000) { while (image() != null) delay(10) }
-            } finally {
-                respond.countDown()
-            }
-            withinDeadline("held widget frame") { fetch.await() }
-            assertNull(image())
-            assertNull(image(9))
-            assertNull(pictures.read(owner, "yard"))
-            assertEquals(View.VISIBLE, shadowOf(manager).getViewFor(9).findViewById<View>(R.id.widget_message).visibility)
         }
-        observer.cancel()
     }
 
     @Test

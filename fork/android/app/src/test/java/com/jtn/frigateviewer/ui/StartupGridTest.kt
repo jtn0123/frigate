@@ -1,6 +1,7 @@
 package com.jtn.frigateviewer.ui
 
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.viewModelScope
 import com.jtn.frigateviewer.awaitIo
 import com.jtn.frigateviewer.data.Camera
 import com.jtn.frigateviewer.data.Failure
@@ -15,6 +16,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -79,7 +81,7 @@ class StartupGridTest : ViewerSessionFixture() {
         Dispatchers.setMain(dispatcher)
         val release = CountDownLatch(1)
         try {
-            val vm = AppViewModel(SavedStateHandle(), store, isMainThread = { false })
+            val vm = AppViewModel(SavedStateHandle(), store, elapsed = { clock.currentTime }, isMainThread = { false })
             viewModels += vm
             clock.awaitIo("confirmed list") { vm.startup.confirmed != null }
             vm.foreground(true)
@@ -126,6 +128,8 @@ class StartupGridTest : ViewerSessionFixture() {
             assertEquals(readsAtLogout, reads())
         } finally {
             release.countDown()
+            viewModels.forEach { it.viewModelScope.cancel() }
+            clock.runCurrent()
             Dispatchers.setMain(main)
         }
     }

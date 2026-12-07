@@ -18,7 +18,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
@@ -98,10 +97,12 @@ abstract class ViewerSessionFixture {
 
     @After
     fun tearDown() {
-        runBlocking { viewModels.forEach { it.viewModelScope.coroutineContext.job.cancelAndJoin() } }
+        runBlocking {
+            viewModels.forEach { it.viewModelScope.coroutineContext.job.cancelAndJoin() }
+            storeScope.coroutineContext.job.cancelAndJoin()
+        }
         Dispatchers.resetMain()
         main.close()
-        storeScope.cancel()
     }
 
     protected fun url() = server.url("/").toString()

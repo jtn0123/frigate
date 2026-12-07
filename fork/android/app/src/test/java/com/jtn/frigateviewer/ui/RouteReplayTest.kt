@@ -21,8 +21,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -108,9 +108,9 @@ class RouteReplayTest {
             assertEquals(2, calls["/api/fork/app/config"])
         } finally {
             release.countDown()
-            runBlocking(main) {
-                model?.viewModelScope?.cancel()
-                scope.cancel()
+            runBlocking {
+                model?.viewModelScope?.coroutineContext?.job?.cancelAndJoin()
+                scope.coroutineContext.job.cancelAndJoin()
             }
             Dispatchers.resetMain()
             main.close()
