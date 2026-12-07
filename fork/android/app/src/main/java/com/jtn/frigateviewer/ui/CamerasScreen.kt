@@ -83,9 +83,9 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
                 )
             }
         }
-        TabSheet {
+        val rejected = Remote.Failed(Failure.CertificateRejected)
+        TabSheet(scrollable = vm.cameras == rejected && vm.remoteAccess?.unreachable == true) {
             if (showCameraRemoteHelp(vm)) return@TabSheet
-            val rejected = Remote.Failed(Failure.CertificateRejected)
             val sameCertificateError = vm.cameras == rejected && vm.reviews == rejected
             if (!sameCertificateError) ActivityNotice(vm)
             RemoteContent(vm.cameras, onRetry = {

@@ -2,9 +2,11 @@ package com.jtn.frigateviewer.ui
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -14,14 +16,18 @@ import androidx.lifecycle.viewModelScope
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.Camera
+import com.jtn.frigateviewer.data.Failure
+import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.SettingsStore
 import com.jtn.frigateviewer.data.StartupGrid
+import com.jtn.frigateviewer.data.TunnelSettings
 import com.jtn.frigateviewer.data.pictureOwner
 import com.jtn.frigateviewer.tunnel.FakeBackend
 import com.jtn.frigateviewer.tunnel.FakeRoute
 import com.jtn.frigateviewer.tunnel.Reach
 import com.jtn.frigateviewer.tunnel.RemoteAccess
+import com.jtn.frigateviewer.tunnel.tunnelFile
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
@@ -72,9 +78,7 @@ class StartupScreenshotTest {
 
     private fun certificateErrorAtScale(fontScale: Float) {
         MockWebServer().use { server ->
-            val certificate = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
-            server.useHttps(HandshakeCertificates.Builder().heldCertificate(certificate).build().sslSocketFactory())
-            server.start()
+            server.startWithUntrustedCertificate()
             compose.showApp(server, temp.root, storeScope, settings = { it.copy(username = "admin", token = "fixture") }, content = { vm ->
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
                     FrigateTheme { App(vm) }
@@ -84,6 +88,46 @@ class StartupScreenshotTest {
             compose.onNodeWithText("Retry").assertHasClickAction()
             compose.onNodeWithText("Sign out").assertHasClickAction()
             compose.onRoot().captureRoboImage(roborazziOptions = ScreenshotTest.options)
+        }
+    }
+
+    private fun MockWebServer.startWithUntrustedCertificate() {
+        val certificate = HeldCertificate.Builder().addSubjectAlternativeName("localhost").build()
+        useHttps(HandshakeCertificates.Builder().heldCertificate(certificate).build().sslSocketFactory())
+        start()
+    }
+
+    @Test
+    fun cameraCertificateErrorKeepsRouteRetryAndVpnConsent() {
+        MockWebServer().use { server ->
+            server.startWithUntrustedCertificate()
+            val store = testSettingsStore(File(temp.root, "vpn.preferences_pb"), storeScope)
+            runBlocking {
+                store.save(ServerSettings(baseUrl = server.url("/").toString(), username = "admin", token = "fixture"))
+                store.saveTunnel(TunnelSettings(tunnelFile(), "home", enabled = true))
+            }
+            val route = FakeRoute(Reach.NOT_DIRECT)
+            val remote = RemoteAccess(storeScope, store, FakeBackend().apply { permitted = false }, route, "test.viewer")
+            remote.foreground()
+            val vm = viewModel(store, remote)
+            compose.setContent { FrigateTheme { App(vm) } }
+
+            val certificateTitle = "Could not verify the server's certificate"
+            val rejected = Remote.Failed(Failure.CertificateRejected)
+            compose.awaitMain(what = "rejected camera and review certificates") { vm.cameras == rejected && vm.reviews == rejected }
+            compose.awaitText(certificateTitle)
+            compose.awaitText("Waiting for Android to allow the VPN connection.")
+            compose.onNodeWithText("Allow the VPN connection").assertHasClickAction()
+            compose.onNodeWithText("Open WiFiman").assertHasClickAction()
+            compose.onNodeWithText("Sign out").assertHasClickAction()
+            val retries = compose.onAllNodesWithText("Retry")
+            retries.assertCountEquals(2)
+            route.reach = Reach.DIRECT
+            retries[0].performClick()
+            compose.awaitMain(what = "route Retry to find the direct connection") { remote.routeReady }
+            compose.awaitText(certificateTitle)
+            compose.onNodeWithText("Open WiFiman").assertDoesNotExist()
+            compose.onNodeWithText("Retry").assertHasClickAction()
         }
     }
 
@@ -176,7 +220,7 @@ class StartupScreenshotTest {
                     store.tunnelPreferences.setExternalVpn(true)
                 } else {
                     store.saveTunnel(
-                        com.jtn.frigateviewer.data.TunnelSettings(com.jtn.frigateviewer.tunnel.tunnelFile(), "home", enabled = true),
+                        TunnelSettings(tunnelFile(), "home", enabled = true),
                     )
                 }
                 if (restored) {

@@ -182,12 +182,13 @@ private const val EMPTY_TINT = 0.14f
 
 /** A tab's content on a sheet with rounded top corners, set into the header's band of color. */
 @Composable
-fun TabSheet(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+fun TabSheet(modifier: Modifier = Modifier, scrollable: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier
             .fillMaxSize()
             .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-            .background(Palette.Background),
+            .background(Palette.Background)
+            .then(if (scrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier),
         content = content,
     )
 }
