@@ -11,6 +11,7 @@ import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ReviewContinuation
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.ReviewPage
+import com.jtn.frigateviewer.data.Severity
 import com.jtn.frigateviewer.data.map
 import com.jtn.frigateviewer.data.olderReviews
 import com.jtn.frigateviewer.data.reviewDay
@@ -91,6 +92,10 @@ internal class ReviewFetches(
     var olderFailure by mutableStateOf<Failure?>(null)
         private set
 
+    /** When the last failed refresh finished while keeping cached rows; null while current. */
+    var lastFailedAt by mutableStateOf<Long?>(null)
+        private set
+
     /** The running whole fetch, cancelled by [reset]. */
     private var running: Job? = null
 
@@ -121,6 +126,7 @@ internal class ReviewFetches(
         paging.reset()
         status.reset()
         olderFailure = null
+        lastFailedAt = null
         refreshing = false
     }
 
@@ -128,6 +134,7 @@ internal class ReviewFetches(
         val next = status.finish(previous, rows)
         if (next is Remote.Failed) paging.reset()
         olderFailure = null
+        lastFailedAt = if (status.cachedAt != null) clock() else null
         show(next, true)
     }
 
@@ -148,6 +155,7 @@ internal class ReviewFetches(
                 if (rows is Remote.Failed && rows.failure.canKeepCached && previous is Remote.Ready) {
                     olderFailure = rows.failure
                     status.updateCachedFailure(rows.failure)
+                    if (status.cachedAt != null) lastFailedAt = clock()
                 } else {
                     finishRows(previous, rows)
                 }
@@ -219,6 +227,7 @@ internal class ReviewFetches(
             // A failure keeps the list as it is; the next catch-up or poll tries again.
             fresh is Remote.Ready -> {
                 olderFailure = null
+                lastFailedAt = null
                 show(
                     status.finish(
                         held(),
@@ -347,4 +356,36 @@ private fun merge(current: List<ReviewItem>, fresh: List<ReviewItem>, cutoff: Do
     return (current.map { freshById[it.id] ?: it } + fresh.filter { it.id !in heldIds })
         .filter { item -> item.endTime.let { it == null || it > cutoff } }
         .sortedByDescending { it.startTime }
+}
+
+/**
+ * The Review day picker's status suffix: keeps known unreviewed counts during a cached outage,
+ * and chooses filter-accurate caught-up text so unreviewed alerts are never hidden behind
+ * "All caught up".
+ */
+internal fun ReviewStore.headerDetail(trackReviews: Boolean): UiText? {
+    val notice = listNotice
+    val counts = this.counts
+    return when {
+        listReviews !is Remote.Ready -> notice
+        !trackReviews -> null
+        counts.unreviewed > 0 -> uiPlural(R.plurals.rev_subtitle_to_review, counts.unreviewed)
+        severity == Severity.DETECTION && unreviewedScopeAlerts > 0 ->
+            uiPlural(R.plurals.alerts_to_review, unreviewedScopeAlerts)
+        notice != null -> notice
+        listFetches.capped -> null
+        else -> caughtUpDetail(severity, counts, unreviewedDayAlerts)
+    }
+}
+
+private fun caughtUpDetail(severity: Severity, counts: ReviewCounts, unreviewedDayAlerts: Int): UiText = when {
+    unreviewedDayAlerts > 0 -> when (severity) {
+        Severity.ALERT -> uiText(if (counts.alerts == 0) R.string.rev_empty_alerts else R.string.rev_subtitle_alerts_reviewed)
+        Severity.DETECTION -> uiText(
+            if (counts.detections == 0) R.string.rev_empty_detections else R.string.rev_subtitle_detections_reviewed,
+        )
+        Severity.ALL -> uiText(if (counts.all == 0) R.string.rev_empty_all else R.string.rev_reviewed)
+    }
+    severity == Severity.DETECTION && counts.detections == 0 -> uiText(R.string.rev_empty_detections)
+    else -> uiText(R.string.rev_subtitle_caught_up)
 }

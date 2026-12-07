@@ -1,6 +1,7 @@
 package com.jtn.frigateviewer.ui
 
 import android.content.ClipData
+import android.content.Context
 import android.content.Intent
 import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
@@ -59,17 +60,23 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.ImageLoader
+import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.size.Precision
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.Session
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
 
 @Composable
 fun App(vm: AppViewModel) {
@@ -82,6 +89,11 @@ fun App(vm: AppViewModel) {
     }
     Surface(Modifier.fillMaxSize()) {
         val session = vm.session
+        val imageLoaders = LocalViewModelStoreOwner.current?.let { viewModel<SessionImageLoader>(it) }
+            ?: remember { SessionImageLoader() }
+        LaunchedEffect(session) {
+            if (session == null) imageLoaders.clear()
+        }
         if (session != null && !vm.locked) NetworkConsentDialog(vm)
         when {
             !vm.loaded -> SessionProgress(vm)
@@ -89,7 +101,7 @@ fun App(vm: AppViewModel) {
             else -> LockGate(isLocked = { !vm.authState.allowsViewer }, lock = { SessionProgress(vm) }) {
                 Column {
                     if (vm.unsavedSession) UnsavedSessionNotice()
-                    SignedIn(vm, session)
+                    SignedIn(vm, session, imageLoaders)
                 }
             }
         }
@@ -130,15 +142,10 @@ private fun SessionProgress(vm: AppViewModel) {
 }
 
 @Composable
-private fun SignedIn(vm: AppViewModel, session: Session) {
+private fun SignedIn(vm: AppViewModel, session: Session, imageLoaders: SessionImageLoader) {
     val context = LocalContext.current
     // Thumbnails go through the session's client so they carry the login token; memory only, never on disk.
-    val imageLoader = remember(session.client) {
-        ImageLoader.Builder(context)
-            .components { add(OkHttpNetworkFetcherFactory(callFactory = { session.client })) }
-            .diskCache(null)
-            .build()
-    }
+    val imageLoader = remember(imageLoaders, session.client) { imageLoaders.get(context, session.client) }
 
     // Back closes the top screen; with none, another tab returns to Cameras, and only there leaves the app.
     BackHandler(enabled = vm.nav.overlays.isNotEmpty() || vm.nav.tab != Tab.CAMERAS) {
@@ -435,3 +442,62 @@ private fun Tab.icon(selected: Boolean): ImageVector = when (this) {
 }
 
 private const val TABS_KEY = "tabs"
+
+/**
+ * Keeps the session's [ImageLoader] across activity recreations and lock screens so
+ * already-seen thumbnails stay in memory during an outage, while still clearing
+ * everything on sign-out or session change.
+ */
+internal class SessionImageLoader : ViewModel() {
+    private var client: OkHttpClient? = null
+    private var cache: RetainedMemoryCache? = null
+    private var loader: ImageLoader? = null
+
+    fun get(context: Context, sessionClient: OkHttpClient): ImageLoader {
+        if (client === sessionClient) loader?.let { return it }
+        clear()
+        val app = context.applicationContext
+        val retained = RetainedMemoryCache(MemoryCache.Builder().maxSizePercent(app).build())
+        val built = ImageLoader.Builder(app)
+            .components { add(OkHttpNetworkFetcherFactory(callFactory = { sessionClient })) }
+            .memoryCache(retained)
+            .diskCache(null)
+            .precision(Precision.INEXACT)
+            .build()
+        client = sessionClient
+        cache = retained
+        loader = built
+        return built
+    }
+
+    fun clear() {
+        loader?.shutdown()
+        cache?.release()
+        loader = null
+        cache = null
+        client = null
+    }
+
+    override fun onCleared() = clear()
+}
+
+/**
+ * With the disk cache off for privacy, Coil's background trim (`onTrimMemory(TRIM_MEMORY_BACKGROUND)`)
+ * calls [clear] and would wipe every thumbnail whenever the app goes to the background.
+ * Trim to a small bounded budget instead so seen thumbnails survive an outage; [release]
+ * empties the cache completely on sign-out or session change.
+ */
+internal class RetainedMemoryCache(
+    private val delegate: MemoryCache,
+    private val backgroundBytes: Long = BACKGROUND_CACHE_BYTES,
+) : MemoryCache by delegate {
+    override fun clear() {
+        delegate.trimToSize(minOf(backgroundBytes, delegate.maxSize))
+    }
+
+    fun release() = delegate.clear()
+
+    private companion object {
+        const val BACKGROUND_CACHE_BYTES = 4L * 1024 * 1024
+    }
+}

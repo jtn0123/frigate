@@ -23,6 +23,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
@@ -202,6 +203,21 @@ class TextScaleTest {
         assertTrue("$label bottom clipped: $textBounds inside $segmentBounds", textBounds.bottom <= segmentBounds.bottom)
     }
 
+    private fun assertSeverityRadioSemantics(labels: List<String>, selectedLabel: String) {
+        val radioRole = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)
+        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup)).assertExists()
+        labels.forEach { label ->
+            val segment = compose.onNodeWithText(label)
+            segment.assert(radioRole).assertHasClickAction()
+            if (label == selectedLabel) segment.assertIsSelected() else segment.assertIsNotSelected()
+            // Each segment is one merged radio-button node, not a wrapper group around an unlabeled child.
+            val node = segment.fetchSemanticsNode()
+            assertEquals("$label role", Role.RadioButton, node.config.getOrNull(SemanticsProperties.Role))
+            assertEquals("$label selected state", label == selectedLabel, node.config.getOrNull(SemanticsProperties.Selected))
+            assertTrue("$label merges its text into the radio node", node.children.isEmpty())
+        }
+    }
+
     @Test
     fun severityFiltersFitWithLargeCountsAtTheUsualSize() {
         show(fontScale = 1f) {
@@ -216,25 +232,21 @@ class TextScaleTest {
         }
 
         val labels = listOf("Alerts 22+", "Detections 999+", "All 1021+")
-        val radioRole = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)
-        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup)).assertExists()
         labels.forEach { label ->
             assertSeveritySegmentReadable(label)
-            compose.onNodeWithText(label).assert(radioRole)
             assertEquals("$label stays on one line", 1, layout(label).lineCount)
         }
-        compose.onNodeWithText("Alerts 22+").assertIsNotSelected()
-        compose.onNodeWithText("Detections 999+").assertIsNotSelected()
-        compose.onNodeWithText("All 1021+").assertIsSelected()
+        assertSeverityRadioSemantics(labels, selectedLabel = "All 1021+")
 
         val segmentBounds = labels.map { compose.onNodeWithText(it).getUnclippedBoundsInRoot() }
         assertEquals("One horizontal row", 1, segmentBounds.map { it.top }.distinct().size)
         assertTrue("Left to right", segmentBounds.zipWithNext().all { (left, right) -> right.left >= left.right - 2.dp })
 
         compose.onNodeWithText("Detections 999+").performClick()
-        compose.onNodeWithText("Alerts 22+").assertIsNotSelected()
-        compose.onNodeWithText("Detections 999+").assertIsSelected()
-        compose.onNodeWithText("All 1021+").assertIsNotSelected()
+        assertSeverityRadioSemantics(labels, selectedLabel = "Detections 999+")
+
+        compose.onNodeWithText("Alerts 22+").performClick()
+        assertSeverityRadioSemantics(labels, selectedLabel = "Alerts 22+")
     }
 
     @Test
@@ -333,10 +345,12 @@ class TextScaleTest {
             )
         }
 
-        listOf("Alerts", "Detections", "All").forEach { label ->
+        val labels = listOf("Alerts", "Detections", "All")
+        labels.forEach { label ->
             assertSeveritySegmentReadable(label)
             assertEquals("$label stays on one line", 1, layout(label).lineCount)
         }
+        assertSeverityRadioSemantics(labels, selectedLabel = "Alerts")
     }
 
     @Test
