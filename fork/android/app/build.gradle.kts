@@ -220,7 +220,13 @@ tasks.withType<Test>().configureEach {
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
     }
     // Test classes run in parallel JVMs, each loading its own Robolectric Android
-    // runtime: half the cores (two on CI's four-core runners) keeps them busy
-    // without running short of memory.
-    maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
+    // runtime: half the cores (two on CI's four-core runners), capped at four so a
+    // local run on a many-core machine stays within about 6 GB of test heap.
+    maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(1, 4)
+    // With two workers each JVM runs hundreds of Robolectric and screenshot tests before
+    // Kover merges its .ic coverage data at shutdown; the 512 MB default heap can OOM and
+    // drop that fork's coverage. 1536m per fork, at most four forks, and recycling each
+    // JVM every 40 test classes bound Robolectric and Kover accumulation.
+    maxHeapSize = "1536m"
+    forkEvery = 40
 }

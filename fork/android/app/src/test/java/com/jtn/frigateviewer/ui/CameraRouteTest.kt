@@ -2,6 +2,7 @@ package com.jtn.frigateviewer.ui
 
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.viewModelScope
 import com.jtn.frigateviewer.awaitIo
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ServerSettings
@@ -33,6 +34,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -247,8 +249,9 @@ class CameraRouteTest : ViewerSessionFixture() {
             assertEquals(1, backend.ups.size)
             assertEquals(0, backend.downs.get())
         } finally {
+            viewModels.forEach { it.viewModelScope.cancel() }
             timed.cancel()
-            scheduler.runCurrent()
+            scheduler.awaitIo("timed scope cancelled") { timed.coroutineContext.job.isCompleted }
             Dispatchers.setMain(main)
         }
     }

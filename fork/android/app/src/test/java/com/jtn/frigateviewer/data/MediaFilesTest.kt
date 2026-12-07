@@ -278,19 +278,21 @@ class FakeMediaStore : ContentProvider() {
         selection: String?,
         selectionArgs: Array<out String>?,
         sortOrder: String?,
-    ): Cursor = MatrixCursor(requireNotNull(projection)).apply {
+    ): Cursor {
         if (!allowRead) throw SecurityException("Media access revoked")
         if (invalidUri) throw IllegalArgumentException("Unknown volume")
-        if (uri in inserted && uri !in deleted) {
-            addRow(
-                projection.map { column ->
-                    when (column) {
-                        MediaStore.MediaColumns.IS_PENDING -> if (uri in ready) 0 else 1
-                        MediaStore.MediaColumns.IS_TRASHED -> if (uri in trashed) 1 else 0
-                        else -> error("Unknown column $column")
-                    }
-                },
-            )
+        return MatrixCursor(requireNotNull(projection)).apply {
+            if (uri in inserted && uri !in deleted) {
+                addRow(
+                    projection.map { column ->
+                        when (column) {
+                            MediaStore.MediaColumns.IS_PENDING -> if (uri in ready) 0 else 1
+                            MediaStore.MediaColumns.IS_TRASHED -> if (uri in trashed) 1 else 0
+                            else -> error("Unknown column $column")
+                        }
+                    },
+                )
+            }
         }
     }
 
