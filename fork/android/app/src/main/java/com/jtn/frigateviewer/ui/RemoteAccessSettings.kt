@@ -105,7 +105,7 @@ fun RemoteAccessSettings(remote: RemoteAccess, onShowLog: () -> Unit) {
     val tunnel = remote.tunnel
     if (remote.externalVpn) {
         Text(
-            statusText(remote.status).resolve(),
+            remote.externalVpnStatus.resolve(),
             modifier = Modifier.padding(start = 56.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
             style = MaterialTheme.typography.bodyMedium,
             color = Palette.TextSecondary,
@@ -332,12 +332,21 @@ internal fun noAnswerChecks(server: Pair<String, Int>?): List<UiText> {
     )
 }
 
-internal val RemoteAccess.unmanagedOutageStatus: UiText?
+internal val RemoteAccess.observedOutageStatus: UiText?
     get() = when {
-        managesRoute || observedOutage == ObservedOutage.NONE -> null
+        observedOutage == ObservedOutage.NONE -> null
         !hasNetwork -> uiText(R.string.set_status_no_network)
         observedOutageOnCurrentNetwork -> uiText(R.string.wg_external_unavailable)
         else -> uiText(R.string.status_cant_reach)
+    }
+
+internal val RemoteAccess.unmanagedOutageStatus: UiText?
+    get() = if (managesRoute) null else observedOutageStatus
+
+internal val RemoteAccess.externalVpnStatus: UiText
+    get() = when (status) {
+        TunnelStatus.Home, TunnelStatus.OtherVpn -> observedOutageStatus ?: statusText(status)
+        else -> statusText(status)
     }
 
 internal fun statusText(status: TunnelStatus): UiText = when (status) {

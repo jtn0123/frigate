@@ -482,22 +482,23 @@ class RemoteAccessSettingsTest {
                 compose.onNodeWithText("Open WiFiman").assertDoesNotExist()
                 compose.onNodeWithText("Retry").assertDoesNotExist()
 
-                // A real failed sign-in with no tunnel shows Retry, Open WiFiman, and the VPN hint, without Connection log or "Off".
+                // A real failed sign-in with no tunnel shows Open WiFiman and the VPN hint,
+                // without a duplicate Retry, Connection log, or "Off".
                 compose.runOnIdle { vm.login(url, "admin", "secret", selfSignedCert = false) }
                 compose.awaitMain { vm.loginError != null }
                 compose.awaitText("Open WiFiman")
                 compose.onNodeWithText("Check your VPN connection.").assertExists()
-                compose.onNodeWithText("Retry").assertExists()
+                compose.onNodeWithText("Retry").assertDoesNotExist()
                 compose.onNodeWithText("Connection log").assertDoesNotExist()
                 compose.onNodeWithText("Off. The app only connects directly.").assertDoesNotExist()
 
-                // With no network, Open WiFiman and the VPN hint hide while Retry remains.
+                // With no network, Open WiFiman and the VPN hint hide; LoginScreen keeps Connect as the single action.
                 route.reach = Reach.NO_NETWORK
                 compose.runOnIdle { remote.check() }
                 compose.awaitMain { !remote.hasNetwork }
                 compose.onNodeWithText("Open WiFiman").assertDoesNotExist()
                 compose.onNodeWithText("Check your VPN connection.").assertDoesNotExist()
-                compose.onNodeWithText("Retry").assertExists()
+                compose.onNodeWithText("Retry").assertDoesNotExist()
 
                 // Once the log has an entry, Connection log appears.
                 compose.runOnIdle { remote.log.add("Direct check failed") }

@@ -33,8 +33,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -55,8 +57,11 @@ import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.alerts.AlertSettings
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.Session
+import com.jtn.frigateviewer.tunnel.ObservedOutage
+import com.jtn.frigateviewer.tunnel.TunnelStatus
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.delay
 
 internal val LocalSessionExit = staticCompositionLocalOf<EmptyAction?> { null }
 
@@ -89,6 +94,7 @@ fun SettingsScreen(vm: AppViewModel, session: Session) {
     val settings by session.settingsFlow.collectAsState()
     var showCertificate by rememberSaveable { mutableStateOf(false) }
     val signOut = LocalSessionExit.current ?: confirmedSessionExit(settings.username.isEmpty(), vm::logout)
+    ObserveSettingsOutage(vm, session)
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(title = stringResource(R.string.set_title), subtitle = null)
         TabSheet {
@@ -210,6 +216,52 @@ fun SettingsScreen(vm: AppViewModel, session: Session) {
         )
     }
 }
+
+/**
+ * Keeps Settings' observed outage status current while Settings stays open, using silent camera
+ * reads instead of adding automatic route checks.
+ */
+@Composable
+private fun ObserveSettingsOutage(vm: AppViewModel, session: Session) {
+    var handledSignal by remember(vm) { mutableIntStateOf(0) }
+    LaunchedEffect(vm, vm.feed.confirmedOutageSignal) {
+        val signal = vm.feed.confirmedOutageSignal
+        if (signal != 0 && signal != handledSignal) {
+            handledSignal = signal
+            val serverUnreachable = vm.remoteAccess?.unreachable == true || vm.hasUnreachableGridLoad
+            if (!serverUnreachable && !vm.cameraStatus.refreshing && !vm.startup.reading) {
+                vm.refreshCamerasSilently()
+            }
+        }
+    }
+    LaunchedEffect(vm, vm.feed.connected) {
+        if (vm.feed.connected) {
+            val recovering = vm.cameraStatus.cachedAt != null || vm.remoteAccess?.status == TunnelStatus.ExternalUnavailable
+            if (recovering && !vm.cameraStatus.refreshing && !vm.startup.reading) {
+                vm.refreshCamerasSilently()
+            }
+        }
+    }
+    val remote = vm.remoteAccess
+    val showingOutage = remote != null && remote.hasNetwork && (
+        remote.status == TunnelStatus.ExternalUnavailable ||
+            (remote.observedOutage != ObservedOutage.NONE && (!remote.managesRoute || remote.externalVpn))
+        )
+    LaunchedEffect(vm, session.api, showingOutage) {
+        if (!showingOutage) return@LaunchedEffect
+        while (true) {
+            delay(SETTINGS_RECOVERY_POLL_MS)
+            if (!vm.cameraStatus.refreshing && !vm.startup.reading) {
+                vm.refreshCamerasSilently()?.join()
+            }
+            if (vm.cameraStatus.failedResult == null && vm.hasUnreachableReviewLoad && !vm.refreshingReviews) {
+                vm.reviewStore.refresh(session.api)?.join()
+            }
+        }
+    }
+}
+
+private const val SETTINGS_RECOVERY_POLL_MS = 15_000L
 
 @Composable
 private fun AuthHistory(vm: AppViewModel) {

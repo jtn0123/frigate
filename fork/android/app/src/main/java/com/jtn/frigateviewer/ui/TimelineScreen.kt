@@ -258,13 +258,16 @@ private fun TimelinePlayback(
         if (sharedOutageRaw) {
             dismissedSharedOutage = true
             retryScope.launch {
-                val jobs = listOfNotNull(
-                    vm.remoteAccess?.takeIf { it.unreachable }?.check(reusePending = true),
-                    if (vm.hasUnreachableCameraLoad) vm.refreshCamerasSilently() else null,
-                    if (vm.hasUnreachableReviewLoad) vm.reviewStore.refresh(session.api) else null,
-                )
-                jobs.forEach { it.join() }
-                dismissedSharedOutage = false
+                try {
+                    val jobs = listOfNotNull(
+                        vm.remoteAccess?.takeIf { it.unreachable }?.check(reusePending = true),
+                        if (vm.hasUnreachableCameraLoad) vm.refreshCamerasSilently() else null,
+                        if (vm.hasUnreachableReviewLoad) vm.reviewStore.refresh(session.api) else null,
+                    )
+                    jobs.forEach { it.join() }
+                } finally {
+                    dismissedSharedOutage = false
+                }
             }
         }
     }

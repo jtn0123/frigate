@@ -218,7 +218,32 @@ class RemoteAccess(
                 recheckingFromOutage = false
             }
         },
+        onObservedReachable = {
+            if (canClearExternalUnavailable) {
+                scope.launch {
+                    changing.withLock {
+                        val ownTunnelUp = connection.config != null
+                        val currentNetwork = route.networkState(ownTunnelUp = ownTunnelUp)
+                        if (canClearExternalUnavailable && currentNetwork.hasNetwork) {
+                            network.update(currentNetwork, route.networkKey(ownTunnelUp = ownTunnelUp))
+                            val next = if (currentNetwork.otherVpn) TunnelStatus.OtherVpn else TunnelStatus.Home
+                            val path = requireNotNull(next.directPath)
+                            overOtherVpn = false
+                            stoppedOutside = false
+                            observations.ready(OriginAnswer.AUTHENTICATED, path)
+                            paths.moveTo(path)
+                            reset()
+                            status = next
+                            observations.settled(next, target)
+                        }
+                    }
+                }
+            }
+        },
     )
+
+    private val canClearExternalUnavailable: Boolean
+        get() = foreground && externalVpn && !manualStart && status == TunnelStatus.ExternalUnavailable && rounds.active?.isActive != true
 
     /** The running tunnel's traffic as last read; null while it is down. */
     val stats get() = connection.stats
@@ -601,6 +626,7 @@ class RouteOutage internal constructor(
     private val canReportUnreachable: () -> Boolean,
     private val canReportReachable: () -> Boolean,
     private val recheck: () -> Job,
+    private val onObservedReachable: RouteOutage.() -> Unit = {},
 ) {
     private var outageChecked = false
     private var recoveryChecked = false
@@ -614,6 +640,13 @@ class RouteOutage internal constructor(
     fun reportObserved(outage: ObservedOutage, generation: Int = NO_GENERATION) {
         observed = outage
         observedGeneration = if (outage == ObservedOutage.NONE) NO_GENERATION else generation
+    }
+
+    /** Clears observed outage state, disarms the outage check guard, and clears stale [TunnelStatus.ExternalUnavailable]. */
+    fun observeReachable() {
+        reportObserved(ObservedOutage.NONE)
+        clear()
+        onObservedReachable()
     }
 
     internal fun reset() {

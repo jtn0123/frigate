@@ -28,8 +28,8 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
     /** Supplies the current network generation when a failure is recorded. */
     internal var networkGeneration: () -> Int = { 0 }
 
-    /** Runs after the status settles, so outage observers outside Cameras stay in sync. */
-    internal var onStateChanged: () -> Unit = {}
+    /** Runs after the status settles, with `succeeded` true only after a live [Remote.Ready] reply. */
+    internal var onStateChanged: (succeeded: Boolean) -> Unit = {}
 
     var refreshing by mutableStateOf(false)
         private set
@@ -65,7 +65,7 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
         consecutiveTimeouts = 0
         timeoutOutageSignal = 0
         failureNetworkGeneration = -1
-        onStateChanged()
+        onStateChanged(false)
     }
 
     fun begin() {
@@ -87,7 +87,7 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
         consecutiveTimeouts = if (timedOut) consecutiveTimeouts + 1 else 0
         timeoutOutageSignal = if (timedOut) outageSignal() else 0
         failureNetworkGeneration = if (result is Remote.Failed) startedNetworkGeneration else -1
-        onStateChanged()
+        onStateChanged(result is Remote.Ready)
         return if (retain) previous else result
     }
 
@@ -104,7 +104,7 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
             consecutiveTimeouts = if (timedOut) consecutiveTimeouts + 1 else 0
             timeoutOutageSignal = if (timedOut) outageSignal() else 0
             failureNetworkGeneration = startedNetworkGeneration
-            onStateChanged()
+            onStateChanged(false)
         }
     }
 
@@ -117,7 +117,7 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
         consecutiveTimeouts = 0
         timeoutOutageSignal = 0
         failureNetworkGeneration = -1
-        onStateChanged()
+        onStateChanged(false)
     }
 }
 
@@ -128,21 +128,42 @@ internal fun AppViewModel.refreshCamerasSilently(): Job? = refreshCameras(null, 
 internal fun AppViewModel.wireOutageSignals(liveFeed: LiveFeed) {
     startup.status.outageSignal = { liveFeed.confirmedOutageSignal }
     reviewStore.fetches.status.outageSignal = { liveFeed.confirmedOutageSignal }
+    var hadCameraOutage = false
+    var hadReviewOutage = false
+    val handleState: (Boolean, Boolean) -> Unit = { isCamera, succeeded ->
+        val cameraUnreachable = cameraStatus.failedResult?.isUnreachable == true && !isUnconfirmedCameraTimeout
+        val reviewUnreachable = reviewStore.fetches.status.failedResult?.isUnreachable == true && !isUnconfirmedReviewTimeout
+        val recoveredFromOutage = succeeded && (
+            (isCamera && hadCameraOutage && !cameraUnreachable) ||
+                (!isCamera && hadReviewOutage && !reviewUnreachable)
+            )
+        hadCameraOutage = cameraUnreachable
+        hadReviewOutage = reviewUnreachable
+        if (recoveredFromOutage) liveFeed.onServerReachable()
+        remoteAccess?.let { syncObservedOutage(it, succeeded) }
+    }
+    startup.status.onStateChanged = { succeeded -> handleState(true, succeeded) }
+    reviewStore.fetches.status.onStateChanged = { succeeded -> handleState(false, succeeded) }
+    startup.onEnd = {
+        hadCameraOutage = false
+        hadReviewOutage = false
+        remoteAccess?.outage?.reportObserved(ObservedOutage.NONE)
+    }
     val remote = remoteAccess ?: return
     val networkGen = { remote.networkGeneration }
     startup.status.networkGeneration = networkGen
     reviewStore.fetches.status.networkGeneration = networkGen
-    val sync = { syncObservedOutage(remote) }
-    startup.status.onStateChanged = sync
-    reviewStore.fetches.status.onStateChanged = sync
-    startup.onEnd = { remote.outage.reportObserved(ObservedOutage.NONE) }
 }
 
-internal fun AppViewModel.syncObservedOutage(remote: RemoteAccess) {
+internal fun AppViewModel.syncObservedOutage(remote: RemoteAccess, succeeded: Boolean = false) {
     val cameraUnreachable = cameraStatus.failedResult?.isUnreachable == true && !isUnconfirmedCameraTimeout
     val reviewUnreachable = reviewStore.fetches.status.failedResult?.isUnreachable == true && !isUnconfirmedReviewTimeout
     if (!cameraUnreachable && !reviewUnreachable) {
-        remote.outage.reportObserved(ObservedOutage.NONE)
+        if (succeeded && cameras is Remote.Ready) {
+            remote.outage.observeReachable()
+        } else {
+            remote.outage.reportObserved(ObservedOutage.NONE)
+        }
         return
     }
     val outage = if (hasTransportUnreachableOnCurrentNetwork) ObservedOutage.UNREACHABLE else ObservedOutage.UNCONFIRMED

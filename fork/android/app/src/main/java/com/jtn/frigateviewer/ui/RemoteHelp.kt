@@ -337,10 +337,21 @@ private fun ObserveCameraPictures(vm: AppViewModel, remote: RemoteAccess, camera
     }
 }
 
+internal val AppViewModel.hasLoginRemoteHelp: Boolean
+    get() {
+        val remote = remoteAccess ?: return false
+        val pending = NETWORK_FAILURES.any { loginError == it.text } || (remote.unreachable && loginError is UiText.Plain)
+        return remote.hasTunnelLog || pending || remote.unreachable
+    }
+
 @Composable
 internal fun LoginRemoteHelp(vm: AppViewModel, retry: () -> Unit) {
     val remote = vm.remoteAccess ?: return
     var log by rememberSaveable { mutableStateOf(false) }
+    val pending = NETWORK_FAILURES.any { vm.loginError == it.text } || (remote.unreachable && vm.loginError is UiText.Plain)
+    if (pending || remote.unreachable) {
+        RouteHelp(remote, centered = false, shortUnreachable = pending, showRetry = false) { if (pending) retry() }
+    }
     if (remote.hasTunnelLog) {
         TextButton(onClick = { log = true }, contentPadding = RouteActionPadding) { Text(stringResource(R.string.set_wg_tunnel_log)) }
     }
@@ -348,10 +359,6 @@ internal fun LoginRemoteHelp(vm: AppViewModel, retry: () -> Unit) {
         Dialog(onDismissRequest = { log = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             TunnelLogScreen(remote, vm.savedSettings.baseUrl) { log = false }
         }
-    }
-    val pending = NETWORK_FAILURES.any { vm.loginError == it.text } || (remote.unreachable && vm.loginError is UiText.Plain)
-    if (pending || remote.unreachable) {
-        RouteHelp(remote, centered = false, shortUnreachable = pending) { if (pending) retry() }
     }
 }
 
@@ -370,6 +377,7 @@ internal fun RouteHelp(
     centered: Boolean,
     shortUnreachable: Boolean = false,
     allowWiFiman: Boolean = true,
+    showRetry: Boolean = true,
     onRouteResult: ((published: Boolean, becameReady: Boolean) -> Unit)? = null,
     retryLogin: (() -> Unit)? = null,
 ) {
@@ -394,6 +402,7 @@ internal fun RouteHelp(
         if (centered) Alignment.CenterHorizontally else Alignment.Start,
         retryLogin,
         allowWiFiman = allowWiFiman,
+        showRetry = showRetry,
         onRouteResult = onRouteResult,
     )
 }
@@ -414,6 +423,7 @@ private fun RouteActions(
     retryLogin: (() -> Unit)? = null,
     compact: Boolean = false,
     allowWiFiman: Boolean = true,
+    showRetry: Boolean = true,
     onCheck: () -> Unit = {},
     onRouteResult: ((published: Boolean, becameReady: Boolean) -> Unit)? = null,
 ) {
@@ -448,28 +458,33 @@ private fun RouteActions(
         }
     }
     val centered = alignment == Alignment.CenterHorizontally
-    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp, alignment)) {
-        RouteActionButton(
-            label = stringResource(R.string.retry),
-            enabled = !checking,
-            centered = centered,
-            compact = compact,
-            onClick = ::retryRoute,
-        )
-        if (allowWiFiman && remote.canOfferWiFiman) {
-            RouteActionButton(
-                label = stringResource(R.string.wg_wifiman),
-                centered = centered,
-                compact = compact,
-                onClick = {
-                    try {
-                        context.startActivity(wifiManIntent(context.packageManager::getLaunchIntentForPackage))
-                        returningFromVpn = true
-                    } catch (_: ActivityNotFoundException) {
-                        unavailable = true
-                    }
-                },
-            )
+    val offerWiFiman = allowWiFiman && remote.canOfferWiFiman
+    if (showRetry || offerWiFiman) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp, alignment)) {
+            if (showRetry) {
+                RouteActionButton(
+                    label = stringResource(R.string.retry),
+                    enabled = !checking,
+                    centered = centered,
+                    compact = compact,
+                    onClick = ::retryRoute,
+                )
+            }
+            if (offerWiFiman) {
+                RouteActionButton(
+                    label = stringResource(R.string.wg_wifiman),
+                    centered = centered,
+                    compact = compact,
+                    onClick = {
+                        try {
+                            context.startActivity(wifiManIntent(context.packageManager::getLaunchIntentForPackage))
+                            returningFromVpn = true
+                        } catch (_: ActivityNotFoundException) {
+                            unavailable = true
+                        }
+                    },
+                )
+            }
         }
     }
     if (unavailable) Text(stringResource(R.string.wg_no_store))
