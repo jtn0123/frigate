@@ -25,9 +25,14 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
     var cachedAt by mutableStateOf<Long?>(null)
         private set
 
+    /** Why the last update failed while keeping cached data; null on a restored cache before any failure. */
+    var lastFailure by mutableStateOf<Failure?>(null)
+        private set
+
     fun restore(time: Long) {
         updatedAt = time
         cachedAt = time
+        lastFailure = null
     }
 
     fun begin() {
@@ -39,6 +44,7 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
         if (result is Remote.Ready) updatedAt = clock()
         val retain = previous is Remote.Ready && result is Remote.Failed && result.failure.canKeepCached
         cachedAt = if (retain) updatedAt else null
+        lastFailure = if (retain) result.failure else null
         return if (retain) previous else result
     }
 
@@ -46,10 +52,16 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
         refreshing = false
     }
 
+    /** Keeps a cached list's failure reason in sync when a later paged read fails. */
+    fun updateCachedFailure(failure: Failure) {
+        if (cachedAt != null) lastFailure = failure
+    }
+
     fun reset() {
         refreshing = false
         updatedAt = null
         cachedAt = null
+        lastFailure = null
     }
 }
 

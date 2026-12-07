@@ -8,11 +8,14 @@
     <string name="status_stream_stalled">Snapshot · Stream stalled</string>
     <string name="status_stream_denied">Snapshot · Live access denied</string>
     <string name="status_stream_unsupported">Snapshot · Unsupported video</string>
+    <string name="status_cant_reach">Can\'t reach Frigate</string>
+    <string name="status_cant_reach_cached">Can\'t reach Frigate · Last updated %1$s</string>
+    <string name="status_update_failed">Couldn\'t update</string>
+    <string name="status_update_failed_cached">Couldn\'t update · Last updated %1$s</string>
+    <string name="status_updating">Updating…</string>
+    <string name="status_updating_cached">Updating · Saved %1$s</string>
     <string name="status_activity_loading">Checking activity…</string>
     <string name="status_activity_failed">Activity unavailable</string>
-    <string name="status_activity_cached">Activity update failed · Last updated %1$s</string>
-    <string name="status_saved_cameras">Saved cameras · Last updated %1$s</string>
-    <string name="status_cameras_cached">Camera list update failed · Last updated %1$s</string>
     <string name="status_health_cached">Health update failed · Last updated %1$s</string>
     <string name="status_camera_buffering">Buffering video from %1$s</string>
     <string name="status_stream_buffering">BUFFERING</string>

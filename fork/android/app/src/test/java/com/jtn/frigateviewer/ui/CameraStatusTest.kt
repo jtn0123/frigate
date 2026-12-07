@@ -112,7 +112,7 @@ class CameraStatusTest {
         } finally {
             release.countDown()
         }
-        compose.awaitText("Camera list update failed", substring = true)
+        compose.awaitText("Can't reach Frigate", substring = true)
         assertNotNull(compose.runOnIdle { vm.cameraByName("front") })
         compose.onNodeWithText("Retry").performClick()
         compose.awaitMain { vm.cameras is Remote.Failed }
@@ -151,7 +151,7 @@ class CameraStatusTest {
         } finally {
             release.countDown()
         }
-        compose.awaitText("Activity update failed", substring = true)
+        compose.awaitText("Can't reach Frigate", substring = true)
         compose.onNode(hasContentDescription("Front", substring = true)).assertExists()
         compose.onNodeWithText("Retry").performClick()
         compose.awaitMain { reviews.get() == 3 && vm.reviewStore.activityNotice == null }
@@ -296,7 +296,7 @@ class CameraStatusTest {
                 else -> null
             }
         }
-        compose.onNode(hasContentDescription("Activity unavailable", substring = true)).performClick()
+        compose.onNode(hasContentDescription("Can't reach Frigate", substring = true)).performClick()
         compose.onNodeWithText("All quiet").assertDoesNotExist()
         compose.onNodeWithText("0").assertDoesNotExist()
         try {
@@ -311,7 +311,8 @@ class CameraStatusTest {
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("All quiet"))
         compose.onNodeWithText("All quiet").assertExists()
         compose.runOnIdle { vm.refreshReviews() }
-        compose.awaitText("Activity update failed", substring = true)
+        compose.awaitText("Couldn't update", substring = true)
+        compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
         compose.onNodeWithText("All quiet").assertDoesNotExist()
         compose.onNodeWithText("0").assertDoesNotExist()
     }

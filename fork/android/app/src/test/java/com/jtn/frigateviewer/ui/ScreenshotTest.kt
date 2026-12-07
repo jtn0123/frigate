@@ -144,7 +144,9 @@ class ScreenshotTest {
             remote.foreground()
             val vm = AppViewModel(SavedStateHandle(), store, remoteAccess = remote)
             compose.setContent { FrigateTheme { App(vm) } }
-            compose.awaitText("The server reported HTTP error 503")
+            compose.awaitText("Can't reach Frigate")
+            compose.awaitText("Check your VPN connection.")
+            compose.onNodeWithText("Frigate is unreachable.", substring = true).assertDoesNotExist()
             compose.awaitText("Open WiFiman")
             val retry = compose.onNodeWithText("Retry").fetchSemanticsNode().boundsInRoot
             val open = compose.onNodeWithText("Open WiFiman").fetchSemanticsNode().boundsInRoot
@@ -303,7 +305,7 @@ class ScreenshotTest {
         Chrome {
             Column {
                 SectionLabel(stringResource(R.string.cam_activity_24h), Modifier.padding(16.dp))
-                ActivityNotice(uiText(R.string.status_activity_failed)) {}
+                ActivityNotice(uiText(R.string.status_cant_reach)) {}
             }
         }
     }

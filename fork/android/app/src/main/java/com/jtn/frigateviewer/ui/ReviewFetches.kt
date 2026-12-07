@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.DayWindow
+import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ReviewContinuation
@@ -86,6 +87,10 @@ internal class ReviewFetches(
     var refreshing by mutableStateOf(false)
         private set
 
+    /** Why the last [showOlder] read failed while keeping the loaded rows; null otherwise. */
+    var olderFailure by mutableStateOf<Failure?>(null)
+        private set
+
     /** The running whole fetch, cancelled by [reset]. */
     private var running: Job? = null
 
@@ -115,12 +120,14 @@ internal class ReviewFetches(
         epochAtBoot = null
         paging.reset()
         status.reset()
+        olderFailure = null
         refreshing = false
     }
 
     private fun finishRows(previous: Remote<List<ReviewItem>>, rows: Remote<List<ReviewItem>>) {
         val next = status.finish(previous, rows)
         if (next is Remote.Failed) paging.reset()
+        olderFailure = null
         show(next, true)
     }
 
@@ -138,7 +145,12 @@ internal class ReviewFetches(
                 if (started != generation) return@launch
                 val previous = held()
                 val rows = result.map { page -> paging.olderRows(page, previous, next) }
-                finishRows(previous, rows)
+                if (rows is Remote.Failed && rows.failure.canKeepCached && previous is Remote.Ready) {
+                    olderFailure = rows.failure
+                    status.updateCachedFailure(rows.failure)
+                } else {
+                    finishRows(previous, rows)
+                }
             } finally {
                 if (started == generation) refreshing = false
             }
@@ -205,19 +217,22 @@ internal class ReviewFetches(
                 }
             }
             // A failure keeps the list as it is; the next catch-up or poll tries again.
-            fresh is Remote.Ready -> show(
-                status.finish(
-                    held(),
-                    held().map {
-                        merge(
-                            it,
-                            fresh.value,
-                            serverNow() / 1000.0 - REVIEW_DAY_SECONDS,
-                        )
-                    },
-                ),
-                true,
-            )
+            fresh is Remote.Ready -> {
+                olderFailure = null
+                show(
+                    status.finish(
+                        held(),
+                        held().map {
+                            merge(
+                                it,
+                                fresh.value,
+                                serverNow() / 1000.0 - REVIEW_DAY_SECONDS,
+                            )
+                        },
+                    ),
+                    true,
+                )
+            }
             fresh is Remote.Failed -> finishRows(held(), fresh)
         }
     }

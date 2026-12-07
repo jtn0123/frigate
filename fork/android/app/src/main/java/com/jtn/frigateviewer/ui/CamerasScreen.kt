@@ -84,20 +84,24 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
             }
         }
         val rejected = Remote.Failed(Failure.CertificateRejected)
+        val retryAll: () -> Unit = {
+            vm.refreshCameras()
+            vm.refreshReviews()
+            vm.snapshots.reloadAll()
+        }
+        val serverUnreachable = vm.remoteAccess?.unreachable == true ||
+            vm.cameraStatus.lastFailure?.isUnreachable == true ||
+            (vm.cameras as? Remote.Failed)?.failure?.isUnreachable == true
         TabSheet(scrollable = vm.cameras == rejected && vm.remoteAccess?.unreachable == true) {
-            if (showCameraRemoteHelp(vm)) return@TabSheet
-            val sameCertificateError = vm.cameras == rejected && vm.reviews == rejected
-            if (!sameCertificateError) ActivityNotice(vm)
-            RemoteContent(vm.cameras, onRetry = {
-                vm.refreshCameras()
-                if (sameCertificateError) vm.refreshReviews()
-            }, placeholder = { CameraGridSkeleton(columns) }) { list ->
+            if (showCameraRemoteHelp(vm, onRetry = retryAll)) return@TabSheet
+            val cameraNoticeShown = vm.cameraStatus.cachedAt != null ||
+                vm.cameras is Remote.Failed ||
+                (vm.remoteAccess?.unreachable == true && vm.cameras == Remote.Loading)
+            if (!cameraNoticeShown) ActivityNotice(vm, onRetry = retryAll)
+            RemoteContent(vm.cameras, onRetry = retryAll, placeholder = { CameraGridSkeleton(columns) }) { list ->
                 PullToRefreshBox(
                     isRefreshing = vm.cameraStatus.refreshing || vm.refreshingReviews,
-                    onRefresh = {
-                        vm.refreshCameras()
-                        vm.refreshReviews()
-                    },
+                    onRefresh = retryAll,
                 ) {
                     if (list.isEmpty()) {
                         EmptyState(
@@ -135,9 +139,16 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
                                         visible = camera.name in visible,
                                         summary = vm.reviewSummary(camera.name),
                                         activityNotice = vm.reviewStore.activityNotice,
-                                        now = vm.feed.activity[camera.name]?.let(::activityLabel)?.resolve(),
+                                        now = if (vm.feed.connected) {
+                                            vm.feed.activity[camera.name]?.let(
+                                                ::activityLabel,
+                                            )?.resolve()
+                                        } else {
+                                            null
+                                        },
                                         compact = columns > 1,
                                         trackReviews = vm.trackReviews,
+                                        outage = serverUnreachable,
                                         onClick = { vm.nav.openCamera(camera.name) },
                                     )
                                 }
@@ -162,6 +173,7 @@ internal fun CameraTile(
     trackReviews: Boolean,
     capped: Boolean = false,
     visible: Boolean = true,
+    outage: Boolean = false,
     onClick: () -> Unit,
 ) {
     val toReview = if (trackReviews && activityNotice == null) summary.unreviewedAlerts else 0
@@ -179,13 +191,13 @@ internal fun CameraTile(
     // Its picture is out of date, so a screen reader says so as well as the tag on it. Derived,
     // so each new picture does not compose the tile again, only a change of what is said.
     val snapshots = LocalSnapshots.current
-    val offline by remember(snapshots, camera.name, camera.enabled) {
+    val pictureStatus by remember(snapshots, camera.name, camera.enabled) {
         derivedStateOf { snapshots?.get(camera.name)?.label?.takeIf { camera.enabled }?.resolve(res) }
     }
     val offlinePreview by remember(snapshots, camera.name) {
         derivedStateOf(structuralEqualityPolicy()) { snapshots?.get(camera.name)?.offlinePreview == true }
     }
-    val detection = now.takeIf { camera.enabled && !offlinePreview }
+    val detection = now.takeIf { camera.enabled && !offlinePreview && !outage }
     // Ask Frigate for frames the size the tile shows, not one size for every layout.
     BoxWithConstraints(
         Modifier
@@ -201,7 +213,7 @@ internal fun CameraTile(
                 contentDescription = buildString {
                     append(camera.label)
                     if (!camera.enabled) append(res.getString(R.string.camera_tile_disabled_part))
-                    offline?.let { append(res.getString(R.string.camera_tile_offline_part, it.lowercase())) }
+                    pictureStatus?.let { append(res.getString(R.string.camera_tile_picture_part, it.lowercase())) }
                     if (detection != null) append(res.getString(R.string.camera_tile_now_part, detection))
                     if (toReview > 0) {
                         val alerts = res.getQuantityString(R.plurals.alerts_to_review, toReview, toReview)
@@ -305,22 +317,60 @@ private val SNAPSHOT_HEIGHTS = listOf(180, 270, 360, 540, 720)
 /** Room the alert count takes at a tile's corner, up to "99+". */
 private val BADGE_ROOM = 40.dp
 
+/** Under a minute, omit "Last updated just now" so failure notices stay plain. */
+private const val RECENT_UPDATE_MS = 60_000L
+
+@Composable
+internal fun cachedStatusText(updatedAt: Long, unreachable: Boolean, failed: Boolean): String {
+    val recent = LocalNow.current - updatedAt < RECENT_UPDATE_MS
+    return when {
+        unreachable -> if (recent) {
+            stringResource(R.string.status_cant_reach)
+        } else {
+            stringResource(R.string.status_cant_reach_cached, timeAgo(updatedAt / 1000.0, LocalNow.current).resolve())
+        }
+        !failed -> if (recent) {
+            stringResource(R.string.status_updating)
+        } else {
+            stringResource(R.string.status_updating_cached, timeAgo(updatedAt / 1000.0, LocalNow.current).resolve())
+        }
+        else -> if (recent) {
+            stringResource(R.string.status_update_failed)
+        } else {
+            stringResource(R.string.status_update_failed_cached, timeAgo(updatedAt / 1000.0, LocalNow.current).resolve())
+        }
+    }
+}
+
+@Composable
+internal fun CachedStatusLine(status: RefreshStatus, updatedAt: Long, onRetry: () -> Unit) {
+    RetryLine(
+        cachedStatusText(
+            updatedAt = updatedAt,
+            unreachable = status.lastFailure?.isUnreachable == true,
+            failed = status.lastFailure != null,
+        ),
+        Modifier.padding(horizontal = 16.dp),
+        onRetry = onRetry,
+    )
+}
+
 @Composable
 internal fun CachedUpdateLine(message: Int, updatedAt: Long, onRetry: () -> Unit) {
     RetryLine(
         stringResource(message, timeAgo(updatedAt / 1000.0, LocalNow.current).resolve()),
         Modifier.padding(horizontal = 16.dp),
-        onRetry,
+        onRetry = onRetry,
     )
 }
 
 @Composable
-internal fun ActivityNotice(vm: AppViewModel) {
+internal fun ActivityNotice(vm: AppViewModel, onRetry: () -> Unit = vm::refreshReviews) {
     val cachedAt = vm.reviewStore.cachedAt
     if (cachedAt != null) {
-        CachedUpdateLine(R.string.status_activity_cached, cachedAt, vm::refreshReviews)
+        CachedStatusLine(vm.reviewStore.fetches.status, cachedAt, onRetry)
     } else {
-        vm.reviewStore.activityNotice?.let { ActivityNotice(it, vm::refreshReviews) }
+        vm.reviewStore.activityNotice?.let { ActivityNotice(it, onRetry) }
     }
 }
 
@@ -329,6 +379,6 @@ internal fun ActivityNotice(message: UiText, onRetry: () -> Unit) {
     if (message == uiText(R.string.status_activity_loading)) {
         Text(message.resolve(), Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall)
     } else {
-        RetryLine(message.resolve(), Modifier.padding(horizontal = 16.dp), onRetry)
+        RetryLine(message.resolve(), Modifier.padding(horizontal = 16.dp), onRetry = onRetry)
     }
 }
