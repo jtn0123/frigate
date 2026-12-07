@@ -5,6 +5,7 @@ import android.text.format.DateFormat
 import android.view.View
 import android.widget.RemoteViews
 import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.data.AuthResource
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.ui.dayLabel
 import com.jtn.frigateviewer.ui.text
@@ -52,6 +53,7 @@ private fun fittedCaptions(context: Context, id: Int, label: String, caption: Ca
     val fits = WidgetFits(context, id)
     fun fitted(landscape: Boolean) = RemoteViews(context.packageName, R.layout.widget_caption).apply {
         val ids = fits.applyTo(this, landscape)
+        setViewVisibility(ids.compactRefreshInset, if (label.isEmpty()) View.INVISIBLE else View.GONE)
         setTextViewText(ids.label, label)
         setViewVisibility(ids.label, if (label.isEmpty()) View.GONE else View.VISIBLE)
         setTextViewText(ids.status, caption.text)
@@ -104,14 +106,14 @@ private fun Context.caption(picture: WidgetPicture, now: Long, content: WidgetCo
     val stale = content is WidgetContent.Failed || content is WidgetContent.CameraOffline ||
         content == WidgetContent.Interrupted || content == WidgetContent.LoginRedirect
     return if (stale) {
-        staleCaption(content, stamp)
+        staleCaption(content, stamp, day == today)
     } else {
         val reason = status(content).takeIf(String::isNotEmpty)
         Caption(listOfNotNull(reason, getString(R.string.widget_updated, stamp)).joinToString(" · "))
     }
 }
 
-private fun Context.staleCaption(content: WidgetContent, stamp: String): Caption {
+private fun Context.staleCaption(content: WidgetContent, stamp: String, today: Boolean): Caption {
     val reason = status(content, brief = true)
     val actionFirst = content == WidgetContent.LoginRedirect || content is WidgetContent.CameraOffline
     fun withReason(time: String) = if (actionFirst) "$reason · $time" else "$time · $reason"
@@ -120,8 +122,10 @@ private fun Context.staleCaption(content: WidgetContent, stamp: String): Caption
     } else {
         withReason(stamp)
     }
+    val omitLabel = content is WidgetContent.Failed && (content.unreachable || content.reason == Failure.Refused(AuthResource.SNAPSHOT))
+    val pictureTime = if (today && !omitLabel) getString(R.string.widget_picture_at, stamp) else stamp
     return Caption(
-        text = withReason(getString(R.string.widget_picture_at, stamp)),
+        text = withReason(pictureTime),
         spoken = "${getString(R.string.widget_last_picture, stamp)} · ${status(content)}",
         brief = brief,
     )

@@ -17,6 +17,8 @@
     <item type="id" name="widget_land_compact_caption" />
     <item type="id" name="widget_land_refresh_anchor" />
 
+    <item type="id" name="widget_compact_refresh_inset" />
+    <item type="id" name="widget_land_compact_refresh_inset" />
     <item type="id" name="widget_brief_status" />
     <item type="id" name="widget_land_brief_status" />
 
@@ -27,6 +29,7 @@
     <style name="WidgetStatusInset"><item name="android:id">@id/widget_status_inset</item></style>
     <style name="WidgetRefreshExtra"><item name="android:id">@id/widget_refresh_extra</item></style>
     <style name="WidgetLargeMessage"><item name="android:id">@id/widget_large_message</item></style>
+    <style name="WidgetCompactRefreshInset"><item name="android:id">@id/widget_compact_refresh_inset</item></style>
     <style name="WidgetCompactCaption"><item name="android:id">@id/widget_compact_caption</item></style>
     <style name="WidgetCaptionAnchor"><item name="android:layout_below">@id/widget_refresh_extra</item></style>
     <style name="WidgetRefreshAnchor"><item name="android:id">@id/widget_refresh_anchor</item></style>

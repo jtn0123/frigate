@@ -24,7 +24,6 @@ private const val STATUS_SP = 12f
 private const val DEFAULT_HEIGHT_DP = 110 // minHeight in camera_widget_info.xml
 private const val REFRESH_SPACE_DP = 50
 private const val REFRESH_TEXT_INSET_DP = 40
-private const val COMPACT_BOTTOM_DP = 4
 private const val CAPTION_ROW_SP = 20
 private const val MAX_STATUS_LINES = 3
 
@@ -48,6 +47,7 @@ internal class CaptionIds(landscape: Boolean) {
     val briefStatus = if (landscape) R.id.widget_land_brief_status else R.id.widget_brief_status
     val statusInset = if (landscape) R.id.widget_land_status_inset else R.id.widget_status_inset
     val message = if (landscape) R.id.widget_land_large_message else R.id.widget_large_message
+    val compactRefreshInset = if (landscape) R.id.widget_land_compact_refresh_inset else R.id.widget_compact_refresh_inset
     val compact = if (landscape) R.id.widget_land_compact_caption else R.id.widget_compact_caption
 }
 
@@ -89,7 +89,7 @@ private fun RemoteViews.placeRefresh(context: Context, ids: CaptionIds, beside: 
     val end = if (beside) (REFRESH_TEXT_INSET_DP * density).roundToInt() else 0
     val rtl = context.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
     setViewPadding(ids.label, if (rtl) end else 0, 0, if (rtl) 0 else end, 0)
-    setViewPadding(ids.compact, if (rtl) end else 0, 0, if (rtl) 0 else end, (COMPACT_BOTTOM_DP * density).roundToInt())
+    setViewPadding(ids.compactRefreshInset, end, 0, 0, 0)
     setViewVisibility(ids.refreshAnchor, if (beside) View.GONE else View.INVISIBLE)
 }
 
@@ -99,7 +99,8 @@ private fun Bundle.widgetSize(config: Configuration, landscape: Boolean): SizeF 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         // Pixel Launcher can report each placement twice. Count distinct sizes before
         // deciding whether we need the conservative fit for several fold states.
-        val sizes = BundleCompat.getParcelableArrayList(this, AppWidgetManager.OPTION_APPWIDGET_SIZES, SizeF::class.java)?.distinct()
+        val sizes = BundleCompat.getParcelableArrayList(this, AppWidgetManager.OPTION_APPWIDGET_SIZES, SizeF::class.java)
+            ?.distinctBy { it.width.roundToInt() to it.height.roundToInt() }
         if (sizes != null && sizes.size > 2) {
             // Options from several fold states have no orientation labels. Fit any placement
             // the current screen can contain, including shorter placements on the cover display.

@@ -53,7 +53,13 @@ class WidgetConfigurationTest {
 
     @Test
     @Config(sdk = [30, 35])
-    fun hostRotatesAFullWidgetAndAMergedResizeWithoutCallingTheProvider() {
+    fun hostRotatesAFullWidgetAndAMergedResizeWithoutCallingTheProvider() = checkRotation(repeatedSizes = false)
+
+    @Test
+    @Config(sdk = [35])
+    fun hostRotatesAFullWidgetAndAMergedResizeWithRepeatedSizes() = checkRotation(repeatedSizes = true)
+
+    private fun checkRotation(repeatedSizes: Boolean) {
         val id = ids.first()
         bind(id)
         fun size(landHeight: Float, portHeight: Float) = manager.updateAppWidgetOptions(
@@ -65,7 +71,8 @@ class WidgetConfigurationTest {
                 putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, portHeight.toInt())
                 val portrait = SizeF(180f, portHeight)
                 val landscape = SizeF(300f, landHeight)
-                putParcelableArrayList(AppWidgetManager.OPTION_APPWIDGET_SIZES, arrayListOf(portrait, portrait, landscape, landscape))
+                val sizes = if (repeatedSizes) arrayListOf(portrait, portrait, landscape, landscape) else arrayListOf(portrait, landscape)
+                putParcelableArrayList(AppWidgetManager.OPTION_APPWIDGET_SIZES, sizes)
             },
         )
         size(96f, 110f)
