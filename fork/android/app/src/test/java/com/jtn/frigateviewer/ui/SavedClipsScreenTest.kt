@@ -1,7 +1,9 @@
 package com.jtn.frigateviewer.ui
 
+import android.app.Application
+import android.content.Intent
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasScrollToKeyAction
 import androidx.compose.ui.test.hasText
@@ -14,6 +16,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.test.core.app.ApplicationProvider
 import com.jtn.frigateviewer.WAIT_MS
 import com.jtn.frigateviewer.data.ClipRequest
 import com.jtn.frigateviewer.data.EXPORT_POLL_MS
@@ -29,6 +32,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.map
 import mockwebserver3.MockResponse
 import mockwebserver3.junit4.MockWebServerRule
 import org.junit.After
@@ -39,6 +43,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 
 @RunWith(RobolectricTestRunner::class)
 class SavedClipsScreenTest {
@@ -72,7 +77,14 @@ class SavedClipsScreenTest {
     private val deletes = CopyOnWriteArrayList<String>()
     private val saved = CopyOnWriteArrayList<String>()
     private val calls = CopyOnWriteArrayList<String>()
+    private val phoneCopy = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     private val media = object : MediaFiles {
+        override suspend fun savedExport(key: String): String? = phoneCopy.value.takeIf { key.endsWith("/api/exports/clip1") }
+        override fun exportChanges() = phoneCopy.map { Unit }
+
+        override suspend fun saveExport(key: String, name: String, write: suspend (OutputStream) -> Unit): String =
+            saveVideo(name, write).also { phoneCopy.value = it }
+
         override suspend fun saveVideo(name: String, write: suspend (OutputStream) -> Unit): String {
             val out = ByteArrayOutputStream()
             write(out)
@@ -156,11 +168,19 @@ class SavedClipsScreenTest {
     }
 
     @Test
-    fun aGeneratedTitleIsTheSameInTheRowDialogPlayerAndItsActions() {
+    fun aGeneratedTitleIsTheSameInTheRowDialogPlayerAndItsActions() = checkGeneratedTitle { start ->
+        clipName("Porch", com.jtn.frigateviewer.data.ClipRange(start, start + 300))
+    }
+
+    @Test
+    fun aServerNamedRangeShowsTheSameTitleInTheRowDialogPlayerAndActions() =
+        checkGeneratedTitle { "porch 2020-10-28 15:30:00 2020-10-28 15:35:00" }
+
+    private fun checkGeneratedTitle(rawName: (Long) -> String) {
         val start = java.time.LocalDateTime.of(2020, 10, 28, 15, 30).atZone(java.time.ZoneId.systemDefault()).toEpochSecond()
-        val raw = clipName("Porch", com.jtn.frigateviewer.data.ClipRange(start, start + 300))
+        val raw = rawName(start)
         info = info.replace("Door opens", raw).replace("\"date\":10", "\"date\":$start")
-        val title = "porch · Oct 28, 2020 ${formatTime(start.toDouble())} · 5 min"
+        val title = "porch · Oct 28, 2020 ${formatClock(start.toDouble())} · 5 min"
         val vm = open(listedName = title)
         compose.onNodeWithContentDescription("Delete, $title").performClick()
         compose.onNodeWithText("Delete “$title” from the server? Copies on your phone stay.").assertExists()
@@ -190,7 +210,8 @@ class SavedClipsScreenTest {
         compose.runOnIdle { vm.nav.back() }
         compose.awaitText("Door opens")
         assertEquals(listOf("Door opens.mp4: MP4"), saved)
-        compose.onNodeWithContentDescription("Download to phone, Door opens").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Download to phone, Door opens").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Play phone copy, Door opens").assertIsEnabled()
         compose.runOnIdle { vm.clips.download(vm.session!!.api, ExportInfo("clip1"), sharing = false) }
         compose.onNodeWithContentDescription("Share, Door opens").performClick()
         compose.runOnIdle { assertEquals(null, vm.clips.share) }
@@ -206,6 +227,25 @@ class SavedClipsScreenTest {
         compose.onNodeWithText("Clips you save from an event or the timeline appear here.").assertExists()
         compose.onNodeWithText("Sorted by recording time").assertDoesNotExist()
         assertEquals(listOf("""POST {"ids":["clip1"]}"""), deletes)
+    }
+
+    @Test
+    fun reopeningFindsAndPlaysThePhoneCopyAndEnablesDownloadAfterGalleryRemoval() {
+        val uri = "content://media/external/video/media/7"
+        phoneCopy.value = uri
+        val vm = open()
+        compose.awaitMain { vm.clips.states["export/clip1"] is ClipState.Saved }
+        compose.onNodeWithContentDescription("Play phone copy, Door opens").performClick()
+        val intent = shadowOf(ApplicationProvider.getApplicationContext<Application>()).nextStartedActivity
+        assertEquals(Intent.ACTION_VIEW, intent.action)
+        assertEquals(uri, intent.dataString)
+        assertEquals("video/mp4", intent.type)
+        assertTrue(intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+        assertTrue("/exports/door.mp4" !in calls)
+        assertEquals(null, vm.clips.notice)
+        phoneCopy.value = null
+        compose.awaitMain { vm.clips.states["export/clip1"] == null }
+        compose.onNodeWithContentDescription("Download to phone, Door opens").assertIsEnabled()
     }
 
     @Test

@@ -489,8 +489,8 @@ class ScreenshotTest {
         val clip =
             ExportInfo(
                 "one",
-                clipName("Front door", com.jtn.frigateviewer.data.ClipRange(at, at + 300)),
-                "porch",
+                "front door 2024-10-28 15:30:00 2024-10-28 15:31:35",
+                "front_door",
                 videoPath = "exports/one.mp4",
                 date = at.toDouble(),
             )

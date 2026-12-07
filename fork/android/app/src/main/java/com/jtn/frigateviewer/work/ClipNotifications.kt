@@ -49,13 +49,10 @@ internal class ClipNotifications(private val context: Context, private val clock
 
     /** Says [request]'s clip was saved at [uri]; tapping it plays the clip. */
     fun saved(request: ClipRequest, uri: String) {
-        val play = Intent(Intent.ACTION_VIEW)
-            .setDataAndType(uri.toUri(), "video/mp4")
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         val tap = PendingIntent.getActivity(
             context,
             progressId(request),
-            play,
+            playPhoneCopy(uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val saved = context.getString(R.string.clip_notification_saved)
@@ -134,3 +131,7 @@ internal class ClipNotifications(private val context: Context, private val clock
         private const val ID_MASK = 0xFFFF
     }
 }
+
+internal fun playPhoneCopy(uri: String): Intent = Intent(Intent.ACTION_VIEW)
+    .setDataAndType(uri.toUri(), "video/mp4")
+    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

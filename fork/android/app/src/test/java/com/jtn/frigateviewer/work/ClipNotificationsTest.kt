@@ -81,6 +81,26 @@ class ClipNotificationsTest {
     }
 
     @Test
+    fun savedServerRangeUsesSecondsAndLengthOnThePrivateNotification() {
+        val start = Instant.parse("2026-12-07T00:30:00Z")
+        val clip = ClipRequest(
+            "item",
+            "street",
+            start.epochSecond,
+            0,
+            "street 2026-12-06 16:30:00 2026-12-06 16:31:35",
+            "id",
+            "Street",
+        )
+        val phone = Clock.fixed(start, ZoneId.of("America/Los_Angeles"))
+        ClipNotifications(context, phone).saved(clip, "content://media/video/1")
+        val posted = shadowOf(manager).allNotifications.single()
+        val title = posted.extras.getCharSequence(Notification.EXTRA_TITLE).toString()
+        org.junit.Assert.assertTrue(title.contains(":30:00") && title.endsWith(" · 1 min 35 s · Street"))
+        assertEquals("Clip saved", posted.publicVersion.extras.getCharSequence(Notification.EXTRA_TITLE))
+    }
+
+    @Test
     fun progressNotificationsHideClipNameOnLockScreen() {
         val preparing = notifications.progress(request, downloading = false).notification
         val downloading = notifications.progress(request, downloading = true).notification

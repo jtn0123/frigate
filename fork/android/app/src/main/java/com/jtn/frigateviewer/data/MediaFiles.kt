@@ -11,12 +11,21 @@ import java.io.IOException
 import java.io.OutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** Where clips and snapshots go on the phone; an interface so tests need no media store. */
 interface MediaFiles {
     /** Saves a video to Movies/Frigate, where the gallery finds it, and returns its `content://` URI. */
     suspend fun saveVideo(name: String, write: suspend (OutputStream) -> Unit): String
+
+    /** Reuses the published copy for this recorder and export when available. */
+    suspend fun saveExport(key: String, name: String, write: suspend (OutputStream) -> Unit): String = saveVideo(name, write)
+    suspend fun savedExport(key: String): String? = null
+    fun exportChanges(): Flow<Unit> = emptyFlow()
 
     /** Saves the selected JPEG to Pictures/Frigate. */
     suspend fun savePicture(name: String, write: suspend (OutputStream) -> Unit): String
@@ -29,6 +38,17 @@ interface MediaFiles {
 }
 
 class AndroidMediaFiles(private val context: Context) : MediaFiles {
+    private val copies = ExportCopies(context)
+
+    override fun exportChanges() = copies.changes()
+
+    override suspend fun savedExport(key: String) = copies.published(key)
+
+    override suspend fun saveExport(key: String, name: String, write: suspend (OutputStream) -> Unit): String =
+        exportLocks[Math.floorMod(key.hashCode(), exportLocks.size)].withLock {
+            copies.published(key) ?: save(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, name, "video/mp4", "Movies/Frigate", write, key)
+        }
+
     override suspend fun saveVideo(name: String, write: suspend (OutputStream) -> Unit): String =
         save(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, name, "video/mp4", "Movies/Frigate", write)
 
@@ -41,6 +61,7 @@ class AndroidMediaFiles(private val context: Context) : MediaFiles {
         type: String,
         directory: String,
         write: suspend (OutputStream) -> Unit,
+        copyKey: String? = null,
     ): String = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
         val values = ContentValues().apply {
@@ -53,6 +74,7 @@ class AndroidMediaFiles(private val context: Context) : MediaFiles {
             mediaOperation(AppIssue.MEDIA_CREATE) { resolver.insert(collection, values) } ?: throw AppIOException(AppIssue.MEDIA_CREATE)
         var published = false
         try {
+            copyKey?.let { copies.remember(it, uri.toString()) }
             val stream =
                 mediaOperation(AppIssue.MEDIA_WRITE) { resolver.openOutputStream(uri) } ?: throw AppIOException(AppIssue.MEDIA_WRITE)
             MediaOutput(stream).use { write(it) }
@@ -86,6 +108,9 @@ class AndroidMediaFiles(private val context: Context) : MediaFiles {
     }
 
     private companion object {
+        // A Review save and a Saved clips download can reach the same export from different workers.
+        const val EXPORT_LOCK_COUNT = 32
+        val exportLocks = Array(EXPORT_LOCK_COUNT) { Mutex() }
         const val SHARED_DIR = "shared"
 
         /** Where Coil keeps its disk cache by default; the app turns it off, but earlier versions used it. */
