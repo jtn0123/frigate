@@ -208,22 +208,29 @@ class FailureStatesTest {
             assertTrue("HTTP $code is unreachable", isUnreachablePlaybackError(error))
             assertEquals("Can't reach Frigate", timelinePlaybackError(error).english())
         }
-        for (code in listOf(404, 403, 500, 502)) {
+        for (code in listOf(404, 403, 500)) {
             val error = httpError(code)
             assertFalse("HTTP $code is not unreachable", isUnreachablePlaybackError(error))
+            assertFalse("HTTP $code stays non-unreachable during outage", isUnreachablePlaybackError(error, serverUnreachable = true))
             assertEquals(playbackError(error), timelinePlaybackError(error))
         }
+        val badGateway = httpError(502)
+        assertFalse("Standalone HTTP 502 keeps clip-not-ready wording", isUnreachablePlaybackError(badGateway))
+        assertEquals(playbackError(badGateway), timelinePlaybackError(badGateway))
+        assertTrue("HTTP 502 with unreachable API counts as unreachable", isUnreachablePlaybackError(badGateway, serverUnreachable = true))
+        assertEquals("Can't reach Frigate", timelinePlaybackError(badGateway, serverUnreachable = true).english())
         for (
         code in listOf(
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
-            PlaybackException.ERROR_CODE_TIMEOUT,
         )
         ) {
             val error = PlaybackException("down", IOException(), code)
             assertTrue(isUnreachablePlaybackError(error))
             assertEquals("Can't reach Frigate", timelinePlaybackError(error).english())
         }
+        val playerTimeout = PlaybackException("release timeout", null, PlaybackException.ERROR_CODE_TIMEOUT)
+        assertFalse("Player operation timeout is not a network outage", isUnreachablePlaybackError(playerTimeout))
         for (
         cause in listOf(
             UnknownHostException("frigate.local"),
