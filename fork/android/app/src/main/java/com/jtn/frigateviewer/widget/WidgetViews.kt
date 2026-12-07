@@ -5,6 +5,7 @@ import android.text.format.DateFormat
 import android.view.View
 import android.widget.RemoteViews
 import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.data.AuthResource
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.ui.dayLabel
 import com.jtn.frigateviewer.ui.text
@@ -29,9 +30,9 @@ internal fun views(
     removeAllViews(R.id.widget_controls)
     addView(R.id.widget_controls, fittedCaptions(context, id, label, caption))
     val problem = when {
-        picture == null -> message
+        picture == null -> context.emptyMessage(choice, content, brief = true)
         picture.offline -> caption.text
-        else -> context.status(content)
+        else -> context.status(content, brief = true)
     }
     setTextViewText(R.id.widget_problem, problem)
     setViewVisibility(R.id.widget_problem, if (problem.isEmpty()) View.GONE else View.VISIBLE)
@@ -52,6 +53,7 @@ private fun fittedCaptions(context: Context, id: Int, label: String, caption: Ca
     val fits = WidgetFits(context, id)
     fun fitted(landscape: Boolean) = RemoteViews(context.packageName, R.layout.widget_caption).apply {
         val ids = fits.applyTo(this, landscape)
+        setViewVisibility(ids.compactRefreshInset, if (label.isEmpty()) View.INVISIBLE else View.GONE)
         setTextViewText(ids.label, label)
         setViewVisibility(ids.label, if (label.isEmpty()) View.GONE else View.VISIBLE)
         setTextViewText(ids.status, caption.text)
@@ -71,11 +73,11 @@ private fun WidgetContent.pictureFor(cached: WidgetPicture?): WidgetPicture? = w
 internal fun WidgetContent.CameraOffline.newerPreview(cached: WidgetPicture?): WidgetPicture? =
     preview?.takeIf { cached == null || (cached.offline && it.fetchedAt > cached.fetchedAt) }
 
-private fun Context.emptyMessage(choice: WidgetChoice?, content: WidgetContent): String = when {
+private fun Context.emptyMessage(choice: WidgetChoice?, content: WidgetContent, brief: Boolean = false): String = when {
     choice == null -> getString(R.string.widget_choose_camera)
     content is WidgetContent.CameraOffline || content is WidgetContent.Ready || content is WidgetContent.Cached ->
         getString(R.string.widget_no_picture)
-    else -> status(content)
+    else -> status(content, brief)
 }
 
 private fun bodyIntent(context: Context, id: Int, choice: WidgetChoice?, content: WidgetContent) =
@@ -101,26 +103,32 @@ private fun Context.caption(picture: WidgetPicture, now: Long, content: WidgetCo
     val time = DateFormat.getTimeFormat(this).format(fetched)
     val day = fetched.toInstant().atZone(zone).toLocalDate()
     val stamp = if (day == today) time else getString(R.string.widget_date_time, dayLabel(day, today).resolve(resources), time)
-    val reason = status(content).takeIf(String::isNotEmpty)
     val stale = content is WidgetContent.Failed || content is WidgetContent.CameraOffline ||
         content == WidgetContent.Interrupted || content == WidgetContent.LoginRedirect
     return if (stale) {
-        staleCaption(content, stamp, reason)
+        staleCaption(content, stamp, day == today)
     } else {
+        val reason = status(content).takeIf(String::isNotEmpty)
         Caption(listOfNotNull(reason, getString(R.string.widget_updated, stamp)).joinToString(" · "))
     }
 }
 
-private fun Context.staleCaption(content: WidgetContent, stamp: String, reason: String?): Caption {
-    val visibleReason = if (content is WidgetContent.Failed && content.unreachable) getString(R.string.widget_away_short) else reason
+private fun Context.staleCaption(content: WidgetContent, stamp: String, today: Boolean): Caption {
+    val reason = status(content, brief = true)
     val actionFirst = content == WidgetContent.LoginRedirect || content is WidgetContent.CameraOffline
-    val text = (if (actionFirst) listOfNotNull(visibleReason, stamp) else listOfNotNull(stamp, visibleReason)).joinToString(" · ")
+    fun withReason(time: String) = if (actionFirst) "$reason · $time" else "$time · $reason"
     val brief = if (content is WidgetContent.Failed && content.reason == Failure.CertificateRejected) {
         getString(R.string.widget_certificate_at, stamp)
     } else {
-        text
+        withReason(stamp)
     }
-    return Caption(text, listOfNotNull(getString(R.string.widget_last_picture, stamp), reason).joinToString(" · "), brief)
+    val omitLabel = content is WidgetContent.Failed && (content.unreachable || content.reason == Failure.Refused(AuthResource.SNAPSHOT))
+    val pictureTime = if (today && !omitLabel) getString(R.string.widget_picture_at, stamp) else stamp
+    return Caption(
+        text = withReason(pictureTime),
+        spoken = "${getString(R.string.widget_last_picture, stamp)} · ${status(content)}",
+        brief = brief,
+    )
 }
 
 private fun RemoteViews.showBadge(context: Context, count: Int): String {
@@ -136,7 +144,7 @@ private fun RemoteViews.showBadge(context: Context, count: Int): String {
     return description
 }
 
-private fun Context.status(content: WidgetContent): String = when (content) {
+private fun Context.status(content: WidgetContent, brief: Boolean = false): String = when (content) {
     WidgetContent.SignedOut, WidgetContent.LoginRedirect -> getString(R.string.widget_sign_in)
     WidgetContent.AwaitingStorage -> getString(R.string.widget_awaiting_storage)
     WidgetContent.Locked -> getString(R.string.widget_picture_locked)
@@ -145,11 +153,11 @@ private fun Context.status(content: WidgetContent): String = when (content) {
     WidgetContent.Requested -> getString(R.string.widget_requested)
     WidgetContent.Refreshing -> getString(R.string.widget_refreshing)
     is WidgetContent.Ready, is WidgetContent.Cached -> ""
-    is WidgetContent.Failed -> failureStatus(content)
+    is WidgetContent.Failed -> failureStatus(content, brief)
 }
 
-private fun Context.failureStatus(content: WidgetContent.Failed): String = when {
-    content.unreachable -> getString(R.string.widget_away)
+private fun Context.failureStatus(content: WidgetContent.Failed, brief: Boolean): String = when {
+    content.unreachable -> getString(if (brief) R.string.widget_unreachable_short else R.string.widget_unreachable)
     content.removed -> getString(R.string.widget_removed)
     content.reason == Failure.Forbidden -> getString(R.string.widget_access_denied)
     content.refusal -> getString(R.string.widget_picture_refused)

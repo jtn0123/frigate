@@ -327,7 +327,7 @@ class WidgetCacheTest {
         assertTrue(text(7, R.id.widget_status).contains(context.getString(R.string.widget_refreshing)))
         fetch.cancelAndJoin()
         val disconnected = context.getSystemService(android.net.ConnectivityManager::class.java).activeNetwork == null
-        val terminal = context.getString(if (disconnected) R.string.widget_away_short else R.string.widget_interrupted)
+        val terminal = context.getString(if (disconnected) R.string.widget_unreachable_short else R.string.widget_interrupted)
         for (id in ids) {
             assertNotNull(image(id))
             assertTrue(text(id, R.id.widget_status).contains(terminal))

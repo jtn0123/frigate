@@ -6,7 +6,9 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
 import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.data.AuthResource
 import com.jtn.frigateviewer.data.Failure
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -44,8 +46,8 @@ class WidgetDisplayTest {
     fun normalRefreshKeepsUpdatedAndFailuresLeadWithTheOriginalPictureTime() {
         val picture = WidgetPicture(Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888), 0, false)
         val choice = WidgetChoice("drive", "Drive")
-        fun caption(state: WidgetContent) = views(context, 1, choice, state, picture, now = 0).apply(context, FrameLayout(context))
-            .findViewById<TextView>(R.id.widget_status).text.toString()
+        fun caption(state: WidgetContent, now: Long = 0) = views(context, 1, choice, state, picture, now = now)
+            .apply(context, FrameLayout(context)).findViewById<TextView>(R.id.widget_status).text.toString()
         val healthy = caption(WidgetContent.Ready(picture))
         for (state in listOf(WidgetContent.Requested, WidgetContent.Refreshing)) {
             assertTrue(caption(state).endsWith(healthy))
@@ -53,8 +55,11 @@ class WidgetDisplayTest {
         }
         val stamp = healthy.removePrefix("Updated ")
         val failure = caption(WidgetContent.Failed(Failure.Offline))
-        assertTrue(failure, failure.startsWith("$stamp · "))
-        assertEquals("Sign in to Frigate · $stamp", caption(WidgetContent.LoginRedirect))
-        assertEquals("Camera offline · $stamp", caption(WidgetContent.CameraOffline()))
+        assertEquals("$stamp · No connection", failure)
+        assertEquals("Camera offline · Yesterday $stamp", caption(WidgetContent.CameraOffline(), now = TimeUnit.DAYS.toMillis(1)))
+        val refused = WidgetContent.Failed(Failure.Refused(AuthResource.SNAPSHOT))
+        assertEquals("$stamp · ${context.getString(R.string.widget_picture_refused)}", caption(refused))
+        assertEquals("Sign in to Frigate · Picture $stamp", caption(WidgetContent.LoginRedirect))
+        assertEquals("Camera offline · Picture $stamp", caption(WidgetContent.CameraOffline()))
     }
 }

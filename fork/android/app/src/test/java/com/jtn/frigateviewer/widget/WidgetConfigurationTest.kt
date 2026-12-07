@@ -6,7 +6,9 @@ import android.content.ComponentName
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.Bundle
+import android.text.format.DateFormat
 import android.util.SizeF
+import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.RemoteViews
@@ -14,6 +16,7 @@ import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
 import com.jtn.frigateviewer.FrigateApp
 import com.jtn.frigateviewer.R
+import java.util.Date
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertSame
@@ -50,7 +53,13 @@ class WidgetConfigurationTest {
 
     @Test
     @Config(sdk = [30, 35])
-    fun hostRotatesAFullWidgetAndAMergedResizeWithoutCallingTheProvider() {
+    fun hostRotatesAFullWidgetAndAMergedResizeWithoutCallingTheProvider() = checkRotation(repeatedSizes = false)
+
+    @Test
+    @Config(sdk = [35])
+    fun hostRotatesAFullWidgetAndAMergedResizeWithRepeatedSizes() = checkRotation(repeatedSizes = true)
+
+    private fun checkRotation(repeatedSizes: Boolean) {
         val id = ids.first()
         bind(id)
         fun size(landHeight: Float, portHeight: Float) = manager.updateAppWidgetOptions(
@@ -60,15 +69,16 @@ class WidgetConfigurationTest {
                 putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, 300)
                 putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, landHeight.toInt())
                 putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, portHeight.toInt())
-                putParcelableArrayList(
-                    AppWidgetManager.OPTION_APPWIDGET_SIZES,
-                    arrayListOf(SizeF(300f, landHeight), SizeF(180f, portHeight)),
-                )
+                val portrait = SizeF(180f, portHeight)
+                val landscape = SizeF(300f, landHeight)
+                val sizes = if (repeatedSizes) arrayListOf(portrait, portrait, landscape, landscape) else arrayListOf(portrait, landscape)
+                putParcelableArrayList(AppWidgetManager.OPTION_APPWIDGET_SIZES, sizes)
             },
         )
         size(96f, 110f)
         val frame = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)
-        val full = views(app, id, WidgetChoice("yard", "Yard"), WidgetContent.Ready(WidgetPicture(frame, 0, false), 3))
+        val full = views(app, id, WidgetChoice("yard", "Yard"), WidgetContent.Ready(WidgetPicture(frame, 0, false), 3), now = 0)
+        val stamp = DateFormat.getTimeFormat(app).format(Date(0))
         fun checkFits(port: Int, land: Int) {
             for ((orientation, expected) in listOf("port" to port, "land" to land)) {
                 RuntimeEnvironment.setQualifiers("+$orientation")
@@ -76,6 +86,9 @@ class WidgetConfigurationTest {
                 val captionIds = CaptionIds(orientation == "land")
                 assertEquals(expected, root.findViewById<TextView>(captionIds.status).maxLines)
                 assertEquals("Yard", root.findViewById<TextView>(captionIds.label).text.toString())
+                val brief = root.findViewById<TextView>(captionIds.briefStatus)
+                assertEquals(if (expected == 1) View.VISIBLE else View.GONE, brief.visibility)
+                if (expected == 1) assertEquals(app.getString(R.string.widget_updated, stamp), brief.text)
                 assertEquals("3", root.findViewById<TextView>(R.id.widget_badge).text.toString())
                 assertNotNull(root.findViewById<ImageView>(R.id.widget_frame).drawable)
             }

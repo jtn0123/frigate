@@ -90,22 +90,35 @@
                 android:textColor="#FFEEEEEE"
                 android:textSize="12sp" />
 
-            <FrameLayout
+            <LinearLayout
                 style="@style/WidgetCompactCaption"
                 android:paddingBottom="4dp"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:orientation="horizontal"
                 android:visibility="gone">
                 <TextView
                     android:id="@+id/widget_problem"
                     android:includeFontPadding="false"
-                    android:layout_width="wrap_content"
+                    android:layout_width="0dp"
+                    android:layout_weight="1"
                     android:layout_height="wrap_content"
                     android:ellipsize="end"
                     android:maxLines="1"
                     android:textColor="#FFEEEEEE"
+                    android:autoSizeTextType="uniform"
+                    android:autoSizeMinTextSize="9sp"
+                    android:autoSizeMaxTextSize="12sp"
+                    android:autoSizeStepGranularity="1sp"
                     android:textSize="12sp" />
-            </FrameLayout>
+
+                <!-- A two-line message can extend alongside Refresh. A single line sits below it. -->
+                <FrameLayout
+                    style="@style/WidgetCompactRefreshInset"
+                    android:layout_width="wrap_content"
+                    android:layout_height="1dp"
+                    android:importantForAccessibility="no" />
+            </LinearLayout>
 
             <!-- An expanded caption keeps up to 6dp below the last complete status line. -->
             <FrameLayout

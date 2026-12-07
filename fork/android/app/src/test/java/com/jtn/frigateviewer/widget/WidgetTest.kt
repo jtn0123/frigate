@@ -30,6 +30,7 @@ import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.buildHttpClient
 import com.jtn.frigateviewer.ui.json
 import java.io.ByteArrayOutputStream
+import java.time.ZonedDateTime
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.roundToInt
 import kotlinx.coroutines.runBlocking
@@ -39,7 +40,7 @@ import mockwebserver3.RecordedRequest
 import mockwebserver3.junit4.MockWebServerRule
 import okio.Buffer
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -235,8 +236,14 @@ class WidgetTest {
             assertEquals(View.GONE, root.text(R.id.widget_status).visibility)
             assertEquals(View.VISIBLE, root.findViewById<View>(R.id.widget_compact_caption).visibility)
             val status = root.text(R.id.widget_problem)
-            assertTrue(status.text.startsWith("Away"))
+            assertEquals("No connection", status.text)
+            assertEquals(
+                "At height $height: available ${status.width}px, text ${status.paint.measureText(status.text.toString())}px",
+                0,
+                status.layout.getEllipsisCount(0),
+            )
             assertEquals(1, status.lineCount)
+            assertTrue(root.contentDescription.endsWith(" · Can't reach Frigate"))
             assertTrue(
                 "Compact line needs ${status.layout.getLineBottom(0)} px in ${root.bounds(status)}",
                 status.layout.getLineBottom(0) <= status.height - status.totalPaddingBottom,
@@ -246,9 +253,25 @@ class WidgetTest {
             val target = root.bounds(root.findViewById(R.id.widget_refresh))
             assertEquals(dp(48), target.height())
             assertEquals(dp(48), target.width())
+            assertTrue("Refresh $target must clear the status ${root.bounds(status)}", !Rect.intersects(root.bounds(status), target))
             name.right -= root.text(R.id.widget_label).paddingRight
             assertTrue("Refresh $target must clear the camera name $name", !Rect.intersects(name, target))
             root.assertRefreshDisc()
+        }
+    }
+
+    @Test
+    fun compactTwoLineMessageLeavesRoomForRefreshOnEitherSide() {
+        RuntimeEnvironment.setFontScale(2f)
+        setWidgetSize(151, 80)
+        for (language in listOf("en", "ar")) {
+            RuntimeEnvironment.setQualifiers("+$language")
+            val root = shown(choice, WidgetContent.Locked) as ViewGroup
+            root.layoutAt(151, 80)
+            val status = root.text(R.id.widget_problem)
+            val target = root.bounds(root.findViewById(R.id.widget_refresh))
+            assertEquals(2, status.lineCount)
+            assertTrue("Refresh $target must clear ${root.bounds(status)}", !Rect.intersects(root.bounds(status), target))
         }
     }
 
@@ -269,7 +292,8 @@ class WidgetTest {
                 },
             )
             val failure = WidgetContent.Failed(Failure.Offline)
-            val picture = ready(0).picture
+            val at = ZonedDateTime.now().withHour(12).withMinute(30).toInstant().toEpochMilli()
+            val picture = ready(0).picture.copy(fetchedAt = at)
             val root = views(
                 context,
                 7,
@@ -281,10 +305,46 @@ class WidgetTest {
             root.layoutAt(width, height)
             val status = root.text(R.id.widget_status)
             assertEquals(lines, status.maxLines)
-            assertTrue(" · Away" in status.text)
+            assertTrue(status.text.endsWith(" · No connection"))
             assertTrue(status.lineCount >= 2 && status.layout.getLineBottom(status.lineCount - 1) <= status.height)
-            if (height == 222) assertEquals(0, status.layout.getEllipsisCount(status.lineCount - 1))
+            assertEquals(0, status.layout.getEllipsisCount(status.lineCount - 1))
             root.refreshAbove(root.bounds(root.text(R.id.widget_label)))
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "port-525dpi")
+    fun pixelLauncherPortraitKeepsTheWholeUpdateTimeAt525Dpi() = assertPixelUpdateTime()
+
+    @Test
+    @Config(sdk = [35], qualifiers = "port-450dpi")
+    fun pixelLauncherPortraitKeepsTheWholeUpdateTimeAt450Dpi() = assertPixelUpdateTime()
+
+    private fun assertPixelUpdateTime() {
+        RuntimeEnvironment.setFontScale(2f)
+        val portrait = SizeF(177f, 177f)
+        val landscape = SizeF(317f, 106f)
+        setWidgetSize(177, 106)
+        val pixelSizes = arrayListOf(portrait, portrait, landscape, landscape)
+        val fractionalSizes = arrayListOf(portrait, SizeF(177.14f, 177.2f), SizeF(317.2f, 106.1f), landscape)
+        // Both portrait placements fit the cover display. Only the smaller one allows two lines.
+        val foldSizes = listOf(portrait, SizeF(260f, 220f), SizeF(520f, 70f), SizeF(380f, 350f))
+        val repeatedFoldSizes = ArrayList(foldSizes + foldSizes)
+        for (sizes in listOf(pixelSizes, fractionalSizes, arrayListOf(portrait), arrayListOf(landscape, portrait), repeatedFoldSizes)) {
+            AppWidgetManager.getInstance(context).updateAppWidgetOptions(
+                7,
+                Bundle().apply { putParcelableArrayList(AppWidgetManager.OPTION_APPWIDGET_SIZES, sizes) },
+            )
+            val root = shown(choice, ready(0)) as ViewGroup
+            root.layoutAt(177, 177)
+            val status = root.text(R.id.widget_status)
+            assertEquals(sizes.toString(), 2, status.maxLines)
+            assertEquals(View.VISIBLE, status.visibility)
+            assertEquals("${choice.label}, ${status.text}", root.contentDescription.toString())
+            val stamp = android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(0))
+            assertEquals("Updated $stamp", status.text)
+            assertEquals(0, status.layout.getEllipsisCount(status.lineCount - 1))
+            assertTrue(status.layout.getLineBottom(status.lineCount - 1) <= status.height)
         }
     }
 
@@ -407,7 +467,8 @@ class WidgetTest {
                 )
                 if (context.resources.configuration.fontScale == 1f) assertTrue(root.height - bounds.bottom >= dp(6))
                 assertTrue(status.text.endsWith(reason))
-                assertEquals("${choice.label}, Last picture ${status.text}", root.contentDescription)
+                val stamp = android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(picture.fetchedAt))
+                assertEquals("${choice.label}, Last picture $stamp · $reason", root.contentDescription)
             }
         }
     }
@@ -482,15 +543,17 @@ class WidgetTest {
         assertEquals("Choose a camera", shown(null, WidgetContent.Refreshing).text(R.id.widget_message).text)
         assertEquals("Sign in to Frigate", shown(choice, WidgetContent.SignedOut).text(R.id.widget_message).text)
         val offline = shown(choice, WidgetContent.Failed(Failure.ServerNotFound))
-        assertEquals(context.getString(R.string.widget_away), offline.text(R.id.widget_message).text)
+        assertEquals(context.getString(R.string.widget_unreachable), offline.text(R.id.widget_message).text)
     }
 
     @Test
-    fun awayFromHomeItSaysToOpenTheApp() {
-        val failed = WidgetContent.Failed(Failure.Offline)
-        assertEquals("Away: open Frigate to refresh", shown(choice, failed).text(R.id.widget_message).text)
+    fun anUnreachableServerUsesTheSameMessageForEachConnectionFailure() {
+        for (reason in listOf(Failure.Offline, Failure.Timeout, Failure.ServerNotFound)) {
+            val failed = shown(choice, WidgetContent.Failed(reason))
+            assertEquals("Can't reach Frigate", failed.text(R.id.widget_message).text)
+        }
         for (reason in listOf(Failure.Forbidden, Failure.CertificateChanged, Failure.BadResponse)) {
-            assertFalse(shown(choice, WidgetContent.Failed(reason)).text(R.id.widget_message).text.contains("Away"))
+            assertNotEquals("Can't reach Frigate", shown(choice, WidgetContent.Failed(reason)).text(R.id.widget_message).text)
         }
     }
 

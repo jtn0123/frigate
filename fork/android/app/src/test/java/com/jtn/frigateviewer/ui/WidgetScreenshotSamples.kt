@@ -45,6 +45,7 @@ internal fun WidgetScreenshotSamples(failed: Boolean, at: Long) {
             Sample(151, 96, failure),
             Sample(220, 180, failure),
             Sample(203, 222, WidgetContent.Failed(Failure.Offline), fontScale = 2f),
+            Sample(151, 80, WidgetContent.Failed(Failure.Offline), fontScale = 2f),
         )
     } else {
         listOf(
