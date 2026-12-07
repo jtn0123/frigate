@@ -74,7 +74,7 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
         ScreenHeader(
             title = stringResource(R.string.cameras_title),
             subtitle = cameras?.let { list ->
-                val toReview = if (vm.trackReviews && effectiveActivityNotice == null) vm.unreviewedAlerts else 0
+                val toReview = if (vm.trackReviews) vm.unreviewedAlerts else 0
                 vm.reviewStore.qualifyCounts(camerasSubtitle(list.size, toReview).resolve())
             },
         ) {
@@ -219,7 +219,7 @@ internal fun CameraTile(
     outage: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val toReview = if (trackReviews && activityNotice == null) summary.unreviewedAlerts else 0
+    val toReview = if (trackReviews) summary.unreviewedAlerts else 0
     val nowMillis = LocalNow.current
     val res = LocalResources.current
     val latestTitle = summary.latest?.title(LocalObjectAttributes.current).orEmpty()
@@ -238,9 +238,17 @@ internal fun CameraTile(
     }
     // Its picture is out of date, so a screen reader says so as well as the tag on it. Derived,
     // so each new picture does not compose the tile again, only a change of what is said.
+    // While an outage notice shows above the grid, drop the tile's own stale-picture age so tiles
+    // stay quiet and never disagree with the notice; keep server-confirmed offline and unavailable labels.
     val snapshots = LocalSnapshots.current
-    val pictureStatus by remember(snapshots, camera.name, camera.enabled) {
-        derivedStateOf { snapshots?.get(camera.name)?.label?.takeIf { camera.enabled }?.resolve(res) }
+    val showPictureAge = !outage
+    val pictureStatus by remember(snapshots, camera.name, camera.enabled, showPictureAge) {
+        derivedStateOf {
+            snapshots?.get(camera.name)
+                ?.takeIf { camera.enabled && (showPictureAge || it.offlinePreview || it.frame == null) }
+                ?.label
+                ?.resolve(res)
+        }
     }
     val offlinePreview by remember(snapshots, camera.name) {
         derivedStateOf(structuralEqualityPolicy()) { snapshots?.get(camera.name)?.offlinePreview == true }
@@ -287,6 +295,7 @@ internal fun CameraTile(
                 height = snapshotHeight(constraints.maxHeight),
                 modifier = Modifier.fillMaxSize(),
                 contentScale = if (compact) ContentScale.Crop else ContentScale.Fit,
+                showStaleLabel = showPictureAge,
             )
         } else {
             Text(stringResource(R.string.camera_disabled), color = Palette.TextSecondary, modifier = Modifier.align(Alignment.Center))

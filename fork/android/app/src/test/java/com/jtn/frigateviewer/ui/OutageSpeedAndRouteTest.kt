@@ -490,7 +490,7 @@ class OutageSpeedAndRouteTest {
         val (vm, remote, route) = appWithRemote("no-vpn-toggle.preferences_pb", externalVpn = false, initialReach = Reach.NOT_DIRECT)
         compose.awaitMain { vm.startup.confirmed != null && remote.status == TunnelStatus.NotSetUp }
 
-        // 503 means the phone reached home and Frigate itself is down: hide Open WiFiman.
+        // 503 means the phone reached home and Frigate itself is down: hide Open WiFiman and VPN hint.
         mode.set("503")
         compose.runOnIdle {
             vm.refreshCameras()
@@ -499,8 +499,14 @@ class OutageSpeedAndRouteTest {
         compose.awaitMain { vm.cameraStatus.lastFailure is Failure.Http && vm.reviewStore.fetches.status.lastFailure is Failure.Http }
         compose.awaitText("Can't reach Frigate", substring = true)
         compose.onNodeWithText("Open WiFiman").assertDoesNotExist()
+        compose.onNodeWithText("Check your VPN connection.").assertDoesNotExist()
+        compose.runOnIdle { vm.nav.tab = Tab.SETTINGS }
+        compose.awaitText("Can't reach Frigate")
+        compose.onNodeWithText("Frigate is unreachable.", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Retry").assertDoesNotExist()
+        compose.runOnIdle { vm.nav.tab = Tab.CAMERAS }
 
-        // Transport failure on a network offers Open WiFiman even with the VPN toggle off.
+        // Transport failure on a network offers Open WiFiman together with the short VPN line, and Settings agrees.
         mode.set("offline")
         compose.runOnIdle {
             vm.refreshCameras()
@@ -508,15 +514,37 @@ class OutageSpeedAndRouteTest {
         }
         compose.awaitMain { vm.cameraStatus.lastFailure == Failure.Offline }
         compose.awaitText("Open WiFiman")
-        compose.onNodeWithText("Check your VPN connection.").assertDoesNotExist()
+        compose.onNodeWithText("Check your VPN connection.").assertIsDisplayed()
         assertFalse(remote.hasTunnelLog)
+        compose.runOnIdle { vm.nav.tab = Tab.SETTINGS }
+        compose.awaitText("Frigate is unreachable. Check your VPN connection.")
+        compose.onNodeWithText("Retry").assertDoesNotExist()
+        compose.onNodeWithText("Open WiFiman").assertDoesNotExist()
+        compose.runOnIdle { vm.nav.tab = Tab.CAMERAS }
 
-        // With no network (airplane mode), Open WiFiman hides again.
+        // With no network (airplane mode), Open WiFiman and the VPN line hide while Retry remains, and Settings agrees.
         route.reach = Reach.NO_NETWORK
         compose.runOnIdle { remote.check() }
         compose.awaitMain { !remote.hasNetwork }
         compose.onNodeWithText("Open WiFiman").assertDoesNotExist()
+        compose.onNodeWithText("Check your VPN connection.").assertDoesNotExist()
         compose.onNodeWithText("Retry").assertIsDisplayed()
+        compose.runOnIdle { vm.nav.tab = Tab.SETTINGS }
+        compose.awaitText("No network connection. The app connects when you are back online.")
+        compose.runOnIdle { vm.nav.tab = Tab.CAMERAS }
+
+        // Recovery clears both Cameras and Settings back to quiet.
+        route.reach = Reach.DIRECT
+        mode.set("ok")
+        compose.runOnIdle { remote.check() }
+        compose.awaitMain { vm.cameraStatus.cachedAt == null }
+        runMainLooper(31_000)
+        compose.awaitMain { vm.reviewStore.cachedAt == null }
+        compose.runOnIdle { vm.nav.tab = Tab.SETTINGS }
+        compose.waitForIdle()
+        compose.onNodeWithText("Frigate is unreachable.", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("No network connection.", substring = true).assertDoesNotExist()
     }
 
     @Test

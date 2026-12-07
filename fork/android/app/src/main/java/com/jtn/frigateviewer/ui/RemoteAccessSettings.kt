@@ -48,6 +48,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.StorageFailure
+import com.jtn.frigateviewer.tunnel.ObservedOutage
 import com.jtn.frigateviewer.tunnel.RemoteAccess
 import com.jtn.frigateviewer.tunnel.TUNNEL_FILE_MAX_BYTES
 import com.jtn.frigateviewer.tunnel.TunnelStatus
@@ -114,6 +115,14 @@ fun RemoteAccessSettings(remote: RemoteAccess, onShowLog: () -> Unit) {
         }
         if (tunnel != null) ConsentAction(remote, offerManualStart = true)
     } else if (tunnel == null) {
+        remote.unmanagedOutageStatus?.let { status ->
+            Text(
+                status.resolve(),
+                modifier = Modifier.padding(start = 56.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = Palette.TextSecondary,
+            )
+        }
         Info(
             Icons.Outlined.VpnKey,
             stringResource(R.string.set_wg_set_up),
@@ -124,7 +133,7 @@ fun RemoteAccessSettings(remote: RemoteAccess, onShowLog: () -> Unit) {
     } else {
         Toggle(
             title = stringResource(R.string.set_wg_use_away),
-            description = statusText(remote.status).resolve(),
+            description = (remote.unmanagedOutageStatus ?: statusText(remote.status)).resolve(),
             checked = tunnel.enabled,
             onChange = remote::setEnabled,
             icon = Icons.Outlined.VpnKey,
@@ -322,6 +331,14 @@ internal fun noAnswerChecks(server: Pair<String, Int>?): List<UiText> {
         uiText(R.string.set_check_official_app),
     )
 }
+
+internal val RemoteAccess.unmanagedOutageStatus: UiText?
+    get() = when {
+        managesRoute || observedOutage == ObservedOutage.NONE -> null
+        !hasNetwork -> uiText(R.string.set_status_no_network)
+        observedOutageOnCurrentNetwork -> uiText(R.string.wg_external_unavailable)
+        else -> uiText(R.string.status_cant_reach)
+    }
 
 internal fun statusText(status: TunnelStatus): UiText = when (status) {
     is TunnelStatus.Idle -> status.label

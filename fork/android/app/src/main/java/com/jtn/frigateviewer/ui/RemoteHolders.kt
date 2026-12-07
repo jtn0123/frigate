@@ -9,6 +9,8 @@ import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Profile
 import com.jtn.frigateviewer.data.Remote
+import com.jtn.frigateviewer.tunnel.ObservedOutage
+import com.jtn.frigateviewer.tunnel.RemoteAccess
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -23,6 +25,12 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
     /** Supplies the live feed's confirmed outage signal when a timeout is recorded, or 0 outside a confirmed outage. */
     internal var outageSignal: () -> Int = { 0 }
 
+    /** Supplies the current network generation when a failure is recorded. */
+    internal var networkGeneration: () -> Int = { 0 }
+
+    /** Runs after the status settles, so outage observers outside Cameras stay in sync. */
+    internal var onStateChanged: () -> Unit = {}
+
     var refreshing by mutableStateOf(false)
         private set
     private var updatedAt: Long? = null
@@ -33,6 +41,10 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
     var lastFailure by mutableStateOf<Failure?>(null)
         private set
 
+    /** Why the latest read failed, even without cached data; null after success, restore, or reset. */
+    var failedResult by mutableStateOf<Failure?>(null)
+        private set
+
     /** Consecutive [Failure.Timeout] results while keeping cached data; resets on success or another failure. */
     var consecutiveTimeouts by mutableIntStateOf(0)
         private set
@@ -41,12 +53,19 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
     var timeoutOutageSignal by mutableIntStateOf(0)
         private set
 
+    /** Network generation active when the latest failure was recorded, or -1 when there is no failure. */
+    var failureNetworkGeneration by mutableIntStateOf(-1)
+        private set
+
     fun restore(time: Long) {
         updatedAt = time
         cachedAt = time
         lastFailure = null
+        failedResult = null
         consecutiveTimeouts = 0
         timeoutOutageSignal = 0
+        failureNetworkGeneration = -1
+        onStateChanged()
     }
 
     fun begin() {
@@ -59,9 +78,12 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
         val retain = previous is Remote.Ready && result is Remote.Failed && result.failure.canKeepCached
         cachedAt = if (retain) updatedAt else null
         lastFailure = if (retain) result.failure else null
+        failedResult = (result as? Remote.Failed)?.failure
         val timedOut = retain && result.failure == Failure.Timeout
         consecutiveTimeouts = if (timedOut) consecutiveTimeouts + 1 else 0
         timeoutOutageSignal = if (timedOut) outageSignal() else 0
+        failureNetworkGeneration = if (result is Remote.Failed) networkGeneration() else -1
+        onStateChanged()
         return if (retain) previous else result
     }
 
@@ -73,9 +95,12 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
     fun updateCachedFailure(failure: Failure) {
         if (cachedAt != null) {
             lastFailure = failure
+            failedResult = failure
             val timedOut = failure == Failure.Timeout
             consecutiveTimeouts = if (timedOut) consecutiveTimeouts + 1 else 0
             timeoutOutageSignal = if (timedOut) outageSignal() else 0
+            failureNetworkGeneration = networkGeneration()
+            onStateChanged()
         }
     }
 
@@ -84,8 +109,11 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
         updatedAt = null
         cachedAt = null
         lastFailure = null
+        failedResult = null
         consecutiveTimeouts = 0
         timeoutOutageSignal = 0
+        failureNetworkGeneration = -1
+        onStateChanged()
     }
 }
 
@@ -96,6 +124,24 @@ internal fun AppViewModel.refreshCamerasSilently(): Job? = refreshCameras(null, 
 internal fun AppViewModel.wireOutageSignals(liveFeed: LiveFeed) {
     startup.status.outageSignal = { liveFeed.confirmedOutageSignal }
     reviewStore.fetches.status.outageSignal = { liveFeed.confirmedOutageSignal }
+    val remote = remoteAccess ?: return
+    val networkGen = { remote.networkGeneration }
+    startup.status.networkGeneration = networkGen
+    reviewStore.fetches.status.networkGeneration = networkGen
+    val sync = { syncObservedOutage(remote) }
+    startup.status.onStateChanged = sync
+    reviewStore.fetches.status.onStateChanged = sync
+}
+
+internal fun AppViewModel.syncObservedOutage(remote: RemoteAccess) {
+    val cameraUnreachable = cameraStatus.failedResult?.isUnreachable == true && !isUnconfirmedCameraTimeout
+    val reviewUnreachable = reviewStore.fetches.status.failedResult?.isUnreachable == true && !isUnconfirmedReviewTimeout
+    if (!cameraUnreachable && !reviewUnreachable) {
+        remote.outage.reportObserved(ObservedOutage.NONE)
+        return
+    }
+    val outage = if (hasTransportUnreachableOnCurrentNetwork) ObservedOutage.UNREACHABLE else ObservedOutage.SERVER_ERROR
+    remote.outage.reportObserved(outage, remote.networkGeneration)
 }
 
 internal val Failure.canKeepCached get() = when (this) {

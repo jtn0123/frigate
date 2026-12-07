@@ -20,6 +20,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+/** Outage observed by app loads while remote access is not managing the route. */
+enum class ObservedOutage { NONE, SERVER_ERROR, UNREACHABLE }
+
 /** Where the tunnel stands, for Settings. */
 sealed interface TunnelStatus {
     /** The route on which the viewer can contact its configured server. */
@@ -167,13 +170,23 @@ class RemoteAccess(
     /** Whether another app's VPN carries the app's connections now. */
     val otherVpnOn: Boolean get() = route.otherVpnOn(ownTunnelUp = connection.config != null)
 
-    private var routeNetwork by mutableStateOf(route.networkState(ownTunnelUp = false))
+    private val network = NetworkTracker(route.networkState(ownTunnelUp = false))
 
     /** Whether another app's VPN was active at the last check; observable in Compose. */
-    val otherVpnActive: Boolean get() = routeNetwork.otherVpn
+    val otherVpnActive: Boolean get() = network.state.otherVpn
 
     /** Whether a network was available at the last check; observable in Compose. */
-    val hasNetwork: Boolean get() = routeNetwork.hasNetwork
+    val hasNetwork: Boolean get() = network.state.hasNetwork
+
+    /** Increments whenever the phone's network state changes (such as leaving airplane mode). */
+    val networkGeneration: Int get() = network.generation
+
+    /** App-level outage observed while remote access is not managing the route. */
+    val observedOutage: ObservedOutage get() = outage.observed
+
+    /** Whether [observedOutage] is a transport outage confirmed on the current network. */
+    val observedOutageOnCurrentNetwork: Boolean
+        get() = outage.observed == ObservedOutage.UNREACHABLE && outage.observedGeneration == networkGeneration
 
     internal var foreground = false
         private set
@@ -273,6 +286,7 @@ class RemoteAccess(
                 scope.launch {
                     reopening = false
                     networkChanged = true
+                    network.markChanged()
                     check(settleMs = SETTLE_MS)
                 }
             }
@@ -380,7 +394,9 @@ class RemoteAccess(
         }
         currentCoroutineContext().ensureActive()
         if (outcome !in REACHABLE && routeReady) observations.invalidate()
-        routeNetwork = route.networkState(ownTunnelUp = connection.config != null)
+        val ownTunnelUp = connection.config != null
+        network.update(route.networkState(ownTunnelUp = ownTunnelUp), route.networkKey(ownTunnelUp = ownTunnelUp))
+        if (outcome in REACHABLE) outage.reportObserved(ObservedOutage.NONE)
         status = outcome
         observations.settled(outcome, target)
         return foreground && outcome.needsRecovery(routeReady)
@@ -589,6 +605,17 @@ class RouteOutage internal constructor(
     private var outageChecked = false
     private var recoveryChecked = false
 
+    var observed by mutableStateOf(ObservedOutage.NONE)
+        private set
+
+    internal var observedGeneration by mutableIntStateOf(NO_GENERATION)
+        private set
+
+    fun reportObserved(outage: ObservedOutage, generation: Int = NO_GENERATION) {
+        observed = outage
+        observedGeneration = if (outage == ObservedOutage.NONE) NO_GENERATION else generation
+    }
+
     internal fun reset() {
         outageChecked = false
         recoveryChecked = false
@@ -609,6 +636,31 @@ class RouteOutage internal constructor(
         if (recoveryChecked || !canReportReachable()) return null
         recoveryChecked = true
         return recheck()
+    }
+
+    private companion object {
+        const val NO_GENERATION = -1
+    }
+}
+
+private class NetworkTracker(initial: RouteNetwork) {
+    var state by mutableStateOf(initial)
+        private set
+    var generation by mutableIntStateOf(0)
+        private set
+    private var lastKey: Any? = null
+    private var pendingChange = false
+
+    fun markChanged() {
+        pendingChange = true
+    }
+
+    fun update(next: RouteNetwork, key: Any?) {
+        val transitioned = pendingChange || state.hasNetwork != next.hasNetwork || (lastKey != null && key != lastKey)
+        pendingChange = false
+        lastKey = key
+        state = next
+        if (transitioned) generation++
     }
 }
 
