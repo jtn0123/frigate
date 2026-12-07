@@ -101,11 +101,17 @@ class FrigateApi(private val client: OkHttpClient, baseUrl: String) {
     }
 
     internal val feedClient: OkHttpClient by lazy {
-        val targetMs = TimeUnit.SECONDS.toMillis(FEED_PING_INTERVAL_SECONDS).toInt()
-        if (client.pingIntervalMillis in 1..targetMs) {
+        val targetPingMs = TimeUnit.SECONDS.toMillis(FEED_PING_INTERVAL_SECONDS).toInt()
+        val targetReadMs = TimeUnit.SECONDS.toMillis(QUICK_READ_TIMEOUT_SECONDS).toInt()
+        val needsPing = client.pingIntervalMillis !in 1..targetPingMs
+        val needsRead = client.readTimeoutMillis !in 1..targetReadMs
+        if (!needsPing && !needsRead) {
             client
         } else {
-            client.newBuilder().pingInterval(FEED_PING_INTERVAL_SECONDS, TimeUnit.SECONDS).build()
+            client.newBuilder().apply {
+                if (needsPing) pingInterval(FEED_PING_INTERVAL_SECONDS, TimeUnit.SECONDS)
+                if (needsRead) readTimeout(QUICK_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            }.build()
         }
     }
 
@@ -120,11 +126,11 @@ class FrigateApi(private val client: OkHttpClient, baseUrl: String) {
 
     suspend fun version(): String = getBody(url("api/version")) { it.trim() }
 
-    suspend fun config(): ServerConfig = try {
-        getBody(url("api/fork/app/config"), quickRead = true, parse = ::parseConfig)
+    suspend fun config(quickRead: Boolean = false): ServerConfig = try {
+        getBody(url("api/fork/app/config"), quickRead = quickRead, parse = ::parseConfig)
     } catch (e: HttpException) {
         if (e.code != java.net.HttpURLConnection.HTTP_NOT_FOUND) throw e
-        getBody(url("api/config"), quickRead = true, parse = ::parseConfig)
+        getBody(url("api/config"), quickRead = quickRead, parse = ::parseConfig)
     }
 
     suspend fun stats(): ServerStats = getBody(url("api/stats"), parse = ::parseStats)

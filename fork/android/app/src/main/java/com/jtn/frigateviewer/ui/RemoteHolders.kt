@@ -20,6 +20,9 @@ import kotlinx.coroutines.launch
 
 /** The last successful read and whether a failed update is showing cached data. */
 class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
+    /** Supplies the live feed's confirmed outage signal when a timeout is recorded, or 0 outside a confirmed outage. */
+    internal var outageSignal: () -> Int = { 0 }
+
     var refreshing by mutableStateOf(false)
         private set
     private var updatedAt: Long? = null
@@ -34,11 +37,16 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
     var consecutiveTimeouts by mutableIntStateOf(0)
         private set
 
+    /** Confirmed feed outage signal active when the latest [Failure.Timeout] was recorded, or 0 if unconfirmed. */
+    var timeoutOutageSignal by mutableIntStateOf(0)
+        private set
+
     fun restore(time: Long) {
         updatedAt = time
         cachedAt = time
         lastFailure = null
         consecutiveTimeouts = 0
+        timeoutOutageSignal = 0
     }
 
     fun begin() {
@@ -51,7 +59,9 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
         val retain = previous is Remote.Ready && result is Remote.Failed && result.failure.canKeepCached
         cachedAt = if (retain) updatedAt else null
         lastFailure = if (retain) result.failure else null
-        consecutiveTimeouts = if (retain && result.failure == Failure.Timeout) consecutiveTimeouts + 1 else 0
+        val timedOut = retain && result.failure == Failure.Timeout
+        consecutiveTimeouts = if (timedOut) consecutiveTimeouts + 1 else 0
+        timeoutOutageSignal = if (timedOut) outageSignal() else 0
         return if (retain) previous else result
     }
 
@@ -63,7 +73,9 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
     fun updateCachedFailure(failure: Failure) {
         if (cachedAt != null) {
             lastFailure = failure
-            consecutiveTimeouts = if (failure == Failure.Timeout) consecutiveTimeouts + 1 else 0
+            val timedOut = failure == Failure.Timeout
+            consecutiveTimeouts = if (timedOut) consecutiveTimeouts + 1 else 0
+            timeoutOutageSignal = if (timedOut) outageSignal() else 0
         }
     }
 
@@ -73,7 +85,17 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
         cachedAt = null
         lastFailure = null
         consecutiveTimeouts = 0
+        timeoutOutageSignal = 0
     }
+}
+
+internal suspend fun FrigateApi.quickConfig() = config(quickRead = true)
+
+internal fun AppViewModel.refreshCamerasSilently(): Job? = refreshCameras(null, silent = true)
+
+internal fun AppViewModel.wireOutageSignals(liveFeed: LiveFeed) {
+    startup.status.outageSignal = { liveFeed.confirmedOutageSignal }
+    reviewStore.fetches.status.outageSignal = { liveFeed.confirmedOutageSignal }
 }
 
 internal val Failure.canKeepCached get() = when (this) {

@@ -46,7 +46,8 @@ internal suspend fun FrigateApi.reviewPage(
     severity: Severity = Severity.ALL,
     camera: String? = null,
     labels: Set<String> = emptySet(),
-): ReviewPage = readReviewPage(reviewUrl(severity, camera, after, labels = labels), limit, quickRead = true)
+    quickRead: Boolean = false,
+): ReviewPage = readReviewPage(reviewUrl(severity, camera, after, labels = labels), limit, quickRead = quickRead)
 
 /** Publish each page as it arrives. The mixed endpoint fills alerts before detections. */
 internal suspend fun FrigateApi.reviewDay(

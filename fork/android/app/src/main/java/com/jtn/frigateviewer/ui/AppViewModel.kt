@@ -582,11 +582,9 @@ class AppViewModel(
 
     fun refreshCameras(): Job? = refreshCameras(null)
 
-    internal fun refreshCamerasSilently(): Job? = refreshCameras(null, silent = true)
-
     private fun resumeCameraRead() = refreshCameras(null, silent = startup.confirmed != null && !cameraStatus.refreshing)
 
-    private fun refreshCameras(verified: LoginConfig?, silent: Boolean = false): Job? {
+    internal fun refreshCameras(verified: LoginConfig?, silent: Boolean = false): Job? {
         val api = session?.api
         val path = checks.route()
         if (api == null || path.status == TunnelStatus.Inactive) return null
@@ -609,7 +607,7 @@ class AppViewModel(
         cameraRefreshPending = !path.isSettled || authState != AuthState.READY
         if (cameraRefreshPending) return null
         return sessionScope.launch {
-            val config = verified?.onRoute(path)?.let { Remote.Ready(it) } ?: remote { remoteAccess.onCameraRoute(api::config) }
+            val config = verified?.onRoute(path)?.let { Remote.Ready(it) } ?: remote { remoteAccess.onCameraRoute(api::quickConfig) }
             // A role limited to some cameras would only get 403s from the others.
             val profile = if (startup.needsProfile(config)) profiles.load(api).await() else null
             if (read != cameraRead) return@launch
@@ -637,7 +635,7 @@ class AppViewModel(
         onSessionLost = { sessionLost(null) },
         verifyClosure = { session?.let { checks.start(it, AuthResource.FEED, "4401").await() } == true },
         onRefused = { refusedResource = AuthResource.FEED },
-    )
+    ).also(::wireOutageSignals)
 
     /** Fetches the whole review list, as pull to refresh and Retry do. */
     fun refreshReviews() {
@@ -844,7 +842,7 @@ enum class AuthState {
 
 internal const val AUTH_HISTORY_ENTRIES = 40
 
-private class LoginConfig(private val config: ServerConfig, private val route: RouteDecision) {
+internal class LoginConfig(private val config: ServerConfig, private val route: RouteDecision) {
     fun onRoute(current: RouteDecision) = config.takeIf { current == route && current.status is TunnelStatus.ServerRoute }
 }
 

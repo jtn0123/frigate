@@ -13,6 +13,7 @@ import androidx.lifecycle.viewModelScope
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ServerSettings
+import com.jtn.frigateviewer.runMainLooper
 import com.jtn.frigateviewer.tunnel.FakeBackend
 import com.jtn.frigateviewer.tunnel.FakeRoute
 import com.jtn.frigateviewer.tunnel.Reach
@@ -71,15 +72,17 @@ class OutageSpeedAndRouteTest {
     fun tearDown() = scope.cancel()
 
     @Test
-    fun deadServerConfirmsSilentlyWithoutSpinnerAndTabSwitchDoesNotRefire() {
+    fun deadServerConfirmsSilentlyWithoutSpinnerEvenAfterFiveMinutesAndTabSwitchDoesNotRefire() {
         val down = AtomicBoolean(false)
         val socket = AtomicReference<WebSocket?>(null)
         val configCalls = AtomicInteger()
+        val reviewCalls = AtomicInteger()
         val holdConfirm = AtomicReference<CountDownLatch?>(null)
         val confirmReached = CountDownLatch(1)
         val wsAttempts = AtomicInteger()
-        val vm = compose.showApp(server.server, temp.root, scope) { request ->
-            when (request.url.encodedPath) {
+        var elapsedMs = 10_000L
+        server.server.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest) = when (request.url.encodedPath) {
                 "/api/fork/app/config" -> {
                     configCalls.incrementAndGet()
                     holdConfirm.get()?.let { latch ->
@@ -88,36 +91,36 @@ class OutageSpeedAndRouteTest {
                     }
                     if (down.get()) json("{}", 503) else json(singleCamera)
                 }
-                "/api/review" -> if (down.get()) json("{}", 503) else json("[]")
+                "/api/review" -> {
+                    reviewCalls.incrementAndGet()
+                    if (down.get()) json("{}", 503) else json("[]")
+                }
                 "/api/front/latest.jpg" -> if (down.get()) json("{}", 503) else drivewayResponse()
                 "/ws" -> {
                     wsAttempts.incrementAndGet()
                     if (down.get()) json("{}", 503) else MockResponse.Builder().webSocketUpgrade(activitySocket(socket)).build()
                 }
-                else -> null
+                else -> json("{}")
             }
         }
+        val vm = appWithoutRemote("silent-five-min.preferences_pb", elapsed = { elapsedMs })
         compose.awaitMain { vm.feed.connected && vm.feed.activity["front"]?.objects == listOf("person", "car") }
         compose.onNodeWithText("PERSON +1", useUnmergedTree = true).assertIsDisplayed()
 
-        // Pause the silent confirmation request briefly to prove no pull-to-refresh spinner appears.
+        // Advance past ReviewFetches.FULL_EVERY_MS (5 minutes) so a review catch-up would otherwise show a spinner.
+        elapsedMs += 6 * 60_000L
+        val reviewsBeforeOutage = reviewCalls.get()
         val latch = CountDownLatch(1)
         holdConfirm.set(latch)
         down.set(true)
-        val beforeDrop = wsAttempts.get()
-        socket.get()?.close(1001, "server down")
-        compose.awaitMain { !vm.feed.connected }
-        compose.onNodeWithText("PERSON +1", useUnmergedTree = true).assertDoesNotExist()
+        confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
         try {
-            compose.mainClock.advanceTimeBy(2_500)
-            compose.awaitMain { wsAttempts.get() >= beforeDrop + 1 }
-            compose.mainClock.advanceTimeBy(4_500)
-            compose.awaitMain { vm.feed.outageSignal == 1 }
             assertTrue("Confirmation config read should start", confirmReached.await(5, TimeUnit.SECONDS))
             compose.runOnIdle {
                 assertFalse("Silent camera confirmation must not show spinner", vm.cameraStatus.refreshing)
-                assertFalse("Silent review confirmation must not show spinner", vm.refreshingReviews)
+                assertFalse("Confirming outage after 5+ minutes must not show review spinner", vm.refreshingReviews)
             }
+            assertEquals("Outage confirmation must not trigger a full review fetch", reviewsBeforeOutage, reviewCalls.get())
         } finally {
             holdConfirm.set(null)
             latch.countDown()
@@ -166,19 +169,17 @@ class OutageSpeedAndRouteTest {
     }
 
     @Test
-    fun singleSlowReplyOrSingleTimeoutDoesNotFlashNoticeHideBadgesOrCheckRoute() {
-        val slowDelay = AtomicBoolean(false)
+    fun singleTimeoutRetriesSilentlyAndSecondTimeoutConfirmsOutage() {
+        val configCalls = AtomicInteger()
+        val serverDown = AtomicBoolean(false)
         val socket = AtomicReference<WebSocket?>(null)
         server.server.dispatcher = object : mockwebserver3.Dispatcher() {
             override fun dispatch(request: mockwebserver3.RecordedRequest) = when (request.url.encodedPath) {
-                "/api/fork/app/config" -> MockResponse.Builder()
-                    .apply { if (slowDelay.get()) headersDelay(200, TimeUnit.MILLISECONDS) }
-                    .body(singleCamera)
-                    .build()
-                "/api/review" -> MockResponse.Builder()
-                    .apply { if (slowDelay.get()) headersDelay(200, TimeUnit.MILLISECONDS) }
-                    .body("[]")
-                    .build()
+                "/api/fork/app/config" -> {
+                    configCalls.incrementAndGet()
+                    if (serverDown.get()) json("{}", 503) else json(singleCamera)
+                }
+                "/api/review" -> if (serverDown.get()) json("{}", 503) else json("[]")
                 "/api/front/latest.jpg" -> drivewayResponse()
                 "/api/version" -> json("0.18.3")
                 "/ws" -> MockResponse.Builder().webSocketUpgrade(activitySocket(socket)).build()
@@ -191,31 +192,101 @@ class OutageSpeedAndRouteTest {
         compose.onNodeWithText("PERSON +1", useUnmergedTree = true).assertIsDisplayed()
         val checksBefore = route.checkedWithTunnel.size
 
-        // A slow reply under the timeout shows nothing.
-        slowDelay.set(true)
-        compose.runOnIdle { vm.refreshCamerasSilently() }
-        compose.awaitMain { !vm.startup.reading }
-        compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
-        compose.onNodeWithText("PERSON +1", useUnmergedTree = true).assertIsDisplayed()
-
-        // A single Timeout on cameras or reviews must not show the notice, hide badges, or run a route check.
-        compose.runOnIdle {
-            vm.cameraStatus.finish(vm.cameras, Remote.Failed(Failure.Timeout))
-            vm.reviewStore.fetches.status.finish(vm.reviews, Remote.Failed(Failure.Timeout))
-        }
+        // A single Timeout through CameraStartup.update does not show the notice, hide badges, or run a route check.
+        val callsBeforeTimeout = configCalls.get()
+        recordStartupTimeout(vm)
+        compose.runOnIdle { vm.reviewStore.fetches.status.finish(vm.reviews, Remote.Failed(Failure.Timeout)) }
         compose.waitForIdle()
         compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
         compose.onNodeWithText("PERSON +1", useUnmergedTree = true).assertIsDisplayed()
         assertEquals(checksBefore, route.checkedWithTunnel.size)
 
-        // A second consecutive Timeout confirms the outage: notice shows, badges vanish, and one route check runs.
+        // CameraStartup's 5 s retry runs a real config read and clears the single timeout without flashing.
+        runMainLooper(5_100)
+        compose.awaitMain { configCalls.get() > callsBeforeTimeout && vm.cameraStatus.cachedAt == null }
+        compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
+        assertEquals(checksBefore, route.checkedWithTunnel.size)
+
+        // Two consecutive Timeouts confirm the outage: notice shows, badges vanish, and one route check runs.
+        serverDown.set(true)
         route.reach = Reach.NOT_DIRECT
-        compose.runOnIdle { vm.cameraStatus.finish(vm.cameras, Remote.Failed(Failure.Timeout)) }
+        recordStartupTimeout(vm)
+        recordStartupTimeout(vm)
         compose.awaitMain { remote.status == TunnelStatus.ExternalUnavailable }
         compose.awaitText("Can't reach Frigate", substring = true)
         compose.onNodeWithText("Check your VPN connection.").assertIsDisplayed()
         compose.onNodeWithText("Open WiFiman").assertIsDisplayed()
         compose.onNodeWithText("PERSON +1", useUnmergedTree = true).assertDoesNotExist()
+        assertEquals(checksBefore + 1, route.checkedWithTunnel.size)
+    }
+
+    @Test
+    fun staleSingleTimeoutPlusFeedConfirmationRunsSilentReadBeforeNoticeOrRouteCheck() {
+        val wsDown = AtomicBoolean(false)
+        val configDown = AtomicBoolean(false)
+        val socket = AtomicReference<WebSocket?>(null)
+        val wsAttempts = AtomicInteger()
+        val holdConfirm = AtomicReference<CountDownLatch?>(null)
+        val confirmReached = AtomicReference(CountDownLatch(1))
+        server.server.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest) = when (request.url.encodedPath) {
+                "/api/fork/app/config" -> {
+                    holdConfirm.get()?.let { latch ->
+                        confirmReached.get().countDown()
+                        check(latch.await(10, TimeUnit.SECONDS))
+                    }
+                    if (configDown.get()) json("{}", 503) else json(singleCamera)
+                }
+                "/api/review" -> json("[]")
+                "/api/front/latest.jpg" -> drivewayResponse()
+                "/api/version" -> json("0.18.3")
+                "/ws" -> {
+                    wsAttempts.incrementAndGet()
+                    if (wsDown.get()) json("{}", 503) else MockResponse.Builder().webSocketUpgrade(activitySocket(socket)).build()
+                }
+                else -> json("{}")
+            }
+        }
+        val (vm, remote, route) = appWithRemote("stale-timeout-ping.preferences_pb", externalVpn = true)
+        compose.awaitMain { vm.startup.confirmed != null && remote.status == TunnelStatus.Home }
+        compose.awaitMain { vm.feed.connected }
+        val checksBefore = route.checkedWithTunnel.size
+
+        // Record a stale single timeout before any feed drop, then drop the feed while holding the fresh confirming read.
+        recordStartupTimeout(vm)
+        compose.runOnIdle { vm.reviewStore.fetches.status.finish(vm.reviews, Remote.Failed(Failure.Timeout)) }
+        val latch = CountDownLatch(1)
+        holdConfirm.set(latch)
+        wsDown.set(true)
+        route.reach = Reach.NOT_DIRECT
+        confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
+        try {
+            assertTrue("Fresh confirming silent read should start", confirmReached.get().await(5, TimeUnit.SECONDS))
+            compose.waitForIdle()
+            compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
+            compose.onNodeWithText("Check your VPN connection.").assertDoesNotExist()
+            assertEquals("Route check must wait for confirming read failure", checksBefore, route.checkedWithTunnel.size)
+        } finally {
+            holdConfirm.set(null)
+            latch.countDown()
+        }
+
+        // Confirming read succeeded: cached camera timeout clears with no notice flash and no route check.
+        compose.awaitMain { vm.cameraStatus.cachedAt == null }
+        compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
+        assertEquals(checksBefore, route.checkedWithTunnel.size)
+
+        // When a fresh confirming read fails after a stale single timeout + feed drop, notice and route check fire.
+        wsDown.set(false)
+        compose.mainClock.advanceTimeBy(9_000)
+        compose.awaitMain { vm.feed.connected }
+        recordStartupTimeout(vm)
+        wsDown.set(true)
+        configDown.set(true)
+        confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 2)
+        compose.awaitMain { remote.status == TunnelStatus.ExternalUnavailable }
+        compose.awaitText("Can't reach Frigate", substring = true)
+        compose.onNodeWithText("Check your VPN connection.").assertIsDisplayed()
         assertEquals(checksBefore + 1, route.checkedWithTunnel.size)
     }
 
@@ -520,6 +591,41 @@ class OutageSpeedAndRouteTest {
         compose.onNodeWithText("Open WiFiman").assertIsDisplayed()
         assertEquals("Same icon inset when WiFiman is shown", airplaneText.left, vpnText.left, 1f)
         assertEquals("Retry aligns with notice text when paired with WiFiman", vpnText.left, vpnRetry.left, 1f)
+    }
+
+    private fun appWithoutRemote(fileName: String, elapsed: () -> Long): AppViewModel {
+        useDefaultNetwork(networkCapabilities(metered = false))
+        val store = testSettingsStore(File(temp.root, fileName), scope)
+        runBlocking { store.save(ServerSettings(baseUrl = server.server.url("/").toString())) }
+        val vm = AppViewModel(SavedStateHandle(), store, elapsed = elapsed).also { model ->
+            scope.coroutineContext.job.invokeOnCompletion { model.viewModelScope.cancel() }
+        }
+        compose.setContent { FrigateTheme { App(vm) } }
+        compose.awaitMain { vm.cameras !is Remote.Loading && vm.reviews !is Remote.Loading }
+        return vm
+    }
+
+    private fun confirmFeedOutage(
+        vm: AppViewModel,
+        socket: AtomicReference<WebSocket?>,
+        wsAttempts: AtomicInteger,
+        expectedSignal: Int,
+    ) {
+        val beforeDrop = wsAttempts.get()
+        socket.get()?.close(1001, "server down")
+        compose.awaitMain { !vm.feed.connected }
+        compose.mainClock.advanceTimeBy(2_500)
+        compose.awaitMain { wsAttempts.get() >= beforeDrop + 1 }
+        compose.mainClock.advanceTimeBy(4_500)
+        compose.awaitMain { vm.feed.outageSignal >= expectedSignal }
+    }
+
+    private fun recordStartupTimeout(vm: AppViewModel) {
+        compose.runOnIdle {
+            runBlocking {
+                vm.startup.update(vm.savedSettings, Remote.Failed(Failure.Timeout), null, foreground = true)
+            }
+        }
     }
 
     private fun appWithRemote(

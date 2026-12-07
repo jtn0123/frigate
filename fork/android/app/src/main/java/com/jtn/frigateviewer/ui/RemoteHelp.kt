@@ -67,12 +67,12 @@ private const val LOAD_OUTAGE_TIMEOUTS = 2
 internal val AppViewModel.isUnconfirmedCameraTimeout: Boolean
     get() = cameraStatus.lastFailure == Failure.Timeout &&
         cameraStatus.consecutiveTimeouts < LOAD_OUTAGE_TIMEOUTS &&
-        !feed.outageConfirmed
+        !feed.matchesConfirmedOutage(cameraStatus.timeoutOutageSignal)
 
 internal val AppViewModel.isUnconfirmedReviewTimeout: Boolean
     get() = reviewStore.fetches.status.lastFailure == Failure.Timeout &&
         reviewStore.fetches.status.consecutiveTimeouts < LOAD_OUTAGE_TIMEOUTS &&
-        !feed.outageConfirmed
+        !feed.matchesConfirmedOutage(reviewStore.fetches.status.timeoutOutageSignal)
 
 internal val AppViewModel.hasUnreachableCameraLoad: Boolean
     get() = (cameraStatus.lastFailure?.isUnreachable == true && !isUnconfirmedCameraTimeout) ||

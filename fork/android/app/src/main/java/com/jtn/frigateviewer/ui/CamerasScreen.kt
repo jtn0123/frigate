@@ -97,11 +97,12 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
             vm.snapshots.reloadAll()
         }
         val serverUnreachable = vm.remoteAccess?.unreachable == true || vm.hasUnreachableGridLoad
+        val unconfirmedTimeout = vm.isUnconfirmedCameraTimeout || vm.isUnconfirmedReviewTimeout
         val confirmOutage: () -> Unit = {
-            if (!serverUnreachable && vm.cameraStatus.cachedAt == null && !vm.cameraStatus.refreshing) {
-                if (vm.remoteAccess?.outage?.reportUnreachable() == null) {
+            val needsConfirm = !serverUnreachable && (vm.cameraStatus.cachedAt == null || vm.isUnconfirmedCameraTimeout)
+            if (needsConfirm && !vm.cameraStatus.refreshing) {
+                if (unconfirmedTimeout || vm.remoteAccess?.outage?.reportUnreachable() == null) {
                     vm.refreshCamerasSilently()
-                    vm.refreshRecentReviews()
                 }
             }
         }

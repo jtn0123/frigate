@@ -55,12 +55,19 @@ class LiveFeed(
     var outageSignal by mutableIntStateOf(0)
         private set
 
-    /** Whether the current disconnect confirmed an outage; resets when the feed connects again. */
+    /** Whether the current disconnect confirmed an outage; resets when the feed connects again or switches session. */
     var outageConfirmed by mutableStateOf(false)
         private set
 
+    /** Current [outageSignal] while [outageConfirmed] is true, or 0 otherwise. */
+    internal val confirmedOutageSignal: Int get() = if (outageConfirmed) outageSignal else 0
+
+    /** True when [signal] was recorded during the currently confirmed outage. */
+    internal fun matchesConfirmedOutage(signal: Int): Boolean = outageConfirmed && signal == outageSignal
+
     private var consecutiveUnreachable = 0
     private var handledOutageSignal = 0
+    private var sessionApi: FrigateApi? = null
 
     /** Returns true once for each new [outageSignal] while disconnected, so re-entering Cameras does not re-trigger. */
     internal fun consumeOutageSignal(): Boolean {
@@ -78,9 +85,9 @@ class LiveFeed(
         var pause = RETRY_MIN_MS
         var first = !returning
         consecutiveUnreachable = 0
-        outageConfirmed = false
         while (true) {
             val api = api() ?: return
+            syncSession(api)
             var failedUnreachable: Failure? = null
             var wasConnected = false
             try {
@@ -116,6 +123,13 @@ class LiveFeed(
             delay(pause)
             pause = (pause * 2).coerceAtMost(RETRY_MAX_MS)
         }
+    }
+
+    private fun syncSession(current: FrigateApi) {
+        if (sessionApi === current) return
+        sessionApi = current
+        outageConfirmed = false
+        handledOutageSignal = outageSignal
     }
 
     private fun recordDisconnect(wasConnected: Boolean, failure: Failure?) {
