@@ -12,7 +12,6 @@ import com.jtn.frigateviewer.data.reviews
 import com.jtn.frigateviewer.data.snapshot
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
-import javax.net.ssl.SSLException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -98,13 +97,7 @@ internal suspend fun FrigateApi.loadFrame(camera: String): WidgetContent = try {
     WidgetContent.Failed(Failure.Refused(AuthResource.SNAPSHOT))
 } catch (e: IOException) {
     val reason = failureOf(e)
-    WidgetContent.Failed(
-        when {
-            reason != Failure.Other -> reason
-            e is SSLException -> Failure.CertificateRejected
-            else -> Failure.BadResponse
-        },
-    )
+    WidgetContent.Failed(if (reason == Failure.Other) Failure.BadResponse else reason)
 } catch (_: IllegalArgumentException) {
     WidgetContent.Failed(Failure.BadResponse)
 }

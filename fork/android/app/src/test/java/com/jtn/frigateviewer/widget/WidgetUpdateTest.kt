@@ -23,6 +23,8 @@ import java.io.IOException
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLPeerUnverifiedException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -88,6 +90,19 @@ class WidgetUpdateTest {
     }
 
     private fun api() = FrigateApi(buildHttpClient(null, null), serverRule.server.url("/").toString())
+
+    @Test
+    fun onlyCertificateFailuresShowACertificateWarningOnTheWidget() = runTest {
+        for ((exception, reason) in listOf(
+            SSLException("TLS stream closed") to Failure.BadResponse,
+            SSLException("TLS stream closed", java.io.EOFException()) to Failure.Offline,
+            SSLPeerUnverifiedException("hostname") to Failure.CertificateRejected,
+        )) {
+            val client = buildHttpClient(null, null).newBuilder().addInterceptor { throw exception }.build()
+            val api = FrigateApi(client, serverRule.server.url("/").toString())
+            assertEquals(WidgetContent.Failed(reason), api.loadFrame("front"))
+        }
+    }
 
     @Test
     fun theAlertCountIsFetchedOnceForAllWidgetsAndOnlyAsFarAsTheBadgeGoes() {
