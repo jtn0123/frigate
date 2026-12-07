@@ -25,13 +25,16 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.jtn.frigateviewer.awaitValue
+import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Severity
+import com.jtn.frigateviewer.data.buildHttpClient
 import java.io.File
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.SSLPeerUnverifiedException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -73,6 +76,21 @@ class ReviewTabTest {
             }
         }
         compose.runOnIdle { vm.nav.tab = Tab.REVIEW }
+    }
+
+    @Test
+    fun certificateErrorOffersSignOutFromReview() {
+        val vm = compose.showApp(serverRule.server, temp.root, scope)
+        val client = buildHttpClient(null, null).newBuilder().addInterceptor { throw SSLPeerUnverifiedException("hostname") }.build()
+        val untrusted = FrigateApi(client, serverRule.server.url("/").toString())
+        compose.runOnIdle {
+            vm.nav.tab = Tab.REVIEW
+            vm.reviewStore.refresh(untrusted)
+        }
+        compose.awaitText("Can’t verify the server’s certificate")
+        compose.onNodeWithText("Sign out, then sign in again to check the certificate.").assertExists()
+        compose.onNodeWithText("Sign out").performScrollTo().performClick()
+        compose.awaitMain(what = "signed out") { vm.session == null }
     }
 
     @Test

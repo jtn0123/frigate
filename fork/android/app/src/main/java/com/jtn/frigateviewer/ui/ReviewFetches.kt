@@ -50,15 +50,10 @@ internal class ReviewFetches(
     private val show: (Remote<List<ReviewItem>>, finished: Boolean) -> Unit,
 ) {
     val status = RefreshStatus(clock)
-    var capped by mutableStateOf(false)
-        private set
-
-    private var continuation by mutableStateOf<ReviewContinuation?>(null)
-    val pageLimitReached get() = continuation != null
-
+    private val paging = ReviewPaging()
+    val capped get() = paging.capped
+    val pageLimitReached get() = paging.continuation != null
     val limitNotice get() = if (capped) uiText(R.string.rev_partial_day) else null
-    private var expanded = false
-    private var headBoundary = emptyMap<String, Double>()
 
     // A wall-clock correction cannot change elapsed time or advance yesterday's items into expiry.
     private var epochAtBoot by mutableStateOf<Long?>(null)
@@ -118,17 +113,20 @@ internal class ReviewFetches(
         lastFullAt = null
         clockGeneration++
         epochAtBoot = null
-        expanded = false
-        headBoundary = emptyMap()
-        capped = false
-        continuation = null
+        paging.reset()
         status.reset()
         refreshing = false
     }
 
+    private fun finishRows(previous: Remote<List<ReviewItem>>, rows: Remote<List<ReviewItem>>) {
+        val next = status.finish(previous, rows)
+        if (next is Remote.Failed) paging.reset()
+        show(next, true)
+    }
+
     /** A bounded batch starting at the saved per-severity boundaries. A failed read can retry the same batch. */
     fun showOlder(api: FrigateApi): Job? {
-        val next = continuation ?: return null
+        val next = paging.continuation ?: return null
         if (refreshing || held() !is Remote.Ready) return null
         catchingUp?.cancel()
         catchingUp = null
@@ -139,19 +137,8 @@ internal class ReviewFetches(
                 val result = read { api.olderReviews(window(), next, limit) { serverNow() / 1000 - REVIEW_DAY_SECONDS } }
                 if (started != generation) return@launch
                 val previous = held()
-                val rows = result.map { page ->
-                    expanded = true
-                    continuation = page.continuation
-                    capped = page.unreadBefore.isNotEmpty()
-                    val retained = (previous as? Remote.Ready)?.value.orEmpty().filter { row ->
-                        val cursor = next.pending.firstOrNull { it.severity.apiValue == row.severity }
-                        cursor == null || row.startTime >= (cursor.before ?: Double.POSITIVE_INFINITY) ||
-                            row.startTime < (page.unreadBefore[row.severity] ?: Double.NEGATIVE_INFINITY)
-                    }
-                    page.withCached(retained)
-                }
-                if (result is Remote.Failed && !result.failure.canKeepCached) continuation = null
-                show(status.finish(previous, rows), true)
+                val rows = result.map { page -> paging.olderRows(page, previous, next) }
+                finishRows(previous, rows)
             } finally {
                 if (started == generation) refreshing = false
             }
@@ -214,7 +201,7 @@ internal class ReviewFetches(
                 // Nothing to catch up from, the last whole list is old, or more changed than one page holds.
                 if (!refreshing) {
                     refreshing = true
-                    fetchAll(api, started, keepExpanded = expanded)
+                    fetchAll(api, started, keepExpanded = paging.expanded)
                 }
             }
             // A failure keeps the list as it is; the next catch-up or poll tries again.
@@ -231,7 +218,7 @@ internal class ReviewFetches(
                 ),
                 true,
             )
-            fresh is Remote.Failed -> show(status.finish(held(), fresh), true)
+            fresh is Remote.Failed -> finishRows(held(), fresh)
         }
     }
 
@@ -246,7 +233,7 @@ internal class ReviewFetches(
                 api.reviewDay(limit, window(), rollingAfter = { serverNow() / 1000 - REVIEW_DAY_SECONDS }) { page ->
                     if (generation == started) {
                         observeDate(page, initialClock)
-                        if (!hadCompleteDay) capped = true
+                        if (!hadCompleteDay) paging.capped = true
                         val previous = held()
                         val next = Remote.Ready(page.withCached((previous as? Remote.Ready)?.value.orEmpty()))
                         // Older cached rows keep their last successful timestamp until the refresh finishes.
@@ -256,18 +243,47 @@ internal class ReviewFetches(
             }
             if (started != generation) return
             val previous = held()
-            if (result is Remote.Failed && !result.failure.canKeepCached) continuation = null
             val rows = result.map { page ->
                 lastFullAt = at
-                refreshedRows(page, previous, keepExpanded)
+                val cutoff = if (keepExpanded) serverNow() / 1000.0 - REVIEW_DAY_SECONDS else Double.NEGATIVE_INFINITY
+                paging.refreshedRows(page, previous, keepExpanded, cutoff)
             }
-            show(status.finish(previous, rows), true)
+            finishRows(previous, rows)
         } finally {
             if (started == generation) refreshing = false
         }
     }
+}
 
-    private fun refreshedRows(page: ReviewPage, previous: Remote<List<ReviewItem>>, keepExpanded: Boolean): List<ReviewItem> {
+/** The page boundaries belong to the rows on screen and are discarded with them. */
+private class ReviewPaging {
+    var capped by mutableStateOf(false)
+    var continuation by mutableStateOf<ReviewContinuation?>(null)
+        private set
+    var expanded = false
+        private set
+    private var headBoundary = emptyMap<String, Double>()
+
+    fun reset() {
+        expanded = false
+        headBoundary = emptyMap()
+        capped = false
+        continuation = null
+    }
+
+    fun olderRows(page: ReviewPage, previous: Remote<List<ReviewItem>>, next: ReviewContinuation): List<ReviewItem> {
+        expanded = true
+        continuation = page.continuation
+        capped = page.unreadBefore.isNotEmpty()
+        val retained = (previous as? Remote.Ready)?.value.orEmpty().filter { row ->
+            val cursor = next.pending.firstOrNull { it.severity.apiValue == row.severity }
+            cursor == null || row.startTime >= (cursor.before ?: Double.POSITIVE_INFINITY) ||
+                row.startTime < (page.unreadBefore[row.severity] ?: Double.NEGATIVE_INFINITY)
+        }
+        return page.withCached(retained)
+    }
+
+    fun refreshedRows(page: ReviewPage, previous: Remote<List<ReviewItem>>, keepExpanded: Boolean, cutoff: Double): List<ReviewItem> {
         // The same head joins the existing tail exactly, including its next Show older cursor.
         // A moved boundary may leave a gap, so resume paging from the newly verified head.
         if (!keepExpanded || page.unreadBefore != headBoundary) {
@@ -280,7 +296,6 @@ internal class ReviewFetches(
             expanded = false
             return page.items
         }
-        val cutoff = if (keepExpanded) serverNow() / 1000.0 - REVIEW_DAY_SECONDS else Double.NEGATIVE_INFINITY
         val older = (previous as? Remote.Ready)?.value.orEmpty().filter {
             it.startTime < (page.unreadBefore[it.severity] ?: Double.NEGATIVE_INFINITY) &&
                 (it.endTime == null || it.endTime >= cutoff)

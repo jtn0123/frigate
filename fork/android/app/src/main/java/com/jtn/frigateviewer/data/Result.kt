@@ -7,7 +7,10 @@ import java.net.ProtocolException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.security.cert.CertPathValidatorException
+import java.security.cert.CertificateException
 import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -59,7 +62,7 @@ sealed interface Failure {
     /** The server's self-signed certificate was never trusted, so the user has to see it first. */
     data object CertificateUntrusted : Failure
 
-    /** The server's certificate is not one the phone trusts, and self-signed is off. */
+    /** The server failed certificate or hostname verification. */
     data object CertificateRejected : Failure
 
     data class Export(val issue: ExportIssue, val reason: String? = null) : Failure
@@ -94,7 +97,10 @@ private fun requestFailure(e: Exception): Failure = when (e) {
     else -> if (e.isDroppedConnection()) Failure.Offline else Failure.Other
 }.also { reportRequestFailure(e, it) }
 
-private fun Exception.isDroppedConnection() = causeChain().any { it is SocketException || it is EOFException || it is ProtocolException }
+// Some TLS providers report a closed peer with only a handshake exception.
+private fun Exception.isDroppedConnection() = causeChain().any {
+    it is SocketException || it is EOFException || it is ProtocolException || it is SSLHandshakeException
+}
 
 private fun foregroundFailure(e: Exception): Failure? = when (e) {
     is ResourceRefused -> Failure.Refused(e.resource)
@@ -107,7 +113,9 @@ private fun foregroundFailure(e: Exception): Failure? = when (e) {
 private fun certificateFailure(e: Exception): Failure? = when {
     e.certificateChange() != null -> Failure.CertificateChanged
     e.untrustedCertificate() != null -> Failure.CertificateUntrusted
-    e is SSLHandshakeException -> Failure.CertificateRejected
+    e.findCause(CertificateException::class.java) != null ||
+        e.findCause(CertPathValidatorException::class.java) != null ||
+        e.findCause(SSLPeerUnverifiedException::class.java) != null -> Failure.CertificateRejected
     else -> null
 }
 

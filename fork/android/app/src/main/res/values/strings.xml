@@ -71,6 +71,9 @@
     <string name="failure_certificate_untrusted">The server\'s certificate is not trusted yet. Sign in again to check it before trusting it.</string>
     <string name="failure_certificate_rejected">Certificate not trusted. Turn on \"Self-signed certificate\" for Frigate\'s default port 8971.</string>
 
+    <string name="review_certificate_title">Can’t verify the server’s certificate</string>
+    <string name="review_certificate_detail">Sign out, then sign in again to check the certificate.</string>
+
     <!-- Marking review items (ui/ReviewStore.kt); the last argument is why it failed. -->
     <string name="review_mark_one_failed">Could not mark this event reviewed (%1$s)</string>
     <string name="review_unmark_one_failed">Could not mark this event unreviewed (%1$s)</string>
