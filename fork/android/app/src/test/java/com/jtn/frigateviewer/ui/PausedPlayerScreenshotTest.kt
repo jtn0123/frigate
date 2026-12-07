@@ -10,10 +10,12 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -65,7 +67,7 @@ class PausedPlayerScreenshotTest {
                 host = LocalView.current
                 FrigateTheme {
                     Box(Modifier.fillMaxWidth().background(Palette.Chrome).padding(12.dp).testTag("paused player")) {
-                        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)) {
+                        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(20.dp)).background(Color.Black)) {
                             VodVideo(playback, Modifier.fillMaxSize(), media = AndroidMediaFiles(context))
                             Box(Modifier.align(Alignment.TopEnd)) {
                                 OverlayIconButton(Icons.Filled.Fullscreen, stringResource(R.string.rev_fullscreen)) {}

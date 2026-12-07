@@ -432,7 +432,7 @@ class VodPlaybackTest {
             }.also { assertTrue("Player control buttons laid out", it.isNotEmpty()) }.min()
         }
         assertTrue("Save frame (${frame.bottom}) stays above player buttons ($buttonsTop)", frame.bottom <= buttonsTop)
-        compose.onNodeWithContentDescription("Dismiss save frame").performClick()
+        compose.onNodeWithContentDescription("Hide Save this frame").performClick()
         compose.onNodeWithText("Save this frame").assertDoesNotExist()
     }
 

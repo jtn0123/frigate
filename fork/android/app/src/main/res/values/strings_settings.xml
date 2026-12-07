@@ -27,7 +27,7 @@
     <string name="set_mark_on_open">Mark reviewed when opened</string>
     <string name="set_mark_on_open_detail">Opening an alert or detection marks it reviewed on your server, like the web UI.</string>
     <string name="set_app_version">App version</string>
-    <string name="set_live_video_detail">Live video streams from Frigate, with still pictures as a fallback.</string>
+    <string name="set_live_video_detail">Live video comes from your Frigate server. If it cannot play, you see still pictures instead.</string>
     <string name="set_require_unlock">Require unlock</string>
     <string name="set_require_unlock_detail">Ask for your fingerprint or screen lock when opening Frigate and after 30 seconds away. Also blocks screenshots and screen recording.</string>
     <string name="set_require_unlock_unavailable">Set a screen lock in Android\'s settings to use this.</string>

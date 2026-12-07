@@ -311,7 +311,7 @@ internal fun VodVideo(
         var centerControlsTop by remember { mutableStateOf<Int?>(null) }
         var saveSlotTop by remember { mutableIntStateOf(0) }
         val density = LocalDensity.current
-        val minBubbleHeight = remember(density) { with(density) { 52.dp.roundToPx() } }
+        val minBubbleHeight = remember(density) { with(density) { 56.dp.roundToPx() } }
         var measuredBubbleHeight by remember(density) { mutableIntStateOf(0) }
         Box(modifier) {
             AndroidView(
@@ -395,7 +395,7 @@ internal fun VodVideo(
                     if (playback.api != null && media != null) {
                         val bubbleHeight = maxOf(minBubbleHeight, measuredBubbleHeight)
                         val buttonsTop = centerControlsTop
-                        val clearsControls = !controlsVisible || buttonsTop == null || saveSlotTop + bubbleHeight <= buttonsTop
+                        val clearsControls = !controlsVisible || (buttonsTop != null && saveSlotTop + bubbleHeight <= buttonsTop)
                         Box(
                             Modifier
                                 .align(Alignment.TopStart)

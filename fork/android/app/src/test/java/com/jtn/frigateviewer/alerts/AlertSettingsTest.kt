@@ -241,6 +241,7 @@ class AlertSettingsTest {
         compose.awaitText("Turn off alerts for YARD")
         compose.onNodeWithText("Turn off alerts for YARD").performClick()
         compose.awaitText("Alert notifications off")
+        compose.onNodeWithText("Last checked", substring = true).assertDoesNotExist()
         assertEquals(target.generation, vm.savedSettings.generation)
         assertTrue(vm.savedSettings.cameraAlerts.isEmpty())
         assertTrue(vm.savedSettings === vm.session!!.settings)

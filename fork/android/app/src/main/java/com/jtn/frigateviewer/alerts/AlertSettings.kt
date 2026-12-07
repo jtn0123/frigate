@@ -59,13 +59,13 @@ internal fun AlertSettings(session: Session, preferences: AlertPreferences, labe
         AlertSection(expanded, settings.cameraAlerts.size, paused = settings.appLock || !permitted, onExpand = { expanded = !expanded }) {
             val checked = settings.lastAlertCheckMs
             val last = when {
+                settings.cameraAlerts.isEmpty() -> null
                 checked > 0 -> {
                     val seconds = checked / 1000.0
                     val stamp = stringResource(R.string.widget_date_time, dayLabel(seconds).resolve(), formatTime(seconds))
                     stringResource(R.string.alert_last_checked, stamp)
                 }
-                settings.cameraAlerts.isNotEmpty() -> stringResource(R.string.alert_never_checked)
-                else -> null
+                else -> stringResource(R.string.alert_never_checked)
             }
             if (last != null) {
                 Text(last, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodyMedium, color = Palette.TextSecondary)

@@ -1,7 +1,7 @@
 <resources>
     <string name="alert_title">Camera alerts</string>
     <string name="alert_choose">Choose cameras</string>
-    <string name="alert_delay">Silent, one per camera. Alerts can be delayed up to 15 minutes or more.</string>
+    <string name="alert_delay">Alerts are silent, one per camera. They usually arrive within 15 minutes, sometimes later.</string>
     <string name="alert_channel_detail">Quiet alerts for cameras you turn on.</string>
     <string name="alert_latest_objects">New alerts. Latest: %1$s.</string>
     <plurals name="alert_summary_objects">

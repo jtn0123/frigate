@@ -21,14 +21,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,15 +48,23 @@ import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-/** A stalled or still-seeking player may show a previous frame. Only offer a save once paused and ready. */
+/**
+ * A stalled or still-seeking player may show a previous frame. Only offer a save once paused and
+ * ready, and call [onResetDismiss] whenever playback resumes or moves to another frame.
+ */
 @Composable
-private fun pausedFrameReady(player: Player): Boolean {
+private fun pausedFrameReady(player: Player, onResetDismiss: () -> Unit): Boolean {
     fun ready() = player.playbackState == Player.STATE_READY && !player.playWhenReady && player.videoSize.width > 0
     var paused by remember(player) { mutableStateOf(ready()) }
+    val reset by rememberUpdatedState(onResetDismiss)
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onEvents(player: Player, events: Player.Events) {
-                paused = ready()
+                val next = ready()
+                if (!next || events.containsAny(Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_PLAY_WHEN_READY_CHANGED)) {
+                    reset()
+                }
+                paused = next
             }
         }
         player.addListener(listener)
@@ -81,11 +88,9 @@ internal fun SavePausedFrame(
     val scope = rememberCoroutineScope()
     val sessionLost = LocalSessionLost.current
     var saving by remember { mutableStateOf(false) }
-    val ready = pausedFrameReady(player)
     var dismissed by remember(player) { mutableStateOf(false) }
-    LaunchedEffect(ready) {
-        if (!ready) dismissed = false
-    }
+    // X hides the bubble until the user plays or seeks to another frame.
+    val ready = pausedFrameReady(player) { dismissed = false }
     val show = ready && !dismissed && visible
     if (!show && !saving) return
     val save: () -> Unit = {
@@ -122,16 +127,16 @@ internal fun SavePausedFrame(
     val container = MaterialTheme.colorScheme.secondaryContainer
     val content = MaterialTheme.colorScheme.onSecondaryContainer
     Surface(
-        modifier = modifier.padding(4.dp).minimumInteractiveComponentSize(),
+        modifier = modifier.padding(4.dp),
         shape = CircleShape,
         color = container,
         contentColor = content,
     ) {
-        Row(Modifier.height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.height(IntrinsicSize.Min).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier
                     .fillMaxHeight()
-                    .heightIn(min = 40.dp)
+                    .heightIn(min = 48.dp)
                     .clickable(enabled = !saving, role = Role.Button, onClick = save)
                     .padding(start = 16.dp, end = if (saving) 16.dp else 6.dp, top = 8.dp, bottom = 8.dp),
                 contentAlignment = Alignment.Center,
@@ -146,7 +151,7 @@ internal fun SavePausedFrame(
                 Box(
                     Modifier
                         .fillMaxHeight()
-                        .sizeIn(minWidth = 44.dp, minHeight = 40.dp)
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                         .clickable(role = Role.Button, onClick = { dismissed = true })
                         .padding(end = 4.dp),
                     contentAlignment = Alignment.Center,
