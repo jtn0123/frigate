@@ -110,8 +110,10 @@ fun RemoteAccessSettings(remote: RemoteAccess, onShowLog: () -> Unit) {
             style = MaterialTheme.typography.bodyMedium,
             color = Palette.TextSecondary,
         )
-        TextButton(onClick = { remote.check() }, modifier = Modifier.padding(start = 44.dp, end = 4.dp)) {
-            Text(stringResource(R.string.retry))
+        if (remote.canRetryExternalVpn) {
+            TextButton(onClick = { remote.check() }, modifier = Modifier.padding(start = 44.dp, end = 4.dp)) {
+                Text(stringResource(R.string.retry))
+            }
         }
         if (tunnel != null) ConsentAction(remote, offerManualStart = true)
     } else if (tunnel == null) {
@@ -342,6 +344,13 @@ internal val RemoteAccess.observedOutageStatus: UiText?
 
 internal val RemoteAccess.unmanagedOutageStatus: UiText?
     get() = if (managesRoute) null else observedOutageStatus
+
+internal val RemoteAccess.canRetryExternalVpn: Boolean
+    get() = externalVpn && hasNetwork && when (status) {
+        TunnelStatus.ExternalUnavailable, TunnelStatus.FrigateUnreachable, is TunnelStatus.Failed -> true
+        TunnelStatus.Home, TunnelStatus.OtherVpn -> observedOutage != ObservedOutage.NONE
+        else -> false
+    }
 
 internal val RemoteAccess.externalVpnStatus: UiText
     get() = when (status) {

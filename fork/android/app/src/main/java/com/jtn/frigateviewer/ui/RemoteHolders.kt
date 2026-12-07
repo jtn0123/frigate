@@ -139,7 +139,10 @@ internal fun AppViewModel.wireOutageSignals(liveFeed: LiveFeed) {
             )
         hadCameraOutage = cameraUnreachable
         hadReviewOutage = reviewUnreachable
-        if (recoveredFromOutage) liveFeed.onServerReachable()
+        if (recoveredFromOutage) {
+            liveFeed.onServerReachable()
+            if (isCamera && reviewUnreachable) refreshRecentReviews()
+        }
         remoteAccess?.let { syncObservedOutage(it, succeeded) }
     }
     startup.status.onStateChanged = { succeeded -> handleState(true, succeeded) }

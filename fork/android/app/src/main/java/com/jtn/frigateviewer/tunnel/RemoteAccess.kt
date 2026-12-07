@@ -219,7 +219,9 @@ class RemoteAccess(
             }
         },
         onObservedReachable = {
-            if (canClearExternalUnavailable) {
+            if (!canClearExternalUnavailable) {
+                null
+            } else {
                 scope.launch {
                     changing.withLock {
                         val ownTunnelUp = connection.config != null
@@ -626,7 +628,7 @@ class RouteOutage internal constructor(
     private val canReportUnreachable: () -> Boolean,
     private val canReportReachable: () -> Boolean,
     private val recheck: () -> Job,
-    private val onObservedReachable: RouteOutage.() -> Unit = {},
+    private val onObservedReachable: RouteOutage.() -> Job? = { null },
 ) {
     private var outageChecked = false
     private var recoveryChecked = false
@@ -643,10 +645,10 @@ class RouteOutage internal constructor(
     }
 
     /** Clears observed outage state, disarms the outage check guard, and clears stale [TunnelStatus.ExternalUnavailable]. */
-    fun observeReachable() {
+    fun observeReachable(): Job? {
         reportObserved(ObservedOutage.NONE)
         clear()
-        onObservedReachable()
+        return onObservedReachable()
     }
 
     internal fun reset() {

@@ -106,12 +106,46 @@ internal class VodPlayback(
     var playbackState by mutableIntStateOf(player.playbackState)
     var outagePaused by mutableStateOf(false)
     val isServerUnreachable: Boolean get() = serverUnreachable.value
+    internal var lastPlayedPositionMs: Long? = null
+        private set
+    internal var resumePositionMs: Long? = null
+        private set
+
+    internal fun recordPosition(positionMs: Long) {
+        val clamped = positionMs.coerceAtLeast(0L)
+        lastPlayedPositionMs = clamped
+        resumePositionMs = if (outagePaused || error != null) clamped else null
+    }
+
+    internal fun resetPositions() {
+        lastPlayedPositionMs = null
+        resumePositionMs = null
+    }
+
+    internal fun captureRecoveryPosition() {
+        if (resumePositionMs == null) {
+            resumePositionMs = lastPlayedPositionMs ?: player.currentPosition.coerceAtLeast(0L)
+        }
+    }
+
+    internal fun pauseForOutage() {
+        captureRecoveryPosition()
+        outagePaused = true
+        player.stop()
+    }
+
+    internal fun resumeFromOutage() {
+        outagePaused = false
+        resumePositionMs?.let(player::seekTo)
+        player.prepare()
+    }
 
     /** Tries again from where it stopped. */
     fun retry() {
         error = null
         playerError = null
         outagePaused = false
+        resumePositionMs?.let(player::seekTo)
         player.prepare()
         player.play()
     }
@@ -195,9 +229,9 @@ internal class VodResume(var positionMs: Long = 0, var playOnResume: Boolean = t
         }
     }
 
-    fun stopForBackground(target: Player) {
+    fun stopForBackground(target: Player, preferredPositionMs: Long? = null) {
         if (stoppedForBackground) return
-        if (target.currentMediaItem != null) positionMs = target.currentPosition
+        if (target.currentMediaItem != null) positionMs = preferredPositionMs ?: target.currentPosition
         playOnResume = target.playWhenReady
         stoppedForBackground = true
         target.playWhenReady = false
@@ -293,9 +327,11 @@ internal fun rememberVodPlayback(
         val factory = if (exportMp4) ProgressiveMediaSource.Factory(data) else HlsMediaSource.Factory(data)
         val source = factory.createMediaSource(MediaItem.fromUri(url))
         val offset = if (player.currentMediaItem == null) resume.positionMs else 0L
+        playback.resetPositions()
         playback.error = null
         playback.playerError = null
         playback.outagePaused = false
+        if (offset > 0L) playback.recordPosition(offset)
         player.setMediaSource(source, offset)
         if (resume.stoppedForBackground) {
             resume.positionMs = offset
@@ -309,11 +345,25 @@ internal fun rememberVodPlayback(
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 playback.playbackState = playbackState
-                if (playbackState == Player.STATE_READY) playback.outagePaused = false
+                if (playbackState == Player.STATE_READY) {
+                    playback.outagePaused = false
+                    playback.recordPosition(player.currentPosition)
+                }
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int,
+            ) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    playback.recordPosition(newPosition.positionMs)
+                }
             }
 
             override fun onPlayerError(e: PlaybackException) {
                 if (refusesSession(e)) sessionLost()
+                playback.captureRecoveryPosition()
                 playback.outagePaused = false
                 playback.playerError = e
                 playback.error = if (timelineCamera != null) {
@@ -333,21 +383,24 @@ internal fun rememberVodPlayback(
             player.release()
         }
     }
-    StopWhileBackgrounded(player, resume)
+    StopWhileBackgrounded(player, resume) { playback.resumePositionMs }
     val latestPosition by rememberUpdatedState(onPosition)
     val latestEnded by rememberUpdatedState(onEnded)
-    if (onPosition != null) {
-        // Milliseconds into the playlist, for a timeline to follow while it plays.
-        LaunchedEffect(player, url) {
-            while (true) {
-                if (player.currentMediaItem?.localConfiguration?.uri.toString() == url) {
-                    when {
-                        player.playbackState == Player.STATE_READY -> latestPosition?.invoke(player.currentPosition)
-                        player.finishedPlaying -> latestEnded?.invoke()
+    // Track playback position for every player so Retry resumes from where it stopped,
+    // and report ticks to callers (such as Timeline) that follow playback progress.
+    LaunchedEffect(player, url) {
+        while (true) {
+            if (player.currentMediaItem?.localConfiguration?.uri.toString() == url) {
+                when {
+                    player.playbackState == Player.STATE_READY -> {
+                        val position = player.currentPosition
+                        playback.recordPosition(position)
+                        latestPosition?.invoke(position)
                     }
+                    player.finishedPlaying -> latestEnded?.invoke()
                 }
-                delay(POSITION_INTERVAL_MS)
             }
+            delay(POSITION_INTERVAL_MS)
         }
     }
     return playback
@@ -542,14 +595,14 @@ internal fun VodError(
  * if it was playing when it left.
  */
 @Composable
-private fun StopWhileBackgrounded(player: Player, intent: VodResume) {
+private fun StopWhileBackgrounded(player: Player, intent: VodResume, preferredPositionMs: () -> Long? = { null }) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle, player) {
         // Opened while already in the background, it waits for the app to return.
-        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) intent.stopForBackground(player)
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) intent.stopForBackground(player, preferredPositionMs())
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_STOP -> intent.stopForBackground(player)
+                Lifecycle.Event.ON_STOP -> intent.stopForBackground(player, preferredPositionMs())
                 Lifecycle.Event.ON_START -> intent.resumeFromBackground(player)
                 else -> Unit
             }

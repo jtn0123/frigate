@@ -51,6 +51,10 @@ internal fun ObserveSharedOutage(vm: AppViewModel, onConnectedRecovery: () -> Un
                 null
             }
             recoveryJob?.join()
+            if (vm.hasUnreachableReviewLoad) {
+                (vm.reviewStore.fetches.pendingCatchUp ?: vm.session?.api?.let(vm.reviewStore::refreshRecent))?.join()
+                if (!vm.hasUnreachableGridLoad) vm.remoteAccess?.outage?.clear()
+            }
             latestRecovery()
         }
     }

@@ -3,9 +3,16 @@ package com.jtn.frigateviewer.data
 import com.jtn.frigateviewer.HttpFailureRule
 import com.jtn.frigateviewer.QueuedServerRule
 import com.jtn.frigateviewer.nextRequest
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import mockwebserver3.SocketEffect
+import okhttp3.ConnectionPool
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import org.junit.Assert.assertEquals
@@ -257,5 +264,77 @@ class SignInTest {
 
         val settings = (result as SignInResult.SignedIn).settings
         assertFalse(base() in settings.noLoginConfirmed)
+    }
+
+    @Test
+    fun signingInUsesFreshConnectionPoolInsteadOfSharedPool() = runTest {
+        useTls()
+        // Warm baseHttpClient's shared pool with a prior session request.
+        server.enqueue(MockResponse.Builder().body("0.18.3").build())
+        val previous = Session(ServerSettings(baseUrl = base(), selfSignedCert = true, certificatePin = fingerprint))
+        assertEquals("0.18.3", previous.api.version())
+        assertEquals(0, server.nextRequest().connectionIndex)
+
+        // A fresh sign-in opens its own connection rather than reusing the prior session's pool,
+        // and still shares that connection between /api/login and /api/fork/app/config.
+        enqueueLoginAndConfig()
+        signIn.signIn(ServerSettings(), url(), "admin", "secret", selfSignedCert = true, trustedFingerprint = fingerprint)
+
+        val requests = List(2) { server.nextRequest() }
+        assertEquals("Login and config share one fresh connection", setOf(1), requests.map { it.connectionIndex }.toSet())
+        assertEquals(listOf(0, 1), requests.map { it.exchangeIndex })
+        previous.client.connectionPool.evictAll()
+    }
+
+    @Test
+    fun signingInEvictsConnectionPoolOnSuccessFailureAndCancellation() = runTest {
+        useTls()
+        val pools = CopyOnWriteArrayList<ConnectionPool>()
+        val tracked = SignIn(
+            apiFor = { session ->
+                pools += session.client.connectionPool
+                FrigateApi(httpFailures.observe(session.client), session.settings.baseUrl)
+            },
+        )
+
+        // Success evicts the attempt's pool.
+        enqueueLoginAndConfig()
+        tracked.signIn(ServerSettings(), url(), "admin", "secret", selfSignedCert = true, trustedFingerprint = fingerprint)
+        val successPool = pools.distinct().single()
+        assertEquals(0, successPool.connectionCount())
+        assertEquals(0, successPool.idleConnectionCount())
+
+        // Failure on /api/fork/app/config after /api/login succeeds also evicts the pool.
+        pools.clear()
+        server.enqueue(MockResponse.Builder().addHeader("Set-Cookie", "frigate_token=jwt1; Path=/; HttpOnly").body("{}").build())
+        server.enqueue(MockResponse.Builder().code(500).body("{}").build())
+        val failure = runCatching {
+            tracked.signIn(ServerSettings(), url(), "admin", "secret", selfSignedCert = true, trustedFingerprint = fingerprint)
+        }.exceptionOrNull()
+        assertTrue("Expected HttpException, got $failure", failure is HttpException)
+        val failurePool = pools.distinct().single()
+        assertEquals(0, failurePool.connectionCount())
+        assertEquals(0, failurePool.idleConnectionCount())
+
+        // Cancellation mid-sign-in evicts the pool in NonCancellable finally and leaves no open connections.
+        pools.clear()
+        server.enqueue(MockResponse.Builder().addHeader("Set-Cookie", "frigate_token=jwt1; Path=/; HttpOnly").body("{}").build())
+        server.enqueue(MockResponse.Builder().onResponseStart(SocketEffect.Stall).build())
+        val job = launch(Dispatchers.IO) {
+            tracked.signIn(ServerSettings(), url(), "admin", "secret", selfSignedCert = true, trustedFingerprint = fingerprint)
+        }
+        // Drain the earlier 4 requests, then wait until /api/login and /api/fork/app/config of this attempt reach the server.
+        repeat(4) { server.nextRequest() }
+        assertEquals("/api/login", server.nextRequest().url.encodedPath)
+        assertEquals("/api/fork/app/config", server.nextRequest().url.encodedPath)
+        job.cancel(CancellationException("cancelled"))
+        job.join()
+        val cancelledPool = pools.distinct().single()
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+        while ((cancelledPool.connectionCount() > 0 || cancelledPool.idleConnectionCount() > 0) && System.nanoTime() < deadline) {
+            Thread.sleep(20)
+        }
+        assertEquals(0, cancelledPool.idleConnectionCount())
+        assertEquals(0, cancelledPool.connectionCount())
     }
 }

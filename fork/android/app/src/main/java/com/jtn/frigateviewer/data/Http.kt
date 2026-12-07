@@ -16,6 +16,7 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
+import okhttp3.ConnectionPool
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
@@ -71,10 +72,9 @@ internal fun cookieValue(setCookie: String, name: String): String? {
 }
 
 /**
- * The client every session's own is made from, so they all share one
- * connection pool, dispatcher and set of threads: a widget update, or the next
- * step of signing in, reuses an open connection, TLS handshake and all, rather
- * than starting cold.
+ * The client every session's own is made from, so sessions and widget updates
+ * share one connection pool, dispatcher and set of threads, reusing open
+ * connections rather than starting cold. Sign-in uses its own per-attempt pool.
  */
 internal val baseHttpClient: OkHttpClient by lazy {
     OkHttpClient.Builder()
@@ -106,8 +106,14 @@ fun buildHttpClient(auth: AuthToken?, pin: CertificatePin?, routes: CleartextRou
     return buildSessionClient(auth, pin, access)
 }
 
-internal fun buildSessionClient(auth: AuthToken?, pin: CertificatePin?, access: CleartextAccess?): OkHttpClient {
+internal fun buildSessionClient(
+    auth: AuthToken?,
+    pin: CertificatePin?,
+    access: CleartextAccess?,
+    connectionPool: ConnectionPool? = null,
+): OkHttpClient {
     val builder = baseHttpClient.newBuilder()
+    if (connectionPool != null) builder.connectionPool(connectionPool)
     // OkHttp asks the cookie jar on each hop of a redirect, WebSockets included, so the token goes only where it belongs.
     if (auth != null) builder.cookieJar(TokenCookieJar(auth, access))
     access?.configure(builder)

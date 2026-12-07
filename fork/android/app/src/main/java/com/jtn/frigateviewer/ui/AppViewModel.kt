@@ -126,7 +126,7 @@ class AppViewModel(
     var loaded by mutableStateOf(false)
         private set
     internal val images = SessionImageLoader().also(::addCloseable)
-    private val viewerSettings = ViewerSettings(images::clear)
+    private val viewerSettings = ViewerSettings(viewModelScope, images::clear)
     private var currentSession by viewerSettings::session
     val session get() = currentSession
     val savedSettings get() = viewerSettings.saved
@@ -805,14 +805,17 @@ class AppViewModel(
     }
 }
 
-private class ViewerSettings(private val onSessionChange: () -> Unit) {
+private class ViewerSettings(private val scope: CoroutineScope, private val onSessionChange: () -> Unit) {
     private var current by mutableStateOf<Session?>(null)
     var session: Session?
         get() = current
         set(value) {
-            if (current?.client !== value?.client) onSessionChange()
+            val previous = current
             if (value != null) active = value.settings
             current = value
+            if (previous?.client !== value?.client) onSessionChange()
+            // Evict idle connections in the shared pool on sign-out so dead sockets do not linger.
+            if (previous != null && value == null) scope.launch(Dispatchers.IO) { previous.client.connectionPool.evictAll() }
         }
     var disconnected by mutableStateOf(ServerSettings())
     private var active by mutableStateOf(ServerSettings())

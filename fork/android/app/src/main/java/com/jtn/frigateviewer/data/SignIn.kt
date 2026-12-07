@@ -1,8 +1,11 @@
 package com.jtn.frigateviewer.data
 
 import java.io.IOException
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** What signing in came to. Failures are thrown: [AuthException] for a refused login. */
@@ -27,9 +30,9 @@ sealed interface SignInResult {
 /**
  * Signs in to a Frigate server. For a self-signed server the certificate is
  * checked before the password is sent, and the one the user trusted is the
- * only one accepted afterwards. Every step goes over the same pooled
- * connection, so signing in costs one TLS handshake, or two when the
- * certificate has to be read and shown first.
+ * only one accepted afterwards. Login and config share a short-lived pool for
+ * that attempt (one TLS handshake across both, evicted afterwards), while the
+ * signed-in session opens its own connection in the shared pool.
  */
 class SignIn internal constructor(
     private val apiFor: (Session) -> FrigateApi,
@@ -91,24 +94,40 @@ class SignIn internal constructor(
 
     /** Logs in to the server [probe] names, trusting the certificate it pins, and checks the result works. */
     private suspend fun signIn(previous: ServerSettings, probe: ServerSettings, user: String, password: String): SignInResult {
-        val login = if (user.isBlank()) {
-            null
-        } else {
-            apiFor(Session(probe, probe.cleartextAccess(routes, passwordLogin = true))).login(user.trim(), password)
+        // Each sign-in attempt uses its own short-lived pool so it cannot pick up a dead HTTP/2
+        // connection from the shared pool and cannot linger if cancelled, while still reusing one
+        // TLS handshake across login and config.
+        val pool = ConnectionPool(1, SIGN_IN_POOL_KEEP_ALIVE_SECONDS, TimeUnit.SECONDS)
+        return try {
+            val login = if (user.isBlank()) {
+                null
+            } else {
+                apiFor(Session(probe, probe.cleartextAccess(routes, passwordLogin = true), connectionPool = pool))
+                    .login(user.trim(), password)
+            }
+            val settings = previous.copy(
+                baseUrl = probe.baseUrl,
+                username = user.trim(),
+                token = login?.token.orEmpty(),
+                tokenCookie = login?.cookieName ?: ServerSettings.DEFAULT_TOKEN_COOKIE,
+                selfSignedCert = probe.selfSignedCert,
+                certificatePin = probe.certificatePin,
+                signedOut = false,
+                trustedNetworks = probe.trustedNetworks,
+                noLoginConfirmed = if (user.isBlank()) previous.noLoginConfirmed + probe.baseUrl else previous.noLoginConfirmed,
+            )
+            // Prove the credentials work before they are saved.
+            SignInResult.SignedIn(
+                settings,
+                apiFor(Session(settings, settings.cleartextAccess(routes), connectionPool = pool)).config(),
+            )
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) { pool.evictAll() }
         }
-        val settings = previous.copy(
-            baseUrl = probe.baseUrl,
-            username = user.trim(),
-            token = login?.token.orEmpty(),
-            tokenCookie = login?.cookieName ?: ServerSettings.DEFAULT_TOKEN_COOKIE,
-            selfSignedCert = probe.selfSignedCert,
-            certificatePin = probe.certificatePin,
-            signedOut = false,
-            trustedNetworks = probe.trustedNetworks,
-            noLoginConfirmed = if (user.isBlank()) previous.noLoginConfirmed + probe.baseUrl else previous.noLoginConfirmed,
-        )
-        // Prove the credentials work before they are saved.
-        return SignInResult.SignedIn(settings, apiFor(Session(settings, settings.cleartextAccess(routes))).config())
+    }
+
+    private companion object {
+        const val SIGN_IN_POOL_KEEP_ALIVE_SECONDS = 5L
     }
 }
 

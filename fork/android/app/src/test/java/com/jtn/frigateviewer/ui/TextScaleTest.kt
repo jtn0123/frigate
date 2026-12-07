@@ -475,4 +475,43 @@ class TextScaleTest {
             scope.cancel()
         }
     }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-xxhdpi")
+    fun reviewHeaderOtherCamerasAtPhoneWidthLargeText() {
+        val status = "Last 24 hours · 43 alerts on other cameras"
+        val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        try {
+            val store = ReviewStore(scope) {}
+            val api = FrigateApi(buildHttpClient(null, pin = null), "http://nvr.lan:5000/")
+            val today = LocalDate.of(2024, 3, 8)
+            val zone = ZoneId.systemDefault()
+            show(fontScale = 2f) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(Palette.Chrome)
+                        .testTag("review header 411dp")
+                        .padding(vertical = 8.dp),
+                ) {
+                    ReviewDayPicker(store, api, today, zone, status)
+                }
+            }
+            val textLayout = layout(status)
+            assertFalse("Header has visual overflow at 411dp font 2.0", textLayout.hasVisualOverflow)
+            assertTrue("Header text fits at 411dp font 2.0", fits(status))
+            (0 until textLayout.lineCount).forEach { line ->
+                assertFalse("Line $line ellipsized at 411dp font 2.0", textLayout.isLineEllipsized(line))
+            }
+            val buttonBounds = compose.onNodeWithText(status).getUnclippedBoundsInRoot()
+            val textBounds = compose.onNodeWithText(status, useUnmergedTree = true).getUnclippedBoundsInRoot()
+            assertTrue(
+                "Header text stays inset from button right edge: $textBounds inside $buttonBounds",
+                textBounds.right <= buttonBounds.right - 7.dp,
+            )
+            compose.onNodeWithTag("review header 411dp").captureRoboImage(roborazziOptions = ScreenshotTest.options)
+        } finally {
+            scope.cancel()
+        }
+    }
 }
