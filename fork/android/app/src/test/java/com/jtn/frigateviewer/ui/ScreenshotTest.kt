@@ -489,8 +489,8 @@ class ScreenshotTest {
         val clip =
             ExportInfo(
                 "one",
-                clipName("Front door", com.jtn.frigateviewer.data.ClipRange(at, at + 300)),
-                "porch",
+                "front door 2024-10-28 15:30:00 2024-10-28 15:31:35",
+                "front_door",
                 videoPath = "exports/one.mp4",
                 date = at.toDouble(),
             )
@@ -501,11 +501,15 @@ class ScreenshotTest {
                     TabSheet {
                         ClipSortLabel()
                         listOf(
-                            clip,
-                            clip.copy(name = "Visitor at the gate", inProgress = true),
-                            clip.copy(name = "Garage recording", videoPath = "", failedJob = true),
-                        ).forEach {
-                            SavedClipRow(it, "Front door", null, {}, {}, {}, true)
+                            clip to null,
+                            clip.copy(
+                                id = "two",
+                                name = clipName("Front door", com.jtn.frigateviewer.data.ClipRange(at, at + 300)),
+                            ) to ClipState.Saved("content://media/external/video/media/1"),
+                            clip.copy(id = "three", name = "Visitor at the gate", inProgress = true) to null,
+                            clip.copy(id = "four", name = "Garage recording", videoPath = "", failedJob = true) to null,
+                        ).forEach { (row, download) ->
+                            SavedClipRow(row, "Front door", download, {}, {}, {}, true)
                         }
                     }
                 }

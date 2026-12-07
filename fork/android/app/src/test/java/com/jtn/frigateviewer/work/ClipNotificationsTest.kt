@@ -81,6 +81,41 @@ class ClipNotificationsTest {
     }
 
     @Test
+    fun savedServerRangeUsesSecondsAndLengthOnThePrivateNotification() {
+        val start = Instant.parse("2026-12-07T00:30:00Z")
+        val clip = ClipRequest(
+            "item",
+            "street",
+            start.epochSecond,
+            0,
+            "street 2026-12-06 16:30:00 2026-12-06 16:31:35",
+            "id",
+            "Street",
+        )
+        val phone = Clock.fixed(start, ZoneId.of("America/Los_Angeles"))
+        val setting = android.provider.Settings.System.TIME_12_24
+        val resolver = context.contentResolver
+        val previous = android.provider.Settings.System.getString(resolver, setting)
+        try {
+            for ((settingValue, hours24) in listOf("24" to true, "12" to false)) {
+                android.provider.Settings.System.putString(resolver, setting, settingValue)
+                ClipNotifications(context, phone).saved(clip, "content://media/video/1")
+                val posted = shadowOf(manager).allNotifications.single()
+                val title = posted.extras.getCharSequence(Notification.EXTRA_TITLE).toString()
+                val patterns = com.jtn.frigateviewer.ui.timePatterns(hours24)
+                val at = start.atZone(phone.zone)
+                val day = com.jtn.frigateviewer.ui.clipDay(at.toLocalDate(), patterns, relative = false, clock = phone)
+                    .resolve(context.resources)
+                val expected = "$day ${at.format(patterns.clock)} · 1 min 35 s · Street"
+                assertEquals(expected, title)
+                assertEquals("Clip saved", posted.publicVersion.extras.getCharSequence(Notification.EXTRA_TITLE))
+            }
+        } finally {
+            android.provider.Settings.System.putString(resolver, setting, previous)
+        }
+    }
+
+    @Test
     fun progressNotificationsHideClipNameOnLockScreen() {
         val preparing = notifications.progress(request, downloading = false).notification
         val downloading = notifications.progress(request, downloading = true).notification

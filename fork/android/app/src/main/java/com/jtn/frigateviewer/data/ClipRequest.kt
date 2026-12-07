@@ -42,6 +42,7 @@ suspend fun FrigateApi.saveClip(
     onDownloading: suspend () -> Unit = {},
 ): String {
     val existing = request.existingExportId
+    if (existing != null) media.savedExport(copyKey(existing))?.let { return it }
     val info = if (existing != null) {
         request.readExport { finishedExport(existing, missing = ExportIssue.UNAVAILABLE) }
     } else {
@@ -49,7 +50,8 @@ suspend fun FrigateApi.saveClip(
         awaitExport(id, resuming = exportId != null)
     }
     onDownloading()
-    return media.saveVideo(if (existing != null) info.fileName else "${request.name}.mp4") { out ->
+    val name = if (existing != null) info.fileName else "${request.name}.mp4"
+    return media.saveExport(copyKey(info.id), name) { out ->
         request.readExport { downloadExport(info, out) }
     }
 }

@@ -4,6 +4,7 @@ import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
+import android.database.MatrixCursor
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
@@ -14,9 +15,15 @@ import java.io.IOException
 import java.io.OutputStream
 import java.net.SocketException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -79,6 +86,76 @@ class MediaFilesTest {
         assertEquals(media.inserted.single().toString(), uri)
         assertTrue(media.deleted.isEmpty())
         assertEquals(listOf(0), media.published)
+    }
+
+    @Test
+    fun concurrentDownloadsAndRelaunchReuseThePublishedUriUntilItsFileIsRemoved() = runBlocking {
+        val key = "recorderA/exports/id"
+        val name = "Gate.mp4"
+        val writes = java.util.concurrent.atomic.AtomicInteger()
+        val downloads = List(2) {
+            async {
+                files.saveExport(key, name) { out ->
+                    writes.incrementAndGet()
+                    out.write(1)
+                }
+            }
+        }.awaitAll()
+        assertEquals(1, writes.get())
+        assertEquals(downloads.first(), downloads.last())
+        val reopened = AndroidMediaFiles(ApplicationProvider.getApplicationContext())
+        assertEquals(downloads.first(), reopened.savedExport(key))
+        val second = reopened.saveExport("recorderB/exports/id", name) { it.write(2) }
+        org.junit.Assert.assertNotEquals(downloads.first(), second)
+        media.delete(Uri.parse(downloads.first()), null, null)
+        org.junit.Assert.assertNull(reopened.savedExport(key))
+        val replacement = reopened.saveExport(key, name) { it.write(3) }
+        org.junit.Assert.assertNotEquals(downloads.first(), replacement)
+    }
+
+    @Test
+    fun aTrashedOrInaccessibleVideoIsNoLongerOfferedForPlayback() = runBlocking {
+        val key = "recorder/exports/removed"
+        val uri = Uri.parse(files.saveExport(key, "clip.mp4") { it.write(1) })
+        media.trashed += uri
+        org.junit.Assert.assertNull(files.savedExport(key))
+        media.trashed.clear()
+        media.allowRead = false
+        org.junit.Assert.assertNull(files.savedExport(key))
+        media.allowRead = true
+        media.invalidUri = true
+        org.junit.Assert.assertNull(files.savedExport(key))
+    }
+
+    @Test
+    fun exportChangesEmitsInitiallyAndWhenExternalVideosChange() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val emissions = mutableListOf<Unit>()
+        val collecting = launch {
+            files.exportChanges().take(2).toList(emissions)
+        }
+        withTimeout(5_000) {
+            while (emissions.isEmpty()) kotlinx.coroutines.yield()
+        }
+        val videoUri = Uri.withAppendedPath(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, "1")
+        context.contentResolver.notifyChange(videoUri, null)
+        withTimeout(5_000) { collecting.join() }
+        assertEquals(2, emissions.size)
+    }
+
+    @Test
+    fun pendingAndFailedWritesNeverAppearAsSavedCopies() = runBlocking {
+        val key = "recorder/exports/partial"
+        val result = runCatching {
+            files.saveExport(key, "clip.mp4") {
+                org.junit.Assert.assertNull(files.savedExport(key))
+                throw IOException("connection lost")
+            }
+        }
+        assertTrue(result.exceptionOrNull() is IOException)
+        org.junit.Assert.assertNull(files.savedExport(key))
+        val uri = files.saveExport(key, "clip.mp4") { it.write(1) }
+        assertEquals(uri, files.savedExport(key))
     }
 
     @Test
@@ -159,6 +236,10 @@ class FakeMediaStore : ContentProvider() {
     var allowPublish = true
     val inserted = mutableListOf<Uri>()
     val deleted = mutableListOf<Uri>()
+    val ready = mutableSetOf<Uri>()
+    val trashed = mutableSetOf<Uri>()
+    var allowRead = true
+    var invalidUri = false
 
     /** The IS_PENDING value of each update. */
     val published = mutableListOf<Int>()
@@ -186,6 +267,7 @@ class FakeMediaStore : ContentProvider() {
 
     override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int {
         if (!allowPublish) return 0
+        ready += uri
         published += values?.getAsInteger(MediaStore.Video.Media.IS_PENDING) ?: -1
         return 1
     }
@@ -196,7 +278,21 @@ class FakeMediaStore : ContentProvider() {
         selection: String?,
         selectionArgs: Array<out String>?,
         sortOrder: String?,
-    ): Cursor? = null
+    ): Cursor = MatrixCursor(requireNotNull(projection)).apply {
+        if (!allowRead) throw SecurityException("Media access revoked")
+        if (invalidUri) throw IllegalArgumentException("Unknown volume")
+        if (uri in inserted && uri !in deleted) {
+            addRow(
+                projection.map { column ->
+                    when (column) {
+                        MediaStore.MediaColumns.IS_PENDING -> if (uri in ready) 0 else 1
+                        MediaStore.MediaColumns.IS_TRASHED -> if (uri in trashed) 1 else 0
+                        else -> error("Unknown column $column")
+                    }
+                },
+            )
+        }
+    }
 
     override fun getType(uri: Uri): String = "video/mp4"
 }

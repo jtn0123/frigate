@@ -14,14 +14,21 @@ import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.MediaFiles
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ReviewItem
+import com.jtn.frigateviewer.data.copyKey
 import com.jtn.frigateviewer.data.remote
 import com.jtn.frigateviewer.data.reviewSnapshot
 import com.jtn.frigateviewer.data.saveClip
 import java.time.Clock
+import java.time.DateTimeException
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.time.format.ResolverStyle
+import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -152,7 +159,7 @@ class Clips(
     internal fun save(api: FrigateApi, stateKey: String, request: ClipRequest): Job? {
         val jobs = jobs.takeIf { media != null } ?: return null
         if (states[stateKey].busy || !ClipRange(request.start, request.end).valid) return null
-        set(stateKey, ClipState.Preparing)
+        states = states + (stateKey to ClipState.Preparing)
         return scope.launch {
             jobs.save(api, request) { id -> if (id !in startedExports) startedExports = startedExports + id }.collect { state ->
                 val failure = (state as? ClipState.Failed)?.failure
@@ -168,6 +175,25 @@ class Clips(
         (states[key] as? ClipState.Saved)?.let { share = ShareRequest(it.uri, "video/mp4") }
     }
 
+    internal suspend fun refreshPhoneCopy(api: FrigateApi, info: ExportInfo, missingUri: String? = null) {
+        val key = info.downloadKey
+        if (missingUri != null) {
+            if ((states[key] as? ClipState.Saved)?.uri == missingUri) states = states - key
+            showNotice(uiText(R.string.clips_phone_copy_missing))
+        }
+        val files = media ?: return
+        val previous = states[key]
+        if (previous.busy) return
+        val uri = files.savedExport(api.copyKey(info.id))
+        if (states[key] == previous) {
+            if (uri != null) {
+                states = states + (key to ClipState.Saved(uri))
+            } else if (previous is ClipState.Saved) {
+                states = states - key
+            }
+        }
+    }
+
     /** Streams an existing server export to Movies/Frigate, optionally handing the URI to the share sheet. */
     internal fun download(api: FrigateApi, info: ExportInfo, sharing: Boolean, cameraLabel: String = info.camera) {
         val jobs = jobs ?: return
@@ -177,7 +203,7 @@ class Clips(
             if (sharing) shareClip(key)
             return
         }
-        set(key, ClipState.Downloading)
+        states = states + (key to ClipState.Downloading)
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val request =
@@ -187,7 +213,9 @@ class Clips(
                     if (failure?.endsSession == true) onSessionLost(failure.signInReason)
                     ensureActive()
                     states = if (state == null) states - key else states + (key to state)
-                    if (state is ClipState.Saved && sharing) shareClip(key)
+                    if (state is ClipState.Saved) {
+                        if (sharing) shareClip(key) else showNotice(uiText(R.string.clip_saved))
+                    }
                 }
             } finally {
                 downloads.remove(key, coroutineContext.job)
@@ -242,10 +270,6 @@ class Clips(
         share = null
         notice = null
     }
-
-    private fun set(id: String, state: ClipState) {
-        states = states + (id to state)
-    }
 }
 
 private val generatedName = AppPattern.GENERATED_NAME.regex
@@ -258,24 +282,31 @@ internal fun ExportInfo.displayTitle(
     clock: Clock = Clock.systemDefaultZone(),
 ): UiText {
     val match = generatedName.matchEntire(name)
+    val server = ServerRange.parse(this)
     val start = date
-    if (name.isNotBlank() && (match == null || start == null)) return UiText.Plain(name)
+    val generated = match != null || server != null
+    if (name.isNotBlank() && (start == null || !generated)) return UiText.Plain(name)
     val label = cameraLabel.ifBlank { camera.ifBlank { id } }
     if (start == null) {
         return if (label == id) UiText.Plain(id) else uiText(R.string.clip_title_parts, label, id)
     }
+    val finish = end ?: match?.endTimestamp() ?: server?.lengthSeconds?.let { start + it }
+    val withSeconds = name.isBlank() || server != null
+    return formatClipTitle(label, start, finish, withSeconds, notificationClock24, clock)
+}
+
+private fun formatClipTitle(
+    label: String,
+    start: Double,
+    finish: Double?,
+    withSeconds: Boolean,
+    notificationClock24: Boolean?,
+    clock: Clock,
+): UiText {
     val patterns = timePatterns(notificationClock24 ?: use24HourClock)
     val at = Instant.ofEpochSecond(start.toLong()).atZone(clock.zone)
     val day = clipDay(at.toLocalDate(), patterns, relative = notificationClock24 == null, clock = clock)
-    val dateTime = uiText(R.string.clip_title_date, day, at.format(if (name.isBlank()) patterns.clock else patterns.time))
-    val storedEnd = match?.groups?.get(2)?.value?.let { stamp ->
-        try {
-            java.time.LocalDateTime.parse(stamp, nameFormat).toEpochSecond(java.time.ZoneOffset.of(match.groupValues[3])).toDouble()
-        } catch (_: java.time.DateTimeException) {
-            null
-        }
-    }
-    val finish = end ?: storedEnd
+    val dateTime = uiText(R.string.clip_title_date, day, at.format(if (withSeconds) patterns.clock else patterns.time))
     val whenAndLength = if (finish != null && finish > start) {
         uiText(R.string.clip_title_parts, dateTime, clipLength(kotlin.math.ceil(finish - start).toInt()))
     } else {
@@ -285,6 +316,71 @@ internal fun ExportInfo.displayTitle(
         uiText(R.string.clip_title_parts, label, whenAndLength)
     } else {
         uiText(R.string.clip_title_parts, whenAndLength, label)
+    }
+}
+
+private fun MatchResult.endTimestamp(): Double? = groups[2]?.value?.let { stamp ->
+    try {
+        LocalDateTime.parse(stamp, nameFormat).toEpochSecond(ZoneOffset.of(groupValues[3])).toDouble()
+    } catch (_: DateTimeException) {
+        null
+    }
+}
+
+/**
+ * Recognizes Frigate's unnamed export format (`"<camera> YYYY-MM-DD HH:MM:SS YYYY-MM-DD HH:MM:SS"`).
+ * The recorder writes wall times in `ui.timezone` (or its process zone), while `Export.date` is the
+ * true start instant. A null [lengthSeconds] means the name is recognized but a clock change makes
+ * the duration ambiguous across zones sharing the start offset.
+ */
+private data class ServerRange(val lengthSeconds: Long?) {
+    companion object {
+        private val stamp = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss", Locale.ROOT).withResolverStyle(ResolverStyle.STRICT)
+        private const val STAMP_LENGTH = 19
+        private const val MAX_ZONE_OFFSET_SECONDS = 64_800L
+        private val zoneRules by lazy {
+            ZoneId.getAvailableZoneIds().map { ZoneId.of(it).rules }.distinct()
+        }
+
+        fun parse(info: ExportInfo): ServerRange? {
+            val start = info.date?.toLong()
+            val stamps = info.camera.takeIf { it.isNotBlank() }
+                ?.let { info.name.removePrefix("${it.replace('_', ' ')} ") }
+                ?.takeIf { it != info.name && it.length == STAMP_LENGTH * 2 + 1 && it[STAMP_LENGTH] == ' ' }
+            if (start == null || stamps == null) return null
+            return try {
+                val first = LocalDateTime.parse(stamps.take(STAMP_LENGTH), stamp)
+                val last = LocalDateTime.parse(stamps.takeLast(STAMP_LENGTH), stamp)
+                forInstants(Instant.ofEpochSecond(start), first, last)
+            } catch (_: DateTimeException) {
+                null
+            }
+        }
+
+        private fun forInstants(startInstant: Instant, first: LocalDateTime, last: LocalDateTime): ServerRange? {
+            // Even a matching camera and two valid dates can be a custom name from a different recording.
+            val offsetSeconds = first.toEpochSecond(ZoneOffset.UTC) - startInstant.epochSecond
+            if (offsetSeconds !in -MAX_ZONE_OFFSET_SECONDS..MAX_ZONE_OFFSET_SECONDS || offsetSeconds % 60 != 0L) return null
+            val lengths = possibleLengths(startInstant, ZoneOffset.ofTotalSeconds(offsetSeconds.toInt()), last)
+            return when (lengths.size) {
+                0 -> null
+                1 -> ServerRange(lengths.first())
+                else -> ServerRange(null)
+            }
+        }
+
+        private fun possibleLengths(startInstant: Instant, startOffset: ZoneOffset, last: LocalDateTime): Set<Long> {
+            val lengths = LinkedHashSet<Long>(2)
+            for (rules in zoneRules) {
+                if (rules.getOffset(startInstant) != startOffset) continue
+                for (endOffset in rules.getValidOffsets(last)) {
+                    val seconds = Duration.between(startInstant, last.toInstant(endOffset)).seconds
+                    if (seconds in 1L..Int.MAX_VALUE) lengths += seconds
+                    if (lengths.size > 1) return lengths
+                }
+            }
+            return lengths
+        }
     }
 }
 
