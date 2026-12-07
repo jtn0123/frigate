@@ -77,9 +77,14 @@ fun <T> RemoteContent(
         }
         is Remote.Failed -> {
             val certificate = state.failure == Failure.CertificateRejected
+            val title = when {
+                certificate -> state.text.resolve()
+                state.failure.isUnreachable -> stringResource(R.string.status_cant_reach)
+                else -> stringResource(R.string.rev_load_failed)
+            }
             EmptyState(
                 if (certificate) Icons.Outlined.Lock else Icons.Outlined.CloudOff,
-                if (certificate) state.text.resolve() else stringResource(R.string.rev_load_failed),
+                title,
                 detail = if (certificate) stringResource(R.string.failure_certificate_retry) else state.text.resolve(),
                 tint = Palette.Alert,
                 action = EmptyAction(stringResource(R.string.retry), onRetry),

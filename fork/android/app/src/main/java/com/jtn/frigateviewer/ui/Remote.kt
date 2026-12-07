@@ -29,6 +29,13 @@ internal val Failure.signInReason: UiText?
 /** A short, user-facing reason for the failure. */
 val Remote.Failed.text: UiText get() = failure.text
 
+/** Whether the failure means the app could not reach Frigate, rather than an error from it. */
+internal val Failure.isUnreachable: Boolean
+    get() = this == Failure.Offline || this == Failure.Timeout || this == Failure.ServerNotFound ||
+        (this is Failure.Http && code in UNREACHABLE_HTTP_CODES)
+
+private val UNREACHABLE_HTTP_CODES = setOf(502, 503, 504)
+
 /** A short, user-facing reason for the failure. */
 val Failure.text: UiText
     get() = when (this) {

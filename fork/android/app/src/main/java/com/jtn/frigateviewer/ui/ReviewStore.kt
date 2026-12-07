@@ -338,6 +338,7 @@ fun adjacentReviews(list: List<ReviewItem>, item: ReviewItem): Pair<ReviewItem?,
 
 private fun activityNotice(rows: Remote<List<ReviewItem>>, source: ReviewFetches): UiText? = when {
     rows is Remote.Loading || (source.refreshing && rows !is Remote.Ready) -> uiText(R.string.status_activity_loading)
-    rows is Remote.Failed || source.status.cachedAt != null -> uiText(R.string.status_activity_failed)
+    rows is Remote.Failed -> uiText(if (rows.failure.isUnreachable) R.string.status_cant_reach else R.string.status_activity_failed)
+    source.status.cachedAt != null -> uiText(R.string.status_cant_reach)
     else -> null
 }

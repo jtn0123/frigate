@@ -86,7 +86,7 @@ class SnapshotsTest {
         now += 7_000
         advanceTimeBy(5_000)
         assertEquals(12_000L, snapshots["yard"].staleMs)
-        assertEquals("Offline, 12s", offlineLabel(12_000).english())
+        assertEquals("Last seen 12s ago", stalePictureLabel(12_000).english())
 
         down.set(false)
         now += 10_000
@@ -262,10 +262,10 @@ class SnapshotsTest {
     }
 
     @Test
-    fun offlineAgesReadShortly() {
-        assertEquals("Offline, 2m", offlineLabel(150_000).english())
-        assertEquals("Offline, 3h", offlineLabel(3 * 3_600_000L + 5).english())
-        assertEquals("Offline, 2d", offlineLabel(2 * 86_400_000L).english())
+    fun staleAgesReadShortly() {
+        assertEquals("Last seen 2m ago", stalePictureLabel(150_000).english())
+        assertEquals("Last seen 3h ago", stalePictureLabel(3 * 3_600_000L + 5).english())
+        assertEquals("Last seen 2d ago", stalePictureLabel(2 * 86_400_000L).english())
     }
 
     @Test
@@ -319,7 +319,7 @@ class SnapshotsTest {
     }
 
     @Test
-    fun aCameraTileSaysItsPictureIsOffline() {
+    fun aCameraTileSaysWhenItsPictureWasLastSeenWithoutCallingItOffline() {
         val down = AtomicBoolean(false)
         val snapshots = Snapshots(clock = { now })
         val vm = compose.showApp(serverRule.server, temp.root, scope, snapshots = snapshots) { request ->
@@ -333,14 +333,15 @@ class SnapshotsTest {
         compose.awaitMain { vm.snapshots["driveway"].frame != null }
         fun description() = compose.onNode(hasContentDescription("Driveway", substring = true)).fetchSemanticsNode()
             .config[SemanticsProperties.ContentDescription].single()
-        assertTrue(description(), "offline" !in description())
+        assertTrue(description(), "last seen" !in description())
 
         down.set(true)
         now += 90_000
         compose.mainClock.advanceTimeBy(5_000)
         // The tile's own description replaces its children's, so the tag on the picture is said this way.
-        compose.awaitMain { vm.snapshots["driveway"].staleMs != null && "offline" in description() }
-        assertTrue(description(), description().startsWith("Driveway, picture offline, 1m"))
+        compose.awaitMain { vm.snapshots["driveway"].staleMs != null && "last seen" in description() }
+        assertTrue(description(), description().startsWith("Driveway, picture last seen 1m ago"))
+        assertFalse(description(), "offline" in description())
     }
 
     @Test

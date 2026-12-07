@@ -1,6 +1,12 @@
 package com.jtn.frigateviewer.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
@@ -11,12 +17,14 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.Camera
 import com.jtn.frigateviewer.data.Failure
+import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.SettingsStore
@@ -29,6 +37,7 @@ import com.jtn.frigateviewer.tunnel.Reach
 import com.jtn.frigateviewer.tunnel.RemoteAccess
 import com.jtn.frigateviewer.tunnel.tunnelFile
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +47,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import okhttp3.OkHttpClient
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import okio.Buffer
@@ -152,6 +162,43 @@ class StartupScreenshotTest {
     }
 
     @Test
+    fun unreachableCameraTile() {
+        val client = OkHttpClient.Builder().addInterceptor { throw IOException("offline") }.build()
+        val api = FrigateApi(client, "http://camera.invalid/")
+        var now = 1_000_000L
+        val snapshots = Snapshots(clock = { now })
+        runBlocking {
+            snapshots.refresh("driveway", 5_000) { PreviewFrame(ScreenshotTest.driveway, offline = false) }
+            now += 150_000
+            snapshots.refresh("driveway", 5_000) { throw IOException("offline") }
+        }
+        compose.setContent {
+            CompositionLocalProvider(LocalSnapshots provides snapshots) {
+                FrigateTheme {
+                    Box(Modifier.fillMaxSize().background(Palette.Chrome)) {
+                        Column(Modifier.padding(12.dp)) {
+                            CameraTile(
+                                api,
+                                Camera("driveway", "Driveway", 0, true, emptyMap(), 16, 9),
+                                CameraSummary.NONE,
+                                uiText(R.string.status_cant_reach),
+                                now = "Motion",
+                                compact = false,
+                                trackReviews = true,
+                                visible = false,
+                                outage = true,
+                            ) {}
+                        }
+                    }
+                }
+            }
+        }
+        compose.onNode(hasContentDescription("last seen 2m ago", substring = true)).assertExists()
+        compose.onNodeWithText("MOTION", useUnmergedTree = true).assertDoesNotExist()
+        compose.onRoot().captureRoboImage(roborazziOptions = ScreenshotTest.options)
+    }
+
+    @Test
     fun confirmedCameraRouteNotice() = cameraRouteOutage(restored = false)
 
     @Test
@@ -171,7 +218,7 @@ class StartupScreenshotTest {
         val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
         val fullStatus = if (otherVpn) R.string.set_status_other_vpn_in_the_way else R.string.set_status_needs_permission
         compose.onNodeWithText(context.getString(fullStatus)).assertDoesNotExist()
-        val notice = compose.onNodeWithText("Camera list update failed", substring = true).fetchSemanticsNode().boundsInRoot
+        val notice = compose.onNodeWithText("Can't reach Frigate", substring = true).fetchSemanticsNode().boundsInRoot
         val labels = listOfNotNull(text, if (otherVpn) context.getString(R.string.wg_android_settings) else null, "Retry")
         for (action in labels) {
             val bounds = compose.onNodeWithText(action, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
@@ -240,7 +287,7 @@ class StartupScreenshotTest {
                 route.reach = Reach.NOT_DIRECT
                 compose.runOnIdle { remote.check() }
             }
-            compose.awaitText("Camera list update failed", substring = true)
+            compose.awaitText("Can't reach Frigate", substring = true)
             compose.awaitText("Open WiFiman")
             compose.onNode(hasContentDescription("Driveway", substring = true)).assertExists()
             val fullHelp = compose.onNodeWithText("Frigate is unreachable.", substring = true)
@@ -250,7 +297,7 @@ class StartupScreenshotTest {
                 fullHelp.assertExists()
             } else {
                 fullHelp.assertDoesNotExist()
-                val notice = compose.onNodeWithText("Camera list update failed", substring = true).fetchSemanticsNode().boundsInRoot
+                val notice = compose.onNodeWithText("Can't reach Frigate", substring = true).fetchSemanticsNode().boundsInRoot
                 val retry = compose.onNodeWithText("Retry", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
                 org.junit.Assert.assertEquals(notice.left, retry.left, 1f)
                 compose.onRoot().captureRoboImage(roborazziOptions = ScreenshotTest.options)

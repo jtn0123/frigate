@@ -3,4 +3,5 @@
     <string name="review_empty_rolling">Nothing in the last 24 hours.</string>
     <string name="review_mark_unreviewed">Mark unreviewed</string>
     <string name="review_show_older">Show older</string>
+    <string name="review_show_older_failed">Couldn\'t load older items</string>
 </resources>

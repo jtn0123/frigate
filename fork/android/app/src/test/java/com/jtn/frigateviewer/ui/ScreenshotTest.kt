@@ -303,7 +303,7 @@ class ScreenshotTest {
         Chrome {
             Column {
                 SectionLabel(stringResource(R.string.cam_activity_24h), Modifier.padding(16.dp))
-                ActivityNotice(uiText(R.string.status_activity_failed)) {}
+                ActivityNotice(uiText(R.string.status_cant_reach)) {}
             }
         }
     }

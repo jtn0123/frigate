@@ -210,11 +210,21 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
                         }
                         if (source.pageLimitReached) {
                             item {
-                                TextButton(
-                                    onClick = { source.showOlder(session.api) },
-                                    enabled = !source.refreshing,
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) { Text(stringResource(R.string.review_show_older)) }
+                                val failure = source.olderFailure
+                                if (failure != null) {
+                                    val message = if (failure.isUnreachable) {
+                                        stringResource(R.string.status_cant_reach)
+                                    } else {
+                                        stringResource(R.string.review_show_older_failed)
+                                    }
+                                    RetryLine(message, Modifier.padding(horizontal = 16.dp)) { source.showOlder(session.api) }
+                                } else {
+                                    TextButton(
+                                        onClick = { source.showOlder(session.api) },
+                                        enabled = !source.refreshing,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) { Text(stringResource(R.string.review_show_older)) }
+                                }
                             }
                         }
                     }

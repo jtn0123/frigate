@@ -51,7 +51,7 @@ data class Snapshot(
     val label: UiText?
         get() = when {
             offlinePreview -> uiText(R.string.preview_camera_offline)
-            failed && staleMs != null -> offlineLabel(checkedAt - takenAt)
+            failed && staleMs != null -> stalePictureLabel(checkedAt - takenAt)
             cached -> uiText(R.string.preview_last_available)
             failed && frame == null -> uiText(R.string.cam_unavailable)
             else -> null
@@ -200,8 +200,8 @@ internal suspend fun decodeFrame(
 /** The signed-in session's [Snapshots]; null outside it, where each picture keeps its own. */
 val LocalSnapshots = staticCompositionLocalOf<Snapshots?> { null }
 
-/** "Offline, 2m": how a picture [staleMs] out of date is marked. */
-internal fun offlineLabel(staleMs: Long): UiText {
+/** "Last seen 2m ago": how a picture [staleMs] out of date is marked when a refresh fails. */
+internal fun stalePictureLabel(staleMs: Long): UiText {
     val seconds = staleMs / 1_000
     val age = when {
         seconds < 60 -> uiText(R.string.age_seconds, seconds)
@@ -209,7 +209,7 @@ internal fun offlineLabel(staleMs: Long): UiText {
         seconds < 86_400 -> uiText(R.string.age_hours, seconds / 3_600)
         else -> uiText(R.string.age_days, seconds / 86_400)
     }
-    return uiText(R.string.picture_offline, age)
+    return uiText(R.string.picture_last_seen, age)
 }
 
 private const val MAX_RETRY_MS = 15_000L
