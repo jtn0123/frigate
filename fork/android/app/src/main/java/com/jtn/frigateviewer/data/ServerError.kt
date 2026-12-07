@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.data
 
+import com.jtn.frigateviewer.AppPattern
 import java.io.IOException
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonObject
@@ -8,8 +9,8 @@ import okhttp3.Response
 
 private const val MAX_ERROR_BYTES = 4096L
 private const val MAX_REASON_LENGTH = 200
-private val requestPath = Regex("""(?:^|[\s(="'])/\S""")
-private val separators = Regex("""[\p{Z}\p{Cc}\p{Cf}]+""")
+private val requestPath = AppPattern.REQUEST_PATH.regex
+private val separators = AppPattern.SEPARATORS.regex
 
 /** Only a short JSON reason is suitable for a screen or a clip notification. */
 internal fun Response.serverReason(): String? {

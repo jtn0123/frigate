@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.jtn.frigateviewer.AppPattern
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.isNewerRelease
@@ -21,7 +22,7 @@ import okhttp3.OkHttpClient
 
 internal const val TESTED_SERVER_SERIES = "0.18"
 
-private val release = Regex("""v?(\d{1,9})\.(\d{1,9})\.\d+(?:[-+][A-Za-z0-9][A-Za-z0-9.+-]*)?""")
+private val release = AppPattern.RELEASE.regex
 
 internal fun serverVersionWarning(version: String): Int? {
     val (major, minor) = release.matchEntire(version.trim())?.destructured ?: return null

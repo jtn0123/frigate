@@ -20,6 +20,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import com.jtn.frigateviewer.AppPattern
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.MediaFiles
@@ -99,7 +100,7 @@ internal fun SavePausedFrame(
 
 /** Keep an unmapped player offset distinct from a confirmed recording time. */
 internal fun frameFileName(camera: String, time: Double?, windowStart: Long?, position: Long): String {
-    val label = camera.replace(Regex("""[^\p{L}\p{N} ._-]"""), "_").trim(' ', '.').ifEmpty { "Frigate" }
+    val label = camera.replace(AppPattern.UNSAFE_FILENAME.regex, "_").trim(' ', '.').ifEmpty { "Frigate" }
     val stamp = when {
         time != null -> fileTimestamp(time)
         windowStart != null -> "${fileTimestamp(windowStart.toDouble())} +${position}ms"

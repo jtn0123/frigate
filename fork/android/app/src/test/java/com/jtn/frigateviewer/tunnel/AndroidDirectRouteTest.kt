@@ -39,10 +39,27 @@ class AndroidDirectRouteTest {
         }
     }
 
+    @Test
+    @org.robolectric.annotation.Config(shadows = [LocalNamesNetwork::class])
+    fun aPlatformResolverExceptionReachesTheProbeCoroutine() = runBlocking {
+        val network = ShadowNetwork.newInstance(WIFI_ID)
+        val vpn = ProbeWay("VPN", true, { networkAddresses(network, it) })
+        val result = probe("https://unavailable.private/", vpn)
+        assertEquals(
+            Probe(
+                Reach.NOT_DIRECT,
+                "not reached VPN to https port 443 at a hostname ending .private (route probe failed (SecurityException))",
+                otherVpn = true,
+            ),
+            result,
+        )
+    }
+
     @org.robolectric.annotation.Implements(android.net.Network::class)
     class LocalNamesNetwork {
         @org.robolectric.annotation.Implementation
         fun getAllByName(host: String): Array<java.net.InetAddress> {
+            if (host == "unavailable.private") throw SecurityException("private DNS details")
             check(host == "frigate-unit-fixture" || host == "frigate-unit-fixture.local")
             return arrayOf(address)
         }
