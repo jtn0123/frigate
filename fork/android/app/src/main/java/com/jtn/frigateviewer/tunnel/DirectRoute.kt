@@ -8,12 +8,19 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
 import android.os.Process
+import com.jtn.frigateviewer.data.certificateChange
+import com.jtn.frigateviewer.data.findCause
+import com.jtn.frigateviewer.data.untrustedCertificate
 import com.wireguard.config.Config
 import java.io.IOException
 import java.net.InetAddress
 import java.net.UnknownHostException
+import java.security.cert.CertPathValidatorException
+import java.security.cert.CertificateException
 import java.util.concurrent.ConcurrentHashMap
 import javax.net.SocketFactory
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLPeerUnverifiedException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -56,7 +63,13 @@ private const val NANOS_PER_MS = 1_000_000L
  */
 internal fun failureDetail(e: IOException, host: String): String {
     // TLS exceptions can quote SANs and the subject of a different certificate.
-    if (e is javax.net.ssl.SSLException) return "TLS verification or handshake failed"
+    if (e is SSLException) {
+        val cert = e.certificateChange() != null || e.untrustedCertificate() != null ||
+            e.findCause(CertificateException::class.java) != null ||
+            e.findCause(CertPathValidatorException::class.java) != null ||
+            e.findCause(SSLPeerUnverifiedException::class.java) != null
+        return if (cert) "server certificate was not trusted" else "connection closed before the server answered"
+    }
     val message = e.message.orEmpty().let { if (host.isEmpty()) it else it.replace(host, maskHost(host), ignoreCase = true) }
     return "${e::class.simpleName}: ${maskAddresses(message)}"
 }

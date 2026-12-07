@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -32,7 +33,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -45,10 +45,14 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowVpnService
 
 /** The Remote access rows in Settings, over a fake tunnel. */
 @RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(qualifiers = "w411dp-h891dp-xxhdpi")
 class RemoteAccessSettingsTest {
     @get:Rule val compose = createComposeRule()
 
@@ -196,8 +200,11 @@ class RemoteAccessSettingsTest {
 
     @Test
     fun eachRowSaysWhatATapDoes() {
-        show(tunnel = null)
+        val remote = show(tunnel = null)
         assertEquals("Choose the WireGuard file", clickLabel("Set up WireGuard"))
+        compose.onNodeWithText("Tunnel log").assertDoesNotExist()
+        compose.runOnIdle { remote.log.add("Checked route") }
+        compose.awaitText("Tunnel log")
         assertEquals("Show Tunnel log", clickLabel("Tunnel log"))
     }
 
@@ -332,11 +339,151 @@ class RemoteAccessSettingsTest {
     @Test
     fun anExternalVpnCanBeChosenWithoutImportingAnything() {
         val remote = show(null, reach = Reach.DIRECT, otherVpn = true)
-        compose.onNodeWithText("Use another VPN app (such as Teleport)").performClick()
+        compose.onNodeWithText("Use another VPN app").performClick()
         compose.awaitText("The server answers through another VPN, so the tunnel is off.")
         compose.onNodeWithText("Retry").performClick()
         assertNull(remote.tunnel)
         assertEquals(0, backend.permissionAsks.get())
+    }
+
+    @Test
+    fun externalVpnStatusAndRetryAlignWithOtherRowTitles() {
+        show(tunnel = null, reach = Reach.NO_NETWORK)
+        compose.onNodeWithText("Use another VPN app").performClick()
+        compose.awaitText("No network connection. Frigate connects when you are back online.")
+        val toggleTitle = compose.onNodeWithText("Use another VPN app", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val status = compose.onNodeWithText(
+            "No network connection. Frigate connects when you are back online.",
+            useUnmergedTree = true,
+        ).fetchSemanticsNode().boundsInRoot
+        val retry = compose.onNodeWithText("Retry", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertEquals(toggleTitle.left, status.left, 1f)
+        assertEquals(toggleTitle.left, retry.left, 1f)
+    }
+
+    @Test
+    fun firstRowAlignsWithOtherRowsAndFitsOnOneLine() {
+        show(tunnel = null)
+        compose.awaitText("Set up WireGuard")
+        val firstTitle = compose.onNodeWithText("Use another VPN app", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val secondTitle = compose.onNodeWithText("Set up WireGuard", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertEquals(secondTitle.left, firstTitle.left, 1f)
+        assertEquals(secondTitle.height, firstTitle.height, 1f)
+    }
+
+    @Test
+    fun idlePreferenceSitsUnderUseAwayFromHomeAndAlignsWithRowTitles() {
+        show(TunnelSettings(tunnelFile(), "home", enabled = true), reach = Reach.NO_NETWORK)
+        compose.awaitText("Keep the tunnel open after leaving: 1 minute")
+        val useAway = compose.onNodeWithText("Use away from home", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val idle = compose.onNodeWithText("Keep the tunnel open after leaving: 1 minute", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        assertTrue("Idle preference should sit below Use away from home", idle.top >= useAway.bottom)
+        assertEquals(useAway.left, idle.left, 1f)
+    }
+
+    @Test
+    fun manualStartWarnsAboutOtherVpnOnlyWhenOneIsActive() {
+        show(TunnelSettings(tunnelFile(), "home", enabled = false), reach = Reach.DIRECT, otherVpn = false)
+        compose.awaitText("Start the tunnel anyway")
+        compose.onNodeWithText("Android may disconnect your other VPN.", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun manualStartWarnsAboutOtherVpnWhenAnotherVpnIsActive() {
+        show(TunnelSettings(tunnelFile(), "home", enabled = false), reach = Reach.DIRECT, otherVpn = true)
+        compose.awaitText("Start the tunnel anyway")
+        compose.onNodeWithText("Android may disconnect your other VPN.", substring = true).assertExists()
+    }
+
+    @Test
+    fun tunnelLogStaysHiddenWithoutTunnelOrEntriesAndAppearsWithTunnel() {
+        val remote = show(tunnel = null)
+        compose.awaitText("Set up WireGuard")
+        compose.onNodeWithText("Tunnel log").assertDoesNotExist()
+
+        runBlocking { store.saveTunnel(TunnelSettings(tunnelFile(), "home", enabled = false)) }
+        compose.awaitText("Use away from home")
+        compose.runOnIdle { remote.log.clear() }
+        compose.onNodeWithText("Tunnel log").assertExists()
+    }
+
+    @Test
+    fun freshSignInHidesTunnelLogAndRouteHelpUntilConfigured() {
+        val remote = RemoteAccess(main, store, backend, FakeRoute(Reach.NOT_DIRECT), "test.app")
+        val vm = AppViewModel(androidx.lifecycle.SavedStateHandle(), store, remoteAccess = remote)
+        try {
+            compose.setContent {
+                Column {
+                    LoginRemoteHelp(vm, retry = {})
+                }
+            }
+            compose.onNodeWithText("Tunnel log").assertDoesNotExist()
+            compose.onNodeWithText("Open WiFiman").assertDoesNotExist()
+            compose.onNodeWithText("Retry").assertDoesNotExist()
+
+            compose.runOnIdle { remote.log.add("Direct check failed") }
+            compose.awaitText("Tunnel log")
+            compose.onNodeWithText("Open WiFiman").assertDoesNotExist()
+        } finally {
+            vm.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun wifiManIsHiddenWithNoNetworkForTunnelAndExternalVpn() {
+        val route = FakeRoute(Reach.NO_NETWORK)
+        val remote = RemoteAccess(main, store, backend, route, "test.app").also { it.start() }
+        runBlocking {
+            store.save(ServerSettings(baseUrl = "https://frigate.example/"))
+            store.saveTunnel(TunnelSettings(tunnelFile(), "home", enabled = true))
+        }
+        remote.foreground()
+        compose.setContent { Column { RouteHelp(remote, centered = false) } }
+        compose.awaitText("No network connection. Frigate connects when you are back online.")
+        compose.onNodeWithText("Retry").assertExists()
+        compose.onNodeWithText("Open WiFiman").assertDoesNotExist()
+
+        runBlocking {
+            store.saveTunnel(null)
+            store.tunnelPreferences.setExternalVpn(true)
+        }
+        compose.runOnIdle { remote.check() }
+        compose.awaitText("No network connection. Frigate connects when you are back online.")
+        compose.onNodeWithText("Open WiFiman").assertDoesNotExist()
+
+        route.reach = Reach.NOT_DIRECT
+        compose.runOnIdle { remote.check() }
+        compose.awaitText("Frigate is unreachable. Check your VPN connection.")
+        compose.onNodeWithText("Open WiFiman").assertExists()
+    }
+
+    @Test
+    fun retryAndOpenWiFimanGapIsTight() {
+        val remote = RemoteAccess(main, store, backend, FakeRoute(Reach.NOT_DIRECT), "test.app").also { it.start() }
+        runBlocking {
+            store.save(ServerSettings(baseUrl = "https://frigate.example/"))
+            store.tunnelPreferences.setExternalVpn(true)
+        }
+        remote.foreground()
+        var density = 1f
+        compose.setContent {
+            density = LocalDensity.current.density
+            Column { RouteHelp(remote, centered = false) }
+        }
+        compose.awaitText("Open WiFiman")
+        val retryText = compose.onNodeWithText("Retry", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val openText = compose.onNodeWithText("Open WiFiman", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val gapDp = (openText.left - retryText.right) / density
+        assertTrue("Expected tight gap between Retry and Open WiFiman, was ${gapDp}dp", gapDp in 4f..28f)
+    }
+
+    @Test
+    fun tunnelFileDialogExplainsReplacingOrRemovingSavedFile() {
+        show(TunnelSettings(tunnelFile(), "home", enabled = true))
+        compose.awaitText("Tunnel file")
+        compose.onNodeWithText("Tunnel file").performClick()
+        compose.onNodeWithText("Replace this saved tunnel file with a new one, or remove it from this phone.").assertExists()
     }
 
     @Test

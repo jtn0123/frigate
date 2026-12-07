@@ -20,8 +20,11 @@ import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.VpnKey
+import androidx.compose.material.icons.outlined.VpnLock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -96,12 +99,20 @@ fun RemoteAccessSettings(remote: RemoteAccess, onShowLog: () -> Unit) {
         stringResource(R.string.wg_external_detail),
         checked = remote.externalVpn,
         onChange = { scope.launch { remote.store.tunnelPreferences.setExternalVpn(it) } },
+        icon = Icons.Outlined.VpnLock,
     )
     val tunnel = remote.tunnel
     if (remote.externalVpn) {
-        Text(statusText(remote.status).resolve())
+        Text(
+            statusText(remote.status).resolve(),
+            modifier = Modifier.padding(start = 56.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
+            style = MaterialTheme.typography.bodyMedium,
+            color = Palette.TextSecondary,
+        )
+        TextButton(onClick = { remote.check() }, modifier = Modifier.padding(start = 44.dp, end = 4.dp)) {
+            Text(stringResource(R.string.retry))
+        }
         if (tunnel != null) ConsentAction(remote, offerManualStart = true)
-        TextButton(onClick = { remote.check() }) { Text(stringResource(R.string.retry)) }
     } else if (tunnel == null) {
         Info(
             Icons.Outlined.VpnKey,
@@ -111,7 +122,6 @@ fun RemoteAccessSettings(remote: RemoteAccess, onShowLog: () -> Unit) {
             actionLabel = stringResource(R.string.set_wg_choose_file),
         )
     } else {
-        TunnelIdlePreference(remote)
         Toggle(
             title = stringResource(R.string.set_wg_use_away),
             description = statusText(remote.status).resolve(),
@@ -119,6 +129,7 @@ fun RemoteAccessSettings(remote: RemoteAccess, onShowLog: () -> Unit) {
             onChange = remote::setEnabled,
             icon = Icons.Outlined.VpnKey,
         )
+        TunnelIdlePreference(remote)
         ConsentAction(remote, offerManualStart = true)
         (remote.status as? TunnelStatus.Failed)?.takeIf { it.noAnswer }?.let { NoAnswerChecks(tunnel.config) }
         // The server it dials, so a wrong address in the file can be spotted here.
@@ -132,12 +143,14 @@ fun RemoteAccessSettings(remote: RemoteAccess, onShowLog: () -> Unit) {
             actionLabel = stringResource(R.string.set_wg_replace_or_remove),
         )
     }
-    Info(
-        Icons.AutoMirrored.Outlined.ReceiptLong,
-        stringResource(R.string.set_wg_tunnel_log),
-        stringResource(R.string.set_wg_tunnel_log_detail),
-        onClick = onShowLog,
-    )
+    if (remote.hasTunnelLog) {
+        Info(
+            Icons.AutoMirrored.Outlined.ReceiptLong,
+            stringResource(R.string.set_wg_tunnel_log),
+            stringResource(R.string.set_wg_tunnel_log_detail),
+            onClick = onShowLog,
+        )
+    }
     problem?.let { ImportProblem(it) }
 
     if (managing) {
@@ -229,7 +242,7 @@ internal fun ConsentAction(remote: RemoteAccess, offerManualStart: Boolean = fal
             }
         } else {
             Info(
-                if (takeover) Icons.Outlined.VpnKey else Icons.Outlined.Shield,
+                if (takeover) Icons.Outlined.SwapHoriz else Icons.Outlined.Shield,
                 label,
                 detail,
                 onClick = { askForPermission(takeOver = takeover) },
@@ -241,17 +254,19 @@ internal fun ConsentAction(remote: RemoteAccess, offerManualStart: Boolean = fal
     if (consentUnavailable || remote.status == TunnelStatus.OtherVpnInTheWay || otherBlocksPermission) {
         TextButton(
             onClick = { context.startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS)) },
+            modifier = if (offerManualStart) Modifier.padding(start = 44.dp, end = 4.dp) else Modifier,
             contentPadding = if (compact) PaddingValues(vertical = 8.dp) else ButtonDefaults.TextButtonContentPadding,
         ) {
             Text(stringResource(R.string.wg_android_settings))
         }
     }
     if (offerManualStart && remote.canStartManually) {
+        val otherVpnActive = remote.otherVpnOn
         Info(
-            Icons.Outlined.VpnKey,
+            Icons.Outlined.PlayCircleOutline,
             stringResource(R.string.wg_start_anyway),
-            stringResource(R.string.wg_start_anyway_detail),
-            onClick = { askForPermission(takeOver = remote.otherVpnOn, force = true) },
+            stringResource(if (otherVpnActive) R.string.wg_start_anyway_detail_other_vpn else R.string.wg_start_anyway_detail),
+            onClick = { askForPermission(takeOver = otherVpnActive, force = true) },
             actionLabel = stringResource(R.string.wg_start_anyway),
         )
     }
@@ -278,7 +293,7 @@ private fun NoAnswerChecks(config: String) {
     val server = remember(config) { tunnelServer(config) }
     Column(Modifier.padding(start = 56.dp, end = 16.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         var expanded by rememberSaveable { mutableStateOf(false) }
-        TextButton(onClick = { expanded = !expanded }) {
+        TextButton(onClick = { expanded = !expanded }, contentPadding = PaddingValues(vertical = 8.dp)) {
             Text(stringResource(R.string.set_check_title))
             Icon(
                 if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,

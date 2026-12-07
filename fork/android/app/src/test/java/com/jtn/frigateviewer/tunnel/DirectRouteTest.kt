@@ -4,7 +4,11 @@ import java.net.ConnectException
 import java.net.InetAddress
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.security.cert.CertificateException
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -150,5 +154,25 @@ class DirectRouteTest {
         assertEquals(100L, testScheduler.currentTime)
         assertEquals("not reached over Wi-Fi to https port 8971 at a public IPv4 address (…7) (no answer in 100 ms)", probe.detail)
         assertEquals(Reach.NOT_DIRECT, probe("not a url", way).reach)
+    }
+
+    @Test
+    fun failureDetailSeparatesDroppedConnectionsFromCertificateProblemsWithoutLeakingHostnames() {
+        assertEquals(
+            "connection closed before the server answered",
+            failureDetail(SSLHandshakeException("Connection closed by peer secret.lan"), "secret.lan"),
+        )
+        assertEquals(
+            "connection closed before the server answered",
+            failureDetail(SSLException("Read error: Connection reset by peer"), "secret.lan"),
+        )
+        val certError = SSLHandshakeException("Cert for internal.home.arpa rejected").apply {
+            initCause(CertificateException("untrusted"))
+        }
+        assertEquals("server certificate was not trusted", failureDetail(certError, "secret.lan"))
+        assertEquals(
+            "server certificate was not trusted",
+            failureDetail(SSLPeerUnverifiedException("Hostname secret.lan not verified"), "secret.lan"),
+        )
     }
 }
