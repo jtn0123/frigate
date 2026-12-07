@@ -89,6 +89,7 @@ class DeviceTestKeepRulesTest(unittest.TestCase):
         self.assertIn(
             "app/proguard-device-tests.pro is up to date (3 rules)", result.stdout
         )
+        self.assertNotIn("Wrote", result.stdout)
 
     def test_check_reports_diff_and_preserves_committed_rules(self) -> None:
         self.write_rules()
@@ -126,8 +127,18 @@ class DeviceTestKeepRulesTest(unittest.TestCase):
     def test_check_fails_when_gradle_fails(self) -> None:
         self.check_tool_failure(self.gradlew)
 
-    def test_check_fails_when_java_fails(self) -> None:
-        self.check_tool_failure(self.java)
+    def test_check_fails_when_java_fails_after_writing_rules(self) -> None:
+        self.write_rules()
+        # A failed trace that still left matching output must not pass as current.
+        failing = JAVA.replace(
+            "        exit 0\n", '        echo "java failed" >&2\n        exit 1\n'
+        )
+        self.assertNotEqual(JAVA, failing)
+        self.executable(self.java, failing)
+        result = self.run_script("--check")
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("java failed", result.stderr)
+        self.assertNotIn("is up to date", result.stdout)
 
     def test_unknown_argument_prints_usage(self) -> None:
         result = self.run_script("--unknown")
