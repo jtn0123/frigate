@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.ZoomIn
 import androidx.compose.material.icons.outlined.ZoomOut
@@ -29,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -43,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
@@ -70,7 +73,14 @@ import androidx.media3.ui.PlayerView
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.MediaFiles
+import com.jtn.frigateviewer.data.RequestCancelled
+import com.jtn.frigateviewer.data.ResourceRefused
 import com.jtn.frigateviewer.data.Session
+import com.jtn.frigateviewer.data.SessionReconnecting
+import com.jtn.frigateviewer.data.UNREACHABLE_HTTP_CODES
+import com.jtn.frigateviewer.data.causeChain
+import com.jtn.frigateviewer.data.isCertificateProblem
+import com.jtn.frigateviewer.data.isTransportFailure
 import java.net.HttpURLConnection.HTTP_BAD_GATEWAY
 import java.net.HttpURLConnection.HTTP_FORBIDDEN
 import java.net.HttpURLConnection.HTTP_NOT_FOUND
@@ -85,16 +95,54 @@ internal class VodPlayback(
     val api: FrigateApi? = null,
     val viewPlayer: Player = player,
     val hidePlaylistTime: Boolean = false,
+    val timelineErrors: Boolean = false,
+    private val serverUnreachable: State<Boolean> = mutableStateOf(false),
+    private val onRetryAction: (() -> Unit)? = null,
 ) {
     val zoom = ZoomState()
     var error by mutableStateOf<UiText?>(null)
+    var playerError by mutableStateOf<PlaybackException?>(null)
     var noRecording by mutableStateOf(false)
+    val isServerUnreachable: Boolean get() = serverUnreachable.value
 
     /** Tries again from where it stopped. */
     fun retry() {
         error = null
+        playerError = null
         player.prepare()
         player.play()
+    }
+
+    /** Runs any caller retry hook (such as reloading timeline coverage) before retrying playback. */
+    internal fun performRetry() {
+        onRetryAction?.invoke()
+        retry()
+    }
+}
+
+/** Timeline-specific player error wording: uses the app's unified unreachable notice during outages. */
+@OptIn(UnstableApi::class)
+internal fun timelinePlaybackError(e: PlaybackException, serverUnreachable: Boolean = false): UiText =
+    if (isUnreachablePlaybackError(e, serverUnreachable)) uiText(R.string.status_cant_reach) else playbackError(e)
+
+/**
+ * Whether [error] means the player could not reach Frigate, rather than an error
+ * about the recording itself. HTTP 502 on VOD usually means nginx-vod could not
+ * assemble a clip, so 502 counts as unreachable only when [serverUnreachable] is
+ * true (for example, an outage behind nginx returning 502 across API routes too).
+ */
+@OptIn(UnstableApi::class)
+internal fun isUnreachablePlaybackError(error: PlaybackException?, serverUnreachable: Boolean = false): Boolean {
+    if (error == null || error.isCertificateProblem()) return false
+    val chain = error.causeChain().toList()
+    val response = chain.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
+    return when {
+        response != null ->
+            response.responseCode in UNREACHABLE_HTTP_CODES &&
+                (serverUnreachable || response.responseCode != HTTP_BAD_GATEWAY)
+        chain.any { it is ResourceRefused || it is SessionReconnecting || it is RequestCancelled } -> false
+        error.errorCode in UNREACHABLE_PLAYBACK_ERROR_CODES -> true
+        else -> error.isTransportFailure()
     }
 }
 
@@ -194,8 +242,10 @@ internal fun rememberVodPlayback(
     initialPositionMs: Long = 0,
     exportMp4: Boolean = false,
     continueAtEnd: Boolean = false,
+    serverUnreachable: Boolean = false,
     onEnded: (() -> Unit)? = null,
     onDeferredRewind: (() -> Unit)? = null,
+    onRetry: (() -> Unit)? = null,
     onPosition: ((Long) -> Unit)? = null,
 ): VodPlayback {
     val context = LocalContext.current
@@ -205,6 +255,8 @@ internal fun rememberVodPlayback(
     val resume = rememberSaveable(session.client, playerKey, saver = VodResume.Saver) { VodResume(initialPositionMs) }
     val continueWindow by rememberUpdatedState(continueAtEnd)
     val deferredRewind by rememberUpdatedState(onDeferredRewind)
+    val latestUnreachable = rememberUpdatedState(serverUnreachable)
+    val latestRetry by rememberUpdatedState(onRetry)
     val playback = remember(session.client, playerKey) {
         val builder = ExoPlayer.Builder(context)
             .setAudioAttributes(VideoAudio, true)
@@ -227,6 +279,9 @@ internal fun rememberVodPlayback(
             api = session.api,
             viewPlayer = viewPlayer,
             hidePlaylistTime = timelineCamera != null,
+            timelineErrors = timelineCamera != null,
+            serverUnreachable = latestUnreachable,
+            onRetryAction = { latestRetry?.invoke() },
         )
     }
     val player = playback.player
@@ -236,6 +291,7 @@ internal fun rememberVodPlayback(
         val source = factory.createMediaSource(MediaItem.fromUri(url))
         val offset = if (player.currentMediaItem == null) resume.positionMs else 0L
         playback.error = null
+        playback.playerError = null
         player.setMediaSource(source, offset)
         if (resume.stoppedForBackground) {
             resume.positionMs = offset
@@ -248,7 +304,12 @@ internal fun rememberVodPlayback(
         val listener = object : Player.Listener {
             override fun onPlayerError(e: PlaybackException) {
                 if (refusesSession(e)) sessionLost()
-                playback.error = playbackError(e)
+                playback.playerError = e
+                playback.error = if (timelineCamera != null) {
+                    timelinePlaybackError(e, latestUnreachable.value)
+                } else {
+                    playbackError(e)
+                }
             }
         }
         player.addListener(listener)
@@ -298,7 +359,8 @@ internal fun VodVideo(
     fullscreenBar: Boolean = false,
 ) {
     val error = playback.error
-    val showMissing = playback.noRecording || (error != null && missingPlaylist(playback.player.playerError))
+    val cause = playback.playerError ?: playback.player.playerError
+    val showMissing = playback.noRecording || (error != null && missingPlaylist(cause))
     if (missingVideo != null && showMissing) {
         Box(modifier) { missingVideo() }
         return
@@ -372,7 +434,11 @@ internal fun VodVideo(
                 modifier = Modifier.fillMaxSize(),
             )
             if (error != null) {
-                VodError(error, onRetry = playback::retry, Modifier.fillMaxSize())
+                val unreachable = playback.timelineErrors &&
+                    isUnreachablePlaybackError(cause, serverUnreachable = playback.isServerUnreachable)
+                val displayError = if (unreachable) uiText(R.string.status_cant_reach) else error
+                val icon = if (unreachable) Icons.Outlined.CloudOff else Icons.Outlined.ErrorOutline
+                VodError(displayError, onRetry = playback::performRetry, Modifier.fillMaxSize(), icon = icon)
             } else {
                 val playerView = view
                 if (playerView != null) {
@@ -429,14 +495,19 @@ internal fun missingPlaylist(error: PlaybackException?): Boolean {
 
 /** Why the recording stopped and a way to try again, legible over any picture. */
 @Composable
-internal fun VodError(error: UiText, onRetry: () -> Unit, modifier: Modifier = Modifier) {
+internal fun VodError(
+    error: UiText,
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector = Icons.Outlined.ErrorOutline,
+) {
     Box(modifier.background(Color.Black.copy(alpha = SCRIM_ALPHA)), contentAlignment = Alignment.Center) {
         Column(
             Modifier.padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = Palette.Alert, modifier = Modifier.size(32.dp))
+            Icon(icon, contentDescription = null, tint = Palette.Alert, modifier = Modifier.size(32.dp))
             Text(
                 error.resolve(),
                 color = Color.White,
@@ -492,3 +563,9 @@ private const val POSITION_INTERVAL_MS = 250L
 
 /** Dark enough for white text over a bright picture, light enough to still see it. */
 private const val SCRIM_ALPHA = 0.72f
+
+// Only network transport error codes belong here; ERROR_CODE_TIMEOUT is a player operation timeout.
+private val UNREACHABLE_PLAYBACK_ERROR_CODES = setOf(
+    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+)

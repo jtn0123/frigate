@@ -98,9 +98,22 @@ private fun requestFailure(e: Exception): Failure = when (e) {
 }.also { reportRequestFailure(e, it) }
 
 // Android can report a reset during the handshake or a later read with only an SSLException.
-private fun Exception.isDroppedConnection() = causeChain().any {
-    it is SocketException || it is EOFException || it is ProtocolException || it is SSLException
-}
+private fun Throwable.isDroppedConnectionCause(): Boolean =
+    this is SocketException || this is EOFException || this is ProtocolException || this is SSLException
+
+private fun Exception.isDroppedConnection() = causeChain().any { it.isDroppedConnectionCause() }
+
+/** HTTP status codes that indicate Frigate could not be reached through a proxy or gateway. */
+internal val UNREACHABLE_HTTP_CODES = setOf(502, 503, 504)
+
+/**
+ * Whether [this] is a transport-level failure (DNS, timeout, or dropped connection) rather than
+ * a certificate, auth, or application error. Pure: writes no diagnostics. Plain
+ * [java.io.InterruptedIOException] is not matched, matching [requestFailure] (no call timeout).
+ */
+internal fun Throwable.isTransportFailure(): Boolean = !isCertificateProblem() &&
+    causeChain().none { it is ResourceRefused || it is SessionReconnecting || it is RequestCancelled } &&
+    causeChain().any { it is UnknownHostException || it is SocketTimeoutException || it.isDroppedConnectionCause() }
 
 private fun foregroundFailure(e: Exception): Failure? = when (e) {
     is ResourceRefused -> Failure.Refused(e.resource)
