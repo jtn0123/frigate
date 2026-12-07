@@ -2,8 +2,10 @@ package com.jtn.frigateviewer.ui
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.VideocamOff
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -41,6 +43,23 @@ class TimelineScreenshotTest {
                         message = stringResource(R.string.timeline_no_recording_at_time),
                         actionLabel = stringResource(R.string.timeline_go_to_last),
                         onAction = {},
+                    )
+                }
+            }
+        }
+        compose.onRoot().captureRoboImage(roborazziOptions = options)
+    }
+
+    @Test
+    fun timelineUnreachable() {
+        compose.setContent {
+            FrigateTheme {
+                Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
+                    VodError(
+                        error = uiText(R.string.status_cant_reach),
+                        onRetry = {},
+                        modifier = Modifier.fillMaxSize(),
+                        icon = Icons.Outlined.CloudOff,
                     )
                 }
             }

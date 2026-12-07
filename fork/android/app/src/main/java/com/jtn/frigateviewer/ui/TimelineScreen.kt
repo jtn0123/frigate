@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.SkipNext
@@ -58,6 +59,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.Camera
+import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.MotionBucket
 import com.jtn.frigateviewer.data.RecordingSpan
@@ -102,8 +104,12 @@ fun TimelineScreen(vm: AppViewModel, session: Session, camera: Camera, entry: Ov
     LaunchedEffect(session.api, camera.name, zone, attempt) {
         summary = loadRemote({ sessionLost() }) { session.api.recordedDays(camera.name, zone) }
     }
+    val retrySummary: () -> Unit = {
+        summary = Remote.Loading
+        attempt++
+    }
     val days = (summary as? Remote.Ready)?.value
-    val picker: @Composable () -> Unit = {
+    val picker: @Composable (Boolean) -> Unit = { suppressUnreachable ->
         RecordingDayPicker(day.date, days.orEmpty(), rolling, summary == Remote.Loading) { date, previous ->
             picked = if (previous) {
                 date.plusDays(1).atStartOfDay(zone).toEpochSecond() - FIVE_MINUTES
@@ -112,8 +118,9 @@ fun TimelineScreen(vm: AppViewModel, session: Session, camera: Camera, entry: Ov
             }
             pickedFromTail = previous
         }
-        if (summary is Remote.Failed) {
-            RetryLine(stringResource(R.string.timeline_days_unavailable), RetryGroup) { attempt++ }
+        val summaryFailed = summary as? Remote.Failed
+        if (summaryFailed != null && !(suppressUnreachable && summaryFailed.failure.isUnreachable)) {
+            RetryLine(stringResource(R.string.timeline_days_unavailable), RetryGroup, onRetry = retrySummary)
         }
     }
     val missing = remember(day, zone, days) {
@@ -133,7 +140,7 @@ fun TimelineScreen(vm: AppViewModel, session: Session, camera: Camera, entry: Ov
     if (day.end <= day.from || days?.isEmpty() == true || confirmedEmpty) {
         Column(Modifier.fillMaxSize().background(Palette.Chrome)) {
             DetailHeader(camera.label, onBack = { vm.nav.back() })
-            picker()
+            picker(false)
             TabSheet {
                 if (day.end <= day.from) {
                     EmptyState(Icons.Outlined.Schedule, stringResource(R.string.timeline_still_recording))
@@ -144,7 +151,19 @@ fun TimelineScreen(vm: AppViewModel, session: Session, camera: Camera, entry: Ov
             }
         }
     } else {
-        TimelinePlayback(vm, session, camera, start, day, rolling, landAtEnd = rolling || pickedFromTail, now = now, picker = picker)
+        TimelinePlayback(
+            vm = vm,
+            session = session,
+            camera = camera,
+            start = start,
+            day = day,
+            rolling = rolling,
+            landAtEnd = rolling || pickedFromTail,
+            now = now,
+            summaryFailed = summary is Remote.Failed,
+            onRetrySummary = retrySummary,
+            picker = picker,
+        )
     }
 }
 
@@ -159,7 +178,9 @@ private fun TimelinePlayback(
     rolling: Boolean,
     landAtEnd: Boolean,
     now: Long,
-    picker: @Composable () -> Unit,
+    summaryFailed: Boolean,
+    onRetrySummary: () -> Unit,
+    picker: @Composable (Boolean) -> Unit,
 ) {
     val from = day.from
     val end = day.end
@@ -175,7 +196,8 @@ private fun TimelinePlayback(
     var clock by remember(session.api, camera.name, day) { mutableStateOf<TimelineClock?>(null) }
     var gap by remember(session.api, camera.name, day) { mutableStateOf<CoverageLookup.Gap?>(null) }
     var coverageAttempt by remember(day) { mutableIntStateOf(0) }
-    var resolvedFor by remember(session.api, camera.name, day, coverageAttempt) { mutableStateOf<Long?>(null) }
+    var coverageFailure by remember(session.api, camera.name, day, windowStart, coverageAttempt) { mutableStateOf<Failure?>(null) }
+    var resolvedFor by remember(session.api, camera.name, day, windowStart, coverageAttempt) { mutableStateOf<Long?>(null) }
     val following = advance
     val lookup = if (following) windowEnd else windowStart
     val resolvingCoverage = !following && resolvedFor != windowStart && !(clock?.from == windowStart && clock?.isLinear == false)
@@ -187,6 +209,19 @@ private fun TimelinePlayback(
     var events by remember(session.api, range) { mutableStateOf<Remote<List<ReviewItem>>>(Remote.Loading) }
     LaunchedEffect(session.api, range, eventAttempt) {
         events = loadRemote({ sessionLost() }) { session.api.timelineEvents(camera.name, from, end) }
+    }
+    val retryEvents: () -> Unit = {
+        events = Remote.Loading
+        eventAttempt++
+    }
+    val retryTimelineData: () -> Unit = {
+        if (clock?.from != windowStart || clock?.isLinear == true) {
+            if (clock?.isLinear == true) clock = null
+            coverageAttempt++
+        }
+        if (summaryFailed) onRetrySummary()
+        if (motion is Remote.Failed) vm.motion.retry(session.api, range)
+        if (events is Remote.Failed) retryEvents()
     }
     val sorted = (events as? Remote.Ready)?.value.orEmpty()
     val url = session.api.vodUrl(camera.name, windowStart, windowEnd)
@@ -201,6 +236,7 @@ private fun TimelinePlayback(
         timelineCamera = camera.name,
         continueAtEnd = canContinue,
         onDeferredRewind = { rewindRequested = true },
+        onRetry = retryTimelineData,
         onEnded = {
             if (!scrubbing && playFrom == windowStart) {
                 known?.let { at.longValue = it.wallAt(it.totalMs).toLong().coerceAtMost(latest) }
@@ -215,6 +251,7 @@ private fun TimelinePlayback(
         playback.noRecording = empty
         if (empty) {
             playback.error = null
+            playback.playerError = null
             playback.player.stop()
         }
     }
@@ -224,9 +261,16 @@ private fun TimelinePlayback(
             if (!following) resolvedFor = windowStart
             return@LaunchedEffect
         }
+        var lastFailure: Failure? = null
         val fetchSpans: suspend (Long, Long) -> List<RecordingSpan>? = { after, before ->
-            val reply = loadRemote({ sessionLost() }) { readSpans(session.api, camera.name, after, before) }
-            (reply as? Remote.Ready)?.value
+            when (val reply = loadRemote({ sessionLost() }) { readSpans(session.api, camera.name, after, before) }) {
+                is Remote.Ready -> reply.value
+                is Remote.Failed -> {
+                    lastFailure = reply.failure
+                    null
+                }
+                Remote.Loading -> null
+            }
         }
         if (following) {
             val next = firstPlayableWindow(lookup, end, fetchSpans)
@@ -250,8 +294,14 @@ private fun TimelinePlayback(
             return@LaunchedEffect
         }
         val fetchEarlier: suspend (Long, Long) -> List<RecordingSpan>? = { after, before ->
-            val reply = loadRemote({ sessionLost() }) { session.api.coverageSpans(camera.name, after, before) }
-            (reply as? Remote.Ready)?.value
+            when (val reply = loadRemote({ sessionLost() }) { session.api.coverageSpans(camera.name, after, before) }) {
+                is Remote.Ready -> reply.value
+                is Remote.Failed -> {
+                    lastFailure = reply.failure
+                    null
+                }
+                Remote.Loading -> null
+            }
         }
         val result = resolveTimelineWindow(lookup, from, end, preferLatest, FIVE_MINUTES, fetchEarlier, fetchSpans)
         if (playFrom != windowStart || advance) return@LaunchedEffect
@@ -260,6 +310,7 @@ private fun TimelinePlayback(
             is CoverageLookup.Playable -> {
                 val next = result.clock
                 if (!next.isLinear) preferLatest = false
+                coverageFailure = if (next.isLinear) lastFailure ?: Failure.Other else null
                 clock = next
                 gap = null
                 if (!scrubbing && (next.from != playFrom || at.longValue == playFrom)) at.longValue = next.wallAt(0).toLong()
@@ -267,6 +318,7 @@ private fun TimelinePlayback(
             }
             is CoverageLookup.Gap -> {
                 preferLatest = false
+                coverageFailure = null
                 clock = null
                 gap = result
             }
@@ -287,7 +339,11 @@ private fun TimelinePlayback(
             playFrom == at.longValue -> {
                 if (gap == null) {
                     playback.player.seekTo(0)
-                    if (playback.error != null) playback.retry()
+                    if (playback.error != null) {
+                        playback.performRetry()
+                    } else if (clock?.isLinear == true) {
+                        coverageAttempt++
+                    }
                 }
             }
             else -> {
@@ -303,11 +359,18 @@ private fun TimelinePlayback(
     val activeGap = gap
     val nearLiveEdge = now - windowEnd <= LIVE_RETRY_SECONDS
     val retryCoverage: () -> Unit = {
-        coverageAttempt++
+        retryTimelineData()
         if (playback.error != null) playback.retry()
     }
     val lookupFailed = activeGap == null && !resolvingCoverage && clock?.isLinear == true
-    val videoShowsLookupFailure = lookupFailed && playback.error != null && missingPlaylist(playback.player.playerError)
+    val playerError = playback.playerError ?: playback.player.playerError
+    val missing = playback.error != null && missingPlaylist(playerError)
+    val playerUnreachable = playback.error != null && isUnreachablePlaybackError(playerError)
+    val coverageUnreachable = lookupFailed && coverageFailure?.isUnreachable == true
+    val videoShowsUnreachable = activeGap == null && (playerUnreachable || (missing && coverageUnreachable))
+    val videoShowsRetryableError = activeGap == null && playback.error != null &&
+        (!missing || (!resolvingCoverage && (lookupFailed || nearLiveEdge)))
+    val showTimesUnavailable = activeGap == null && clock?.isLinear == true && !videoShowsRetryableError
     val missingVideo: (@Composable () -> Unit)? = when {
         activeGap != null -> {
             {
@@ -330,12 +393,14 @@ private fun TimelinePlayback(
         resolvingCoverage -> {
             { TimelineCheckingVideo() }
         }
-        clock?.isLinear == true -> {
+        lookupFailed -> {
             {
                 TimelineVideoMessage(
-                    icon = Icons.Outlined.ErrorOutline,
+                    icon = if (coverageUnreachable) Icons.Outlined.CloudOff else Icons.Outlined.ErrorOutline,
                     iconTint = Palette.Alert,
-                    message = stringResource(R.string.timeline_lookup_failed),
+                    message = stringResource(
+                        if (coverageUnreachable) R.string.status_cant_reach else R.string.timeline_lookup_failed,
+                    ),
                     actionLabel = stringResource(R.string.retry),
                     onAction = retryCoverage,
                 )
@@ -369,18 +434,18 @@ private fun TimelinePlayback(
         detailsKey = camera.name,
         missingVideo = missingVideo,
         fullscreenDetails = true,
-        revealDetails = vm.clips.available && clock?.isLinear == true,
+        revealDetails = vm.clips.available && showTimesUnavailable,
     ) {
-        if (clock?.isLinear == true && !videoShowsLookupFailure) {
+        if (showTimesUnavailable) {
             RetryLine(stringResource(R.string.timeline_times_unavailable), RetryGroup, onRetry = retryCoverage)
         }
         if (compact) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) { picker() }
+                Column(Modifier.weight(1f)) { picker(videoShowsUnreachable) }
                 PlayheadClock(position, day.date.takeUnless { rolling })
             }
         } else {
-            picker()
+            picker(videoShowsUnreachable)
             PlayheadClock(position, day.date.takeUnless { rolling })
         }
         val clipKey = timelineClipKey(camera.name)
@@ -400,11 +465,13 @@ private fun TimelinePlayback(
             },
             onRelease = play,
         )
-        if (motion is Remote.Failed) {
+        val motionFailed = motion as? Remote.Failed
+        if (motionFailed != null && !(videoShowsUnreachable && motionFailed.failure.isUnreachable)) {
             RetryLine(stringResource(R.string.rev_motion_unavailable), RetryGroup) { vm.motion.retry(session.api, range) }
         }
-        if (events is Remote.Failed) {
-            RetryLine(stringResource(R.string.timeline_events_unavailable), RetryGroup) { eventAttempt++ }
+        val eventsFailed = events as? Remote.Failed
+        if (eventsFailed != null && !(videoShowsUnreachable && eventsFailed.failure.isUnreachable)) {
+            RetryLine(stringResource(R.string.timeline_events_unavailable), RetryGroup, onRetry = retryEvents)
         }
         if (marksCut(sorted)) {
             Text(stringResource(R.string.timeline_events_capped), style = MaterialTheme.typography.bodySmall, color = Palette.TextSecondary)

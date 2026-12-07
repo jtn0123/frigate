@@ -68,6 +68,10 @@ class TimelineGapsTest {
 
     @Volatile private var daysReply = json("""[{"day":"$day"},{"day":"$olderDay"}]""")
 
+    @Volatile private var reviewReply = json("[]")
+
+    @Volatile private var motionReply = json("[]")
+
     /** Recorded for 100 seconds from 7000 seconds ago, then nothing for 900 seconds, then 1000 seconds more. */
     private val recorded = listOf(now - 7000.0 to now - 6900.0, now - 6000.0 to now - 5000.0)
 
@@ -96,8 +100,8 @@ class TimelineGapsTest {
                 path == "/api/driveway/recordings/summary" -> daysReply
                 path.startsWith("/api/driveway/recordings") -> recordings(request).also { coverageRequests += request.url }
                 path == "/api/fork/app/config" -> json("""{"cameras": {"driveway": {"friendly_name": "Driveway"}}}""")
-                path == "/api/review" -> json("[]")
-                path == "/api/review/activity/motion" -> json("[]")
+                path == "/api/review" -> reviewReply
+                path == "/api/review/activity/motion" -> motionReply
                 else -> null
             }
         }
@@ -300,14 +304,18 @@ class TimelineGapsTest {
             if (after == yesterdayStart && failBackward.get()) json("{}", 503) else coverageFor(allSpans, request)
         }
         previousDayButton().performClick()
-        val failedMessage = "Could not check recordings on the server."
+        val failedMessage = "Can't reach Frigate"
         compose.awaitText(failedMessage)
+        compose.onAllNodesWithText(failedMessage).assertCountEquals(1)
+        compose.onAllNodesWithText("Retry").assertCountEquals(1)
+        compose.onNodeWithText("Could not load recording times").assertDoesNotExist()
         compose.onNodeWithText("This recording is not on the server.").assertDoesNotExist()
         compose.onNodeWithText("No recording at this time").assertDoesNotExist()
 
         failBackward.set(false)
         compose.onNode(hasText("Retry") and hasAnySibling(hasText(failedMessage))).performClick()
         awaitAt(eveningEnd.toLong() - 300)
+        compose.onNodeWithText(failedMessage).assertDoesNotExist()
         compose.onNodeWithText("No recording at this time").assertDoesNotExist()
         compose.awaitMain { vodRequests.any { it.contains("/start/${eveningEnd.toLong() - 300}/") } }
     }
@@ -388,7 +396,7 @@ class TimelineGapsTest {
             }
         }
         show(now - 7000) { request ->
-            if (failing.get()) json("{}", 503) else coverageFor(recorded, request)
+            if (failing.get()) json("{}", 500) else coverageFor(recorded, request)
         }
         val failedMessage = "Could not check recordings on the server."
         compose.awaitText(failedMessage)
@@ -400,6 +408,127 @@ class TimelineGapsTest {
         compose.awaitMain { vodRequests.any { it.contains("/start/${now - 7000}/") } }
         compose.onNodeWithText(failedMessage).assertDoesNotExist()
         compose.onNodeWithText("This recording is not on the server.").assertDoesNotExist()
+    }
+
+    @Test
+    fun unreachableServerInGapShowsSingleNoticeAndRecoversOnFirstRetry() {
+        val unreachable = AtomicBoolean(false)
+        val gapVod = vodFor(recorded)
+        vodReply = { path ->
+            if (unreachable.get()) {
+                MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build()
+            } else {
+                gapVod(path)
+            }
+        }
+        show(now - 6000) { request ->
+            if (unreachable.get()) {
+                MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build()
+            } else {
+                coverageFor(recorded, request)
+            }
+        }
+        awaitAt(now - 6000)
+        val requestsBeforeOutage = coverageRequests.size
+
+        // Server becomes unreachable, then the user scrubs forward past the last footage into a gap.
+        unreachable.set(true)
+        val node = compose.onNodeWithContentDescription("Timeline").performScrollTo().fetchSemanticsNode()
+        val forward = node.config[SemanticsActions.CustomActions].first { it.label == "Forward 1 hour" }
+        compose.runOnIdle { forward.action() }
+
+        compose.awaitMain(what = "coverage and player both fail during outage") {
+            coverageRequests.size > requestsBeforeOutage && players.single().playerError != null
+        }
+        compose.awaitText("Can't reach Frigate")
+        compose.onAllNodesWithText("Can't reach Frigate").assertCountEquals(1)
+        compose.onAllNodesWithText("Retry").assertCountEquals(1)
+        compose.onNodeWithText("Could not connect to the server.").assertDoesNotExist()
+        compose.onNodeWithText("Could not load recording times").assertDoesNotExist()
+        compose.onNodeWithText("Could not check recordings on the server.").assertDoesNotExist()
+
+        // Server returns: a single Retry resolves the gap cleanly without a second Retry.
+        unreachable.set(false)
+        compose.onNodeWithText("Retry").performClick()
+
+        compose.awaitText("No recording at this time")
+        compose.onNodeWithText("Go to last recording").assertExists()
+        compose.onNodeWithText("Can't reach Frigate").assertDoesNotExist()
+        compose.onNodeWithText("Could not check recordings on the server.").assertDoesNotExist()
+        compose.onAllNodesWithText("Retry").assertCountEquals(0)
+
+        compose.onNodeWithText("Go to last recording").performClick()
+        awaitAt(now - 5300)
+        compose.awaitMain { vodRequests.any { it.contains("/start/${now - 5300}/") } }
+    }
+
+    @Test
+    fun unreachableServerOnTimelineOpenShowsSingleNoticeAndRecoversOnFirstRetry() {
+        val unreachable = AtomicBoolean(true)
+        daysReply = json("{}", 503)
+        reviewReply = json("{}", 503)
+        motionReply = json("{}", 503)
+        vodReply = { path ->
+            if (unreachable.get()) {
+                json("{}", 503)
+            } else {
+                MockResponse.Builder().onResponseStart(SocketEffect.Stall).build().also { vodRequests += path }
+            }
+        }
+        show(now - 7000) { request ->
+            if (unreachable.get()) json("{}", 503) else coverageFor(recorded, request)
+        }
+        compose.awaitMain(what = "player and coverage fail while unreachable") {
+            coverageRequests.isNotEmpty() && players.single().playerError != null
+        }
+        compose.awaitText("Can't reach Frigate")
+        compose.onAllNodesWithText("Can't reach Frigate").assertCountEquals(1)
+        compose.onAllNodesWithText("Retry").assertCountEquals(1)
+        compose.onNodeWithText("Could not connect to the server.").assertDoesNotExist()
+        compose.onNodeWithText("Could not load recording times").assertDoesNotExist()
+        compose.onNodeWithText("Could not load recorded days").assertDoesNotExist()
+        compose.onNodeWithText("Motion unavailable").assertDoesNotExist()
+        compose.onNodeWithText("Could not load events").assertDoesNotExist()
+
+        // Server returns: one Retry reloads video, coverage, recorded days, motion, and events.
+        daysReply = json("""[{"day":"$day"},{"day":"$olderDay"}]""")
+        reviewReply = json("[]")
+        motionReply = json("[]")
+        unreachable.set(false)
+        compose.onNodeWithText("Retry").performClick()
+
+        compose.awaitMain { vodRequests.any { it.contains("/start/${now - 7000}/") } }
+        compose.onNodeWithText("Can't reach Frigate").assertDoesNotExist()
+        compose.onAllNodesWithText("Retry").assertCountEquals(0)
+        previousDayButton()
+    }
+
+    @Test
+    fun unreachablePlayerWithKnownCoverageShowsSingleNoticeAndRecoversOnFirstRetry() {
+        val vodUnreachable = AtomicBoolean(true)
+        vodReply = { path ->
+            if (vodUnreachable.get()) {
+                MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build()
+            } else {
+                MockResponse.Builder().onResponseStart(SocketEffect.Stall).build().also { vodRequests += path }
+            }
+        }
+        show(now - 7000) { coverageFor(recorded, it) }
+        awaitAt(now - 7000)
+        compose.awaitText("Can't reach Frigate")
+        compose.onAllNodesWithText("Can't reach Frigate").assertCountEquals(1)
+        compose.onAllNodesWithText("Retry").assertCountEquals(1)
+        compose.onNodeWithText("Could not connect to the server.").assertDoesNotExist()
+        compose.onNodeWithText("Could not load recording times").assertDoesNotExist()
+        val coverageCallsBeforeRetry = coverageRequests.size
+
+        vodUnreachable.set(false)
+        compose.onNodeWithText("Retry").performClick()
+
+        compose.awaitMain { vodRequests.any { it.contains("/start/${now - 7000}/") } }
+        compose.onNodeWithText("Can't reach Frigate").assertDoesNotExist()
+        compose.onAllNodesWithText("Retry").assertCountEquals(0)
+        assertEquals(coverageCallsBeforeRetry, coverageRequests.size)
     }
 
     @Test
