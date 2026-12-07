@@ -573,7 +573,8 @@ class OutageSpeedAndRouteTest {
         val lotDesc = compose.onNode(hasContentDescription("Lot", substring = true))
             .fetchSemanticsNode().config[SemanticsProperties.ContentDescription].single()
         assertFalse(lotDesc, "Can't reach Frigate" in lotDesc)
-        assertFalse(lotDesc, "No activity in 24h" in lotDesc)
+        assertTrue(lotDesc, "No activity in 24h" in lotDesc)
+        compose.onNodeWithText("No activity in 24h", useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithText("Person", substring = true, useUnmergedTree = true).assertIsDisplayed()
     }
 

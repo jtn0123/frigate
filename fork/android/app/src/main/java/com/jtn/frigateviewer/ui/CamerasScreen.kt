@@ -191,6 +191,7 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
                                         },
                                         compact = columns > 1,
                                         trackReviews = vm.trackReviews,
+                                        hasReviews = vm.reviews is Remote.Ready,
                                         outage = serverUnreachable,
                                         onClick = { vm.nav.openCamera(camera.name) },
                                     )
@@ -216,6 +217,7 @@ internal fun CameraTile(
     trackReviews: Boolean,
     capped: Boolean = false,
     visible: Boolean = true,
+    hasReviews: Boolean = false,
     outage: Boolean = false,
     onClick: () -> Unit,
 ) {
@@ -232,7 +234,8 @@ internal fun CameraTile(
             timeAgo(latest.startTime, nowMillis).resolve(),
         )
     } ?: when {
-        repeatedNotice -> null
+        repeatedNotice && !hasReviews -> null
+        repeatedNotice -> stringResource(if (capped) R.string.status_no_matches else R.string.camera_tile_no_activity)
         activityNotice != null -> activityNotice.resolve()
         else -> stringResource(if (capped) R.string.status_no_matches else R.string.camera_tile_no_activity)
     }

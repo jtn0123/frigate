@@ -153,11 +153,12 @@ class StartupScreenshotTest {
         val vm = viewModel(store, remote)
         compose.setContent { FrigateTheme { App(vm) } }
         compose.awaitText("Frigate is unreachable.", substring = true)
-        val retry = compose.onNodeWithText("Retry", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithText("Retry").assertDoesNotExist()
+        val wifiMan = compose.onNodeWithText("Open WiFiman", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         val log = compose.onNodeWithText("Connection log", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-        org.junit.Assert.assertEquals(log.left, retry.left, 1f)
+        org.junit.Assert.assertEquals(log.left, wifiMan.left, 1f)
         val status = compose.onNodeWithText("Frigate is unreachable.", substring = true).fetchSemanticsNode().boundsInRoot
-        org.junit.Assert.assertEquals(status.left, retry.left, 1f)
+        org.junit.Assert.assertEquals(status.left, wifiMan.left, 1f)
         compose.onRoot().captureRoboImage(roborazziOptions = ScreenshotTest.options)
     }
 

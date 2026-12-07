@@ -380,19 +380,23 @@ private fun merge(current: List<ReviewItem>, fresh: List<ReviewItem>, cutoff: Do
  * unreviewed alerts remain anywhere in the day.
  */
 internal fun ReviewStore.headerDetail(trackReviews: Boolean, notice: UiText? = listNotice): UiText? {
+    if (listReviews !is Remote.Ready) return notice
+    if (!trackReviews) return null
     val counts = this.counts
-    val otherCameraAlerts = (unreviewedDayAlerts - unreviewedScopeAlerts).coerceAtLeast(0)
+    val otherCameraAlerts = if (listFetches.capped) 0 else (unreviewedDayAlerts - unreviewedScopeAlerts).coerceAtLeast(0)
     return when {
-        listReviews !is Remote.Ready -> notice
-        !trackReviews -> null
         counts.unreviewed > 0 -> uiPlural(R.plurals.rev_subtitle_to_review, counts.unreviewed)
         severity == Severity.DETECTION && unreviewedScopeAlerts > 0 ->
             uiPlural(R.plurals.alerts_to_review, unreviewedScopeAlerts)
+        otherCameraAlerts > 0 -> uiPlural(R.plurals.rev_subtitle_other_camera_alerts, otherCameraAlerts)
         notice != null -> notice
         listFetches.capped -> null
-        otherCameraAlerts > 0 -> uiPlural(R.plurals.rev_subtitle_other_camera_alerts, otherCameraAlerts)
-        severity == Severity.ALERT && counts.alerts == 0 -> uiText(R.string.rev_empty_alerts)
-        severity == Severity.DETECTION && counts.detections == 0 -> uiText(R.string.rev_empty_detections)
-        else -> uiText(R.string.rev_subtitle_caught_up)
+        else -> emptyHeaderDetail(counts)
     }
+}
+
+private fun ReviewStore.emptyHeaderDetail(counts: ReviewCounts): UiText = when {
+    severity == Severity.ALERT && counts.alerts == 0 -> uiText(R.string.rev_empty_alerts)
+    severity == Severity.DETECTION && counts.detections == 0 -> uiText(R.string.rev_empty_detections)
+    else -> uiText(R.string.rev_subtitle_caught_up)
 }

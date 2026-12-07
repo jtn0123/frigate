@@ -364,7 +364,7 @@ class AppViewModel(
         }
     }
 
-    private val form = ViewerLogin(viewModelScope, signIn, { savedSettings }, checks::route) { result, route ->
+    private val form = ViewerLogin(viewModelScope, signIn, { savedSettings }, checks::route, remoteAccess) { result, route ->
         startSession(saveLogin(result.settings), LoginConfig(result.config, route))
     }
     val pendingCertificate get() = form.pendingCertificate

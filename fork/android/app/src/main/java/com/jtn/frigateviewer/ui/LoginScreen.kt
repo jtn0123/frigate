@@ -171,15 +171,19 @@ fun LoginScreen(vm: AppViewModel) {
                     )
                 }
             }
-            LoginRemoteHelp(vm, connect)
-            vm.loginError?.let {
-                Text(
-                    it.resolve(),
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodyMedium,
-                    // Read out when it appears, as the focus is still on the button or keyboard.
-                    modifier = Modifier.padding(horizontal = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
-                )
+            if (vm.loginError != null || vm.hasLoginRemoteHelp) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    vm.loginError?.let {
+                        Text(
+                            it.resolve(),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodyMedium,
+                            // Read out when it appears, as the focus is still on the button or keyboard.
+                            modifier = Modifier.padding(horizontal = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                        )
+                    }
+                    LoginRemoteHelp(vm, connect)
+                }
             }
             Button(
                 onClick = connect,

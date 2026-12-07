@@ -9,6 +9,7 @@ import com.jtn.frigateviewer.data.InsecureLoginException
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.SignIn
 import com.jtn.frigateviewer.data.SignInResult
+import com.jtn.frigateviewer.tunnel.RemoteAccess
 import com.jtn.frigateviewer.tunnel.RouteDecision
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
@@ -19,6 +20,7 @@ internal class ViewerLogin(
     private val signIn: SignIn,
     private val settings: () -> ServerSettings,
     private val route: () -> RouteDecision,
+    private val remoteAccess: RemoteAccess? = null,
     private val connected: suspend (SignInResult.SignedIn, RouteDecision) -> Unit,
 ) {
     var loginError by mutableStateOf<UiText?>(null)
@@ -54,6 +56,7 @@ internal class ViewerLogin(
         loginError = null
         scope.launch {
             try {
+                remoteAccess?.takeIf { it.unreachable }?.check(reusePending = true)?.join()
                 val loginRoute = route()
                 val result = signIn.signIn(settings(), url, user, password, selfSignedCert, trustedFingerprint, consentKey)
                 when (result) {

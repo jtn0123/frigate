@@ -14,7 +14,8 @@ import com.jtn.frigateviewer.data.ResourceRefused
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.failureOf
 import java.io.IOException
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The server's live feed: what each camera sees right now, new and changed
@@ -65,9 +66,22 @@ class LiveFeed(
     /** True when [signal] was recorded during the currently confirmed outage. */
     internal fun matchesConfirmedOutage(signal: Int): Boolean = outageConfirmed && signal == outageSignal
 
+    @Volatile
     private var consecutiveUnreachable = 0
     private var handledOutageSignal = 0
     private var sessionApi: FrigateApi? = null
+    private val retryWake = Channel<Unit>(Channel.CONFLATED)
+
+    /**
+     * Another live request just proved the server is reachable while the feed may still be
+     * sleeping in reconnect backoff: clear the previous outage confirmation and reconnect now.
+     */
+    fun onServerReachable() {
+        if (connected) return
+        consecutiveUnreachable = 0
+        outageConfirmed = false
+        retryWake.trySend(Unit)
+    }
 
     /** Returns true once for each new [outageSignal] while disconnected, so re-entering Cameras does not re-trigger. */
     internal fun consumeOutageSignal(): Boolean {
@@ -98,6 +112,7 @@ class LiveFeed(
                         consecutiveUnreachable = 0
                         outageConfirmed = false
                         handledOutageSignal = outageSignal
+                        retryWake.tryReceive()
                         onCommands(event.commands)
                         pause = RETRY_MIN_MS
                         if (!first) onReconnect()
@@ -120,8 +135,8 @@ class LiveFeed(
                 onCommands(null)
             }
             recordDisconnect(wasConnected, failedUnreachable)
-            delay(pause)
-            pause = (pause * 2).coerceAtMost(RETRY_MAX_MS)
+            val woke = withTimeoutOrNull(pause) { retryWake.receive() } != null
+            pause = if (woke) RETRY_MIN_MS else (pause * 2).coerceAtMost(RETRY_MAX_MS)
         }
     }
 
