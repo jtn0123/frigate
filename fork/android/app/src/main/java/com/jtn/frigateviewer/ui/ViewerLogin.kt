@@ -73,10 +73,10 @@ internal class ViewerLogin(
             } catch (e: InsecureLoginException) {
                 loginError = uiText(R.string.login_insecure_http, e.host)
             } catch (e: IOException) {
-                loginError = describeError(e)
+                loginError = describeLoginError(e)
             } catch (e: IllegalArgumentException) {
                 // An address that cannot be parsed, or a reply that is not Frigate's.
-                loginError = describeError(e)
+                loginError = describeLoginError(e)
             } finally {
                 loggingIn = false
             }

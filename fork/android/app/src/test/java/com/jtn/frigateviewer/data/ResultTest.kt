@@ -7,7 +7,11 @@ import java.net.ProtocolException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.security.cert.CertPathValidatorException
+import java.security.cert.CertificateException
+import javax.net.ssl.SSLException
 import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.SerializationException
 import mockwebserver3.MockResponse
@@ -33,7 +37,6 @@ class ResultTest {
         assertEquals(Failure.Timeout, failureOf(SocketTimeoutException("slow")))
         assertEquals(Failure.Forbidden, failureOf(HttpException(403, FrigateApi.NOT_ALLOWED)))
         assertEquals(Failure.Http(500, "/api/review"), failureOf(HttpException(500, "HTTP 500", "/api/review")))
-        assertEquals(Failure.CertificateRejected, failureOf(SSLHandshakeException("untrusted")))
         assertEquals(Failure.InvalidAddress, failureOf(InvalidAddressException()))
         assertEquals(Failure.Other, failureOf(IOException("odd")))
         assertEquals(Failure.Other, failureOf(IOException()))
@@ -56,6 +59,19 @@ class ResultTest {
     }
 
     @Test
+    fun onlyTrustFailuresAreCertificateErrors() {
+        for (cause in listOf(CertificateException(), CertPathValidatorException(), SSLPeerUnverifiedException("hostname"))) {
+            assertEquals(Failure.CertificateRejected, failureOf(cause))
+            assertEquals(Failure.CertificateRejected, failureOf(SSLHandshakeException("handshake").apply { initCause(cause) }))
+        }
+        for (cause in listOf(EOFException(), SocketException("reset"), ConnectException("refused"), null)) {
+            val closed = SSLHandshakeException("Connection closed by peer").apply { initCause(cause) }
+            assertEquals(Failure.Offline, failureOf(closed))
+            assertEquals(Failure.Offline, failureOf(IOException("connect", closed)))
+        }
+    }
+
+    @Test
     fun onlyAnExpiredSessionOrACertificateToCheckEndTheSession() {
         assertTrue(Failure.SessionExpired.endsSession)
         assertTrue(Failure.CertificateChanged.endsSession)
@@ -74,7 +90,8 @@ class ResultTest {
 
     @Test
     fun aDroppedConnectionIsOfflineEvenWhenTheNetworkLibraryWrapsIt() {
-        for (cause in listOf(SocketException("reset"), EOFException(), ProtocolException())) {
+        val tlsReset = SSLException("Read error: Connection reset by peer")
+        for (cause in listOf(SocketException("reset"), EOFException(), ProtocolException(), tlsReset)) {
             assertEquals(Failure.Offline, failureOf(cause))
             assertEquals(Failure.Offline, failureOf(IOException("connection failed", cause)))
         }

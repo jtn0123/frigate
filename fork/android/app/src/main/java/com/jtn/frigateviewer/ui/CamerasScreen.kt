@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.Camera
 import com.jtn.frigateviewer.data.CameraActivity
+import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ReviewItem
@@ -82,10 +83,15 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
                 )
             }
         }
-        TabSheet {
+        val rejected = Remote.Failed(Failure.CertificateRejected)
+        TabSheet(scrollable = vm.cameras == rejected && vm.remoteAccess?.unreachable == true) {
             if (showCameraRemoteHelp(vm)) return@TabSheet
-            ActivityNotice(vm)
-            RemoteContent(vm.cameras, onRetry = vm::refreshCameras, placeholder = { CameraGridSkeleton(columns) }) { list ->
+            val sameCertificateError = vm.cameras == rejected && vm.reviews == rejected
+            if (!sameCertificateError) ActivityNotice(vm)
+            RemoteContent(vm.cameras, onRetry = {
+                vm.refreshCameras()
+                if (sameCertificateError) vm.refreshReviews()
+            }, placeholder = { CameraGridSkeleton(columns) }) { list ->
                 PullToRefreshBox(
                     isRefreshing = vm.cameraStatus.refreshing || vm.refreshingReviews,
                     onRefresh = {

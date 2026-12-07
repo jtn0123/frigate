@@ -7,10 +7,17 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.lifecycle.viewModelScope
+import com.jtn.frigateviewer.data.Failure
+import com.jtn.frigateviewer.data.FrigateApi
+import com.jtn.frigateviewer.data.Remote
+import com.jtn.frigateviewer.data.buildHttpClient
+import javax.net.ssl.SSLPeerUnverifiedException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import mockwebserver3.junit4.MockWebServerRule
 import org.junit.After
 import org.junit.Assert.assertNotNull
@@ -43,13 +50,35 @@ class SignOutTest {
     }
 
     @Test
+    fun camerasRetriesBothReadsAfterCancellingSignOut() {
+        val vm = compose.showApp(serverRule.server, temp.root, scope, settings = { it.copy(username = "admin", token = "jwt1") }) { req ->
+            if (req.url.encodedPath == "/api/profile") json("""{"username":"admin","role":"admin"}""") else null
+        }
+        val rejected = Remote.Failed(Failure.CertificateRejected)
+        val client = buildHttpClient(null, null).newBuilder().addInterceptor { throw SSLPeerUnverifiedException("hostname") }.build()
+        val api = FrigateApi(client, serverRule.server.url("/").toString())
+        compose.runOnIdle {
+            vm.reviewStore.refresh(api)
+            vm.viewModelScope.launch { vm.startup.update(vm.session!!.settings, rejected, null, foreground = true) }
+        }
+        compose.awaitMain { vm.cameras == rejected && vm.reviews == rejected }
+        compose.onNodeWithText("Could not verify the server's certificate").assertExists()
+        compose.onNodeWithText("Sign out").performScrollTo().performClick()
+        compose.runOnIdle { assertNotNull(vm.session) }
+        compose.onNodeWithText("Sign out?").assertExists()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.onNodeWithText("Retry").performScrollTo().performClick()
+        compose.awaitMain(what = "camera list and activity recovered") { vm.cameras is Remote.Ready && vm.reviews is Remote.Ready }
+    }
+
+    @Test
     fun cancelKeepsTheSession() {
         val vm = show()
 
         compose.onNodeWithText("Sign out").performScrollTo().performClick()
         compose.onNodeWithText("Sign out?").assertExists()
         compose.onNodeWithText(
-            "Open screens close, and you sign in again to see your cameras. Saved clips and pictures stay in your gallery.",
+            "Open screens close so you can connect again. Saved clips and pictures stay in your gallery.",
         ).assertExists()
         compose.onNodeWithText("Cancel").performClick()
 

@@ -58,22 +58,25 @@ internal fun showCameraRemoteHelp(vm: AppViewModel): Boolean {
     val remote = vm.remoteAccess
     val cameras = (vm.cameras as? Remote.Ready)?.value
     if (remote != null) ObserveCameraPictures(vm, remote, cameras)
-    val failure = (vm.cameras as? Remote.Failed)?.takeIf { it.failure in NETWORK_FAILURES || remote?.unreachable == true }
+    val failure = (vm.cameras as? Remote.Failed)?.takeIf {
+        it.failure in NETWORK_FAILURES || remote?.unreachable == true
+    }
     val cachedAt = vm.cameraStatus.cachedAt
     val message = if (vm.cameraStatus.refreshing) R.string.status_saved_cameras else R.string.status_cameras_cached
     val restored = cachedAt != null && vm.startup.confirmed == null
     val routeBlocked = remote?.unreachable == true && (vm.cameras == Remote.Loading || restored)
     if (remote != null && (failure != null || routeBlocked)) {
+        val showOnlyRoute = cameras == null && failure?.failure != Failure.CertificateRejected
         Column(
-            (if (cameras == null) Modifier.fillMaxSize() else Modifier.fillMaxWidth()).padding(horizontal = 20.dp, vertical = 16.dp),
+            (if (showOnlyRoute) Modifier.fillMaxSize() else Modifier.fillMaxWidth()).padding(horizontal = 20.dp, vertical = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
         ) {
-            if (failure != null) Text(failure.text.resolve(), textAlign = TextAlign.Center)
+            if (showOnlyRoute && failure != null) Text(failure.text.resolve(), textAlign = TextAlign.Center)
             if (cachedAt != null) CachedCameraText(message, cachedAt, TextAlign.Center)
             RouteHelp(remote, centered = true)
         }
-        return cameras == null
+        return showOnlyRoute
     }
     if (cachedAt != null) {
         if (remote?.unreachable == true) {
@@ -133,7 +136,7 @@ internal fun LoginRemoteHelp(vm: AppViewModel, retry: () -> Unit) {
     }
 }
 
-private val RemoteAccess.unreachable get() = status == TunnelStatus.ExternalUnavailable || status == TunnelStatus.FrigateUnreachable ||
+internal val RemoteAccess.unreachable get() = status == TunnelStatus.ExternalUnavailable || status == TunnelStatus.FrigateUnreachable ||
     status == TunnelStatus.OtherVpnInTheWay || status == TunnelStatus.NeedsPermission || status == TunnelStatus.NoNetwork ||
     status is TunnelStatus.Failed
 

@@ -167,7 +167,7 @@ fun Throwable.certificateChange(): CertificateChangedException? = findCause(Cert
 /** The [CertificateUntrustedException] behind a failed connection, found like [certificateChange]. */
 fun Throwable.untrustedCertificate(): CertificateUntrustedException? = findCause(CertificateUntrustedException::class.java)
 
-private fun <T : Throwable> Throwable.findCause(type: Class<T>, depth: Int = 0): T? = when {
+internal fun <T : Throwable> Throwable.findCause(type: Class<T>, depth: Int = 0): T? = when {
     type.isInstance(this) -> type.cast(this)
     depth > MAX_CAUSE_DEPTH -> null
     else -> (listOfNotNull(cause) + suppressed).firstNotNullOfOrNull { it.findCause(type, depth + 1) }

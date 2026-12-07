@@ -224,6 +224,7 @@ private fun SignedIn(vm: AppViewModel, session: Session) {
             LocalSnapshots provides vm.snapshots,
             LocalSnapshotIntervals provides rememberSnapshotIntervals(vm.remoteAccess?.status),
             LocalSessionLost provides sessionLost,
+            LocalSessionExit provides confirmedSessionExit(session.settings.username.isEmpty(), vm::logout),
             LocalObjectAttributes provides vm.reviewStore.objectAttributes,
             LocalReviewPeek provides remember(session) { ReviewPeek() },
         ) {

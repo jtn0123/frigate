@@ -62,8 +62,11 @@ val Failure.text: UiText
         Failure.Other -> uiText(R.string.failure_unknown)
     }
 
-/** A short, user-facing reason for a failed request. */
-fun describeError(e: Exception): UiText = failureOf(e).text
+/** At sign-in the user can choose to check a self-signed certificate. */
+fun describeLoginError(e: Exception): UiText = when (val failure = failureOf(e)) {
+    Failure.CertificateRejected -> uiText(R.string.login_certificate_rejected)
+    else -> failure.text
+}
 
 internal val AuthResource.message: Int
     get() = when (this) {

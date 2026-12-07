@@ -167,11 +167,12 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
         }
 
         TabSheet(Modifier.padding(top = 4.dp)) {
-            if (store.listReviews is Remote.Ready) {
+            val reviews = store.listReviews
+            if (reviews is Remote.Ready) {
                 val cachedAt = source.status.cachedAt
                 if (cachedAt != null) CachedUpdateLine(R.string.status_activity_cached, cachedAt, refresh)
             }
-            RemoteContent(store.listReviews, onRetry = refresh, placeholder = { ReviewListSkeleton() }) {
+            RemoteContent(reviews, onRetry = refresh, placeholder = { ReviewListSkeleton() }) {
                 PullToRefreshBox(isRefreshing = source.refreshing, onRefresh = refresh, modifier = Modifier.weight(1f)) {
                     val byDay = remember(items) { items.groupBy { localDate(it.startTime) } }
                     val list = rememberLazyListState()

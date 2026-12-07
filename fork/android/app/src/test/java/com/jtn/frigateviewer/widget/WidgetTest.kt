@@ -252,8 +252,9 @@ class WidgetTest {
 
     private fun assertFailureLayouts(sizes: List<Triple<Int, Int, Int>>) {
         val picture = ready(0).picture
-        val failure = WidgetContent.Failed(Failure.CertificateRejected)
-        val reason = context.getString(R.string.failure_certificate_rejected)
+        // Exercise truncation with a message that still fills the largest layout.
+        val failure = WidgetContent.Failed(Failure.BadResponse)
+        val reason = context.getString(R.string.failure_bad_response)
         for ((width, height, lines) in sizes) {
             setWidgetSize(width, height)
             val widget = views(context, 7, choice, failure, picture, now = picture.fetchedAt)
