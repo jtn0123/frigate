@@ -130,7 +130,6 @@ kotlin {
 
 dependencies {
     constraints {
-        implementation(libs.guava.android)
         // Lint runs its own copy of the Android SDK tools.
         add("androidLintTool", libs.guava.jre)
         add("androidLintTool", libs.bcprov)
@@ -139,6 +138,7 @@ dependencies {
         add("androidLintTool", libs.httpclient)
     }
 
+    implementation(libs.guava.android)
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)
     implementation(libs.compose.ui.tooling.preview)

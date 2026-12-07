@@ -1,10 +1,10 @@
 package com.jtn.frigateviewer.tunnel
 
 import androidx.compose.runtime.mutableStateListOf
+import com.google.common.net.InetAddresses
 import com.jtn.frigateviewer.AppPattern
 import java.net.Inet6Address
 import java.net.InetAddress
-import java.net.UnknownHostException
 
 /**
  * What the tunnel did and why, newest last, for the Tunnel log screen and
@@ -104,8 +104,8 @@ fun maskAddresses(text: String): String {
 private fun ipv6(text: String): Inet6Address? {
     if ("::" !in text && text.count { it == ':' } != IPV6_COLONS) return null
     return try {
-        InetAddress.getByName(text) as? Inet6Address
-    } catch (_: UnknownHostException) {
+        InetAddresses.forString(text) as? Inet6Address
+    } catch (_: IllegalArgumentException) {
         null
     }
 }

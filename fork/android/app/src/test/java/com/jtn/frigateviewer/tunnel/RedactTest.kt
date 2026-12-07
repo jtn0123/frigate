@@ -108,6 +108,8 @@ class RedactTest {
 
     @Test
     fun colonsThatAreNotIpv6AddressesStay() {
+        assertEquals("::::", maskAddresses("::::"))
+        assertEquals("an IPv6 address", describeHost("1::2::3"))
         assertEquals("1:2:3", maskAddresses("1:2:3"))
         assertEquals("ratio 16:9", maskAddresses("ratio 16:9"))
         assertEquals("12:00:00 to 13:30:00", maskAddresses("12:00:00 to 13:30:00"))
