@@ -201,7 +201,8 @@ class OutageUiTest {
             compose.onAllNodesWithText("Retry").assertCountEquals(1)
 
             compose.runOnIdle { vm.nav.tab = Tab.REVIEW }
-            compose.awaitText("Last 24 hours · Couldn't update")
+            compose.awaitText("Couldn't update")
+            compose.onNodeWithText("Last 24 hours · 1 to review").assertIsDisplayed()
             compose.onAllNodesWithText("Couldn't update").assertCountEquals(1)
             compose.onAllNodesWithText("Retry").assertCountEquals(1)
             compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()

@@ -1,7 +1,6 @@
 package com.jtn.frigateviewer.ui
 
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -37,19 +37,21 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -60,10 +62,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -96,6 +95,17 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
     var confirmMarkAll by remember { mutableStateOf(false) }
     // Folded days are kept as dates (epoch days), not labels: after midnight "Today" is another day.
     var collapsedDays by rememberSaveable { mutableStateOf(emptyList<Long>()) }
+    var thumbnailRetry by remember { mutableIntStateOf(0) }
+    var hadOutage by remember { mutableStateOf(false) }
+    val outage = store.listNotice != null
+    LaunchedEffect(outage) {
+        if (outage) {
+            hadOutage = true
+        } else if (hadOutage) {
+            hadOutage = false
+            thumbnailRetry++
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
         ReviewHeader(vm, session, unreviewed) { confirmMarkAll = true }
@@ -148,8 +158,13 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
         TabSheet(Modifier.padding(top = 4.dp)) {
             val reviews = store.listReviews
             if (reviews is Remote.Ready) {
-                val cachedAt = source.status.cachedAt
-                if (cachedAt != null && source.olderFailure == null) CachedStatusLine(source.status, cachedAt, refresh)
+                val cachedAt = store.listCachedAt
+                if (cachedAt != null && source.olderFailure == null) {
+                    val now = maxOf(LocalNow.current, source.lastFailedAt ?: 0L)
+                    CompositionLocalProvider(LocalNow provides now) {
+                        CachedStatusLine(source.status, cachedAt, refresh)
+                    }
+                }
             }
             RemoteContent(reviews, onRetry = refresh, placeholder = { ReviewListSkeleton() }) {
                 PullToRefreshBox(isRefreshing = source.refreshing, onRefresh = refresh, modifier = Modifier.weight(1f)) {
@@ -181,6 +196,7 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
                                     session,
                                     imageLoader,
                                     trackReviews = vm.trackReviews,
+                                    retryKey = thumbnailRetry,
                                     onSwipe = { vm.swipeReviewed(item) },
                                 ) {
                                     vm.openEvent(item)
@@ -215,16 +231,10 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
 @Composable
 private fun ReviewHeader(vm: AppViewModel, session: Session, unreviewed: Int, requestMarkAll: () -> Unit) {
     val store = vm.reviewStore
-    val source = store.listFetches
     val zone = ZoneId.systemDefault()
     val today = store.today(LocalNow.current, zone)
     val selectedDay = store.calendar.pickedDay?.let { dayLabel(it, today).resolve() } ?: stringResource(R.string.rev_last_24_hours)
-    val detail = when {
-        store.listNotice != null -> store.listNotice?.resolve()
-        !vm.trackReviews || (source.capped && unreviewed == 0) -> null
-        unreviewed > 0 -> uiPlural(R.plurals.rev_subtitle_to_review, unreviewed).resolve()
-        else -> stringResource(R.string.rev_subtitle_caught_up)
-    }
+    val detail = store.headerDetail(vm.trackReviews)?.resolve()
     val status = detail?.let { stringResource(R.string.review_day_status, selectedDay, it) } ?: selectedDay
     ScreenHeader(
         title = stringResource(R.string.rev_tab_review),
@@ -446,31 +456,36 @@ internal fun SeverityFilterRow(
                         index == options.lastIndex -> RoundedCornerShape(bottomStart = corner, bottomEnd = corner)
                         else -> RectangleShape
                     }
-                    Surface(
-                        selected = isSelected,
-                        onClick = { onSelect(severity) },
-                        modifier = Modifier.semantics { role = Role.RadioButton },
-                        shape = shape,
-                        color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                        contentColor = if (isSelected) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
-                        border = BorderStroke(
-                            SEVERITY_SEGMENT_BORDER,
-                            if (isSelected) Palette.AccentText else MaterialTheme.colorScheme.outline,
-                        ),
-                    ) {
-                        Box(
-                            modifier = Modifier.padding(
+                    val borderColor = if (isSelected) Palette.AccentText else MaterialTheme.colorScheme.outline
+                    val backgroundColor = if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
+                    val contentColor = if (isSelected) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    }
+                    Box(
+                        modifier = Modifier
+                            .background(backgroundColor, shape)
+                            .border(SEVERITY_SEGMENT_BORDER, borderColor, shape)
+                            .clip(shape)
+                            .selectable(
+                                selected = isSelected,
+                                role = Role.RadioButton,
+                                onClick = { onSelect(severity) },
+                            )
+                            .padding(
                                 horizontal = SEVERITY_SEGMENT_HORIZONTAL_PADDING,
                                 vertical = SEVERITY_SEGMENT_VERTICAL_PADDING,
                             ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(label, style = textStyle, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
-                        }
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            label,
+                            style = textStyle,
+                            color = contentColor,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                 }
             },

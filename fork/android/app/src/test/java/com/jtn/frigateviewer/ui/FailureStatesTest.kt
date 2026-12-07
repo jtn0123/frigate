@@ -23,8 +23,19 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import androidx.test.core.app.ApplicationProvider
+import com.jtn.frigateviewer.data.AuthResource
+import com.jtn.frigateviewer.data.RequestCancelled
+import com.jtn.frigateviewer.data.ResourceRefused
+import com.jtn.frigateviewer.data.SessionReconnecting
+import java.io.EOFException
 import java.io.IOException
+import java.net.ProtocolException
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.security.cert.CertificateException
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.SSLException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -187,5 +198,65 @@ class FailureStatesTest {
         val decoding = playbackError(PlaybackException("bad", null, PlaybackException.ERROR_CODE_DECODING_FAILED)).english()
         assertEquals("This recording could not be played.", decoding)
         assertFalse("No raw error code names", "ERROR_CODE" in decoding)
+    }
+
+    @Test
+    fun timelinePlaybackErrorsMapReachabilityToCantReachFrigate() {
+        assertFalse(isUnreachablePlaybackError(null))
+        for (code in listOf(503, 504)) {
+            val error = httpError(code)
+            assertTrue("HTTP $code is unreachable", isUnreachablePlaybackError(error))
+            assertEquals("Can't reach Frigate", timelinePlaybackError(error).english())
+        }
+        for (code in listOf(404, 403, 500)) {
+            val error = httpError(code)
+            assertFalse("HTTP $code is not unreachable", isUnreachablePlaybackError(error))
+            assertFalse("HTTP $code stays non-unreachable during outage", isUnreachablePlaybackError(error, serverUnreachable = true))
+            assertEquals(playbackError(error), timelinePlaybackError(error))
+        }
+        val badGateway = httpError(502)
+        assertFalse("Standalone HTTP 502 keeps clip-not-ready wording", isUnreachablePlaybackError(badGateway))
+        assertEquals(playbackError(badGateway), timelinePlaybackError(badGateway))
+        assertTrue("HTTP 502 with unreachable API counts as unreachable", isUnreachablePlaybackError(badGateway, serverUnreachable = true))
+        assertEquals("Can't reach Frigate", timelinePlaybackError(badGateway, serverUnreachable = true).english())
+        for (
+        code in listOf(
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+        )
+        ) {
+            val error = PlaybackException("down", IOException(), code)
+            assertTrue(isUnreachablePlaybackError(error))
+            assertEquals("Can't reach Frigate", timelinePlaybackError(error).english())
+        }
+        val playerTimeout = PlaybackException("release timeout", null, PlaybackException.ERROR_CODE_TIMEOUT)
+        assertFalse("Player operation timeout is not a network outage", isUnreachablePlaybackError(playerTimeout))
+        for (
+        cause in listOf(
+            UnknownHostException("frigate.local"),
+            SocketTimeoutException("timeout"),
+            SocketException("reset"),
+            EOFException("eof"),
+            ProtocolException("proto"),
+            SSLException("reset"),
+        )
+        ) {
+            val error = PlaybackException("io", cause, PlaybackException.ERROR_CODE_IO_UNSPECIFIED)
+            assertTrue("${cause.javaClass.simpleName} is unreachable", isUnreachablePlaybackError(error))
+            assertEquals("Can't reach Frigate", timelinePlaybackError(error).english())
+        }
+        val certError = PlaybackException(
+            "cert",
+            CertificateException("untrusted"),
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+        )
+        assertFalse(isUnreachablePlaybackError(certError))
+        for (cause in listOf(ResourceRefused(AuthResource.PLAYBACK), SessionReconnecting(), RequestCancelled())) {
+            val error = PlaybackException("auth", cause, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)
+            assertFalse("${cause.javaClass.simpleName} is not unreachable", isUnreachablePlaybackError(error))
+        }
+        val decoding = PlaybackException("bad", null, PlaybackException.ERROR_CODE_DECODING_FAILED)
+        assertFalse(isUnreachablePlaybackError(decoding))
+        assertEquals("This recording could not be played.", timelinePlaybackError(decoding).english())
     }
 }

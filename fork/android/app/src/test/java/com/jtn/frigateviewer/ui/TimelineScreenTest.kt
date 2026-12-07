@@ -391,7 +391,7 @@ class TimelineScreenTest {
         val failing = java.util.concurrent.atomic.AtomicBoolean(true)
         landscape = true
         show(now - 6500, expectStrip = false, media = AndroidMediaFiles(ApplicationProvider.getApplicationContext())) { request ->
-            if (failing.get()) json("{}", 503) else coverage(request)
+            if (failing.get()) json("{}", 500) else coverage(request)
         }
         val message = "Could not load recording times"
         compose.awaitText(message)
