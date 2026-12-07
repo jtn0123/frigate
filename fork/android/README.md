@@ -167,8 +167,8 @@ scripts/check.sh --quick            # only detekt and the unit tests, while work
 ```
 
 Local CI runs `scripts/check.sh` for Android changes. It checks formatting, detekt,
-unit tests, lint, and the debug and minified release builds, and runs the tests of
-the scripts in `scripts/`. Kover enforces the 90% unit test line coverage floor in
+unit tests, lint, the debug and minified release builds, and that the device tests'
+keep rules are current, and runs the tests of the scripts in `scripts/`. Kover enforces the 90% unit test line coverage floor in
 `app/build.gradle.kts`, and any Kotlin compiler warning in the app, its unit tests
 or its device tests fails the build. Its release build stays in `app/build/outputs/`
 only until the next build; `scripts/release.sh` keeps a copy with its R8 mapping
@@ -190,8 +190,11 @@ facade part, the generator also preserves the names of surviving parts in that
 facade. They can still be optimized or removed, and the rule keeps no members.
 This keeps package-private superclasses accessible when R8 merges or renames
 classes. The shipping release uses only its ordinary rules. Rerun the script after
-changing the device tests or the dependencies, and commit the result; a stale file
-fails the minified run with a missing class or method.
+changing the device tests, the dependencies, or app code the device tests call, and
+commit the result; a stale file fails the minified run with a missing class or method.
+The full `scripts/check.sh` runs it with `--check`, which fails when the committed
+file differs from what the compiled code needs, so a stale file shows up in the gate
+even when local CI does not run the device tests.
 
 ### Screenshot tests
 

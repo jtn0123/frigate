@@ -4,10 +4,24 @@
 # and the libraries it ships. On the minified build R8 is otherwise free to remove
 # or inline any of it the app itself does not need, and the tests then fail on a
 # missing class or method. R8's TraceReferences reads the compiled tests and lists
-# exactly those references. Run it after changing the device tests or the
-# dependencies. A stale file fails the minified device tests in local CI.
+# exactly those references. Run it after changing the device tests, the
+# dependencies, or app code the device tests call, and commit the result.
+#   --check  only compares: fails if the committed file differs from what the
+#            compiled code needs now. The full scripts/check.sh runs this, since
+#            local CI runs the device tests only when device files change.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+check=false
+for arg in "$@"; do
+    case "$arg" in
+        --check) check=true ;;
+        *)
+            echo "usage: $0 [--check]" >&2
+            exit 2
+            ;;
+    esac
+done
 
 if [[ -z "${JAVA_HOME:-}" && -x /usr/libexec/java_home ]]; then
     JAVA_HOME="$(/usr/libexec/java_home -v 21)"
@@ -88,5 +102,18 @@ while read -r source; do args+=(--source "$source"); done < <(comm -13 <(sort "$
         sub(/__.*/, "__*Kt", $3)
         print "-keep,allowshrinking,allowoptimization class " $3
     }' "$work/traced.pro" | LC_ALL=C sort -u
-} >app/proguard-device-tests.pro
-echo "Wrote app/proguard-device-tests.pro ($(grep -c '^-keep' app/proguard-device-tests.pro) rules)"
+} >"$work/generated.pro"
+
+rules=app/proguard-device-tests.pro
+if $check; then
+    if ! diff -u -L "$rules (committed)" -L "$rules (needed now)" "$rules" "$work/generated.pro" >"$work/rules.diff"; then
+        cat "$work/rules.diff" >&2
+        echo "fork/android/$rules is stale: the device tests, the dependencies, or app code the tests call changed." >&2
+        echo "Run fork/android/scripts/device-test-keep-rules.sh and commit the result." >&2
+        exit 1
+    fi
+    echo "$rules is up to date ($(grep -c '^-keep' "$rules") rules)"
+    exit 0
+fi
+cp "$work/generated.pro" "$rules"
+echo "Wrote $rules ($(grep -c '^-keep' "$rules") rules)"

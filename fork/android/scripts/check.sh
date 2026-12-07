@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs everything CI runs: formatting, static analysis, unit tests with their
-# coverage and its floor, lint, the debug and minified release builds, and the
-# tests of the scripts here.
+# coverage and its floor, lint, the debug and minified release builds, the
+# freshness of the device tests' keep rules, and the tests of the scripts here.
 #   --fix    formats before checking
 #   --quick  only detekt and the unit tests, for a fast loop while working
 set -euo pipefail
@@ -26,7 +26,7 @@ if [[ -z "${JAVA_HOME:-}" && -x /usr/libexec/java_home ]]; then
     export JAVA_HOME
 fi
 
-# The scripts' tests take seconds: release.sh and install.sh against a fake build.
+# The scripts' tests take seconds and use a fake build.
 python3 -m unittest discover -s scripts -p 'test_*.py'
 
 if $quick; then
@@ -40,6 +40,11 @@ if $fix; then
 fi
 ./gradlew "${tasks[@]}"
 $quick && exit 0
+
+# The minified device tests need keep rules for the app code they call. Local CI
+# runs those tests only when device files change, so an app change that alters
+# such code would otherwise go unnoticed until the next device run.
+scripts/device-test-keep-rules.sh --check
 
 # AGP builds instrumentation for one target build type per invocation.
 ./gradlew -Pfrigate.testBuildType=minified :app:assembleMinifiedAndroidTest
