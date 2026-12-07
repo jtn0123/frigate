@@ -3,12 +3,16 @@ package com.jtn.frigateviewer.ui
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -24,6 +28,8 @@ import com.jtn.frigateviewer.data.buildHttpClient
 import java.io.IOException
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
@@ -41,6 +47,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -141,6 +148,7 @@ class ReviewOutageTest {
         compose.awaitMain(what = "thumbnail placeholder on failure") {
             compose.onAllNodesWithTag(THUMBNAIL_PLACEHOLDER_TAG, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
         }
+        compose.onNodeWithContentDescription("Picture unavailable", useUnmergedTree = true).assertIsDisplayed()
         compose.onNodeWithTag(THUMBNAIL_LOADED_TAG, useUnmergedTree = true).assertDoesNotExist()
 
         // Enter outage, then recover: tapping Retry reloads both the list and the failed thumbnail.
@@ -159,30 +167,137 @@ class ReviewOutageTest {
     }
 
     @Test
-    fun retainedMemoryCacheKeepsThumbnailsOnBackgroundTrimAndClearsOnRelease() {
+    fun thumbnailStillLoadingAtRecoveryRetriesOnceAfterFailing() {
+        val now = System.currentTimeMillis() / 1000
+        val alert = "[${reviewJson("r1", "street", "alert", now - 30)}]"
+        val reviewDown = AtomicBoolean(false)
+        val firstThumbStarted = CountDownLatch(1)
+        val releaseFirstThumb = CountDownLatch(1)
+        val thumbCalls = AtomicInteger()
+        val vm = compose.showApp(server.server, temp.root, scope) { request ->
+            when (request.url.encodedPath) {
+                "/api/fork/app/config" -> json(camerasJson)
+                "/api/review" -> if (reviewDown.get()) json("{}", 503) else json(alert)
+                "/clips/review/r1.webp" -> if (thumbCalls.incrementAndGet() == 1) {
+                    firstThumbStarted.countDown()
+                    check(releaseFirstThumb.await(10, TimeUnit.SECONDS))
+                    json("{}", 503)
+                } else {
+                    MockResponse.Builder().body(Buffer().write(ScreenshotTest.driveway)).build()
+                }
+                else -> null
+            }
+        }
+
+        try {
+            compose.runOnIdle { vm.nav.tab = Tab.REVIEW }
+            compose.awaitMain(what = "first thumbnail request started") { firstThumbStarted.count == 0L }
+
+            // Outage starts and recovers while the first thumbnail request is still in flight.
+            reviewDown.set(true)
+            compose.runOnIdle { vm.refreshReviews() }
+            compose.awaitMain { vm.reviewStore.cachedAt != null && !vm.refreshingReviews }
+            reviewDown.set(false)
+            compose.onNodeWithText("Retry").performClick()
+            compose.awaitMain { vm.reviewStore.cachedAt == null && !vm.refreshingReviews }
+            assertEquals(1, thumbCalls.get())
+        } finally {
+            releaseFirstThumb.countDown()
+        }
+
+        // Once the pre-recovery request fails, it retries once and loads the image.
+        compose.awaitMain(what = "thumbnail retried after late failure") {
+            compose.onAllNodesWithTag(THUMBNAIL_LOADED_TAG, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(2, thumbCalls.get())
+        compose.onNodeWithTag(THUMBNAIL_PLACEHOLDER_TAG, useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun sessionImageLoaderTrimsOnBackgroundAndEmptiesOldCacheOnSwitchOrClear() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val delegate = MemoryCache.Builder().maxSizeBytes(1024L * 1024L).build()
-        val cache = RetainedMemoryCache(delegate, backgroundBytes = 64L * 1024L)
-        val key = MemoryCache.Key("https://frigate.lan/clips/review/r1.webp")
-        val value = MemoryCache.Value(Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).asImage())
-        cache[key] = value
-
-        // Coil calls clear() on TRIM_MEMORY_BACKGROUND; bounded entries remain available.
-        cache.clear()
-        assertNotNull(cache[key])
-
-        // Sign-out calls release(), emptying everything.
-        cache.release()
-        assertNull(cache[key])
-
         val holder = SessionImageLoader()
         val firstClient = OkHttpClient()
         val secondClient = OkHttpClient()
-        val first = holder.get(context, firstClient)
-        assertSame(first, holder.get(context, firstClient))
-        val second = holder.get(context, secondClient)
-        assertNotSame(first, second)
+        val key = MemoryCache.Key("https://frigate.lan/clips/review/r1.webp")
+        val value = MemoryCache.Value(Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888).asImage())
+
+        val firstLoader = holder.get(context, firstClient)
+        assertSame(firstLoader, holder.get(context, firstClient))
+        val firstCache = requireNotNull(firstLoader.memoryCache)
+        firstCache[key] = value
+
+        // Coil calls memoryCache.clear() on TRIM_MEMORY_BACKGROUND and shutdown(); the cache trims instead of emptying.
+        firstCache.clear()
+        assertNotNull(firstCache[key])
+        firstLoader.shutdown()
+        assertNotNull("shutdown() alone only trims, so release() must follow", firstCache[key])
+
+        // Switching clients empties the old cache completely, not only builds a new loader.
+        val secondLoader = holder.get(context, secondClient)
+        assertNotSame(firstLoader, secondLoader)
+        assertNull(firstCache[key])
+        assertEquals(0L, firstCache.size)
+
+        // Clearing the holder empties the active cache completely too.
+        val secondCache = requireNotNull(secondLoader.memoryCache)
+        secondCache[key] = value
         holder.clear()
+        assertNull(secondCache[key])
+        assertEquals(0L, secondCache.size)
+    }
+
+    @Test
+    fun backgroundSignOutAndServerSwitchEmptyThumbnailCacheWithoutRecomposition() {
+        val now = System.currentTimeMillis() / 1000
+        val alert = "[${reviewJson("r1", "street", "alert", now - 30)}]"
+        var composed by mutableStateOf(true)
+        val vm = compose.showApp(
+            server.server,
+            temp.root,
+            scope,
+            content = { model -> if (composed) App(model) },
+        ) { request ->
+            when (request.url.encodedPath) {
+                "/api/fork/app/config" -> json(camerasJson)
+                "/api/review" -> json(alert)
+                "/clips/review/r1.webp" -> MockResponse.Builder().body(Buffer().write(ScreenshotTest.driveway)).build()
+                else -> null
+            }
+        }
+        compose.runOnIdle { vm.nav.tab = Tab.REVIEW }
+        compose.awaitMain(what = "thumbnail cached before background sign-out") {
+            compose.onAllNodesWithTag(THUMBNAIL_LOADED_TAG, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cacheBeforeLogout = requireNotNull(vm.images.get(context, requireNotNull(vm.session).client).memoryCache)
+        assertTrue("thumbnail stored in memory cache", cacheBeforeLogout.keys.isNotEmpty())
+
+        // Stop composing App (backgrounded Activity) and sign out: the cache empties immediately with no recomposition.
+        compose.runOnIdle { composed = false }
+        compose.waitForIdle()
+        compose.runOnIdle { vm.logout() }
+        compose.awaitMain(what = "signed out") { vm.session == null }
+        assertTrue("background sign-out empties memory cache", cacheBeforeLogout.keys.isEmpty())
+        assertEquals(0L, cacheBeforeLogout.size)
+
+        // Sign back in, cache a thumbnail, then switch servers via login: the previous session's cache is emptied immediately.
+        compose.runOnIdle { composed = true }
+        compose.runOnIdle { vm.login(server.server.url("/").toString(), "", "", selfSignedCert = false) }
+        compose.awaitMain(what = "signed in again") { vm.session != null }
+        compose.runOnIdle { vm.nav.tab = Tab.REVIEW }
+        compose.awaitMain(what = "thumbnail cached before server switch") {
+            compose.onAllNodesWithTag(THUMBNAIL_LOADED_TAG, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        val previousSession = requireNotNull(vm.session)
+        val cacheBeforeSwitch = requireNotNull(vm.images.get(context, previousSession.client).memoryCache)
+        assertTrue(cacheBeforeSwitch.keys.isNotEmpty())
+        compose.runOnIdle { composed = false }
+        compose.waitForIdle()
+        compose.runOnIdle { vm.login(server.server.url("/").toString(), "", "", selfSignedCert = false) }
+        compose.awaitMain(what = "new session started") { vm.session != null && vm.session !== previousSession }
+        assertTrue("server switch empties previous cache", cacheBeforeSwitch.keys.isEmpty())
+        assertEquals(0L, cacheBeforeSwitch.size)
     }
 
     @Test
@@ -224,8 +339,9 @@ class ReviewOutageTest {
             snapshots.refresh("street", 5_000L) { throw IOException("down") }
         }
 
-        // ReviewStore's cachedAt reflects the live upsert (same moment as the camera frame), and lastFailedAt matches checkedAt.
-        assertEquals(snapshots["street"].takenAt, store.cachedAt)
+        // ReviewStore.listCachedAt reflects the live upsert (same moment as the camera frame), while cachedAt keeps the HTTP fetch time.
+        assertEquals(snapshots["street"].takenAt, store.listCachedAt)
+        assertEquals(1_700_000_000_000L, store.cachedAt)
         assertEquals(snapshots["street"].checkedAt, store.fetches.lastFailedAt)
 
         // Even when LocalNow is still on the previous minute boundary (35s behind fakeClock), both ages agree at 1m ago.
@@ -247,17 +363,18 @@ class ReviewOutageTest {
         assertEquals("2 alerts to review", store.headerDetail(trackReviews = true)?.english())
         store.reset()
         assertNull(store.cachedAt)
+        assertNull(store.listCachedAt)
         assertNull(store.fetches.lastFailedAt)
     }
 
     @Test
-    fun headerNeverClaimsCaughtUpWhileUnreviewedAlertsExist() {
+    fun headerReportsUnreviewedAlertsPlainlyAcrossEveryFilter() {
         val now = System.currentTimeMillis() / 1000
-        val includeReviewedOnLot = AtomicBoolean(false)
+        val singleUnreviewedWithReviewedLot = AtomicBoolean(false)
         val vm = compose.showApp(server.server, temp.root, scope) { request ->
             when (request.url.encodedPath) {
                 "/api/fork/app/config" -> json(camerasJson)
-                "/api/review" -> if (includeReviewedOnLot.get()) {
+                "/api/review" -> if (singleUnreviewedWithReviewedLot.get()) {
                     json(
                         "[${reviewJson("a1", "street", "alert", now - 30)}," +
                             "${reviewJson("a3", "lot", "alert", now - 40, reviewed = true)}," +
@@ -282,49 +399,61 @@ class ReviewOutageTest {
         compose.onNodeWithText("All 2").performClick()
         compose.awaitText("Last 24 hours · 2 to review")
 
-        // Filtering to Lot (empty) while Street has unreviewed alerts must never say All caught up.
+        // Filtering to Lot (empty) while Street has 2 unreviewed alerts states the fact plainly.
         compose.onNodeWithText("Lot").performClick()
-        compose.awaitText("Last 24 hours · Nothing to review")
-        compose.onNodeWithText("All caught up", substring = true).assertDoesNotExist()
+        compose.awaitText("Last 24 hours · 2 alerts on other cameras")
         compose.onNodeWithText("Alerts 0").performClick()
-        compose.awaitText("Last 24 hours · No alerts")
+        compose.awaitText("Last 24 hours · 2 alerts on other cameras")
         compose.onNodeWithText("Detections 0").performClick()
-        compose.awaitText("Last 24 hours · No detections")
+        compose.awaitText("Last 24 hours · 2 alerts on other cameras")
         compose.onNodeWithText("All caught up", substring = true).assertDoesNotExist()
 
-        // Lot has reviewed alerts and detections while Street still has an unreviewed alert.
-        includeReviewedOnLot.set(true)
+        // Lot has reviewed alerts and detections while Street has 1 unreviewed alert: singular count, never "Reviewed" or "All caught up".
+        singleUnreviewedWithReviewedLot.set(true)
         compose.runOnIdle { vm.refreshReviews() }
         compose.awaitMain { !vm.refreshingReviews && vm.reviewCounts.detections == 1 }
-        compose.awaitText("Last 24 hours · Detections reviewed")
+        compose.awaitText("Last 24 hours · 1 alert on other cameras")
         compose.onNodeWithText("Alerts 1").performClick()
-        compose.awaitText("Last 24 hours · Alerts reviewed")
+        compose.awaitText("Last 24 hours · 1 alert on other cameras")
         compose.onNodeWithText("All 2").performClick()
-        compose.awaitText("Last 24 hours · Reviewed")
+        compose.awaitText("Last 24 hours · 1 alert on other cameras")
         compose.onNodeWithText("All caught up", substring = true).assertDoesNotExist()
     }
 
     @Test
-    fun headerShowsCaughtUpOnceAllAlertsAreReviewed() {
+    fun headerShowsEmptyFilterOrCaughtUpWhenNoUnreviewedAlertsRemain() {
         val now = System.currentTimeMillis() / 1000
-        val includeDetection = AtomicBoolean(false)
+        val mode = AtomicInteger(0)
         val vm = compose.showApp(server.server, temp.root, scope) { request ->
             when (request.url.encodedPath) {
                 "/api/fork/app/config" -> json(camerasJson)
-                "/api/review" -> if (includeDetection.get()) {
-                    json(
+                "/api/review" -> when (mode.get()) {
+                    0 -> json("[]")
+                    1 -> json("[${reviewJson("a1", "street", "alert", now - 30, reviewed = true)}]")
+                    else -> json(
                         "[${reviewJson("a1", "street", "alert", now - 30, reviewed = true)}," +
                             "${reviewJson("d1", "street", "detection", now - 50, reviewed = true)}]",
                     )
-                } else {
-                    json("[${reviewJson("a1", "street", "alert", now - 30, reviewed = true)}]")
                 }
                 else -> null
             }
         }
 
-        // All alerts reviewed, 0 detections: Alerts and All say All caught up; Detections says No detections.
+        // No items at all: empty Alerts/Detections state the empty filter; All says All caught up.
         compose.runOnIdle { vm.nav.tab = Tab.REVIEW }
+        compose.awaitText("Last 24 hours · No alerts")
+        compose.onNodeWithText("Detections 0").performClick()
+        compose.awaitText("Last 24 hours · No detections")
+        compose.onNodeWithText("All 0").performClick()
+        compose.awaitText("Last 24 hours · All caught up")
+
+        // All alerts reviewed, 0 detections: Alerts and All say All caught up; Detections says No detections.
+        mode.set(1)
+        compose.runOnIdle {
+            vm.chooseReviewSeverity(Severity.ALERT)
+            vm.refreshReviews()
+        }
+        compose.awaitMain { !vm.refreshingReviews && vm.reviewCounts.alerts == 1 }
         compose.awaitText("Last 24 hours · All caught up")
         compose.onNodeWithText("All 1").performClick()
         compose.awaitText("Last 24 hours · All caught up")
@@ -332,7 +461,7 @@ class ReviewOutageTest {
         compose.awaitText("Last 24 hours · No detections")
 
         // All alerts and detections reviewed: Detections says All caught up too.
-        includeDetection.set(true)
+        mode.set(2)
         compose.runOnIdle { vm.refreshReviews() }
         compose.awaitMain { !vm.refreshingReviews && vm.reviewCounts.detections == 1 }
         compose.awaitText("Last 24 hours · All caught up")

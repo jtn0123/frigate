@@ -142,13 +142,14 @@ class ReviewStore(
 
     val pageLimitNotice get() = fetches.limitNotice
 
-    val cachedAt: Long?
-        get() = fetches.status.cachedAt?.let { fetched ->
-            lastLiveAt?.let { maxOf(fetched, it) } ?: fetched
-        }
+    val cachedAt get() = fetches.status.cachedAt
 
     internal val listCachedAt: Long?
-        get() = if (!calendar.bounded) cachedAt else calendar.history.status.cachedAt
+        get() = if (!calendar.bounded) {
+            fetches.status.cachedAt?.let { fetched -> lastLiveAt?.let { maxOf(fetched, it) } ?: fetched }
+        } else {
+            calendar.history.status.cachedAt
+        }
 
     /** Only a complete, current list can confirm an empty camera. */
     val activityNotice: UiText? get() = activityNotice(reviews, fetches)

@@ -31,8 +31,11 @@
         <item quantity="other">%1$d to review</item>
     </plurals>
     <string name="rev_subtitle_caught_up">All caught up</string>
-    <string name="rev_subtitle_alerts_reviewed">Alerts reviewed</string>
-    <string name="rev_subtitle_detections_reviewed">Detections reviewed</string>
+    <!-- %1$d is how many unreviewed alerts exist on cameras outside the current filter. -->
+    <plurals name="rev_subtitle_other_camera_alerts">
+        <item quantity="one">%1$d alert on other cameras</item>
+        <item quantity="other">%1$d alerts on other cameras</item>
+    </plurals>
     <string name="rev_partial_day">Partial\u00a0day</string>
     <string name="rev_search_older">Search older</string>
     <string name="rev_mark_all">Mark all as reviewed</string>
@@ -75,6 +78,7 @@
     <string name="rev_row_title">%1$s %2$s</string>
     <string name="rev_row_reviewed">reviewed</string>
     <string name="rev_row_not_reviewed">not reviewed</string>
+    <string name="rev_thumbnail_unavailable">Picture unavailable</string>
 
     <!-- A review item's screen (ui/EventScreen.kt). -->
     <string name="rev_share_snapshot">Share snapshot</string>

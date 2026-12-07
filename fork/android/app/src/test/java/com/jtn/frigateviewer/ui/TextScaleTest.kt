@@ -50,6 +50,7 @@ import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.data.Severity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -210,11 +211,14 @@ class TextScaleTest {
             val segment = compose.onNodeWithText(label)
             segment.assert(radioRole).assertHasClickAction()
             if (label == selectedLabel) segment.assertIsSelected() else segment.assertIsNotSelected()
-            // Each segment is one merged radio-button node, not a wrapper group around an unlabeled child.
+            // Each segment is one merged radio-button node with no traversal-group wrapper.
             val node = segment.fetchSemanticsNode()
             assertEquals("$label role", Role.RadioButton, node.config.getOrNull(SemanticsProperties.Role))
             assertEquals("$label selected state", label == selectedLabel, node.config.getOrNull(SemanticsProperties.Selected))
+            assertNull("$label has no traversal-group flag", node.config.getOrNull(SemanticsProperties.IsTraversalGroup))
             assertTrue("$label merges its text into the radio node", node.children.isEmpty())
+            val unmerged = compose.onNodeWithText(label, useUnmergedTree = true).fetchSemanticsNode()
+            assertNull("$label unmerged node has no traversal-group flag", unmerged.config.getOrNull(SemanticsProperties.IsTraversalGroup))
         }
     }
 

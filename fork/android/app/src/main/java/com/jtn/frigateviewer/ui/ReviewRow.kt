@@ -21,9 +21,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BrokenImage
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.PlayCircleOutline
-import androidx.compose.material.icons.outlined.VideocamOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -48,7 +48,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalResources
@@ -69,8 +68,6 @@ import androidx.compose.ui.window.Dialog
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
-import coil3.request.ImageRequest
-import coil3.size.Precision
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.Session
@@ -299,28 +296,20 @@ internal fun whereLine(item: ReviewItem, cameraLabel: String, showCamera: Boolea
 }
 
 /**
- * A review row's thumbnail: keeps a stable memory cache key so seen pictures stay visible
- * during an outage, shows a placeholder icon when a picture never loaded, and retries only
- * failed pictures when [retryKey] advances after recovery.
+ * A review row's thumbnail: keeps seen pictures visible from the session's memory cache
+ * during an outage, shows a placeholder icon when a picture never loaded, and retries failed
+ * pictures at most once per recovery (including one that was still loading when recovery ran).
  */
 @Composable
 private fun ReviewThumbnail(url: String, imageLoader: ImageLoader, reviewed: Boolean, retryKey: Int) {
-    val context = LocalContext.current
     var state by remember(url, imageLoader) { mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty) }
     var attempt by remember(url, imageLoader) { mutableIntStateOf(0) }
-    var lastRetryKey by remember(url, imageLoader) { mutableIntStateOf(retryKey) }
-    LaunchedEffect(retryKey) {
-        if (retryKey != lastRetryKey) {
-            lastRetryKey = retryKey
-            if (state is AsyncImagePainter.State.Error) attempt++
+    var attemptRetryKey by remember(url, imageLoader) { mutableIntStateOf(retryKey) }
+    LaunchedEffect(retryKey, state) {
+        if (state is AsyncImagePainter.State.Error && retryKey > attemptRetryKey) {
+            attemptRetryKey = retryKey
+            attempt++
         }
-    }
-    val request = remember(context, url) {
-        ImageRequest.Builder(context)
-            .data(url)
-            .memoryCacheKey(url)
-            .precision(Precision.INEXACT)
-            .build()
     }
     val alpha = if (reviewed) REVIEWED_ALPHA else 1f
     Box(
@@ -335,7 +324,7 @@ private fun ReviewThumbnail(url: String, imageLoader: ImageLoader, reviewed: Boo
         // fades: faded text would fall below a readable contrast, so it turns grey instead.
         key(attempt) {
             AsyncImage(
-                model = request,
+                model = url,
                 imageLoader = imageLoader,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
@@ -347,8 +336,8 @@ private fun ReviewThumbnail(url: String, imageLoader: ImageLoader, reviewed: Boo
         }
         if (state is AsyncImagePainter.State.Error) {
             Icon(
-                Icons.Outlined.VideocamOff,
-                contentDescription = null,
+                Icons.Outlined.BrokenImage,
+                contentDescription = stringResource(R.string.rev_thumbnail_unavailable),
                 tint = Palette.TextSecondary,
                 modifier = Modifier
                     .size(24.dp)

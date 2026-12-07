@@ -360,12 +360,13 @@ private fun merge(current: List<ReviewItem>, fresh: List<ReviewItem>, cutoff: Do
 
 /**
  * The Review day picker's status suffix: keeps known unreviewed counts during a cached outage,
- * and chooses filter-accurate caught-up text so unreviewed alerts are never hidden behind
- * "All caught up".
+ * reports alerts hidden by the current filter plainly, and says "All caught up" only when no
+ * unreviewed alerts remain anywhere in the day.
  */
 internal fun ReviewStore.headerDetail(trackReviews: Boolean): UiText? {
     val notice = listNotice
     val counts = this.counts
+    val otherCameraAlerts = (unreviewedDayAlerts - unreviewedScopeAlerts).coerceAtLeast(0)
     return when {
         listReviews !is Remote.Ready -> notice
         !trackReviews -> null
@@ -374,18 +375,9 @@ internal fun ReviewStore.headerDetail(trackReviews: Boolean): UiText? {
             uiPlural(R.plurals.alerts_to_review, unreviewedScopeAlerts)
         notice != null -> notice
         listFetches.capped -> null
-        else -> caughtUpDetail(severity, counts, unreviewedDayAlerts)
+        otherCameraAlerts > 0 -> uiPlural(R.plurals.rev_subtitle_other_camera_alerts, otherCameraAlerts)
+        severity == Severity.ALERT && counts.alerts == 0 -> uiText(R.string.rev_empty_alerts)
+        severity == Severity.DETECTION && counts.detections == 0 -> uiText(R.string.rev_empty_detections)
+        else -> uiText(R.string.rev_subtitle_caught_up)
     }
-}
-
-private fun caughtUpDetail(severity: Severity, counts: ReviewCounts, unreviewedDayAlerts: Int): UiText = when {
-    unreviewedDayAlerts > 0 -> when (severity) {
-        Severity.ALERT -> uiText(if (counts.alerts == 0) R.string.rev_empty_alerts else R.string.rev_subtitle_alerts_reviewed)
-        Severity.DETECTION -> uiText(
-            if (counts.detections == 0) R.string.rev_empty_detections else R.string.rev_subtitle_detections_reviewed,
-        )
-        Severity.ALL -> uiText(if (counts.all == 0) R.string.rev_empty_all else R.string.rev_reviewed)
-    }
-    severity == Severity.DETECTION && counts.detections == 0 -> uiText(R.string.rev_empty_detections)
-    else -> uiText(R.string.rev_subtitle_caught_up)
 }
