@@ -71,13 +71,15 @@ fun LoginScreen(vm: AppViewModel) {
     var confirmNoLogin by rememberSaveable { mutableStateOf<String?>(null) }
     var acceptedNoLogin by rememberSaveable { mutableStateOf<String?>(null) }
     val canConnect = url.isNotBlank() && !vm.loggingIn
-    val connect = {
+    val connect: (Boolean) -> Unit = { recheckRoute ->
         val confirmed = vm.savedSettings.noLoginConfirmed + setOfNotNull(acceptedNoLogin)
         val unconfirmed = unconfirmedNoLoginUrl(url, user, confirmed)
         if (unconfirmed != null) {
             confirmNoLogin = unconfirmed
-        } else {
+        } else if (recheckRoute) {
             vm.login(url, user, password, selfSigned)
+        } else {
+            vm.form.retryAfterRouteCheck(url, user, password, selfSigned)
         }
     }
 
@@ -165,7 +167,7 @@ fun LoginScreen(vm: AppViewModel) {
                         // Done connects, as the button below would.
                         keyboardActions = KeyboardActions(onDone = {
                             defaultKeyboardAction(ImeAction.Done)
-                            if (canConnect) connect()
+                            if (canConnect) connect(true)
                         }),
                         modifier = Modifier.fillMaxWidth().semantics { contentType = ContentType.Password },
                     )
@@ -182,11 +184,11 @@ fun LoginScreen(vm: AppViewModel) {
                             modifier = Modifier.padding(horizontal = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
                         )
                     }
-                    LoginRemoteHelp(vm, connect)
+                    LoginRemoteHelp(vm) { connect(false) }
                 }
             }
             Button(
-                onClick = connect,
+                onClick = { connect(true) },
                 enabled = canConnect,
                 colors = accentButtonColors(),
                 modifier = Modifier.fillMaxWidth().height(52.dp),

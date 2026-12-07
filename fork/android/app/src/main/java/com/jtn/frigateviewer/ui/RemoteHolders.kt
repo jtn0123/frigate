@@ -159,7 +159,7 @@ internal fun AppViewModel.syncObservedOutage(remote: RemoteAccess, succeeded: Bo
     val cameraUnreachable = cameraStatus.failedResult?.isUnreachable == true && !isUnconfirmedCameraTimeout
     val reviewUnreachable = reviewStore.fetches.status.failedResult?.isUnreachable == true && !isUnconfirmedReviewTimeout
     if (!cameraUnreachable && !reviewUnreachable) {
-        if (succeeded) {
+        if (succeeded && cameras is Remote.Ready) {
             remote.outage.observeReachable()
         } else {
             remote.outage.reportObserved(ObservedOutage.NONE)

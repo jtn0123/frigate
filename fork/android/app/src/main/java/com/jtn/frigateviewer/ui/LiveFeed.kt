@@ -66,10 +66,11 @@ class LiveFeed(
     /** True when [signal] was recorded during the currently confirmed outage. */
     internal fun matchesConfirmedOutage(signal: Int): Boolean = outageConfirmed && signal == outageSignal
 
-    @Volatile
     private var consecutiveUnreachable = 0
     private var handledOutageSignal = 0
     private var sessionApi: FrigateApi? = null
+    private var inAttempt = false
+    private var wokeDuringAttempt = false
     private val retryWake = Channel<Unit>(Channel.CONFLATED)
 
     /**
@@ -80,7 +81,11 @@ class LiveFeed(
         if (connected) return
         consecutiveUnreachable = 0
         outageConfirmed = false
-        retryWake.trySend(Unit)
+        if (inAttempt) {
+            wokeDuringAttempt = true
+        } else {
+            retryWake.trySend(Unit)
+        }
     }
 
     /** Returns true once for each new [outageSignal] while disconnected, so re-entering Cameras does not re-trigger. */
@@ -104,6 +109,9 @@ class LiveFeed(
             syncSession(api)
             var failedUnreachable: Failure? = null
             var wasConnected = false
+            retryWake.tryReceive()
+            wokeDuringAttempt = false
+            inAttempt = true
             try {
                 api.feed().collect { event ->
                     if (event is FeedEvent.Connected) {
@@ -112,6 +120,7 @@ class LiveFeed(
                         consecutiveUnreachable = 0
                         outageConfirmed = false
                         handledOutageSignal = outageSignal
+                        wokeDuringAttempt = false
                         retryWake.tryReceive()
                         onCommands(event.commands)
                         pause = RETRY_MIN_MS
@@ -130,11 +139,16 @@ class LiveFeed(
                 // Dropped; polling covers the gap until it reconnects.
                 failedUnreachable = failureOf(error).takeIf { it.isUnreachable }
             } finally {
+                inAttempt = false
                 activity = emptyMap()
                 connected = false
                 onCommands(null)
             }
             recordDisconnect(wasConnected, failedUnreachable)
+            if (wokeDuringAttempt) {
+                wokeDuringAttempt = false
+                pause = RETRY_MIN_MS
+            }
             val woke = withTimeoutOrNull(pause) { retryWake.receive() } != null
             pause = if (woke) RETRY_MIN_MS else (pause * 2).coerceAtMost(RETRY_MAX_MS)
         }

@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.AuthException
+import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.InsecureLoginException
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.SignIn
@@ -14,6 +15,7 @@ import com.jtn.frigateviewer.tunnel.RouteDecision
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal class ViewerLogin(
     private val scope: CoroutineScope,
@@ -26,9 +28,17 @@ internal class ViewerLogin(
     var loginError by mutableStateOf<UiText?>(null)
     var loggingIn by mutableStateOf(false)
         private set
+    private var skipNextRouteCheck = false
 
     fun clearLoginError() {
         loginError = null
+    }
+
+    /** Replays sign-in right after a caller-driven route check (such as returning from WiFiman). */
+    fun retryAfterRouteCheck(url: String, user: String, password: String, selfSignedCert: Boolean) {
+        if (loggingIn) return
+        skipNextRouteCheck = true
+        login(url, user, password, selfSignedCert)
     }
 
     var pendingCertificate by mutableStateOf<PendingCertificate?>(null)
@@ -52,13 +62,17 @@ internal class ViewerLogin(
         consentKey: String? = null,
     ) {
         if (loggingIn) return
+        val recheck = !skipNextRouteCheck
+        skipNextRouteCheck = false
         loggingIn = true
-        loginError = null
         scope.launch {
             try {
-                remoteAccess?.takeIf { it.unreachable }?.check(reusePending = true)?.join()
+                if (recheck && sameServerAddress(url, settings().baseUrl)) {
+                    remoteAccess?.takeIf { it.unreachable }?.check(reusePending = true)?.join()
+                }
                 val loginRoute = route()
                 val result = signIn.signIn(settings(), url, user, password, selfSignedCert, trustedFingerprint, consentKey)
+                loginError = null
                 when (result) {
                     is SignInResult.NeedsTrust ->
                         pendingCertificate = PendingCertificate(result.fingerprint, result.changed, url, user, password)
@@ -113,4 +127,13 @@ internal class ViewerLogin(
     fun rejectHttpLogin() {
         pendingHttpLogin = null
     }
+}
+
+private fun sameServerAddress(typed: String, saved: String): Boolean {
+    if (saved.isBlank() || typed.isBlank()) return false
+    val typedNorm = FrigateApi.normalizeBaseUrl(typed)
+    val savedNorm = FrigateApi.normalizeBaseUrl(saved)
+    val typedHttp = typedNorm.toHttpUrlOrNull()
+    val savedHttp = savedNorm.toHttpUrlOrNull()
+    return if (typedHttp != null && savedHttp != null) typedHttp == savedHttp else typedNorm == savedNorm
 }

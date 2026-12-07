@@ -232,7 +232,7 @@ class RemoteAccess(
                             stoppedOutside = false
                             observations.ready(OriginAnswer.AUTHENTICATED, path)
                             paths.moveTo(path)
-                            resetOutageGuards()
+                            reset()
                             status = next
                             observations.settled(next, target)
                         }
@@ -642,13 +642,12 @@ class RouteOutage internal constructor(
         observedGeneration = if (outage == ObservedOutage.NONE) NO_GENERATION else generation
     }
 
-    /** Clears observed outage state and any stale [TunnelStatus.ExternalUnavailable] without a route check. */
+    /** Clears observed outage state, disarms the outage check guard, and clears stale [TunnelStatus.ExternalUnavailable]. */
     fun observeReachable() {
         reportObserved(ObservedOutage.NONE)
+        clear()
         onObservedReachable()
     }
-
-    internal fun resetOutageGuards() = reset()
 
     internal fun reset() {
         outageChecked = false
