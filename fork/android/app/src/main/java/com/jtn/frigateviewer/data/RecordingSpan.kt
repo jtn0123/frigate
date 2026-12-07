@@ -24,20 +24,42 @@ data class RecordingSpan(val startTime: Double, val endTime: Double, val duratio
  * timeline trims to the range as the playlist does.
  */
 suspend fun FrigateApi.recordingSpans(camera: String, after: Long, before: Long): List<RecordingSpan> {
-    val coverageUrl = base.newBuilder().addPathSegments("api/$camera/recordings/coverage")
+    val coverage = fetchCoverage(camera, after, before, timelines = true)
+    coverage?.timelines?.let { timelines ->
+        return timelines.auto.map { RecordingSpan(it.startTime, it.endTime, it.duration.roundToLong()) }
+    }
+    return rawRecordings(camera, after, before)
+}
+
+/**
+ * Merged recording coverage spans across [[after], [before]) without per-segment realized timelines.
+ * Used for day-level lookups that only need to locate where recordings exist; falls back to raw
+ * recordings when the server does not expose the coverage route.
+ */
+suspend fun FrigateApi.coverageSpans(camera: String, after: Long, before: Long): List<RecordingSpan> {
+    val coverage = fetchCoverage(camera, after, before, timelines = false)
+    coverage?.spans?.let { spans ->
+        return spans.map {
+            RecordingSpan(it.startTime, it.endTime, ((it.endTime - it.startTime) * MS_PER_SECOND).roundToLong().coerceAtLeast(0))
+        }
+    }
+    return rawRecordings(camera, after, before)
+}
+
+private suspend fun FrigateApi.fetchCoverage(camera: String, after: Long, before: Long, timelines: Boolean): Coverage? {
+    val builder = base.newBuilder().addPathSegments("api/$camera/recordings/coverage")
         .addQueryParameter("after", after.toString())
         .addQueryParameter("before", before.toString())
-        .addQueryParameter("timelines", "true")
-        .build()
-    val coverage = try {
-        getJson<Coverage>(coverageUrl)
+    if (timelines) builder.addQueryParameter("timelines", "true")
+    return try {
+        getJson<Coverage>(builder.build())
     } catch (e: HttpException) {
         if (e.code != HTTP_NOT_FOUND) throw e
         null
     }
-    coverage?.timelines?.let { timelines ->
-        return timelines.auto.map { RecordingSpan(it.startTime, it.endTime, it.duration.roundToLong()) }
-    }
+}
+
+private suspend fun FrigateApi.rawRecordings(camera: String, after: Long, before: Long): List<RecordingSpan> {
     val recordingsUrl = base.newBuilder().addPathSegments("api/$camera/recordings")
         .addQueryParameter("after", after.toString())
         .addQueryParameter("before", before.toString())
@@ -50,7 +72,14 @@ suspend fun FrigateApi.recordingSpans(camera: String, after: Long, before: Long)
 private const val MS_PER_SECOND = 1000.0
 
 @Serializable
-private class Coverage(val timelines: Timelines? = null)
+private class Coverage(val spans: List<CoverageSpan>? = null, val timelines: Timelines? = null)
+
+/** A merged coverage interval from `/api/<camera>/recordings/coverage` without timelines. */
+@Serializable
+private class CoverageSpan(
+    @SerialName("start_time") val startTime: Double,
+    @SerialName("end_time") val endTime: Double,
+)
 
 @Serializable
 private class Timelines(val auto: List<TimelineSpan> = emptyList())

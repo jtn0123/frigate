@@ -2,6 +2,7 @@ package com.jtn.frigateviewer.ui
 
 import android.view.LayoutInflater
 import android.view.TextureView
+import android.view.View
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
@@ -77,9 +78,11 @@ internal class VodPlayback(
     val keepFrame: Boolean = false,
     val api: FrigateApi? = null,
     val viewPlayer: Player = player,
+    val hidePlaylistTime: Boolean = false,
 ) {
     val zoom = ZoomState()
     var error by mutableStateOf<UiText?>(null)
+    var noRecording by mutableStateOf(false)
 
     /** Tries again from where it stopped. */
     fun retry() {
@@ -212,7 +215,13 @@ internal fun rememberVodPlayback(
                 }
             }
         }
-        VodPlayback(player, keepFrame = timelineCamera != null, api = session.api, viewPlayer = viewPlayer)
+        VodPlayback(
+            player,
+            keepFrame = timelineCamera != null,
+            api = session.api,
+            viewPlayer = viewPlayer,
+            hidePlaylistTime = timelineCamera != null,
+        )
     }
     val player = playback.player
     LaunchedEffect(player, url) {
@@ -283,7 +292,8 @@ internal fun VodVideo(
     fullscreenBar: Boolean = false,
 ) {
     val error = playback.error
-    if (error != null && missingVideo != null && missingPlaylist(playback.player.playerError)) {
+    val showMissing = playback.noRecording || (error != null && missingPlaylist(playback.player.playerError))
+    if (missingVideo != null && showMissing) {
         Box(modifier) { missingVideo() }
         return
     }
@@ -314,6 +324,9 @@ internal fun VodVideo(
                     }
                     it.setKeepContentOnPlayerReset(playback.keepFrame)
                     it.player = playback.viewPlayer
+                    // Timeline windows are internal slices; hide the playlist counter so it never disagrees with the wall clock.
+                    it.findViewById<View>(androidx.media3.ui.R.id.exo_time)?.visibility =
+                        if (playback.hidePlaylistTime) View.GONE else View.VISIBLE
                     // Play and seek do nothing for a player that failed; Retry is the way on.
                     it.useController = error == null
                     it.keepScreenOn = playing && error == null
