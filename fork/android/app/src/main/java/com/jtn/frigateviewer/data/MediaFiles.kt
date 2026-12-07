@@ -24,7 +24,11 @@ interface MediaFiles {
 
     /** Reuses the published copy for this recorder and export when available. */
     suspend fun saveExport(key: String, name: String, write: suspend (OutputStream) -> Unit): String = saveVideo(name, write)
+
+    /** Returns the published MediaStore URI for [key], or null if missing, pending, or trashed. */
     suspend fun savedExport(key: String): String? = null
+
+    /** Emits whenever MediaStore external videos change so screens can refresh saved copies. */
     fun exportChanges(): Flow<Unit> = emptyFlow()
 
     /** Saves the selected JPEG to Pictures/Frigate. */

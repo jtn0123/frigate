@@ -186,8 +186,14 @@ class ClipsTest {
         assertTrue(!clipDay(older, clock = clock).english().contains(today.year.toString()))
         val start = today.atStartOfDay(java.time.ZoneId.systemDefault()).toEpochSecond()
         val clip = ExportInfo("clip1", clipName("Porch", start.toDouble()), date = start.toDouble())
-        assertTrue(clip.displayTitle("Porch", start + 45.0, clock = clock).english().endsWith(" · 45 s"))
-        assertTrue(clip.displayTitle("Porch", start + 95.0, clock = clock).english().endsWith(" · 1 min 35 s"))
+        assertEquals(
+            "Porch · Today ${formatTime(start.toDouble())} · 45 s",
+            clip.displayTitle("Porch", start + 45.0, clock = clock).english(),
+        )
+        assertEquals(
+            "Porch · Today ${formatTime(start.toDouble())} · 1 min 35 s",
+            clip.displayTitle("Porch", start + 95.0, clock = clock).english(),
+        )
         assertEquals("Delivery", clip.copy(name = "Delivery").displayTitle("Porch").english())
         assertEquals("Porch · Today ${formatClock(start.toDouble())}", clip.copy(name = "").displayTitle("Porch", clock = clock).english())
         assertEquals("Porch · clip1", clip.copy(name = "", date = null).displayTitle("Porch").english())
@@ -227,15 +233,60 @@ class ClipsTest {
             "street 2026-12-06 16:30:00 2026-12-06 16:30:00",
             "street 2026-12-06 16:31:35 2026-12-06 16:30:00",
             "street 2026-12-06 16:30:00 2099-12-06 16:31:35",
+            "street 2026-12-07 15:30:00 2026-12-07 15:31:35",
+            "street 2026-12-07 19:30:00 2026-12-07 19:31:35",
         )) {
             assertEquals(name, clip.copy(name = name).displayTitle("Street", clock = clock).english())
         }
     }
 
     @Test
+    fun serverRangeHandlesClockChangesAndHalfHourZones() {
+        val la = ZoneId.of("America/Los_Angeles")
+        // Fall back crossing: 01:59:30 PDT -> 01:00:30 PST is unambiguously 1 min.
+        val fallCrossStart = Instant.parse("2026-11-01T08:59:30Z")
+        val fallCrossClock = Clock.fixed(fallCrossStart, la)
+        val fallCross = ExportInfo("f1", "street 2026-11-01 01:59:30 2026-11-01 01:00:30", "street", fallCrossStart.epochSecond.toDouble())
+        val fallCrossTime = fallCrossStart.atZone(la).format(timePatterns().clock)
+        assertEquals("Street · Today $fallCrossTime · 1 min", fallCross.displayTitle("Street", clock = fallCrossClock).english())
+
+        // Fall back inside the repeated hour: 01:05:00 -> 01:15:00 could be 10 min or 70 min, so omit length.
+        val fallOverlapStart = Instant.parse("2026-11-01T08:05:00Z")
+        val fallOverlapClock = Clock.fixed(fallOverlapStart, la)
+        val fallOverlap =
+            ExportInfo("f2", "street 2026-11-01 01:05:00 2026-11-01 01:15:00", "street", fallOverlapStart.epochSecond.toDouble())
+        val fallOverlapTime = fallOverlapStart.atZone(la).format(timePatterns().clock)
+        assertEquals("Street · Today $fallOverlapTime", fallOverlap.displayTitle("Street", clock = fallOverlapClock).english())
+
+        // Spring forward: 01:59:30 PST -> 03:00:30 PDT could be 1 min or 61 min across -08:00 zones, so omit length.
+        val springStart = Instant.parse("2026-03-08T09:59:30Z")
+        val springClock = Clock.fixed(springStart, la)
+        val spring = ExportInfo("s1", "street 2026-03-08 01:59:30 2026-03-08 03:00:30", "street", springStart.epochSecond.toDouble())
+        val springTime = springStart.atZone(la).format(timePatterns().clock)
+        assertEquals("Street · Today $springTime", spring.displayTitle("Street", clock = springClock).english())
+
+        // Half-hour zone (India, UTC+05:30): 22:00:00 -> 22:01:35 IST equals 16:30:00 UTC.
+        val istStart = Instant.parse("2026-12-06T16:30:00Z")
+        val istClock = Clock.fixed(istStart, ZoneId.of("Asia/Kolkata"))
+        val ist = ExportInfo("i1", "street 2026-12-06 22:00:00 2026-12-06 22:01:35", "street", istStart.epochSecond.toDouble())
+        val istTime = istStart.atZone(istClock.zone).format(timePatterns().clock)
+        assertEquals("Street · Today $istTime · 1 min 35 s", ist.displayTitle("Street", clock = istClock).english())
+    }
+
+    @Test
     fun aFinishedDownloadShowsOneNoticeWithoutNotificationPermissionOrOnRestoration() = runTest {
         val jobs = FakeJobs()
-        val clips = Clips(this, {}, media, jobs)
+        var savedUri: String? = "content://media/video/9"
+        val indexedMedia = object : MediaFiles by media {
+            override suspend fun savedExport(key: String): String? = savedUri
+        }
+        val clips = Clips(this, {}, indexedMedia, jobs)
+        val restored = ExportInfo("restored")
+        clips.refreshPhoneCopy(api, restored)
+        assertEquals(ClipState.Saved("content://media/video/9"), clips.states[restored.downloadKey])
+        assertNull("Restoring a phone copy on reopen sets no notice", clips.notice)
+
+        savedUri = null
         val row = ExportInfo("id")
         clips.download(api, row, sharing = false)
         jobs.states.emit(ClipState.Saved("content://media/video/1"))
@@ -246,6 +297,51 @@ class ClipsTest {
         assertEquals("content://media/video/1", clips.share?.uri)
         assertNull(clips.notice)
         assertEquals(1, jobs.requests.size)
+    }
+
+    @Test
+    fun savedClipDownloadNeverPromptsForNotificationPermission() {
+        var prompts = 0
+        val registry = object : ActivityResultRegistry() {
+            override fun <I, O> onLaunch(
+                requestCode: Int,
+                contract: ActivityResultContract<I, O>,
+                input: I,
+                options: ActivityOptionsCompat?,
+            ) {
+                prompts++
+                dispatchResult(requestCode, false)
+            }
+        }
+        val owner = object : ActivityResultRegistryOwner {
+            override val activityResultRegistry = registry
+        }
+        val export =
+            """{"id":"clip1","name":"Door opens","camera":"driveway","date":1700000000,""" +
+                """"video_path":"/media/frigate/exports/clip1.mp4"}"""
+        val vm = compose.showApp(
+            serverRule.server,
+            temp.root,
+            scope,
+            media = media,
+            waitForReviews = false,
+            content = { model -> CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) { App(model) } },
+        ) { request ->
+            when (request.url.encodedPath) {
+                "/api/exports" -> json("[$export]")
+                "/api/exports/clip1" -> json(export)
+                "/exports/clip1.mp4" -> MockResponse.Builder().body(Buffer().write(clip)).build()
+                else -> null
+            }
+        }
+        compose.runOnIdle { vm.nav.push(Overlay.SavedClips()) }
+        compose.awaitText("Door opens")
+        compose.onNodeWithContentDescription("Download to phone, Door opens").performClick()
+        compose.awaitText("Saved to Movies/Frigate")
+        compose.onNodeWithText("Saved to Movies/Frigate").assertExists()
+        compose.onNodeWithContentDescription("Dismiss").assertExists()
+        compose.onNodeWithText("Show clip notifications?").assertDoesNotExist()
+        assertEquals(0, prompts)
     }
 
     @Test

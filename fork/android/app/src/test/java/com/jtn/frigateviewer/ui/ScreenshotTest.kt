@@ -502,7 +502,10 @@ class ScreenshotTest {
                         ClipSortLabel()
                         listOf(
                             clip to null,
-                            clip.copy(id = "two", name = "Porch delivery") to ClipState.Saved("content://media/external/video/media/1"),
+                            clip.copy(
+                                id = "two",
+                                name = clipName("Front door", com.jtn.frigateviewer.data.ClipRange(at, at + 300)),
+                            ) to ClipState.Saved("content://media/external/video/media/1"),
                             clip.copy(id = "three", name = "Visitor at the gate", inProgress = true) to null,
                             clip.copy(id = "four", name = "Garage recording", videoPath = "", failedJob = true) to null,
                         ).forEach { (row, download) ->

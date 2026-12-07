@@ -49,7 +49,6 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
-import org.robolectric.shadows.ShadowToast
 
 @RunWith(RobolectricTestRunner::class)
 class SavedClipsScreenTest {
@@ -174,19 +173,20 @@ class SavedClipsScreenTest {
     }
 
     @Test
-    fun aGeneratedTitleIsTheSameInTheRowDialogPlayerAndItsActions() = checkGeneratedTitle { start ->
+    fun aGeneratedTitleIsTheSameInTheRowDialogPlayerAndItsActions() = checkGeneratedTitle(withSeconds = false) { start ->
         clipName("Porch", com.jtn.frigateviewer.data.ClipRange(start, start + 300))
     }
 
     @Test
     fun aServerNamedRangeShowsTheSameTitleInTheRowDialogPlayerAndActions() =
-        checkGeneratedTitle { "porch 2020-10-28 15:30:00 2020-10-28 15:35:00" }
+        checkGeneratedTitle(withSeconds = true) { "porch 2020-10-28 15:30:00 2020-10-28 15:35:00" }
 
-    private fun checkGeneratedTitle(rawName: (Long) -> String) {
+    private fun checkGeneratedTitle(withSeconds: Boolean, rawName: (Long) -> String) {
         val start = java.time.LocalDateTime.of(2020, 10, 28, 15, 30).atZone(java.time.ZoneId.systemDefault()).toEpochSecond()
         val raw = rawName(start)
         info = info.replace("Door opens", raw).replace("\"date\":10", "\"date\":$start")
-        val title = "porch · Oct 28, 2020 ${formatClock(start.toDouble())} · 5 min"
+        val time = if (withSeconds) formatClock(start.toDouble()) else formatTime(start.toDouble())
+        val title = "porch · Oct 28, 2020 $time · 5 min"
         val vm = open(listedName = title)
         compose.onNodeWithContentDescription("Delete, $title").performClick()
         compose.onNodeWithText("Delete “$title” from the server? Copies on your phone stay.").assertExists()
@@ -212,12 +212,19 @@ class SavedClipsScreenTest {
         compose.awaitMain { "/exports/door.mp4" in calls }
         compose.onNodeWithContentDescription("Download to phone, Door opens").performClick()
         compose.awaitText("Saved to Movies/Frigate")
-        compose.onNodeWithContentDescription("Dismiss").assertExists()
+        // Appears once (in the snackbar only, not duplicated in a permanent status card).
+        compose.onNodeWithText("Saved to Movies/Frigate").assertExists()
+        compose.onNodeWithText("On this phone").assertExists()
+        compose.onNodeWithContentDescription("Dismiss").performClick()
+        compose.awaitMain { vm.clips.notice == null }
+        compose.onNodeWithText("Saved to Movies/Frigate").assertDoesNotExist()
         compose.onNodeWithText("Show clip notifications?").assertDoesNotExist()
         compose.onNodeWithContentDescription("Share, Door opens").performClick()
         compose.runOnIdle { vm.nav.back() }
         compose.awaitText("Door opens")
         assertEquals(listOf("Door opens.mp4: MP4"), saved)
+        compose.onNodeWithText("On this phone").assertExists()
+        compose.onNodeWithText("Saved to Movies/Frigate").assertDoesNotExist()
         compose.onNodeWithContentDescription("Download to phone, Door opens").assertDoesNotExist()
         compose.onNodeWithContentDescription("Play phone copy, Door opens").assertIsEnabled()
         compose.runOnIdle { vm.clips.download(vm.session!!.api, ExportInfo("clip1"), sharing = false) }
@@ -243,6 +250,8 @@ class SavedClipsScreenTest {
         phoneCopy.value = uri
         val vm = open()
         compose.awaitMain { vm.clips.states["export/clip1"] is ClipState.Saved }
+        compose.onNodeWithText("On this phone").assertExists()
+        compose.onNodeWithText("Saved to Movies/Frigate").assertDoesNotExist()
         compose.onNodeWithContentDescription("Play phone copy, Door opens").performClick()
         val intent = shadowOf(ApplicationProvider.getApplicationContext<Application>()).nextStartedActivity
         assertEquals(Intent.ACTION_VIEW, intent.action)
@@ -257,34 +266,64 @@ class SavedClipsScreenTest {
     }
 
     @Test
-    fun missingVideoPlayerShowsAToastWhenPlayingThePhoneCopy() {
+    fun revokedPhoneCopyRefreshesToDownloadAndReportsUnavailableAndMissingPlayerReportsNotice() {
         val base = ApplicationProvider.getApplicationContext<Context>()
-        val noPlayer = object : ContextWrapper(base) {
-            override fun startActivity(intent: Intent?) = throw ActivityNotFoundException("No player")
+        var failure: RuntimeException = SecurityException("Revoked")
+        val failingContext = object : ContextWrapper(base) {
+            override fun startActivity(intent: Intent?) = throw failure
         }
-        compose.setContent {
-            CompositionLocalProvider(LocalContext provides noPlayer) {
-                SavedClipRow(
-                    ExportInfo("clip1", "Door opens", "porch", 10.0, videoPath = "exports/door.mp4"),
-                    "Porch",
-                    ClipState.Saved("content://media/external/video/media/7"),
-                    onPlay = {},
-                    onDownload = {},
-                    onDelete = {},
-                    deleteEnabled = true,
-                )
+        val uri = "content://media/external/video/media/7"
+        var storedCopy: String? = uri
+        val changes = kotlinx.coroutines.flow.MutableStateFlow(0)
+        val delayedMedia = object : MediaFiles by media {
+            override suspend fun savedExport(key: String): String? = storedCopy.takeIf { key.endsWith("/api/exports/clip1") }
+            override fun exportChanges() = changes.map { Unit }
+        }
+        val vm = compose.showApp(
+            server.server,
+            temp.root,
+            scope,
+            media = delayedMedia,
+            waitForReviews = false,
+            content = { model -> CompositionLocalProvider(LocalContext provides failingContext) { App(model) } },
+        ) { request ->
+            when (request.url.encodedPath) {
+                "/api/exports" -> json("[$info]")
+                "/api/exports/clip1" -> json(info)
+                else -> null
             }
         }
+        compose.runOnIdle { vm.nav.push(Overlay.SavedClips()) }
+        compose.awaitText("Door opens")
+        compose.awaitMain { vm.clips.states["export/clip1"] is ClipState.Saved }
+
+        // A gallery delete right before the observer fires throws SecurityException on tap.
+        storedCopy = null
         compose.onNodeWithContentDescription("Play phone copy, Door opens").performClick()
-        assertEquals("No video player is available.", ShadowToast.getTextOfLatestToast())
+        compose.awaitText("This phone copy is no longer available.")
+        compose.onNodeWithContentDescription("Download to phone, Door opens").assertIsEnabled()
+        compose.onNodeWithContentDescription("Dismiss").performClick()
+        compose.awaitMain { vm.clips.notice == null }
+
+        // No installed video player shows a notice without dropping the phone copy.
+        failure = ActivityNotFoundException("No player")
+        storedCopy = uri
+        changes.value++
+        compose.awaitMain { vm.clips.states["export/clip1"] is ClipState.Saved }
+        compose.onNodeWithContentDescription("Play phone copy, Door opens").performClick()
+        compose.awaitText("No video player is available.")
+        compose.onNodeWithContentDescription("Play phone copy, Door opens").assertIsEnabled()
     }
 
     @Test
     fun sharingFromAnotherPhoneDownloadsTheExistingFileOnce() {
         val vm = open("viewer")
         compose.onNodeWithContentDescription("Save and share, Door opens").performClick()
-        compose.awaitText("Saved to Movies/Frigate")
-        compose.runOnIdle { assertEquals(null, vm.clips.share) }
+        compose.awaitText("On this phone")
+        compose.runOnIdle {
+            assertEquals(null, vm.clips.share)
+            assertEquals(null, vm.clips.notice)
+        }
         assertEquals(listOf("Door opens.mp4: MP4"), saved)
         assertTrue(calls.none { it.startsWith("/api/export/") })
     }

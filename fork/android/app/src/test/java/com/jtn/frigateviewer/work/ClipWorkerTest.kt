@@ -329,10 +329,10 @@ class ClipWorkerTest {
         assertEquals(listOf("${serverRule.server.url("/")}api/exports/street_rxvyt3"), savedKeys)
         val notification = shadowOf(context.getSystemService(NotificationManager::class.java)).allNotifications.single()
         val title = notification.extras.getCharSequence("android.title").toString()
-        assertTrue(
-            "Notification title uses seconds and length: $title",
-            title.contains(":30:00") && title.endsWith(" · 1 min 35 s · Street"),
-        )
+        val patterns = com.jtn.frigateviewer.ui.timePatterns(android.text.format.DateFormat.is24HourFormat(context))
+        val at = java.time.Instant.ofEpochSecond(1_796_603_400L).atZone(java.time.ZoneId.systemDefault())
+        val day = com.jtn.frigateviewer.ui.clipDay(at.toLocalDate(), patterns, relative = false).resolve(context.resources)
+        assertEquals("$day ${at.format(patterns.clock)} · 1 min 35 s · Street", title)
         assertEquals(listOf("Saved to Movies/Frigate. Tap to play."), posted())
     }
 

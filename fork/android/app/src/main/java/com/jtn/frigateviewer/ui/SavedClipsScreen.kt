@@ -1,7 +1,6 @@
 package com.jtn.frigateviewer.ui
 
 import android.content.ActivityNotFoundException
-import android.widget.Toast
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -23,10 +22,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.OfflinePin
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.SmartDisplay
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -152,6 +151,10 @@ internal fun SavedClipsScreen(vm: AppViewModel, session: Session, playingId: Str
                                             }
                                         },
                                         deleteEnabled = deleting == null,
+                                        onNoPlayer = { vm.clips.showNotice(uiText(R.string.clips_no_player)) },
+                                        onPhoneCopyMissing = { uri ->
+                                            scope.launch { vm.clips.refreshPhoneCopy(api, clip, missingUri = uri) }
+                                        },
                                     )
                                 }
                                 olderClips(list.older, onRetry = list::retryOlder)
@@ -260,6 +263,8 @@ internal fun SavedClipRow(
     onDownload: (Boolean) -> Unit,
     onDelete: () -> Unit,
     deleteEnabled: Boolean,
+    onNoPlayer: () -> Unit = {},
+    onPhoneCopyMissing: (String) -> Unit = {},
 ) {
     val name = clip.displayTitle(cameraLabel).resolve()
     val play = clipActionLabel(R.string.clips_play, name)
@@ -280,10 +285,11 @@ internal fun SavedClipRow(
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            val status = when (clip.status) {
-                ExportStatus.READY -> R.string.clips_ready
-                ExportStatus.PREPARING -> R.string.clips_pending
-                ExportStatus.FAILED -> R.string.clips_failed
+            val status = when {
+                clip.status == ExportStatus.READY && download is ClipState.Saved -> R.string.clips_on_phone
+                clip.status == ExportStatus.READY -> R.string.clips_ready
+                clip.status == ExportStatus.PREPARING -> R.string.clips_pending
+                else -> R.string.clips_failed
             }
             if (clip.inProgress) {
                 CircularProgressIndicator(Modifier.padding(end = 6.dp).size(14.dp), strokeWidth = 2.dp)
@@ -297,7 +303,7 @@ internal fun SavedClipRow(
             FlowRow {
                 if (clip.status == ExportStatus.READY) {
                     IconButton(onClick = onPlay) { Icon(Icons.Outlined.PlayArrow, play) }
-                    DownloadActions(name, download, onDownload)
+                    DownloadActions(name, download, onDownload, onNoPlayer, onPhoneCopyMissing)
                 }
                 if (!clip.inProgress && !clip.failedJob) {
                     IconButton(onClick = onDelete, enabled = deleteEnabled && !download.busy) {
@@ -306,23 +312,31 @@ internal fun SavedClipRow(
                 }
             }
         }
-        if (download != null) ClipStatus(download)
+        if (download != null && download !is ClipState.Saved) ClipStatus(download)
     }
     HorizontalDivider()
 }
 
 @Composable
-private fun DownloadActions(name: String, download: ClipState?, onDownload: (Boolean) -> Unit) {
+private fun DownloadActions(
+    name: String,
+    download: ClipState?,
+    onDownload: (Boolean) -> Unit,
+    onNoPlayer: () -> Unit = {},
+    onPhoneCopyMissing: (String) -> Unit = {},
+) {
     if (download is ClipState.Saved) {
         val context = LocalContext.current
         IconButton(onClick = {
             try {
                 context.startActivity(playPhoneCopy(download.uri))
             } catch (_: ActivityNotFoundException) {
-                Toast.makeText(context, R.string.clips_no_player, Toast.LENGTH_SHORT).show()
+                onNoPlayer()
+            } catch (_: SecurityException) {
+                onPhoneCopyMissing(download.uri)
             }
         }) {
-            Icon(Icons.Outlined.OfflinePin, clipActionLabel(R.string.clips_play_phone, name))
+            Icon(Icons.Outlined.SmartDisplay, clipActionLabel(R.string.clips_play_phone, name))
         }
     } else {
         IconButton(onClick = { onDownload(false) }, enabled = !download.busy) {
@@ -338,6 +352,7 @@ private fun DownloadActions(name: String, download: ClipState?, onDownload: (Boo
 @Composable
 private fun RefreshPhoneCopy(vm: AppViewModel, session: Session, clip: ExportInfo, revision: Int) {
     LaunchedEffect(session, clip.id, revision) {
+        // Wait for the observer's initial emission so tests with an empty flow do not refresh needlessly.
         if (revision > 0) vm.clips.refreshPhoneCopy(session.api, clip)
     }
 }
@@ -347,6 +362,7 @@ private fun SavedClipPlayer(vm: AppViewModel, session: Session, id: String, copy
     var clip by remember(id, session.client) { mutableStateOf<Remote<ExportInfo?>>(Remote.Loading) }
     var attempt by remember { mutableIntStateOf(0) }
     val lost = LocalSessionLost.current
+    val scope = rememberCoroutineScope()
     LaunchedEffect(id, session.client, attempt) { clip = loadRemote({ lost() }) { session.api.exportInfo(id) } }
     val ready = (clip as? Remote.Ready)?.value
     if (ready?.status == ExportStatus.READY) {
@@ -362,14 +378,28 @@ private fun SavedClipPlayer(vm: AppViewModel, session: Session, id: String, copy
             name,
             frameCamera = listOfNotNull(camera, ready.date?.let(::fileTimestamp)).joinToString(" "),
             actions = {
-                DownloadActions(name, vm.clips.states[ready.downloadKey]) { share ->
-                    vm.clips.download(session.api, ready, share, camera)
-                }
+                DownloadActions(
+                    name,
+                    vm.clips.states[ready.downloadKey],
+                    onDownload = { share -> vm.clips.download(session.api, ready, share, camera) },
+                    onNoPlayer = { vm.clips.showNotice(uiText(R.string.clips_no_player)) },
+                    onPhoneCopyMissing = { uri ->
+                        scope.launch { vm.clips.refreshPhoneCopy(session.api, ready, missingUri = uri) }
+                    },
+                )
             },
             playback = rememberVodPlayback(session, url, exportMp4 = true),
         ) {
             Text(if (name == ready.name) camera else name)
-            vm.clips.states[ready.downloadKey]?.let { ClipStatus(it) }
+            when (val download = vm.clips.states[ready.downloadKey]) {
+                is ClipState.Saved -> Text(
+                    stringResource(R.string.clips_on_phone),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Palette.TextSecondary,
+                )
+                null -> Unit
+                else -> ClipStatus(download)
+            }
         }
     } else {
         Column {

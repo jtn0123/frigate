@@ -30,6 +30,8 @@
     <string name="clips_export_error">The server could not make the clip.</string>
     <string name="clips_play">Play</string>
     <string name="clips_play_phone">Play phone copy</string>
+    <string name="clips_on_phone">On this phone</string>
+    <string name="clips_phone_copy_missing">This phone copy is no longer available.</string>
     <string name="clips_no_player">No video player is available.</string>
     <string name="clips_download">Download to phone</string>
     <string name="clips_save_share">Save and share</string>
