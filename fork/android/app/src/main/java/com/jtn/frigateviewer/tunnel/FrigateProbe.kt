@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.tunnel
 
+import com.jtn.frigateviewer.AppPattern
 import com.jtn.frigateviewer.data.CertificatePin
 import com.jtn.frigateviewer.data.buildHttpClient
 import java.io.IOException
@@ -80,14 +81,14 @@ private fun versionAnswer(response: Response): OriginAnswer = when {
 /** A plain HTTP proxy can return its own login challenge. Recognize Frigate's auth response on this route. */
 private fun Response.hasFrigateAuthError(): Boolean = FRIGATE_AUTH.matches(peekBody(MAX_VERSION_BYTES).string().trim())
 
-private val FRIGATE_AUTH = Regex("""\{\s*"(?:detail|message)"\s*:\s*"Authentication required"\s*}""")
+private val FRIGATE_AUTH = AppPattern.FRIGATE_AUTH.regex
 
 private fun Response.hasVersion(): Boolean {
     val text = peekBody(MAX_VERSION_BYTES + 1).string()
     return text.length <= MAX_VERSION_BYTES && VERSION.matches(text.trim())
 }
 
-private val VERSION = Regex("""\d+\.\d+(?:[.\-+a-zA-Z0-9_]+)?""")
+private val VERSION = AppPattern.VERSION.regex
 private const val MAX_VERSION_BYTES = 256L
 
 internal suspend fun DirectRoute.probeTunnel(target: ProbeTarget, log: TunnelLog, elapsed: () -> Long, generation: Int): Probe =

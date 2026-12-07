@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.tunnel
 
+import com.jtn.frigateviewer.AppPattern
 import com.wireguard.config.BadConfigException
 import com.wireguard.config.Config
 import com.wireguard.config.Interface
@@ -109,5 +110,5 @@ private fun quoted(e: BadConfigException, shape: Regex): String? = e.text?.toStr
 private const val NOT_WIREGUARD = "This is not a WireGuard configuration file."
 private const val BYTE_ORDER_MARK = "\uFEFF"
 private val WG_QUICK_ONLY = setOf("preup", "postup", "predown", "postdown", "table", "saveconfig")
-private val SECTION = Regex("""\[[A-Za-z]{1,24}]""")
-private val NAME = Regex("""[A-Za-z]{1,32}""")
+private val SECTION = AppPattern.SECTION.regex
+private val NAME = AppPattern.SETTING_NAME.regex

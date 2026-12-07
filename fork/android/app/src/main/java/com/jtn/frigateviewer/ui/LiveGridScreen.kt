@@ -48,6 +48,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import com.jtn.frigateviewer.AppPattern
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.Camera
 import com.jtn.frigateviewer.data.Remote
@@ -246,9 +247,9 @@ private fun heightIn(vararg texts: String): Int? = texts.flatMap { text ->
     HEIGHT.findAll(text.lowercase()).mapNotNull { match -> (match.groups[1] ?: match.groups[2])?.value?.toIntOrNull() }
 }.minOrNull()
 
-private val WORD = Regex("[a-z]+")
-private val CAMEL = Regex("([a-z])([A-Z])")
-private val HEIGHT = Regex("""(?<![0-9])\d{3,4}x(\d{3,4})(?![0-9])|(?<![0-9])(\d{3,4})p(?![a-z])""")
+private val WORD = AppPattern.WORD.regex
+private val CAMEL = AppPattern.CAMEL.regex
+private val HEIGHT = AppPattern.HEIGHT.regex
 
 /** Words naming the lighter stream. */
 private val LIGHT_WORDS =
