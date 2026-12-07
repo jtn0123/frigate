@@ -1,10 +1,18 @@
 package com.jtn.frigateviewer.tunnel
 
+import com.jtn.frigateviewer.data.CertificateChangedException
+import com.jtn.frigateviewer.data.CertificateUntrustedException
 import java.net.ConnectException
 import java.net.InetAddress
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.security.cert.CertPathValidatorException
+import java.security.cert.CertificateException
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
+import javax.net.ssl.SSLProtocolException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -150,5 +158,41 @@ class DirectRouteTest {
         assertEquals(100L, testScheduler.currentTime)
         assertEquals("not reached over Wi-Fi to https port 8971 at a public IPv4 address (…7) (no answer in 100 ms)", probe.detail)
         assertEquals(Reach.NOT_DIRECT, probe("not a url", way).reach)
+    }
+
+    @Test
+    fun failureDetailSeparatesDroppedConnectionsFromCertificateProblemsWithoutLeakingHostnames() {
+        assertEquals(
+            "secure connection failed",
+            failureDetail(SSLHandshakeException("Connection closed by peer secret.lan"), "secret.lan"),
+        )
+        assertEquals(
+            "secure connection failed",
+            failureDetail(SSLException("Read error: Connection reset by peer"), "secret.lan"),
+        )
+        assertEquals(
+            "secure connection failed",
+            failureDetail(SSLProtocolException("Unrecognized SSL message, plaintext connection?"), "secret.lan"),
+        )
+        val certError = SSLHandshakeException("Cert for internal.home.arpa rejected").apply {
+            initCause(CertificateException("untrusted"))
+        }
+        assertEquals("server certificate was not trusted", failureDetail(certError, "secret.lan"))
+        val pathError = SSLHandshakeException("Path for internal.home.arpa rejected").apply {
+            initCause(CertPathValidatorException("Trust anchor not found"))
+        }
+        assertEquals("server certificate was not trusted", failureDetail(pathError, "secret.lan"))
+        val pinChange = SSLHandshakeException("Pin changed for secret.lan").apply {
+            initCause(CertificateChangedException("AA:BB", "CC:DD"))
+        }
+        assertEquals("server certificate was not trusted", failureDetail(pinChange, "secret.lan"))
+        val untrustedSelfSigned = SSLHandshakeException("Self-signed cert for secret.lan").apply {
+            initCause(CertificateUntrustedException("EE:FF"))
+        }
+        assertEquals("server certificate was not trusted", failureDetail(untrustedSelfSigned, "secret.lan"))
+        assertEquals(
+            "server certificate was not trusted",
+            failureDetail(SSLPeerUnverifiedException("Hostname secret.lan not verified"), "secret.lan"),
+        )
     }
 }

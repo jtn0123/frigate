@@ -32,12 +32,12 @@
     <string name="set_require_unlock">Require unlock</string>
     <string name="set_require_unlock_detail">Ask for your fingerprint or screen lock when opening Frigate and after 30 seconds away. Also blocks screenshots and screen recording.</string>
     <string name="set_require_unlock_unavailable">Set a screen lock in Android\'s settings to use this.</string>
-    <!-- What tapping a settings row does, for TalkBack; %1$s is the row's label: "Show Tunnel log". -->
+    <!-- What tapping a settings row does, for TalkBack; %1$s is the row's label: "Show Connection log". -->
     <string name="set_show_row">Show %1$s</string>
 
     <!-- Remote access (ui/RemoteAccessSettings.kt). -->
     <string name="set_wg_set_up">Set up WireGuard</string>
-    <string name="set_wg_set_up_detail">Import the .conf file from your WireGuard VPN server, such as a UniFi gateway\'s, to watch away from home.</string>
+    <string name="set_wg_set_up_detail">Import the setup file from your WireGuard VPN server, such as a UniFi gateway, to watch away from home.</string>
     <string name="set_wg_choose_file">Choose the WireGuard file</string>
     <string name="set_wg_use_away">Use away from home</string>
     <string name="set_wg_allow_vpn">Allow the VPN connection</string>
@@ -51,15 +51,15 @@
     <!-- %1$s is the file's name and %2$s its server: "home · Server vpn.example.com:51820". -->
     <string name="set_wg_file_and_server">%1$s · %2$s</string>
     <string name="set_wg_replace_or_remove">Replace or remove the tunnel file</string>
-    <string name="set_wg_tunnel_log">Tunnel log</string>
-    <string name="set_wg_tunnel_log_detail">What the tunnel did, to copy or share</string>
-    <string name="set_wg_manage_detail">Only this app\'s connections go through the tunnel. Replace it with a new file, or remove it.</string>
+    <string name="set_wg_tunnel_log">Connection log</string>
+    <string name="set_wg_tunnel_log_detail">What the app tried, to copy or share</string>
+    <string name="set_wg_manage_detail">Replace this saved tunnel file with a new one, or remove it from this phone.</string>
     <string name="set_wg_replace">Replace</string>
     <string name="set_wg_remove">Remove</string>
     <string name="set_wg_remove_confirm">Remove the tunnel file?</string>
     <string name="set_wg_remove_detail">This deletes its private key from the phone. To use the tunnel again, import the file again.</string>
     <string name="set_wg_unreadable">Could not read that file.</string>
-    <string name="set_wg_too_big">That file is too big to be a WireGuard file, which is a few hundred bytes. Pick the .conf file.</string>
+    <string name="set_wg_too_big">That file is too big to be a WireGuard file. Pick the small setup file exported from your VPN server.</string>
 
     <!-- What to check when the VPN server never answers (ui/RemoteAccessSettings.kt). -->
     <string name="set_check_no_server">• The file names no server to connect to. Export it again.</string>
@@ -82,7 +82,7 @@
     <string name="set_status_other_vpn">The server answers through another VPN, so the tunnel is off.</string>
     <string name="set_status_other_vpn_in_the_way">Another VPN is on but does not reach the server. The app\'s tunnel would turn it off, so it waits for you.</string>
     <string name="set_status_stopped_outside">The tunnel was turned off outside the app, so it stays off for now.</string>
-    <string name="set_status_no_network">No network. It connects when there is one.</string>
+    <string name="set_status_no_network">No network connection. The app connects when you are back online.</string>
     <string name="set_status_connecting">Away from home. Connecting…</string>
     <string name="set_status_connected">Away from home, connected through the tunnel.</string>
     <!-- %1$s is why the tunnel failed, as the tunnel reported it. -->
@@ -173,8 +173,8 @@
     <string name="auth_uncertain_refusal">The server refused this session. Sign in again or retry the connection.</string>
     <string name="auth_sign_in_again">Sign in again</string>
     <string name="auth_save_failed">Signed in for now. This session and changes to settings will be lost when the app closes.</string>
-    <string name="auth_history">Session history</string>
-    <string name="auth_history_detail">Recent connection and sign-in decisions</string>
+    <string name="auth_history">Sign-in history</string>
+    <string name="auth_history_detail">Recent sign-ins and session checks</string>
     <string name="auth_reconnecting">Reconnecting to your saved session…</string>
     <string name="auth_loading">Opening your saved session…</string>
     <string name="auth_refused_api">Signed in, but the server refused this request.</string>

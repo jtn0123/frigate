@@ -2,14 +2,16 @@ package com.jtn.frigateviewer.ui
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -26,9 +28,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -124,7 +128,9 @@ private fun ObserveCameraPictures(vm: AppViewModel, remote: RemoteAccess, camera
 internal fun LoginRemoteHelp(vm: AppViewModel, retry: () -> Unit) {
     val remote = vm.remoteAccess ?: return
     var log by rememberSaveable { mutableStateOf(false) }
-    TextButton(onClick = { log = true }, contentPadding = RouteActionPadding) { Text(stringResource(R.string.set_wg_tunnel_log)) }
+    if (remote.hasTunnelLog) {
+        TextButton(onClick = { log = true }, contentPadding = RouteActionPadding) { Text(stringResource(R.string.set_wg_tunnel_log)) }
+    }
     if (log) {
         Dialog(onDismissRequest = { log = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             TunnelLogScreen(remote, vm.savedSettings.baseUrl) { log = false }
@@ -136,17 +142,24 @@ internal fun LoginRemoteHelp(vm: AppViewModel, retry: () -> Unit) {
     }
 }
 
+internal val RemoteAccess.hasTunnelLog get() = tunnel != null || log.entries.isNotEmpty()
+
+internal val RemoteAccess.canOfferWiFiman
+    get() = status != TunnelStatus.NoNetwork && status != TunnelStatus.Connected && hasNetwork
+
 internal val RemoteAccess.unreachable get() = status == TunnelStatus.ExternalUnavailable || status == TunnelStatus.FrigateUnreachable ||
     status == TunnelStatus.OtherVpnInTheWay || status == TunnelStatus.NeedsPermission || status == TunnelStatus.NoNetwork ||
     status is TunnelStatus.Failed
 
 @Composable
 internal fun RouteHelp(remote: RemoteAccess, centered: Boolean, retryLogin: (() -> Unit)? = null) {
-    Text(
-        statusText(remote.status).resolve(),
-        if (centered) Modifier else Modifier.padding(horizontal = 4.dp),
-        textAlign = if (centered) TextAlign.Center else TextAlign.Start,
-    )
+    if (remote.status != TunnelStatus.NotSetUp) {
+        Text(
+            statusText(remote.status).resolve(),
+            if (centered) Modifier else Modifier.padding(horizontal = 4.dp),
+            textAlign = if (centered) TextAlign.Center else TextAlign.Start,
+        )
+    }
     RouteConsent(remote)
     RouteActions(remote, if (centered) Alignment.CenterHorizontally else Alignment.Start, retryLogin)
 }
@@ -194,28 +207,67 @@ private fun RouteActions(
         }
     }
     val centered = alignment == Alignment.CenterHorizontally
-    val padding = if (centered) ButtonDefaults.TextButtonContentPadding else RouteActionPadding
-    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, alignment)) {
-        TextButton(onClick = ::retryRoute, enabled = !checking, contentPadding = if (compact) PaddingValues(0.dp) else padding) {
-            Text(stringResource(R.string.retry), if (centered) Modifier else Modifier.widthIn(min = ButtonDefaults.MinWidth))
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp, alignment)) {
+        RouteActionButton(
+            label = stringResource(R.string.retry),
+            enabled = !checking,
+            centered = centered,
+            compact = compact,
+            onClick = ::retryRoute,
+        )
+        if (remote.canOfferWiFiman) {
+            RouteActionButton(
+                label = stringResource(R.string.wg_wifiman),
+                centered = centered,
+                compact = compact,
+                onClick = {
+                    try {
+                        context.startActivity(wifiManIntent(context.packageManager::getLaunchIntentForPackage))
+                        returningFromVpn = true
+                    } catch (_: ActivityNotFoundException) {
+                        unavailable = true
+                    }
+                },
+            )
         }
-        TextButton(contentPadding = padding, onClick = {
-            try {
-                context.startActivity(wifiManIntent(context.packageManager::getLaunchIntentForPackage))
-                returningFromVpn = true
-            } catch (_: ActivityNotFoundException) {
-                unavailable = true
-            }
-        }) { Text(stringResource(R.string.wg_wifiman)) }
     }
     if (unavailable) Text(stringResource(R.string.wg_no_store))
+}
+
+@Composable
+private fun RouteActionButton(
+    label: String,
+    enabled: Boolean = true,
+    centered: Boolean = false,
+    compact: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val horizontal = when {
+        centered -> 8.dp
+        compact -> 0.dp
+        else -> 4.dp
+    }
+    Box(
+        Modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(ButtonDefaults.textShape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = horizontal, vertical = 8.dp),
+        contentAlignment = if (centered) Alignment.Center else Alignment.CenterStart,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelLarge,
+            color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+        )
+    }
 }
 
 @Composable
 internal fun TunnelIdlePreference(remote: RemoteAccess) {
     var choosing by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    TextButton(onClick = { choosing = true }) {
+    TextButton(onClick = { choosing = true }, modifier = Modifier.padding(start = 44.dp, end = 4.dp)) {
         Text(stringResource(R.string.wg_idle) + ": " + pluralStringResource(R.plurals.wg_minutes, remote.idleMinutes, remote.idleMinutes))
     }
     if (choosing) {

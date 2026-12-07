@@ -7,7 +7,7 @@ import java.net.Inet6Address
 import java.net.InetAddress
 
 /**
- * What the tunnel did and why, newest last, for the Tunnel log screen and
+ * What the tunnel did and why, newest last, for the Connection log screen and
  * its report. Each entry goes through [redact] as it is added, so neither a
  * key nor a whole address can end up here, whatever the code writing it
  * passed in. Each is also passed to [echo], the system log in the app. An

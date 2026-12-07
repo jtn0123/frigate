@@ -8,12 +8,14 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
 import android.os.Process
+import com.jtn.frigateviewer.data.isCertificateProblem
 import com.wireguard.config.Config
 import java.io.IOException
 import java.net.InetAddress
 import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
 import javax.net.SocketFactory
+import javax.net.ssl.SSLException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -56,7 +58,9 @@ private const val NANOS_PER_MS = 1_000_000L
  */
 internal fun failureDetail(e: IOException, host: String): String {
     // TLS exceptions can quote SANs and the subject of a different certificate.
-    if (e is javax.net.ssl.SSLException) return "TLS verification or handshake failed"
+    if (e is SSLException) {
+        return if (e.isCertificateProblem()) "server certificate was not trusted" else "secure connection failed"
+    }
     val message = e.message.orEmpty().let { if (host.isEmpty()) it else it.replace(host, maskHost(host), ignoreCase = true) }
     return "${e::class.simpleName}: ${maskAddresses(message)}"
 }
@@ -71,6 +75,9 @@ enum class Reach { DIRECT, ORIGIN_ERROR, NOT_DIRECT, NO_NETWORK }
  * it is on.
  */
 data class Probe(val reach: Reach, val detail: String, val otherVpn: Boolean = false, val answer: OriginAnswer = OriginAnswer.UNREACHED)
+
+/** Snapshot of the network outside the app's own tunnel. */
+data class RouteNetwork(val hasNetwork: Boolean, val otherVpn: Boolean)
 
 /** Checks the way to the server that does not go through the app's own tunnel. */
 interface DirectRoute {
@@ -89,6 +96,9 @@ interface DirectRoute {
      * since asking hands the VPN to this app and turns the other one off.
      */
     fun otherVpnOn(ownTunnelUp: Boolean): Boolean
+
+    /** Current network availability and other-VPN state outside the app's own tunnel. */
+    fun networkState(ownTunnelUp: Boolean): RouteNetwork = RouteNetwork(hasNetwork = true, otherVpn = otherVpnOn(ownTunnelUp))
 
     /** Calls [onChange] as networks, VPNs included, come and go until the result is closed. */
     fun watch(ownTunnelUp: () -> Boolean = { false }, onChange: () -> Unit): AutoCloseable
@@ -298,6 +308,12 @@ class AndroidDirectRoute(context: Context) : DirectRoute {
 
     override fun otherVpnOn(ownTunnelUp: Boolean): Boolean = plan(ownTunnelUp) == ProbePlan.OtherVpn
 
+    override fun networkState(ownTunnelUp: Boolean): RouteNetwork = when (plan(ownTunnelUp)) {
+        ProbePlan.NoNetwork -> RouteNetwork(hasNetwork = false, otherVpn = false)
+        ProbePlan.OtherVpn -> RouteNetwork(hasNetwork = true, otherVpn = true)
+        is ProbePlan.Over -> RouteNetwork(hasNetwork = true, otherVpn = false)
+    }
+
     private fun plan(ownTunnelUp: Boolean): ProbePlan<Network> {
         val default = connectivity.activeNetwork?.let { network ->
             connectivity.getNetworkCapabilities(network)?.let { network to view(it) }
@@ -391,9 +407,9 @@ class AndroidDirectRoute(context: Context) : DirectRoute {
             connectivity.unregisterNetworkCallback(defaultCallback)
         }
     }
-
-    /** Every network, VPNs too: a request leaves VPNs out unless told otherwise. */
-    private fun anyNetwork() = NetworkRequest.Builder().removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()
 }
+
+/** Every network, VPNs too: a request leaves VPNs out unless told otherwise. */
+private fun anyNetwork() = NetworkRequest.Builder().removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build()
 
 private fun Network.way(description: String) = ProbeWay(description, false, { networkAddresses(this, it) }, socketFactory)

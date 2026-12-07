@@ -109,8 +109,11 @@ private fun foregroundFailure(e: Exception): Failure? = when (e) {
     else -> null
 }
 
+/** Whether [this] came from a rejected, changed, or untrusted server certificate or hostname mismatch. */
+internal fun Throwable.isCertificateProblem(): Boolean = certificateFailure(this) != null
+
 /** The certificate problem [e] comes from, if it is one. */
-private fun certificateFailure(e: Exception): Failure? = when {
+private fun certificateFailure(e: Throwable): Failure? = when {
     e.certificateChange() != null -> Failure.CertificateChanged
     e.untrustedCertificate() != null -> Failure.CertificateUntrusted
     e.findCause(CertificateException::class.java) != null ||
