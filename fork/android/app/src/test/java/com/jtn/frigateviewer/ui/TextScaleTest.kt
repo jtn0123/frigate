@@ -9,16 +9,25 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -195,27 +204,37 @@ class TextScaleTest {
 
     @Test
     fun severityFiltersFitWithLargeCountsAtTheUsualSize() {
-        var chosen: Severity? = null
         show(fontScale = 1f) {
+            var selected by remember { mutableStateOf(Severity.ALL) }
             SeverityFilterRow(
-                selected = Severity.ALL,
+                selected = selected,
                 counts = ReviewCounts(alerts = 22, detections = 999, all = 1021, unreviewed = 22),
                 capped = true,
-                onSelect = { chosen = it },
+                onSelect = { selected = it },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             )
         }
 
         val labels = listOf("Alerts 22+", "Detections 999+", "All 1021+")
+        val radioRole = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)
+        compose.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup)).assertExists()
         labels.forEach { label ->
             assertSeveritySegmentReadable(label)
+            compose.onNodeWithText(label).assert(radioRole)
             assertEquals("$label stays on one line", 1, layout(label).lineCount)
         }
+        compose.onNodeWithText("Alerts 22+").assertIsNotSelected()
+        compose.onNodeWithText("Detections 999+").assertIsNotSelected()
+        compose.onNodeWithText("All 1021+").assertIsSelected()
+
         val segmentBounds = labels.map { compose.onNodeWithText(it).getUnclippedBoundsInRoot() }
         assertEquals("One horizontal row", 1, segmentBounds.map { it.top }.distinct().size)
         assertTrue("Left to right", segmentBounds.zipWithNext().all { (left, right) -> right.left >= left.right - 2.dp })
+
         compose.onNodeWithText("Detections 999+").performClick()
-        assertEquals(Severity.DETECTION, chosen)
+        compose.onNodeWithText("Alerts 22+").assertIsNotSelected()
+        compose.onNodeWithText("Detections 999+").assertIsSelected()
+        compose.onNodeWithText("All 1021+").assertIsNotSelected()
     }
 
     @Test
@@ -344,6 +363,13 @@ class TextScaleTest {
                     capped = false,
                     onSelect = {},
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                )
+                SeverityFilterRow(
+                    selected = Severity.DETECTION,
+                    counts = ReviewCounts(alerts = 999, detections = 9999, all = 10998, unreviewed = 999),
+                    capped = true,
+                    onSelect = {},
+                    modifier = Modifier.padding(horizontal = 16.dp).width(280.dp),
                 )
             }
         }

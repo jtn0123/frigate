@@ -367,7 +367,8 @@ private fun ShowOlderFooter(source: ReviewFetches, onShowOlder: () -> Unit) {
 /**
  * Severity filter segments that keep every label and count readable: equal thirds when each
  * fits on one line, content-weighted on one line or two wrapped lines when needed, and stacked
- * vertically when large text on a narrow screen would otherwise break a word.
+ * vertically when large text on a narrow screen would otherwise break a word. Uses
+ * [BoxWithConstraints], so it must not sit under an `IntrinsicSize` parent.
  */
 @Composable
 internal fun SeverityFilterRow(
@@ -384,13 +385,14 @@ internal fun SeverityFilterRow(
             Severity.ALL to stringResource(R.string.status_all),
         )
     } else {
-        val alertsCount = if (capped) stringResource(R.string.rev_badge_more, counts.alerts) else counts.alerts.toString()
-        val detectionsCount = if (capped) stringResource(R.string.rev_badge_more, counts.detections) else counts.detections.toString()
-        val allCount = if (capped) stringResource(R.string.rev_badge_more, counts.all) else counts.all.toString()
+        val countText: @Composable (Int) -> String = { count ->
+            if (capped) stringResource(R.string.rev_badge_more, count) else count.toString()
+        }
         listOf(
-            Severity.ALERT to pluralStringResource(R.plurals.rev_filter_alerts, counts.alerts, alertsCount),
-            Severity.DETECTION to pluralStringResource(R.plurals.rev_filter_detections, counts.detections, detectionsCount),
-            Severity.ALL to pluralStringResource(R.plurals.rev_filter_all, counts.all, allCount),
+            Severity.ALERT to pluralStringResource(R.plurals.rev_filter_alerts, counts.alerts, countText(counts.alerts)),
+            Severity.DETECTION to
+                pluralStringResource(R.plurals.rev_filter_detections, counts.detections, countText(counts.detections)),
+            Severity.ALL to pluralStringResource(R.plurals.rev_filter_all, counts.all, countText(counts.all)),
         )
     }
     val textStyle = MaterialTheme.typography.labelLarge
