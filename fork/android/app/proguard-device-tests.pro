@@ -783,6 +783,11 @@
   public <init>(com.jtn.frigateviewer.data.SettingsStore, com.jtn.frigateviewer.data.MediaFiles, kotlin.jvm.functions.Function0, kotlin.jvm.functions.Function2, int, kotlin.jvm.internal.DefaultConstructorMarker);
   public com.jtn.frigateviewer.data.SettingsStore getSettingsStore();
 }
+-keep enum com.jtn.frigateviewer.AppPattern {
+  public static kotlin.enums.EnumEntries getEntries();
+  public kotlin.text.Regex getRegex();
+  public java.lang.String getSource();
+}
 -keep class com.jtn.frigateviewer.FrigateApp {
   public com.jtn.frigateviewer.AppContainer getContainer();
   public void setContainer(com.jtn.frigateviewer.AppContainer);
@@ -1202,6 +1207,7 @@
 }
 -keep class kotlin.text.Regex {
   public <init>(java.lang.String);
+  public java.lang.String getPattern();
   public java.lang.String replace(java.lang.CharSequence, java.lang.String);
 }
 -keep class kotlin.text.StringsKt {

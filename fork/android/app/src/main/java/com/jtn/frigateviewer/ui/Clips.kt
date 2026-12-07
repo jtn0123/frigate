@@ -4,6 +4,7 @@ import android.content.res.Resources
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.jtn.frigateviewer.AppPattern
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.ClipRange
 import com.jtn.frigateviewer.data.ClipRequest
@@ -247,8 +248,7 @@ class Clips(
     }
 }
 
-private const val NAME_STAMP = """\d{4}-\d{2}-\d{2} \d{2}\.\d{2}\.\d{2}"""
-private val generatedName = Regex("""(.+) $NAME_STAMP(?: - ($NAME_STAMP) (Z|[+-]\d{4}))?""")
+private val generatedName = AppPattern.GENERATED_NAME.regex
 
 /** In a notification the date stays absolute and the recording time precedes even a long camera label. */
 internal fun ExportInfo.displayTitle(
@@ -316,7 +316,7 @@ private val nameFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss")
 
 /** "Driveway 2026-10-30 21.40.12": sorts by time and is safe as a file name. */
 internal fun clipName(cameraLabel: String, start: Double): String {
-    val label = cameraLabel.replace(Regex("[^A-Za-z0-9 _-]"), "").trim().ifEmpty { "Camera" }
+    val label = cameraLabel.replace(AppPattern.UNSAFE_CAMERA_LABEL.regex, "").trim().ifEmpty { "Camera" }
     return "$label ${fileTimestamp(start)}"
 }
 

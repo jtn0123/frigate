@@ -13,6 +13,12 @@ class RedactTest {
     private val keys = KeyPair()
 
     @Test
+    fun unicodeMarksBeforeAnAddressDoNotExposeIt() {
+        assertEquals("\u0301private …1", maskAddresses("\u030110.0.0.1"))
+        assertEquals("café10.0.0.1", maskAddresses("café10.0.0.1"))
+    }
+
+    @Test
     fun wireGuardDnsRetriesHideQualifiedAndLocalEndpointNames() {
         assertEquals(
             listOf("WireGuard: lookup a hostname ending .org: no such host"),

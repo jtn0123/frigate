@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.data
 
+import com.jtn.frigateviewer.AppPattern
 import java.io.IOException
 import java.net.HttpURLConnection.HTTP_FORBIDDEN
 import java.net.HttpURLConnection.HTTP_UNAUTHORIZED
@@ -262,7 +263,7 @@ class FrigateApi(private val client: OkHttpClient, baseUrl: String) {
         /** Three base64url parts joined by dots, as a JWT is. */
         private fun String.isJwt(): Boolean = JWT.matches(this)
 
-        private val JWT = Regex("[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+")
+        private val JWT = AppPattern.JWT.regex
     }
 }
 
