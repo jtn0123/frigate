@@ -772,6 +772,13 @@
 }
 -keep class com.google.common.util.concurrent.SettableFuture {
 }
+-keep @interface com.google.errorprone.annotations.CanIgnoreReturnValue {
+}
+-keep @interface com.google.errorprone.annotations.InlineMe {
+  public java.lang.String replacement();
+}
+-keep @interface com.google.errorprone.annotations.MustBeClosed {
+}
 -keep class com.jtn.frigateviewer.AppContainer {
   public <init>(com.jtn.frigateviewer.data.SettingsStore, com.jtn.frigateviewer.data.MediaFiles, kotlin.jvm.functions.Function0, kotlin.jvm.functions.Function2, int, kotlin.jvm.internal.DefaultConstructorMarker);
   public com.jtn.frigateviewer.data.SettingsStore getSettingsStore();
