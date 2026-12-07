@@ -396,13 +396,13 @@ private fun TimelinePlayback(
         val offset = known?.positionAt(at.longValue.toDouble())
         when {
             offset != null && playback.error == null && gap == null -> {
-                playback.recordSeekPosition(offset)
+                playback.recordPosition(offset)
                 playback.player.seekTo(offset)
                 at.longValue = known.wallAt(offset).toLong()
             }
             playFrom == at.longValue -> {
                 if (gap == null) {
-                    playback.recordSeekPosition(0L)
+                    playback.recordPosition(0L)
                     playback.player.seekTo(0)
                     if (playback.error != null) {
                         playback.performRetry()

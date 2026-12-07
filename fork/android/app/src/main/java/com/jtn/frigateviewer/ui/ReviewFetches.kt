@@ -109,6 +109,9 @@ internal class ReviewFetches(
     /** Another [refreshRecent] came while one was already asking, so it asks once more after. */
     private var again = false
 
+    /** One immediate catch-up fetch is allowed after a review load first fails; later retries follow [MIN_GAP_MS]. */
+    private var immediateRecovery = false
+
     /** When the last fetch of either kind started, and the last whole one that worked, by [elapsed]. */
     private var lastFetchAt: Long? = null
     private var lastFullAt: Long? = null
@@ -123,6 +126,7 @@ internal class ReviewFetches(
         catchingUp?.cancel()
         catchingUp = null
         again = false
+        immediateRecovery = false
         lastFetchAt = null
         lastFullAt = null
         clockGeneration++
@@ -140,8 +144,14 @@ internal class ReviewFetches(
         rows: Remote<List<ReviewItem>>,
         startedNetworkGeneration: Int = status.networkGeneration(),
     ) {
+        val wasFailed = status.failedResult != null
         val next = status.finish(previous, rows, startedNetworkGeneration)
-        if (rows is Remote.Ready) lastSucceededAt = clock()
+        if (rows is Remote.Ready) {
+            lastSucceededAt = clock()
+            immediateRecovery = false
+        } else if (rows is Remote.Failed && !wasFailed) {
+            immediateRecovery = true
+        }
         if (next is Remote.Failed) paging.reset()
         olderFailure = null
         lastFailedAt = if (status.cachedAt != null) clock() else null
@@ -164,8 +174,10 @@ internal class ReviewFetches(
                 val previous = held()
                 val rows = result.map { page -> paging.olderRows(page, previous, next) }
                 if (rows is Remote.Failed && rows.failure.canKeepCached && previous is Remote.Ready) {
+                    val wasFailed = status.failedResult != null
                     olderFailure = rows.failure
                     status.updateCachedFailure(rows.failure, startedNetwork)
+                    if (!wasFailed) immediateRecovery = true
                     if (status.cachedAt != null) lastFailedAt = clock()
                 } else {
                     finishRows(previous, rows, startedNetwork)
@@ -197,7 +209,9 @@ internal class ReviewFetches(
      * than [MIN_GAP_MS] apart are folded into one, run when the gap is up, so
      * a run of reconnects asks once; one that comes while a fetch is asking
      * asks once more after it, since something may have changed after it
-     * was sent. Null when one is already waiting or asking.
+     * was sent. After a review load first fails, one recovery call bypasses
+     * [MIN_GAP_MS] so recovery is immediate, then normal throttling resumes
+     * until a fetch succeeds. Null when one is already waiting or asking.
      */
     fun refreshRecent(api: FrigateApi): Job? {
         if (catchingUp?.isActive == true) {
@@ -206,8 +220,9 @@ internal class ReviewFetches(
         }
         val started = generation
         return scope.launch {
-            // Recover immediately after a failed review load instead of holding shared outage notices for MIN_GAP_MS.
-            var wait = if (status.failedResult != null) 0L else lastFetchAt?.let { it + MIN_GAP_MS - elapsed() } ?: 0
+            val bypassGap = immediateRecovery
+            immediateRecovery = false
+            var wait = if (bypassGap) 0L else lastFetchAt?.let { it + MIN_GAP_MS - elapsed() } ?: 0
             do {
                 if (wait > 0) delay(wait)
                 // Asked for before this point, so covered by this fetch.
@@ -245,6 +260,7 @@ internal class ReviewFetches(
                 olderFailure = null
                 lastFailedAt = null
                 lastSucceededAt = clock()
+                immediateRecovery = false
                 show(
                     status.finish(
                         held(),

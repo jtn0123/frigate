@@ -17,6 +17,7 @@ import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ServerConfig
 import com.jtn.frigateviewer.data.ServerSettings
+import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.data.SignIn
 import com.jtn.frigateviewer.data.TunnelSettings
 import com.jtn.frigateviewer.data.buildHttpClient
@@ -27,9 +28,12 @@ import com.jtn.frigateviewer.tunnel.ObservedOutage
 import com.jtn.frigateviewer.tunnel.Probe
 import com.jtn.frigateviewer.tunnel.Reach
 import com.jtn.frigateviewer.tunnel.RemoteAccess
+import com.jtn.frigateviewer.tunnel.RouteDecision
 import com.jtn.frigateviewer.tunnel.TunnelStatus
 import com.jtn.frigateviewer.tunnel.tunnelFile
 import java.io.File
+import java.lang.reflect.InvocationTargetException
+import java.lang.reflect.Proxy
 import java.net.SocketTimeoutException
 import java.time.LocalDate
 import java.time.ZoneId
@@ -288,13 +292,17 @@ class SignInVpnAndTimelineRecoveryTest {
         assertEquals(TunnelStatus.ExternalUnavailable, remote.status)
 
         var signedInConfig: ServerConfig? = null
+        var connectedRoute: RouteDecision? = null
         val login = ViewerLogin(
             scope = this@runTest,
             signIn = SignIn(),
             settings = { saved },
             route = { remote.routeDecision.value },
             remoteAccess = remote,
-            connected = { result, _ -> signedInConfig = result.config },
+            connected = { result, decision ->
+                signedInConfig = result.config
+                connectedRoute = decision
+            },
         )
         login.login(url, "", "", selfSignedCert = false)
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
@@ -309,6 +317,13 @@ class SignInVpnAndTimelineRecoveryTest {
         assertNotNull("Slow link sign-in still succeeds even when the 2.5 s route probe timed out", signedInConfig)
         assertEquals("Parallel route recheck ran and timed out while sign-in succeeded", 2, inner.checkedWithTunnel.size)
         assertEquals("Successful sign-in clears stale ExternalUnavailable", TunnelStatus.Home, remote.status)
+        assertEquals("Session starts with the route already marked reachable", TunnelStatus.Home, connectedRoute?.status)
+        assertEquals(true, connectedRoute?.routeReady)
+        assertEquals(
+            "LoginConfig matches the settled route so config is not fetched twice",
+            signedInConfig,
+            LoginConfig(signedInConfig!!, connectedRoute!!).onRoute(remote.routeDecision.value),
+        )
     }
 
     @Test
@@ -373,7 +388,7 @@ class SignInVpnAndTimelineRecoveryTest {
             val playback = VodPlayback(player, timelineErrors = true)
             compose.runOnIdle {
                 // Playback was playing at 6:18:25 (85_000 ms into the window).
-                playback.recordPlayedPosition(85_000L)
+                playback.recordPosition(85_000L)
                 // Simulate player position drifting forward (+19 s) before pausing for an outage.
                 player.seekTo(104_000L)
                 playback.pauseForOutage()
@@ -400,9 +415,96 @@ class SignInVpnAndTimelineRecoveryTest {
         }
     }
 
+    @Test
+    fun nonTimelinePlayerRetryContinuesFromPlayedPositionWithoutRewinding() {
+        server.server.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest) =
+                MockResponse.Builder().onResponseStart(SocketEffect.Stall).build()
+        }
+        val url = server.server.url("/vod/event/index.m3u8").toString()
+        val session = Session(ServerSettings(baseUrl = server.server.url("/").toString()), onTokenRenewed = {})
+        val harness = ControlledPlayerHarness()
+        var playback: VodPlayback? = null
+        compose.setContent {
+            CompositionLocalProvider(LocalPlayerFactory provides { harness.wrap(it.build()) }) {
+                // Non-Timeline player (same wiring as Event, Moment, and SavedClips: no timelineCamera or onPosition).
+                playback = rememberVodPlayback(session, url)
+            }
+        }
+        compose.waitForIdle()
+        val active = requireNotNull(playback)
+
+        // Start playback at 0 ms, then play forward to 40 s so the 250 ms position loop records it.
+        compose.runOnIdle {
+            harness.state = Player.STATE_READY
+            harness.positionMs = 0L
+            harness.notifyState(Player.STATE_READY)
+            harness.positionMs = 40_000L
+        }
+        compose.mainClock.advanceTimeBy(300)
+        compose.waitForIdle()
+
+        // Network error drops playback and resets ExoPlayer position; Retry must resume at 40 s, not 0 s.
+        compose.runOnIdle {
+            harness.state = Player.STATE_IDLE
+            harness.positionMs = 0L
+            harness.notifyError(PlaybackException("timeout", null, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT))
+        }
+        compose.runOnIdle {
+            assertNotNull(active.error)
+            assertEquals(40_000L, active.resumePositionMs)
+            harness.state = null
+            harness.positionMs = null
+            active.retry()
+        }
+        assertEquals(40_000L, compose.runOnIdle { harness.real.currentPosition })
+    }
+
+    @Test
+    fun seekFromPlayerControlsDuringOutagePauseWinsOnRecovery() {
+        server.server.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest) =
+                MockResponse.Builder().onResponseStart(SocketEffect.Stall).build()
+        }
+        val url = server.server.url("/vod/street/index.m3u8").toString()
+        val session = Session(ServerSettings(baseUrl = server.server.url("/").toString()), onTokenRenewed = {})
+        val harness = ControlledPlayerHarness()
+        var playback: VodPlayback? = null
+        compose.setContent {
+            CompositionLocalProvider(LocalPlayerFactory provides { harness.wrap(it.build()) }) {
+                playback = rememberVodPlayback(session, url, timelineCamera = "street", onPosition = {})
+            }
+        }
+        compose.waitForIdle()
+        val active = requireNotNull(playback)
+
+        // Play at 12 s, then pause for an outage.
+        compose.runOnIdle {
+            harness.state = Player.STATE_READY
+            harness.positionMs = 12_000L
+            harness.notifyState(Player.STATE_READY)
+        }
+        compose.mainClock.advanceTimeBy(300)
+        compose.runOnIdle {
+            active.pauseForOutage()
+            assertEquals(12_000L, active.resumePositionMs)
+            assertTrue(active.outagePaused)
+            // User seeks to 30 s using the player's own controls while the outage notice is up.
+            harness.state = null
+            harness.positionMs = null
+            active.player.seekTo(30_000L)
+        }
+        compose.waitForIdle()
+        compose.runOnIdle {
+            assertEquals(30_000L, active.resumePositionMs)
+            active.resumeFromOutage()
+        }
+        assertEquals(30_000L, compose.runOnIdle { harness.real.currentPosition })
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun reviewCatchUpRecoversImmediatelyAfterFailureWhileHealthyReconnectStillThrottles() = runTest {
+    fun reviewCatchUpRunsOneImmediateRecoveryPerFailureThenReturnsToNormalThrottle() = runTest {
         val failNext = AtomicBoolean(false)
         server.server.dispatcher = object : mockwebserver3.Dispatcher() {
             override fun dispatch(request: mockwebserver3.RecordedRequest) =
@@ -421,17 +523,128 @@ class SignInVpnAndTimelineRecoveryTest {
         store.refreshRecent(api)!!.join()
         assertEquals(MIN_GAP_MS, testScheduler.currentTime - beforeHealthyCatchUp)
 
-        // A failed catch-up leaves failedResult set; recovery catch-up must run immediately (0 ms wait), not after 30 s.
+        // First failure arms one immediate recovery fetch (0 ms wait).
         delay(MIN_GAP_MS)
         failNext.set(true)
         store.refreshRecent(api)!!.join()
         assertNotNull(store.fetches.status.failedResult)
 
-        failNext.set(false)
-        val beforeRecovery = testScheduler.currentTime
+        // If the server is still down, that one immediate recovery fetch runs without waiting,
+        // and any follow-up call during the ongoing outage returns to MIN_GAP_MS throttling.
+        val beforeFirstRecovery = testScheduler.currentTime
         store.refreshRecent(api)!!.join()
-        assertEquals("Recovery after a failed review fetch must not wait MIN_GAP_MS", 0L, testScheduler.currentTime - beforeRecovery)
+        assertEquals("First recovery fetch after a failure runs immediately", 0L, testScheduler.currentTime - beforeFirstRecovery)
+        assertNotNull(store.fetches.status.failedResult)
+
+        val beforeSecondDuringOutage = testScheduler.currentTime
+        store.refreshRecent(api)!!.join()
+        assertEquals(
+            "Subsequent catch-ups during an ongoing outage return to MIN_GAP_MS throttling",
+            MIN_GAP_MS,
+            testScheduler.currentTime - beforeSecondDuringOutage,
+        )
+
+        // Once a fetch succeeds, the next distinct outage arms one immediate recovery again.
+        failNext.set(false)
+        store.refreshRecent(api)!!.join()
         assertEquals(null, store.fetches.status.failedResult)
+
+        delay(MIN_GAP_MS)
+        failNext.set(true)
+        store.refreshRecent(api)!!.join()
+        failNext.set(false)
+        val beforeNextRecovery = testScheduler.currentTime
+        store.refreshRecent(api)!!.join()
+        assertEquals("Next distinct outage gets one immediate recovery fetch", 0L, testScheduler.currentTime - beforeNextRecovery)
+        assertEquals(null, store.fetches.status.failedResult)
+    }
+
+    @Test
+    fun reviewOnly503DoesNotRearmAutomaticRouteCheckAcrossFeedReconnects() {
+        val reviewDown = AtomicBoolean(false)
+        val socket = AtomicReference<WebSocket?>(null)
+        val wsAttempts = AtomicInteger()
+        val players = mutableListOf<ExoPlayer>()
+        useDefaultNetwork(networkCapabilities(metered = false))
+        val route = FakeRoute(Reach.DIRECT, otherVpn = false)
+        val store = testSettingsStore(File(temp.newFolder(), "review-only-503.preferences_pb"), scope)
+        val url = server.server.url("/").toString()
+        runBlocking {
+            store.save(ServerSettings(baseUrl = url, noLoginConfirmed = setOf(FrigateApi.normalizeBaseUrl(url))))
+            store.tunnelPreferences.setExternalVpn(true)
+        }
+        val remote = RemoteAccess(scope, store, FakeBackend(), route, "test.viewer").also { it.start() }
+        remote.foreground()
+        server.server.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest) =
+                reviewOnlyOutageResponse(request, reviewDown, socket, wsAttempts) ?: json("{}")
+        }
+        val vm = AppViewModel(SavedStateHandle(), store, remoteAccess = remote).also { model ->
+            scope.coroutineContext.job.invokeOnCompletion { model.viewModelScope.cancel() }
+        }
+        compose.setContent {
+            CompositionLocalProvider(
+                LocalPlayerFactory provides { it.build().also(players::add) },
+                LocalClock provides { fixedNow * 1000 },
+            ) {
+                Phone(false) { App(vm) }
+            }
+        }
+        compose.awaitMain { vm.feed.connected && vm.reviews is Remote.Ready && remote.status == TunnelStatus.Home }
+
+        // Only /api/review starts returning 503 while cameras and /ws stay up; one automatic route check runs.
+        val checksBeforeOutage = route.checkedWithTunnel.size
+        reviewDown.set(true)
+        compose.runOnIdle { vm.refreshReviews() }
+        compose.awaitMain { vm.hasUnreachableReviewLoad && route.checkedWithTunnel.size == checksBeforeOutage + 1 }
+        val checksAfterFirst = route.checkedWithTunnel.size
+        assertEquals(null, vm.cameraStatus.cachedAt)
+
+        // Open Timeline (which runs ObserveSharedOutage); repeated feed reconnects while Review is still 503
+        // must not re-arm the automatic route check.
+        compose.runOnIdle { vm.nav.push(Overlay.Timeline("street", fixedNow - 6000)) }
+        compose.awaitMain { players.size == 1 }
+        repeat(3) {
+            val beforeDrop = wsAttempts.get()
+            socket.get()?.close(1001, "flap")
+            compose.awaitMain { !vm.feed.connected }
+            compose.mainClock.advanceTimeBy(3_000)
+            compose.awaitMain { wsAttempts.get() >= beforeDrop + 1 && vm.feed.connected }
+            compose.runOnIdle { remote.outage.reportUnreachable() }
+            compose.waitForIdle()
+            assertEquals(
+                "Feed reconnect must not re-arm automatic route checks while Review still fails",
+                checksAfterFirst,
+                route.checkedWithTunnel.size,
+            )
+        }
+
+        // Once /api/review recovers, the review catch-up clears the outage state cleanly.
+        reviewDown.set(false)
+        compose.runOnIdle { vm.refreshReviews() }
+        compose.awaitMain { !vm.hasUnreachableReviewLoad }
+    }
+
+    @Test
+    fun signOutEvictsIdleConnectionsFromSharedPool() {
+        val vm = compose.showApp(server.server, temp.root, scope) { request ->
+            when (request.url.encodedPath) {
+                "/api/fork/app/config" -> json(singleCamera)
+                "/api/version" -> MockResponse.Builder().body("0.18.3").build()
+                "/api/logout" -> json("{}")
+                "/api/review" -> json("[]")
+                else -> null
+            }
+        }
+        compose.awaitMain { vm.session != null && vm.cameras is Remote.Ready }
+        val pool = requireNotNull(vm.session).client.connectionPool
+        runBlocking { requireNotNull(vm.session).api.version() }
+        assertTrue("Expected at least one idle pooled connection before sign-out", pool.idleConnectionCount() > 0)
+
+        compose.runOnIdle { vm.logout() }
+        compose.awaitMain(what = "sign-out evicts idle connections from the shared pool") {
+            vm.session == null && pool.idleConnectionCount() == 0
+        }
     }
 
     @Test
@@ -472,6 +685,28 @@ class SignInVpnAndTimelineRecoveryTest {
             !vm.hasUnreachableCameraLoad && !vm.hasUnreachableReviewLoad && players.single().playbackState == Player.STATE_BUFFERING
         }
         compose.onNodeWithText("Can't reach Frigate").assertDoesNotExist()
+    }
+
+    private fun reviewOnlyOutageResponse(
+        request: mockwebserver3.RecordedRequest,
+        reviewDown: AtomicBoolean,
+        socket: AtomicReference<WebSocket?>,
+        wsAttempts: AtomicInteger,
+    ): MockResponse? {
+        val path = request.url.encodedPath
+        return when {
+            path == "/api/fork/app/config" -> json(singleCamera)
+            path == "/api/street/recordings/summary" -> json("""[{"day":"$day"}]""")
+            path.startsWith("/api/street/recordings") -> json(coverageJson())
+            path == "/api/review" -> if (reviewDown.get()) json("{}", 503) else json("[]")
+            path == "/api/review/activity/motion" -> json("[]")
+            path.startsWith("/vod/") -> MockResponse.Builder().onResponseStart(SocketEffect.Stall).build()
+            path == "/ws" -> {
+                wsAttempts.incrementAndGet()
+                MockResponse.Builder().webSocketUpgrade(openSocket(socket)).build()
+            }
+            else -> null
+        }
     }
 
     private fun timelineRecoveryResponse(
@@ -526,5 +761,45 @@ class SignInVpnAndTimelineRecoveryTest {
         compose.awaitMain { wsAttempts.get() >= beforeDrop + 1 }
         compose.mainClock.advanceTimeBy(4_500)
         compose.awaitMain { vm.feed.outageSignal >= expectedSignal }
+    }
+}
+
+private class ControlledPlayerHarness {
+    lateinit var real: ExoPlayer
+        private set
+    private val listeners = mutableListOf<Player.Listener>()
+    var state: Int? = null
+    var positionMs: Long? = null
+
+    fun wrap(player: ExoPlayer): ExoPlayer {
+        real = player
+        return Proxy.newProxyInstance(
+            ExoPlayer::class.java.classLoader,
+            arrayOf(ExoPlayer::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "addListener" -> {
+                    (args?.firstOrNull() as? Player.Listener)?.let(listeners::add)
+                    invokeReal(method, args)
+                }
+                "getPlaybackState" -> state ?: invokeReal(method, args)
+                "getCurrentPosition" -> positionMs ?: invokeReal(method, args)
+                else -> invokeReal(method, args)
+            }
+        } as ExoPlayer
+    }
+
+    fun notifyState(playbackState: Int) {
+        listeners.toList().forEach { it.onPlaybackStateChanged(playbackState) }
+    }
+
+    fun notifyError(error: PlaybackException) {
+        listeners.toList().forEach { it.onPlayerError(error) }
+    }
+
+    private fun invokeReal(method: java.lang.reflect.Method, args: Array<out Any?>?): Any? = try {
+        if (args == null) method.invoke(real) else method.invoke(real, *args)
+    } catch (e: InvocationTargetException) {
+        throw e.targetException
     }
 }

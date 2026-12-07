@@ -72,10 +72,9 @@ internal fun cookieValue(setCookie: String, name: String): String? {
 }
 
 /**
- * The client every session's own is made from, so they all share one
- * connection pool, dispatcher and set of threads: a widget update, or the next
- * step of signing in, reuses an open connection, TLS handshake and all, rather
- * than starting cold.
+ * The client every session's own is made from, so sessions and widget updates
+ * share one connection pool, dispatcher and set of threads, reusing open
+ * connections rather than starting cold. Sign-in uses its own per-attempt pool.
  */
 internal val baseHttpClient: OkHttpClient by lazy {
     OkHttpClient.Builder()

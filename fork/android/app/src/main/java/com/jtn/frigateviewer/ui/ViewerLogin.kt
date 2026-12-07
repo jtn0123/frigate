@@ -73,8 +73,8 @@ internal class ViewerLogin(
                 externalRecheck = startRouteRecheck(recheck, url)
                 val loginRoute = route()
                 val result = signIn.signIn(settings(), url, user, password, selfSignedCert, trustedFingerprint, consentKey)
-                externalRecheck?.join()
-                handleSignInResult(result, if (externalRecheck != null) route() else loginRoute, url, user, password)
+                val resolvedRoute = if (result is SignInResult.SignedIn) settleExternalRoute(externalRecheck, loginRoute) else loginRoute
+                handleSignInResult(result, resolvedRoute, url, user, password)
             } catch (_: AuthException) {
                 loginError = uiText(if (user.isBlank()) R.string.login_needs_user else R.string.login_wrong_password)
             } catch (e: InsecureLoginException) {
@@ -101,6 +101,17 @@ internal class ViewerLogin(
         return null
     }
 
+    private suspend fun settleExternalRoute(externalRecheck: Job?, loginRoute: RouteDecision): RouteDecision {
+        externalRecheck?.join()
+        val cleared = if (remoteAccess?.externalVpn == true && remoteAccess.status == TunnelStatus.ExternalUnavailable) {
+            remoteAccess.outage.observeReachable()
+        } else {
+            null
+        }
+        cleared?.join()
+        return if (externalRecheck != null || cleared != null) route() else loginRoute
+    }
+
     private suspend fun handleSignInResult(
         result: SignInResult,
         loginRoute: RouteDecision,
@@ -114,12 +125,7 @@ internal class ViewerLogin(
                 pendingCertificate = PendingCertificate(result.fingerprint, result.changed, url, user, password)
             is SignInResult.NeedsHttpConsent ->
                 pendingHttpLogin = PendingHttpLogin(result.host, url, user, password, result.networkKey, result.kind)
-            is SignInResult.SignedIn -> {
-                if (remoteAccess?.externalVpn == true && remoteAccess.status == TunnelStatus.ExternalUnavailable) {
-                    remoteAccess.outage.observeReachable()
-                }
-                connected(result, loginRoute)
-            }
+            is SignInResult.SignedIn -> connected(result, loginRoute)
         }
     }
 

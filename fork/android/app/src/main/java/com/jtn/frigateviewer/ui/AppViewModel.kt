@@ -814,6 +814,7 @@ private class ViewerSettings(private val scope: CoroutineScope, private val onSe
             if (value != null) active = value.settings
             current = value
             if (previous?.client !== value?.client) onSessionChange()
+            // Evict idle connections in the shared pool on sign-out so dead sockets do not linger.
             if (previous != null && value == null) scope.launch(Dispatchers.IO) { previous.client.connectionPool.evictAll() }
         }
     var disconnected by mutableStateOf(ServerSettings())

@@ -43,7 +43,7 @@ internal fun ObserveSharedOutage(vm: AppViewModel, onConnectedRecovery: () -> Un
     }
     LaunchedEffect(vm, vm.feed.connected) {
         if (vm.feed.connected) {
-            val recovering = vm.cameraStatus.cachedAt != null || vm.hasUnreachableReviewLoad || vm.remoteAccess?.unreachable == true
+            val recovering = vm.cameraStatus.cachedAt != null || vm.remoteAccess?.unreachable == true
             if (!vm.hasUnreachableGridLoad || recovering) vm.remoteAccess?.outage?.clear()
             val recoveryJob = if (recovering) {
                 vm.remoteAccess?.outage?.reportReachable() ?: vm.refreshCamerasSilently()
@@ -53,6 +53,7 @@ internal fun ObserveSharedOutage(vm: AppViewModel, onConnectedRecovery: () -> Un
             recoveryJob?.join()
             if (vm.hasUnreachableReviewLoad) {
                 (vm.reviewStore.fetches.pendingCatchUp ?: vm.session?.api?.let(vm.reviewStore::refreshRecent))?.join()
+                if (!vm.hasUnreachableGridLoad) vm.remoteAccess?.outage?.clear()
             }
             latestRecovery()
         }

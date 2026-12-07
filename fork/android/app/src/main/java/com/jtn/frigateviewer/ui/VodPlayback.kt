@@ -111,16 +111,10 @@ internal class VodPlayback(
     internal var resumePositionMs: Long? = null
         private set
 
-    internal fun recordPlayedPosition(positionMs: Long) {
+    internal fun recordPosition(positionMs: Long) {
         val clamped = positionMs.coerceAtLeast(0L)
         lastPlayedPositionMs = clamped
-        resumePositionMs = null
-    }
-
-    internal fun recordSeekPosition(positionMs: Long) {
-        val clamped = positionMs.coerceAtLeast(0L)
-        lastPlayedPositionMs = clamped
-        resumePositionMs = null
+        resumePositionMs = if (outagePaused || error != null) clamped else null
     }
 
     internal fun resetPositions() {
@@ -334,10 +328,10 @@ internal fun rememberVodPlayback(
         val source = factory.createMediaSource(MediaItem.fromUri(url))
         val offset = if (player.currentMediaItem == null) resume.positionMs else 0L
         playback.resetPositions()
-        if (offset > 0L) playback.recordSeekPosition(offset)
         playback.error = null
         playback.playerError = null
         playback.outagePaused = false
+        if (offset > 0L) playback.recordPosition(offset)
         player.setMediaSource(source, offset)
         if (resume.stoppedForBackground) {
             resume.positionMs = offset
@@ -353,7 +347,7 @@ internal fun rememberVodPlayback(
                 playback.playbackState = playbackState
                 if (playbackState == Player.STATE_READY) {
                     playback.outagePaused = false
-                    playback.recordPlayedPosition(player.currentPosition)
+                    playback.recordPosition(player.currentPosition)
                 }
             }
 
@@ -362,8 +356,8 @@ internal fun rememberVodPlayback(
                 newPosition: Player.PositionInfo,
                 reason: Int,
             ) {
-                if (reason == Player.DISCONTINUITY_REASON_SEEK && !playback.outagePaused && playback.error == null) {
-                    playback.recordSeekPosition(newPosition.positionMs)
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    playback.recordPosition(newPosition.positionMs)
                 }
             }
 
@@ -392,22 +386,21 @@ internal fun rememberVodPlayback(
     StopWhileBackgrounded(player, resume) { playback.resumePositionMs }
     val latestPosition by rememberUpdatedState(onPosition)
     val latestEnded by rememberUpdatedState(onEnded)
-    if (onPosition != null) {
-        // Milliseconds into the playlist, for a timeline to follow while it plays.
-        LaunchedEffect(player, url) {
-            while (true) {
-                if (player.currentMediaItem?.localConfiguration?.uri.toString() == url) {
-                    when {
-                        player.playbackState == Player.STATE_READY -> {
-                            val position = player.currentPosition
-                            playback.recordPlayedPosition(position)
-                            latestPosition?.invoke(position)
-                        }
-                        player.finishedPlaying -> latestEnded?.invoke()
+    // Track playback position for every player so Retry resumes from where it stopped,
+    // and report ticks to callers (such as Timeline) that follow playback progress.
+    LaunchedEffect(player, url) {
+        while (true) {
+            if (player.currentMediaItem?.localConfiguration?.uri.toString() == url) {
+                when {
+                    player.playbackState == Player.STATE_READY -> {
+                        val position = player.currentPosition
+                        playback.recordPosition(position)
+                        latestPosition?.invoke(position)
                     }
+                    player.finishedPlaying -> latestEnded?.invoke()
                 }
-                delay(POSITION_INTERVAL_MS)
             }
+            delay(POSITION_INTERVAL_MS)
         }
     }
     return playback
