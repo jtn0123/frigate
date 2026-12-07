@@ -193,7 +193,8 @@ class StartupScreenshotTest {
                 }
             }
         }
-        compose.onNode(hasContentDescription("last seen 2m ago", substring = true)).assertExists()
+        compose.onNode(hasContentDescription("last seen", substring = true)).assertDoesNotExist()
+        compose.onNodeWithText("Last seen", substring = true, useUnmergedTree = true).assertDoesNotExist()
         compose.onNodeWithText("MOTION", useUnmergedTree = true).assertDoesNotExist()
         compose.onRoot().captureRoboImage(roborazziOptions = ScreenshotTest.options)
     }

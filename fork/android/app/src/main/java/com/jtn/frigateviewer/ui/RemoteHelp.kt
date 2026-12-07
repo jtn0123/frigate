@@ -79,15 +79,19 @@ internal val AppViewModel.hasUnreachableReviewLoad: Boolean
 internal val AppViewModel.hasUnreachableGridLoad: Boolean
     get() = hasUnreachableCameraLoad || hasUnreachableReviewLoad
 
-internal val AppViewModel.isServerHttpUnreachableOnly: Boolean
+private val Failure?.isTransportUnreachable: Boolean
+    get() = this != null && isUnreachable && this !is Failure.Http
+
+internal val AppViewModel.hasTransportUnreachableOnCurrentNetwork: Boolean
     get() {
-        val failures = listOfNotNull(
-            cameraStatus.lastFailure,
-            (cameras as? Remote.Failed)?.failure,
-            reviewStore.fetches.status.lastFailure,
-            (reviews as? Remote.Failed)?.failure,
-        ).filter { it.isUnreachable }
-        return failures.isNotEmpty() && failures.all { it is Failure.Http }
+        val networkGen = remoteAccess?.networkGeneration ?: 0
+        val cameraTransport = !isUnconfirmedCameraTimeout &&
+            cameraStatus.failedResult.isTransportUnreachable &&
+            cameraStatus.failureNetworkGeneration == networkGen
+        val reviewTransport = !isUnconfirmedReviewTimeout &&
+            reviewStore.fetches.status.failedResult.isTransportUnreachable &&
+            reviewStore.fetches.status.failureNetworkGeneration == networkGen
+        return cameraTransport || reviewTransport
     }
 
 internal val AppViewModel.cameraNoticeHandledByRemoteHelp: Boolean
@@ -109,7 +113,7 @@ internal fun showCameraRemoteHelp(vm: AppViewModel, onRetry: () -> Unit = vm::re
     val cachedAt = vm.cameraStatus.cachedAt
     val restored = cachedAt != null && vm.startup.confirmed == null
     val routeBlocked = remote?.unreachable == true && (vm.cameras == Remote.Loading || restored)
-    val allowWiFiman = remote?.unreachable == true || !vm.isServerHttpUnreachableOnly
+    val allowWiFiman = remote != null && (remote.unreachable || vm.hasTransportUnreachableOnCurrentNetwork)
     val retryAfterRoute: (Boolean, Boolean) -> Unit = { published, becameReady ->
         if (!published) vm.refreshCameras()
         vm.refreshReviews()
@@ -228,9 +232,9 @@ private fun CompactCameraNotice(
         RetryLine(text, Modifier.padding(horizontal = 16.dp), onRetry = onRetry)
         return
     }
-    val helpLine = remote.status.compactHelp
-    val hasConsent = remote.status == TunnelStatus.NeedsPermission || remote.status == TunnelStatus.OtherVpnInTheWay
     val showWiFiman = allowWiFiman && remote.canOfferWiFiman
+    val hasConsent = remote.status == TunnelStatus.NeedsPermission || remote.status == TunnelStatus.OtherVpnInTheWay
+    val helpLine = remote.status.compactHelp ?: uiText(R.string.wg_external_check_vpn).takeIf { showWiFiman && !hasConsent }
     if (helpLine == null && !hasConsent && !showWiFiman) {
         // Matches RetryLine so airplane-mode and server-down notices share one layout.
         val scope = rememberCoroutineScope()
@@ -316,6 +320,9 @@ private fun ObserveCameraPictures(vm: AppViewModel, remote: RemoteAccess, camera
         }
     }
     var hadUnreachableLoad by remember(remote) { mutableStateOf(false) }
+    LaunchedEffect(remote, loadUnreachable, remote.networkGeneration) {
+        vm.syncObservedOutage(remote)
+    }
     LaunchedEffect(remote, loadUnreachable) {
         if (loadUnreachable) {
             hadUnreachableLoad = true
@@ -344,7 +351,7 @@ internal fun LoginRemoteHelp(vm: AppViewModel, retry: () -> Unit) {
     }
     val pending = NETWORK_FAILURES.any { vm.loginError == it.text } || (remote.unreachable && vm.loginError is UiText.Plain)
     if (pending || remote.unreachable) {
-        RouteHelp(remote, centered = false) { if (pending) retry() }
+        RouteHelp(remote, centered = false, shortUnreachable = pending) { if (pending) retry() }
     }
 }
 
@@ -366,14 +373,17 @@ internal fun RouteHelp(
     onRouteResult: ((published: Boolean, becameReady: Boolean) -> Unit)? = null,
     retryLogin: (() -> Unit)? = null,
 ) {
-    if (remote.status != TunnelStatus.NotSetUp) {
-        val status = when {
-            shortUnreachable && remote.status == TunnelStatus.ExternalUnavailable -> uiText(R.string.wg_external_check_vpn)
-            shortUnreachable && remote.status == TunnelStatus.FrigateUnreachable -> uiText(R.string.wg_peer_only_short)
-            else -> statusText(remote.status)
-        }
+    val status = when {
+        shortUnreachable && remote.status == TunnelStatus.ExternalUnavailable -> uiText(R.string.wg_external_check_vpn)
+        shortUnreachable && remote.status == TunnelStatus.FrigateUnreachable -> uiText(R.string.wg_peer_only_short)
+        shortUnreachable && (remote.status == TunnelStatus.NotSetUp || remote.status == TunnelStatus.Off) ->
+            uiText(R.string.wg_external_check_vpn).takeIf { allowWiFiman && remote.canOfferWiFiman }
+        remote.status != TunnelStatus.NotSetUp -> statusText(remote.status)
+        else -> null
+    }
+    status?.let {
         Text(
-            status.resolve(),
+            it.resolve(),
             if (centered) Modifier else Modifier.padding(horizontal = 4.dp),
             textAlign = if (centered) TextAlign.Center else TextAlign.Start,
         )

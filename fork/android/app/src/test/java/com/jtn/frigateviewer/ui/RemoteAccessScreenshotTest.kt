@@ -17,6 +17,7 @@ import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.TunnelSettings
 import com.jtn.frigateviewer.tunnel.FakeBackend
 import com.jtn.frigateviewer.tunnel.FakeRoute
+import com.jtn.frigateviewer.tunnel.ObservedOutage
 import com.jtn.frigateviewer.tunnel.Reach
 import com.jtn.frigateviewer.tunnel.RemoteAccess
 import com.jtn.frigateviewer.tunnel.tunnelFile
@@ -74,7 +75,24 @@ class RemoteAccessScreenshotTest {
         )
     }
 
-    private fun captureCard(tunnel: TunnelSettings?, externalVpn: Boolean, reach: Reach, awaitText: String) {
+    @Test
+    fun remoteAccessUnmanagedUnreachable() {
+        captureCard(
+            tunnel = null,
+            externalVpn = false,
+            reach = Reach.NOT_DIRECT,
+            awaitText = "Frigate is unreachable. Check your VPN connection.",
+            afterForeground = { it.outage.reportObserved(ObservedOutage.UNREACHABLE, it.networkGeneration) },
+        )
+    }
+
+    private fun captureCard(
+        tunnel: TunnelSettings?,
+        externalVpn: Boolean,
+        reach: Reach,
+        awaitText: String,
+        afterForeground: (RemoteAccess) -> Unit = {},
+    ) {
         runBlocking {
             store.save(ServerSettings(baseUrl = "https://frigate.example/"))
             store.saveTunnel(tunnel)
@@ -82,6 +100,7 @@ class RemoteAccessScreenshotTest {
         }
         val remote = RemoteAccess(main, store, FakeBackend(), FakeRoute(reach), "com.jtn.frigateviewer").also { it.start() }
         remote.foreground()
+        afterForeground(remote)
         compose.setContent {
             FrigateTheme {
                 Surface(Modifier.fillMaxSize()) {
