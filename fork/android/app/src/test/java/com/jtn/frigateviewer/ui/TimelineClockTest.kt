@@ -193,4 +193,111 @@ class TimelineClockTest {
         assertWall(1500.0, clockFor(known, 1500, 1800).wallAt(0), "A clock for another start is not used")
         assertWall(1000.0, clockFor(null, 1000, 1200).wallAt(0))
     }
+
+    @Test
+    fun resolveTimelineWindowLandsOnEveningFootageWhenSteppingToPastDay() = runBlocking {
+        val dayStart = 0L
+        val dayEnd = 86_400L
+        val eveningStart = 19 * 3_600.0
+        val eveningEnd = 19 * 3_600.0 + 48 * 60.0
+        val result = resolveTimelineWindow(dayEnd - 300, dayStart, dayEnd, preferLatest = true, leadSeconds = 300) { from, to ->
+            if (eveningEnd > from && eveningStart < to) listOf(span(eveningStart, eveningEnd)) else emptyList()
+        }
+        val playable = result as CoverageLookup.Playable
+        assertFalse(playable.clock.isLinear)
+        assertEquals(eveningEnd.toLong() - 300, playable.clock.from)
+        assertWall(eveningEnd - 300, playable.clock.wallAt(0))
+    }
+
+    @Test
+    fun resolveTimelineWindowStartsAtClipWhenLastRecordingIsShorterThanLead() = runBlocking {
+        val dayStart = 0L
+        val dayEnd = 86_400L
+        val clipStart = 19 * 3_600.0 + 47 * 60.0
+        val clipEnd = clipStart + 30.0
+        val result = resolveTimelineWindow(dayEnd - 300, dayStart, dayEnd, preferLatest = true, leadSeconds = 300) { from, to ->
+            if (clipEnd > from && clipStart < to) listOf(span(clipStart, clipEnd)) else emptyList()
+        }
+        val playable = result as CoverageLookup.Playable
+        assertWall(clipStart, playable.clock.wallAt(0))
+    }
+
+    @Test
+    fun resolveTimelineWindowLandsOnNewestRecordingWhenLiveEdgeHasNoFootageYet() = runBlocking {
+        val dayStart = 10_000L
+        val dayEnd = dayStart + 86_400L - 30
+        val latestStart = dayEnd - 3_600.0
+        val latestEnd = dayEnd - 1_200.0
+        val result = resolveTimelineWindow(dayEnd - 270, dayStart, dayEnd, preferLatest = true, leadSeconds = 300) { from, to ->
+            if (latestEnd > from && latestStart < to) listOf(span(latestStart, latestEnd)) else emptyList()
+        }
+        val playable = result as CoverageLookup.Playable
+        assertEquals(latestEnd.toLong() - 300, playable.clock.from)
+        assertWall(latestEnd - 300, playable.clock.wallAt(0))
+    }
+
+    @Test
+    fun resolveTimelineWindowReportsGapWithNearestTargetWhenScrubbingPastLastFootage() = runBlocking {
+        val dayStart = 0L
+        val dayEnd = 86_400L
+        val eveningStart = 19 * 3_600.0
+        val eveningEnd = 19 * 3_600.0 + 48 * 60.0
+        val result = resolveTimelineWindow(
+            eveningEnd.toLong() + 60,
+            dayStart,
+            dayEnd,
+            preferLatest = false,
+            leadSeconds = 300,
+        ) { from, to ->
+            if (eveningEnd > from && eveningStart < to) listOf(span(eveningStart, eveningEnd)) else emptyList()
+        }
+        assertEquals(CoverageLookup.Gap(eveningEnd.toLong() - 300), result)
+    }
+
+    @Test
+    fun resolveTimelineWindowReportsEmptyDayWhenNoFootageExists() = runBlocking {
+        assertEquals(
+            CoverageLookup.Gap(null),
+            resolveTimelineWindow(86_100, 0, 86_400, preferLatest = true, leadSeconds = 300) { _, _ -> emptyList() },
+        )
+        assertEquals(
+            CoverageLookup.Gap(null),
+            resolveTimelineWindow(40_000, 0, 86_400, preferLatest = false, leadSeconds = 300) { _, _ -> emptyList() },
+        )
+    }
+
+    @Test
+    fun resolveTimelineWindowFallsBackToLinearWhenBackwardCoverageFails() = runBlocking {
+        val result = resolveTimelineWindow(86_100, 0, 86_400, preferLatest = true, leadSeconds = 300) { from, _ ->
+            if (from >= 86_100) emptyList() else null
+        }
+        val playable = result as CoverageLookup.Playable
+        assertTrue(playable.clock.isLinear)
+        assertEquals(86_100L, playable.clock.from)
+    }
+
+    @Test
+    fun resolveTimelineWindowReusesChunkWhenTargetMatchesChunkOrFollowUpFails() = runBlocking {
+        // Exact match with the fetched backward chunk avoids an extra lookup.
+        var calls = 0
+        val reused = resolveTimelineWindow(7_200, 0, 10_000, preferLatest = true, leadSeconds = 300) { from, to ->
+            calls++
+            if (from == 0L && to == 7_200L) listOf(span(0.0, 300.0)) else emptyList()
+        } as CoverageLookup.Playable
+        assertWall(0.0, reused.clock.wallAt(0))
+        assertEquals(2, calls)
+
+        // If the follow-up exact lookup fails, the already fetched spans still produce a playable window.
+        val eveningStart = 19 * 3_600.0
+        val eveningEnd = 19 * 3_600.0 + 48 * 60.0
+        val fallback = resolveTimelineWindow(86_100, 0, 86_400, preferLatest = true, leadSeconds = 300) { from, to ->
+            when {
+                from == eveningEnd.toLong() - 300 -> null
+                eveningEnd > from && eveningStart < to -> listOf(span(eveningStart, eveningEnd))
+                else -> emptyList()
+            }
+        } as CoverageLookup.Playable
+        assertFalse(fallback.clock.isLinear)
+        assertWall(eveningEnd - 300, fallback.clock.wallAt(0))
+    }
 }

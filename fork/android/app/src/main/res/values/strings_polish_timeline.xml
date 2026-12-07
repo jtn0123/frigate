@@ -1,3 +1,5 @@
 <resources>
     <string name="timeline_times_unavailable">Could not load recording times</string>
+    <string name="timeline_no_recording_at_time">No recording at this time</string>
+    <string name="timeline_go_to_nearest">Go to nearest recording</string>
 </resources>

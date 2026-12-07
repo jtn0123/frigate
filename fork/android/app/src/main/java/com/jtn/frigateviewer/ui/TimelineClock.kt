@@ -132,8 +132,19 @@ internal class TimelineClock(val from: Long, val to: Long, spans: List<Recording
     }
 }
 
+private const val WINDOW_SPAN_SECONDS = 2 * 3600L
+
+/** Result of locating playable footage for a timeline position. */
+internal sealed interface CoverageLookup {
+    /** Playable footage, or a linear fallback when coverage could not be read. */
+    data class Playable(val clock: TimelineClock) : CoverageLookup
+
+    /** No footage at or after the requested time; [nearestStart] jumps to earlier footage when any exists. */
+    data class Gap(val nearestStart: Long?) : CoverageLookup
+}
+
 // At the recorder's usual ten-second segment length this requests 720 of nginx-vod's 1080 allowed clips.
-internal fun playlistEnd(start: Long, dayEnd: Long): Long = minOf(start + 2 * 3600, dayEnd)
+internal fun playlistEnd(start: Long, dayEnd: Long): Long = minOf(start + WINDOW_SPAN_SECONDS, dayEnd)
 
 /** Look past empty windows on sparse days. Never mistake an unavailable coverage reply for a gap. */
 internal suspend fun firstPlayableWindow(
@@ -150,4 +161,63 @@ internal suspend fun firstPlayableWindow(
         from = to
     }
     return null
+}
+
+/**
+ * Find the window to play from [start] inside [[dayFrom], [dayEnd]).
+ * When nothing exists at or after [start], walks backward to locate earlier footage:
+ * lands on it automatically when [preferLatest] is true (live edge or stepping to a past day),
+ * or reports a [CoverageLookup.Gap] with a jump target otherwise.
+ */
+internal suspend fun resolveTimelineWindow(
+    start: Long,
+    dayFrom: Long,
+    dayEnd: Long,
+    preferLatest: Boolean,
+    leadSeconds: Long,
+    recordings: suspend (Long, Long) -> List<RecordingSpan>?,
+): CoverageLookup {
+    val forward = firstPlayableWindow(start, dayEnd, recordings)
+    if (forward != null) return CoverageLookup.Playable(forward)
+    return resolveEarlierFootage(start, dayFrom, dayEnd, preferLatest, leadSeconds, recordings)
+}
+
+private suspend fun resolveEarlierFootage(
+    start: Long,
+    dayFrom: Long,
+    dayEnd: Long,
+    preferLatest: Boolean,
+    leadSeconds: Long,
+    recordings: suspend (Long, Long) -> List<RecordingSpan>?,
+): CoverageLookup {
+    var cursor = start.coerceAtMost(dayEnd)
+    while (cursor > dayFrom) {
+        val chunkStart = maxOf(dayFrom, cursor - WINDOW_SPAN_SECONDS)
+        val spans = recordings(chunkStart, cursor)
+            ?: return CoverageLookup.Playable(TimelineClock(start, playlistEnd(start, dayEnd), emptyList()))
+        val clock = TimelineClock(chunkStart, cursor, spans)
+        if (!clock.isLinear) {
+            val target = (clock.wallAt(clock.totalMs).toLong() - leadSeconds).coerceIn(dayFrom, dayEnd - 1)
+            return if (preferLatest) {
+                CoverageLookup.Playable(windowAtTarget(target, dayEnd, clock, spans, recordings))
+            } else {
+                CoverageLookup.Gap(target)
+            }
+        }
+        cursor = chunkStart
+    }
+    return CoverageLookup.Gap(null)
+}
+
+private suspend fun windowAtTarget(
+    target: Long,
+    dayEnd: Long,
+    fallback: TimelineClock,
+    fallbackSpans: List<RecordingSpan>,
+    recordings: suspend (Long, Long) -> List<RecordingSpan>?,
+): TimelineClock {
+    val targetEnd = playlistEnd(target, dayEnd)
+    if (target == fallback.from && targetEnd == fallback.to) return fallback
+    val exact = recordings(target, targetEnd)
+    return TimelineClock(target, targetEnd, exact ?: fallbackSpans).takeUnless { it.isLinear } ?: fallback
 }

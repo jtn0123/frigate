@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.SkipPrevious
@@ -83,6 +84,7 @@ fun TimelineScreen(vm: AppViewModel, session: Session, camera: Camera, entry: Ov
     val clock = LocalClock.current
     val now by rememberSaveable { mutableLongStateOf(clock() / 1000) }
     var picked by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pickedFromTail by rememberSaveable { mutableStateOf(false) }
     val rolling = entry.rolling && picked == null
     val day = remember(entry, picked, now, zone) {
         when {
@@ -106,6 +108,7 @@ fun TimelineScreen(vm: AppViewModel, session: Session, camera: Camera, entry: Ov
             } else {
                 date.atStartOfDay(zone).toEpochSecond()
             }
+            pickedFromTail = previous
         }
         if (summary is Remote.Failed) {
             RetryLine(stringResource(R.string.timeline_days_unavailable), RetryGroup) { attempt++ }
@@ -138,7 +141,7 @@ fun TimelineScreen(vm: AppViewModel, session: Session, camera: Camera, entry: Ov
             }
         }
     } else {
-        TimelinePlayback(vm, session, camera, start, day, rolling, picker)
+        TimelinePlayback(vm, session, camera, start, day, rolling, landAtEnd = rolling || pickedFromTail, now = now, picker = picker)
     }
 }
 
@@ -151,6 +154,8 @@ private fun TimelinePlayback(
     start: Long,
     day: TimelineDay,
     rolling: Boolean,
+    landAtEnd: Boolean,
+    now: Long,
     picker: @Composable () -> Unit,
 ) {
     val from = day.from
@@ -158,14 +163,18 @@ private fun TimelinePlayback(
     val latest = end - 1
     val at = rememberSaveable(day) { mutableLongStateOf(start.coerceIn(from, latest)) }
     var playFrom by rememberSaveable(day) { mutableLongStateOf(at.longValue) }
+    var preferLatest by rememberSaveable(day) { mutableStateOf(landAtEnd) }
     var scrubbing by remember(day) { mutableStateOf(false) }
     val windowStart = playFrom
     val windowEnd = playlistEnd(windowStart, end)
     var advance by remember(day, playFrom) { mutableStateOf(false) }
     var clock by remember(session.api, camera.name, day) { mutableStateOf<TimelineClock?>(null) }
+    var gap by remember(session.api, camera.name, day) { mutableStateOf<CoverageLookup.Gap?>(null) }
     var coverageAttempt by remember(day) { mutableIntStateOf(0) }
+    var resolvedFor by remember(session.api, camera.name, day, coverageAttempt) { mutableStateOf<Long?>(null) }
     val following = advance
     val lookup = if (following) windowEnd else windowStart
+    val resolvingCoverage = !following && resolvedFor != windowStart && !(clock?.from == windowStart && clock?.isLinear == false)
     val sessionLost = LocalSessionLost.current
     val range = MotionRange(camera.name, from, end, MOTION_SCALE_SECONDS)
     LaunchedEffect(session.api, range) { vm.motion.load(session.api, range) }
@@ -197,56 +206,122 @@ private fun TimelinePlayback(
     ) { ms ->
         if (!scrubbing && playFrom == windowStart) at.longValue = displayClock.wallAt(ms).toLong().coerceAtMost(latest)
     }
+    LaunchedEffect(playback, gap) {
+        val empty = gap != null
+        playback.noRecording = empty
+        if (empty) {
+            playback.error = null
+            playback.player.stop()
+        }
+    }
     val readSpans = LocalRecordingSpans.current
     LaunchedEffect(session.api, camera.name, day, windowStart, lookup, coverageAttempt) {
-        if (clock?.from == lookup && clock?.isLinear == false) return@LaunchedEffect
-        val next = firstPlayableWindow(lookup, end) { after, before ->
+        if (clock?.from == lookup && clock?.isLinear == false) {
+            if (!following) resolvedFor = windowStart
+            return@LaunchedEffect
+        }
+        val fetchSpans: suspend (Long, Long) -> List<RecordingSpan>? = { after, before ->
             val reply = loadRemote({ sessionLost() }) { readSpans(session.api, camera.name, after, before) }
             (reply as? Remote.Ready)?.value
         }
-        if (playFrom != windowStart || following != advance) return@LaunchedEffect
-        if (advance && (!playback.player.finishedPlaying || scrubbing)) {
-            rewindRequested = false
-            advance = false
-            return@LaunchedEffect
-        }
-        if (next == null) {
-            if (following) {
+        if (following) {
+            val next = firstPlayableWindow(lookup, end, fetchSpans)
+            if (playFrom != windowStart || !advance) return@LaunchedEffect
+            if (!playback.player.finishedPlaying || scrubbing) {
+                rewindRequested = false
+                advance = false
+                return@LaunchedEffect
+            }
+            if (next == null) {
                 if (rewindRequested) playback.player.seekToDefaultPosition()
                 rewindRequested = false
                 noLaterFootage = true
                 advance = false
-            } else {
-                clock = null
+                return@LaunchedEffect
             }
+            clock = next
+            gap = null
+            if (!scrubbing && (next.from != playFrom || at.longValue == playFrom)) at.longValue = next.wallAt(0).toLong()
+            playFrom = next.from
             return@LaunchedEffect
         }
-        clock = next
-        if (!scrubbing && (next.from != playFrom || at.longValue == playFrom)) at.longValue = next.wallAt(0).toLong()
-        playFrom = next.from
+        val result = resolveTimelineWindow(lookup, from, end, preferLatest, FIVE_MINUTES, fetchSpans)
+        if (playFrom != windowStart || advance) return@LaunchedEffect
+        preferLatest = false
+        resolvedFor = windowStart
+        when (result) {
+            is CoverageLookup.Playable -> {
+                val next = result.clock
+                clock = next
+                gap = null
+                if (!scrubbing && (next.from != playFrom || at.longValue == playFrom)) at.longValue = next.wallAt(0).toLong()
+                playFrom = next.from
+            }
+            is CoverageLookup.Gap -> {
+                clock = null
+                gap = result
+            }
+        }
     }
     val play: (Long) -> Unit = { time ->
         rewindRequested = false
         scrubbing = false
+        preferLatest = false
         at.longValue = time.coerceIn(from, latest)
         advance = false
         val offset = known?.positionAt(at.longValue.toDouble())
         when {
-            offset != null && playback.error == null -> {
+            offset != null && playback.error == null && gap == null -> {
                 playback.player.seekTo(offset)
                 at.longValue = known.wallAt(offset).toLong()
             }
             playFrom == at.longValue -> {
-                playback.player.seekTo(0)
-                if (playback.error != null) playback.retry()
+                if (gap == null) {
+                    playback.player.seekTo(0)
+                    if (playback.error != null) playback.retry()
+                }
             }
-            else -> playFrom = at.longValue
+            else -> {
+                gap = null
+                playFrom = at.longValue
+            }
         }
     }
     val position = remember(at) { { at.longValue } }
     // Only a change of whether there is one composes the buttons again, not each move of the playhead.
     val hasPrevious by remember(sorted, at) { derivedStateOf { previousReview(sorted, at.longValue, from) != null } }
     val hasNext by remember(sorted, at) { derivedStateOf { nextReview(sorted, at.longValue) != null } }
+    val activeGap = gap
+    val nearLiveEdge = now - windowEnd <= LIVE_RETRY_SECONDS
+    val missingVideo: (@Composable () -> Unit)? = when {
+        activeGap != null -> {
+            {
+                val nearest = activeGap.nearestStart
+                TimelineVideoMessage(
+                    icon = Icons.Outlined.VideocamOff,
+                    iconTint = Color.White.copy(alpha = GAP_ICON_ALPHA),
+                    message = stringResource(
+                        if (nearest != null) R.string.timeline_no_recording_at_time else R.string.timeline_empty_day,
+                    ),
+                    actionLabel = if (nearest != null) stringResource(R.string.timeline_go_to_nearest) else null,
+                    onAction = nearest?.let { target -> { play(target) } },
+                )
+            }
+        }
+        resolvingCoverage -> {
+            { TimelineCheckingVideo() }
+        }
+        !nearLiveEdge -> {
+            {
+                TimelineVideoMessage(
+                    icon = Icons.Outlined.ErrorOutline,
+                    iconTint = Palette.Alert,
+                    message = stringResource(R.string.cam_vod_not_found),
+                )
+            }
+        }
+        else -> null
+    }
 
     val compact = isLandscape()
     PlaybackLayout(
@@ -262,6 +337,7 @@ private fun TimelinePlayback(
             }
         },
         detailsKey = camera.name,
+        missingVideo = missingVideo,
         fullscreenDetails = true,
         revealDetails = vm.clips.available && clock?.isLinear == true,
     ) {
@@ -545,8 +621,10 @@ private class TimelineColors(
 
 private const val HOUR_SECONDS = 3_600L
 private const val FIVE_MINUTES = 300L
+private const val LIVE_RETRY_SECONDS = 120L
 private const val QUARTER_HOUR = 900L
 private const val WINDOW_SECONDS = 7_200.0
+private const val GAP_ICON_ALPHA = 0.72f
 
 /** Playing an event starts a little before it, to see what led up to it. */
 private const val EVENT_LEAD_SECONDS = 5L

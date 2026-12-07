@@ -1,0 +1,256 @@
+package com.jtn.frigateviewer.ui
+
+import android.view.View
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.isEnabled
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.media3.exoplayer.ExoPlayer
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import mockwebserver3.MockResponse
+import mockwebserver3.RecordedRequest
+import mockwebserver3.SocketEffect
+import mockwebserver3.junit4.MockWebServerRule
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+
+/** Past-day landings, live-edge gaps, scrubbed gaps, empty days, and the timeline player bar. */
+@RunWith(RobolectricTestRunner::class)
+class TimelineGapsTest {
+    @get:Rule val compose = createComposeRule()
+
+    @get:Rule val serverRule = MockWebServerRule()
+
+    @get:Rule val temp = TemporaryFolder()
+
+    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val zone = ZoneId.systemDefault()
+    private val day = LocalDate.of(2024, 3, 8)
+    private val now = day.atTime(12, 0).atZone(zone).toEpochSecond()
+    private val dayStart = day.atStartOfDay(zone).toEpochSecond()
+    private val olderDay = day.minusDays(3)
+    private var openedAt = now + 86400 * 7
+    private var fromCamera = false
+    private var recordingMissing = false
+    private var rootView: View? = null
+    private var vodReply: ((String) -> MockResponse?)? = null
+    private val players = mutableListOf<ExoPlayer>()
+    private val vodRequests = CopyOnWriteArrayList<String>()
+
+    @Volatile private var daysReply = json("""[{"day":"$day"},{"day":"$olderDay"}]""")
+
+    /** Recorded for 100 seconds from 7000 seconds ago, then nothing for 900 seconds, then 1000 seconds more. */
+    private val recorded = listOf(now - 7000.0 to now - 6900.0, now - 6000.0 to now - 5000.0)
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+    }
+
+    private fun show(start: Long, recordings: (RecordedRequest) -> MockResponse? = { null }): AppViewModel {
+        val vm = compose.showApp(serverRule.server, temp.root, scope, content = { vm ->
+            rootView = LocalView.current
+            CompositionLocalProvider(
+                LocalPlayerFactory provides { it.build().also(players::add) },
+                LocalClock provides { openedAt * 1000 },
+            ) {
+                Phone(false) { App(vm) }
+            }
+        }) { request ->
+            val path = request.url.encodedPath
+            when {
+                path.startsWith("/vod/") -> vodReply?.invoke(path) ?: if (recordingMissing) {
+                    json("{}", 404)
+                } else {
+                    MockResponse.Builder().onResponseStart(SocketEffect.Stall).build().also { vodRequests += path }
+                }
+                path == "/api/driveway/recordings/summary" -> daysReply
+                path.startsWith("/api/driveway/recordings") -> recordings(request)
+                path == "/api/fork/app/config" -> json("""{"cameras": {"driveway": {"friendly_name": "Driveway"}}}""")
+                path == "/api/review" -> json("[]")
+                path == "/api/review/activity/motion" -> json("[]")
+                else -> null
+            }
+        }
+        if (fromCamera) {
+            compose.runOnIdle { vm.nav.openCamera("driveway") }
+            compose.onNodeWithText("Timeline").performScrollTo().performClick()
+        } else {
+            compose.runOnIdle { vm.nav.push(Overlay.Timeline("driveway", start)) }
+        }
+        compose.awaitMain { compose.onAllNodes(hasContentDescription("Timeline")).fetchSemanticsNodes().isNotEmpty() }
+        return vm
+    }
+
+    private fun coverageFor(spans: List<Pair<Double, Double>>, request: RecordedRequest): MockResponse {
+        val after = request.url.queryParameter("after")!!.toDouble()
+        val before = request.url.queryParameter("before")!!.toDouble()
+        val matched = spans.filter { (start, end) -> end > after && start < before }.joinToString { (start, end) ->
+            val from = maxOf(start, after)
+            val to = minOf(end, before)
+            """{"start_time": $from, "end_time": $to, "duration": ${((to - from) * 1000).toLong()}}"""
+        }
+        return json("""{"spans": [], "codecs_compatible": true, "timelines": {"auto": [$matched], "main": [], "sub": []}}""")
+    }
+
+    /** Answers 404 for playlists that have no spans in [spans], matching nginx-vod. */
+    private fun vodFor(spans: List<Pair<Double, Double>>): (String) -> MockResponse = { path ->
+        val window = checkNotNull(FrameWindow.fromPlaylist("http://localhost$path"))
+        val hasFootage = spans.any { (start, end) -> end > window.start && start < window.end }
+        if (hasFootage) {
+            MockResponse.Builder().onResponseStart(SocketEffect.Stall).build().also { vodRequests += path }
+        } else {
+            json("{}", 404)
+        }
+    }
+
+    private fun at(): String = compose.onNodeWithContentDescription("Timeline").fetchSemanticsNode()
+        .config[SemanticsProperties.StateDescription].substringAfter("At ").substringBefore(",")
+
+    private fun clock(time: Long) = formatClock(time.toDouble())
+
+    private fun awaitAt(time: Long) = compose.awaitMain { at() == clock(time) }
+
+    private fun previousDayButton() = (hasContentDescription("Previous recorded day") and isEnabled()).let { enabled ->
+        compose.awaitMain(what = "recorded days to enable Previous") { compose.onAllNodes(enabled).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(enabled)
+    }
+
+    @Test
+    fun previousDayWithEveningFootageOpensAtLastFootageInsteadOfNotOnServer() {
+        val yesterday = day.minusDays(1)
+        val yesterdayEveningStart = yesterday.atTime(19, 0).atZone(zone).toEpochSecond().toDouble()
+        val yesterdayEveningEnd = yesterday.atTime(19, 48).atZone(zone).toEpochSecond().toDouble()
+        val olderMorningStart = olderDay.atTime(8, 0).atZone(zone).toEpochSecond().toDouble()
+        val olderMorningEnd = olderDay.atTime(8, 20).atZone(zone).toEpochSecond().toDouble()
+        val allSpans = recorded + (yesterdayEveningStart to yesterdayEveningEnd) + (olderMorningStart to olderMorningEnd)
+        daysReply = json("""[{"day":"$day"},{"day":"$yesterday"},{"day":"$olderDay"}]""")
+        vodReply = vodFor(allSpans)
+
+        show(now - 7000) { coverageFor(allSpans, it) }
+        previousDayButton().performClick()
+        awaitAt(yesterdayEveningEnd.toLong() - 300)
+        compose.onNodeWithText("This recording is not on the server.").assertDoesNotExist()
+        compose.onNodeWithText("Retry").assertDoesNotExist()
+        compose.awaitMain { vodRequests.any { it.contains("/start/${yesterdayEveningEnd.toLong() - 300}/") } }
+
+        previousDayButton().performClick()
+        awaitAt(olderMorningEnd.toLong() - 300)
+        compose.onNodeWithText("This recording is not on the server.").assertDoesNotExist()
+        compose.onNodeWithText("Retry").assertDoesNotExist()
+    }
+
+    @Test
+    fun liveEdgeWithoutRecentMinutesOpensAtNewestRecording() {
+        openedAt = now
+        fromCamera = true
+        val newestStart = (now - 3600).toDouble()
+        val newestEnd = (now - 1200).toDouble()
+        val spans = listOf(newestStart to newestEnd)
+        vodReply = vodFor(spans)
+
+        show(now) { coverageFor(spans, it) }
+        awaitAt(newestEnd.toLong() - 300)
+        compose.onNodeWithText("This recording is not on the server.").assertDoesNotExist()
+        compose.onNodeWithText("Retry").assertDoesNotExist()
+        compose.awaitMain { vodRequests.any { it.contains("/start/${newestEnd.toLong() - 300}/") } }
+    }
+
+    @Test
+    fun scrubbingPastLastFootageShowsGapWithJumpToNearestAndNoRetry() {
+        vodReply = vodFor(recorded)
+        show(now - 6000) { coverageFor(recorded, it) }
+        awaitAt(now - 6000)
+
+        val node = compose.onNodeWithContentDescription("Timeline").performScrollTo().fetchSemanticsNode()
+        val forward = node.config[SemanticsActions.CustomActions].first { it.label == "Forward 1 hour" }
+        compose.runOnIdle { forward.action() }
+
+        compose.awaitText("No recording at this time")
+        compose.onNodeWithText("This recording is not on the server.").assertDoesNotExist()
+        compose.onNodeWithText("Retry").assertDoesNotExist()
+
+        compose.onNodeWithText("Go to nearest recording").performClick()
+        awaitAt(now - 5300)
+        compose.onNodeWithText("No recording at this time").assertDoesNotExist()
+        compose.awaitMain { vodRequests.any { it.contains("/start/${now - 5300}/") } }
+    }
+
+    @Test
+    fun dayListedInSummaryWithNoFootageShowsEmptyDayWithoutRetry() {
+        vodReply = vodFor(emptyList())
+        show(now - 900) { coverageFor(emptyList(), it) }
+
+        compose.awaitText("No recordings on this day")
+        compose.onNodeWithText("This recording is not on the server.").assertDoesNotExist()
+        compose.onNodeWithText("Retry").assertDoesNotExist()
+        compose.onNodeWithText("Go to nearest recording").assertDoesNotExist()
+    }
+
+    @Test
+    fun missingPastRecordingShowsNotOnServerWithoutRetry() {
+        recordingMissing = true
+        show(now - 7100) { coverageFor(recorded, it) }
+        awaitAt(now - 7000)
+
+        compose.awaitText("This recording is not on the server.")
+        compose.onNodeWithText("Retry").assertDoesNotExist()
+    }
+
+    @Test
+    fun timelineHidesPlaylistTimeCounterInPlayerBar() {
+        show(now - 7000) { coverageFor(recorded, it) }
+        awaitAt(now - 7000)
+        compose.runOnIdle {
+            val timeView = checkNotNull(rootView?.rootView?.findViewById<View>(androidx.media3.ui.R.id.exo_time))
+            assertEquals(View.GONE, timeView.visibility)
+        }
+    }
+
+    @Test
+    fun premature404WhileCheckingCoverageDoesNotFlashNotOnServer() {
+        val yesterday = day.minusDays(1)
+        val eveningStart = yesterday.atTime(19, 0).atZone(zone).toEpochSecond().toDouble()
+        val eveningEnd = yesterday.atTime(19, 48).atZone(zone).toEpochSecond().toDouble()
+        val allSpans = recorded + (eveningStart to eveningEnd)
+        val holdCoverage = CountDownLatch(1)
+        daysReply = json("""[{"day":"$day"},{"day":"$yesterday"}]""")
+        vodReply = vodFor(allSpans)
+
+        try {
+            show(now - 7000) { request ->
+                val after = request.url.queryParameter("after")!!.toLong()
+                if (after < dayStart) holdCoverage.await(20, TimeUnit.SECONDS)
+                coverageFor(allSpans, request)
+            }
+            previousDayButton().performClick()
+            compose.awaitMain(what = "404 on the initial 23:55 playlist") { players.single().playerError != null }
+            compose.onNodeWithText("This recording is not on the server.").assertDoesNotExist()
+            compose.onNodeWithText("Retry").assertDoesNotExist()
+        } finally {
+            holdCoverage.countDown()
+        }
+        awaitAt(eveningEnd.toLong() - 300)
+        compose.onNodeWithText("This recording is not on the server.").assertDoesNotExist()
+    }
+}
