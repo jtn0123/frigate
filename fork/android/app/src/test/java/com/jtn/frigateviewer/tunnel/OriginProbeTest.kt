@@ -3,17 +3,24 @@ package com.jtn.frigateviewer.tunnel
 import com.jtn.frigateviewer.data.certificateFingerprint
 import com.jtn.frigateviewer.nextRequest
 import java.net.InetAddress
+import java.net.Socket
 import javax.net.SocketFactory
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import mockwebserver3.SocketEffect
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OriginProbeTest {
@@ -21,13 +28,7 @@ class OriginProbeTest {
 
     @Test
     fun platformSocketFailureReturnsARedactedExternalVpnResult() = runBlocking {
-        val sockets = object : SocketFactory() {
-            override fun createSocket(): Nothing = throw SecurityException("private.example")
-            override fun createSocket(host: String, port: Int) = createSocket()
-            override fun createSocket(host: InetAddress, port: Int) = createSocket()
-            override fun createSocket(host: String, port: Int, local: InetAddress, localPort: Int) = createSocket()
-            override fun createSocket(host: InetAddress, port: Int, local: InetAddress, localPort: Int) = createSocket()
-        }
+        val sockets = ProbeSockets { throw SecurityException("private.example") }
         val vpn = ProbeWay("external VPN", true, way.lookup, sockets)
         val result = probe("http://private.example/", vpn)
         assertEquals(
@@ -47,6 +48,28 @@ class OriginProbeTest {
         val broken = ProbeWay("test", false, { throw AssertionError("invariant") })
         assertThrows(CancellationException::class.java) { runBlocking { probe(url, cancelled) } }
         assertThrows(AssertionError::class.java) { runBlocking { probe(url, broken) } }
+    }
+
+    @Test
+    fun cancellingAnInFlightProbeClosesItsSocket() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse.Builder().onResponseStart(SocketEffect.Stall).build())
+            server.start()
+            Socket().use { socket ->
+                val route = ProbeWay("test", false, way.lookup, ProbeSockets { socket })
+                val job = launch(start = CoroutineStart.UNDISPATCHED) {
+                    // Leave the network deadlines well outside the request-arrival wait.
+                    probe(server.url("/").toString(), route, budgetMs = 60_000)
+                }
+                try {
+                    assertEquals("/api/version", server.nextRequest().url.encodedPath)
+                    assertFalse("The socket was already closed before cancellation", socket.isClosed)
+                } finally {
+                    job.cancelAndJoin()
+                }
+                assertTrue("Cancelling the probe must close its in-flight socket", socket.isClosed)
+            }
+        }
     }
 
     @Test
@@ -102,8 +125,10 @@ class OriginProbeTest {
                 assertEquals(Reach.NOT_DIRECT, probe(url, way).reach)
             }
             for (key in listOf("detail", "message")) {
-                server.enqueue(MockResponse.Builder().code(401).body("""{ "$key" : "Authentication required" }""").build())
-                assertEquals(OriginAnswer.SIGN_IN, probe(url, way).answer)
+                for (body in listOf("""{"$key":"Authentication required"}""", """{ "$key" : "Authentication required" }""")) {
+                    server.enqueue(MockResponse.Builder().code(401).body(body).build())
+                    assertEquals(body, OriginAnswer.SIGN_IN, probe(url, way).answer)
+                }
             }
             server.enqueue(MockResponse.Builder().code(401).body("""{"detail":"Authentication required" """).build())
             assertEquals(Reach.NOT_DIRECT, probe(url, way).reach)
@@ -149,5 +174,12 @@ class OriginProbeTest {
             repeat(2) { assertEquals(Reach.NOT_DIRECT, probe(server.url("/").toString(), way).reach) }
             assertEquals(2, server.requestCount)
         }
+    }
+    private class ProbeSockets(private val openSocket: () -> Socket) : SocketFactory() {
+        override fun createSocket() = openSocket()
+        override fun createSocket(host: String, port: Int) = createSocket()
+        override fun createSocket(host: InetAddress, port: Int) = createSocket()
+        override fun createSocket(host: String, port: Int, local: InetAddress, localPort: Int) = createSocket()
+        override fun createSocket(host: InetAddress, port: Int, local: InetAddress, localPort: Int) = createSocket()
     }
 }
