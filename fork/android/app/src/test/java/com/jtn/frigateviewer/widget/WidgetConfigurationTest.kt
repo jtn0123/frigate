@@ -83,8 +83,13 @@ class WidgetConfigurationTest {
         app.onConfigurationChanged(density)
         assertEquals(ids, launcher.published.sorted())
         launcher.published.clear()
-        app.onConfigurationChanged(Configuration(density).apply { orientation = Configuration.ORIENTATION_LANDSCAPE })
-        assertEquals(emptyList<Int>(), launcher.published)
+        val rotated = Configuration(density).apply { orientation = Configuration.ORIENTATION_LANDSCAPE }
+        app.onConfigurationChanged(rotated)
+        assertEquals(ids, launcher.published.sorted())
+        launcher.published.clear()
+        app.onConfigurationChanged(Configuration(rotated).apply { screenWidthDp += 100 })
+        assertEquals(ids, launcher.published.sorted())
+        assertEquals(descriptions, ids.map { launcher.getViewFor(it).contentDescription })
     }
 }
 

@@ -6,6 +6,7 @@ import androidx.core.content.edit
 /** The chosen cameras survive launcher and process restarts; revisions reject superseded fetches. */
 class WidgetChoices(private val context: Context) {
     private val prefs = context.getSharedPreferences("widgets", Context.MODE_PRIVATE)
+    internal val displays = WidgetDisplays(prefs)
     internal val owner get() = prefs.getString("owner", null)
     internal val epoch get() = prefs.getLong("epoch", 0)
     internal fun revision(id: Int) = prefs.getLong("revision_$id", 0)
@@ -17,12 +18,11 @@ class WidgetChoices(private val context: Context) {
         val paused = next == null
         if (paused == awaitingStorage && (paused || next == owner)) return false
         if (next != null && next != owner) WidgetPictures(context).clear()
-        lastDisplay.clear()
         prefs.edit {
             putBoolean("awaiting_storage", paused)
             if (next != null) putString("owner", next)
             putLong("epoch", epoch + 1)
-            prefs.all.keys.filter { it.startsWith("updated_") || it.startsWith("attempt_") }.forEach(::remove)
+            prefs.all.keys.filter { it.startsWith("updated_") || it.startsWith("attempt_") || it.startsWith("display_") }.forEach(::remove)
         }
         return true
     }
@@ -52,8 +52,8 @@ class WidgetChoices(private val context: Context) {
     }
 
     internal fun invalidate(id: Int) {
-        lastDisplay.remove(id)
         prefs.edit {
+            remove("display_$id")
             remove("updated_$id")
             putLong("revision_$id", revision(id) + 1)
         }
@@ -77,8 +77,5 @@ class WidgetChoices(private val context: Context) {
 
     internal companion object {
         val lock = Any()
-
-        // Only presentation metadata. Each replay reads the current owner's permitted picture from disk.
-        val lastDisplay = mutableMapOf<Int, WidgetContent>()
     }
 }

@@ -87,12 +87,14 @@ private fun Context.caption(picture: WidgetPicture, now: Long, content: WidgetCo
     val time = DateFormat.getTimeFormat(this).format(fetched)
     val day = fetched.toInstant().atZone(zone).toLocalDate()
     val stamp = if (day == today) time else getString(R.string.widget_date_time, dayLabel(day, today).resolve(resources), time)
-    val label = if (content is WidgetContent.Ready || content is WidgetContent.Cached) {
-        R.string.widget_updated
+    val reason = status(content).takeIf(String::isNotEmpty)
+    val stale = content is WidgetContent.Failed || content is WidgetContent.CameraOffline ||
+        content == WidgetContent.Interrupted || content == WidgetContent.LoginRedirect
+    return if (stale) {
+        listOfNotNull(getString(R.string.widget_last_picture, stamp), reason).joinToString(" · ")
     } else {
-        R.string.widget_last_picture
+        listOfNotNull(reason, getString(R.string.widget_updated, stamp)).joinToString(" · ")
     }
-    return listOfNotNull(status(content).takeIf(String::isNotEmpty), getString(label, stamp)).joinToString(" · ")
 }
 
 private fun RemoteViews.showBadge(context: Context, count: Int): String {

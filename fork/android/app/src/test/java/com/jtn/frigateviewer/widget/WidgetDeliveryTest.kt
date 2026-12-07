@@ -121,7 +121,11 @@ class WidgetDeliveryTest {
         val frame = jpegBytes()
         server.server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest) = when (request.url.encodedPath) {
-                "/api/review" -> MockResponse.Builder().body("[]").build()
+                "/api/review" -> MockResponse.Builder()
+                    .body(
+                        """[{"id":"a","camera":"camera1","start_time":1,"severity":"alert","has_been_reviewed":false,"thumb_path":"t"}]""",
+                    )
+                    .build()
                 "/api/camera1/latest.jpg", "/api/camera2/latest.jpg" -> MockResponse.Builder().body(Buffer().write(frame)).build()
                 else -> MockResponse.Builder().code(404).build()
             }
@@ -134,13 +138,22 @@ class WidgetDeliveryTest {
         shadowOf(Looper.getMainLooper()).idle()
         val jobs = manager.getWorkInfosByTagFlow(WidgetWorker::class.java.name)
         val placed = withinDeadline("first placement") { jobs.first { it.isNotEmpty() }.single() }
+        WidgetChoices(context).markAttempt(1, System.currentTimeMillis() - TimeUnit.MINUTES.toMillis(10))
         WorkManagerTestInitHelper.getTestDriver(context)!!.setAllConstraintsMet(placed.id)
         withinDeadline("first picture delivered") { jobs.first { it.single().state == WorkInfo.State.SUCCEEDED } }
+
+        fun badge() = shadowOf(widgetManager).getViewFor(1).findViewById<TextView>(R.id.widget_badge)
+        assertEquals("1", badge().text.toString())
+        observeColdStart()
+        assertEquals(android.view.View.VISIBLE, badge().visibility)
+        assertEquals("1", badge().text.toString())
 
         // The package change which follows the last work finishing can reset the launcher's view.
         widgetManager.updateAppWidget(1, RemoteViews(context.packageName, R.layout.widget_camera))
         CameraWidget.prepare(context, ids)
         assertEquals(listOf(placed.id), withinDeadline("launcher update handled") { jobs.first() }.map { it.id })
+        assertEquals(android.view.View.VISIBLE, badge().visibility)
+        assertEquals("1", badge().text.toString())
         assertEquals(2, server.server.requestCount)
         assertEquals(setOf("/api/review", "/api/camera1/latest.jpg"), (1..2).map { server.server.nextRequest().url.encodedPath }.toSet())
         assertNotNull(shadowOf(widgetManager).getViewFor(1).findViewById<ImageView>(R.id.widget_frame).drawable)
@@ -211,26 +224,41 @@ class WidgetDeliveryTest {
         assertEquals(setOf(1), updates.refresh(ids))
         fun status() = shadowOf(widgetManager).getViewFor(1).findViewById<TextView>(R.id.widget_status).text.toString()
         val stamp = DateFormat.getTimeFormat(context).format(Date(saved.fetchedAt))
-        assertTrue(status(), "Last picture " in status() && status().endsWith(stamp))
+        val failure = status()
+        assertTrue(failure, failure.startsWith("Last picture ") && "$stamp · " in failure)
         assertEquals(saved.fetchedAt, pictures.read(owner, "camera1")?.fetchedAt)
 
-        // A cold process has no display metadata and the launcher may have only its initial layout.
-        synchronized(WidgetChoices.lock) { WidgetChoices.lastDisplay.clear() }
+        observeColdStart()
+        assertEquals(failure, status())
+        CameraWidget.prepare(context, ids, WidgetUpdateReason.Resize)
+        assertEquals(failure, status())
         widgetManager.updateAppWidget(1, RemoteViews(context.packageName, R.layout.widget_camera))
-        val restored = CompletableDeferred<Unit>()
+        CameraWidget.prepare(context, ids)
+        assertNotNull(shadowOf(widgetManager).getViewFor(1).findViewById<ImageView>(R.id.widget_frame).drawable)
+        assertEquals(failure, status())
+
+        // An older install or an invalidated display can still have a recent attempt.
+        WidgetChoices(context).invalidate(1)
+        CameraWidget.prepare(context, ids)
+        assertTrue(status(), status().contains(context.getString(R.string.widget_interrupted)))
+        assertTrue(manager.getWorkInfosByTag(WidgetWorker::class.java.name).get().isEmpty())
+        assertEquals(1, server.server.requestCount)
+    }
+
+    /** A fresh container starts the privacy observer even when a clip or alert is its only work. */
+    private suspend fun observeColdStart() {
+        val observed = CompletableDeferred<Unit>()
+        val settings = context.container.settingsStore.settings.first()
         val observer = scope.launch {
-            updates.observePrivacy(
+            WidgetUpdates(context).observePrivacy(
                 flow {
                     emit(settings)
-                    restored.complete(Unit)
+                    observed.complete(Unit)
                 },
             )
         }
         try {
-            withinDeadline("cold widget restoration") { restored.await() }
-            assertNotNull(shadowOf(widgetManager).getViewFor(1).findViewById<ImageView>(R.id.widget_frame).drawable)
-            assertTrue(status(), status().endsWith(stamp))
-            assertEquals(1, server.server.requestCount)
+            withinDeadline("cold privacy check") { observed.await() }
         } finally {
             observer.cancelAndJoin()
         }
@@ -249,10 +277,13 @@ class WidgetDeliveryTest {
         }
         val name = WidgetWorker.enqueue(context, intArrayOf(1, 2))
         for (attempt in 0..2) {
+            WidgetChoices(context).markAttempt(1, System.currentTimeMillis() - TimeUnit.MINUTES.toMillis(10))
             val worker = TestListenableWorkerBuilder<WidgetWorker>(context)
                 .setInputData(workDataOf(WidgetWorker.BATCH to name)).setRunAttemptCount(attempt).build()
             val expected = if (attempt < 2) ListenableWorker.Result.retry() else ListenableWorker.Result.success()
             assertEquals(expected, worker.doWork())
+            CameraWidget.prepare(context, intArrayOf(1))
+            assertEquals(1, manager.getWorkInfosByTag(WidgetWorker::class.java.name).get().size)
         }
         assertEquals(4, server.server.requestCount)
         val cameras = (1..4).map { server.server.nextRequest().url.pathSegments[1] }

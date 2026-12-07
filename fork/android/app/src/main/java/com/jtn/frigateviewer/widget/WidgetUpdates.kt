@@ -73,17 +73,7 @@ internal class WidgetUpdates(private val context: Context, private val frameBudg
         while (true) {
             settings.map { it.widgetOwner }.distinctUntilChanged()
                 // Unlocking a Keystore key does not emit new DataStore preferences.
-                .takeWhile {
-                    current { latest ->
-                        // Restore a cold launcher's picture after checking the current owner and access.
-                        val missing = CameraWidget.ids(context).filterNot(WidgetChoices.lastDisplay::containsKey)
-                        if (missing.isNotEmpty()) {
-                            val state = latest.localState(context, access)
-                            missing.forEach { id -> show(id, restoredState(id, state)) }
-                        }
-                        latest.storage != StorageState.TEMPORARY
-                    }
-                }
+                .takeWhile { current { latest -> latest.storage != StorageState.TEMPORARY } }
                 .catch { error ->
                     if (error !is Exception || error is CancellationException) throw error
                     Log.w("FrigateWidget", "Privacy observation interrupted: ${error.javaClass.simpleName}")
@@ -123,7 +113,7 @@ internal class WidgetUpdates(private val context: Context, private val frameBudg
         val owner = choices.owner
         val refusal = if (owner != null && camera != null) pictures.access.refusal(owner, camera) else null
         if (refusal != null) return refusal
-        return if (local == WidgetContent.Requested) WidgetChoices.lastDisplay[id] ?: WidgetContent.Cached() else local
+        return choices.displays[id] ?: if (local == WidgetContent.Requested) WidgetContent.Interrupted else local
     }
 
     private fun resizeFromCache(id: Int, choice: WidgetChoice?): Boolean {
@@ -134,7 +124,8 @@ internal class WidgetUpdates(private val context: Context, private val frameBudg
                 // Keep the last badge, failure and click actions when only the launcher bounds changed.
                 manager.partiallyUpdateAppWidget(id, resizedCaption(context, id))
             } else {
-                manager.updateAppWidget(id, views(context, id, choice, WidgetContent.Ready(cached)))
+                val display = choices.displays[id] ?: WidgetContent.Cached()
+                manager.updateAppWidget(id, views(context, id, choice, display, cached))
             }
         }
         return true
@@ -149,11 +140,7 @@ internal class WidgetUpdates(private val context: Context, private val frameBudg
                 null
             }
             manager.updateAppWidget(id, views(context, id, choice, state, cached))
-            WidgetChoices.lastDisplay[id] = when (state) {
-                is WidgetContent.Ready -> WidgetContent.Cached(state.toReview)
-                is WidgetContent.CameraOffline -> WidgetContent.CameraOffline()
-                else -> state
-            }
+            choices.displays[id] = state
         }
     }
 

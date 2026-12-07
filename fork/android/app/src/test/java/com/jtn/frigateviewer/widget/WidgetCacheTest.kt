@@ -375,7 +375,9 @@ class WidgetCacheTest {
                 if (cached) {
                     assertEquals(original.fetchedAt, pictures.read(owner, "yard")?.fetchedAt)
                     assertNotNull(image())
-                    assertTrue(text(7, R.id.widget_status).contains("Camera offline · Last picture"))
+                    assertTrue(
+                        text(7, R.id.widget_status).startsWith("Last picture ") && text(7, R.id.widget_status).endsWith("Camera offline"),
+                    )
                 } else if (header == "X-Frigate-Offline") {
                     assertNotNull(image())
                     assertTrue(requireNotNull(pictures.read(owner, "yard")).offline)

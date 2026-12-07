@@ -37,7 +37,9 @@ class FrigateApp : Application() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         val changes = lastConfiguration.updateFrom(newConfig)
-        if (changes and (ActivityInfo.CONFIG_FONT_SCALE or ActivityInfo.CONFIG_DENSITY) != 0) refreshWidgetCaptions(this)
+        val captionChanges = ActivityInfo.CONFIG_FONT_SCALE or ActivityInfo.CONFIG_DENSITY or
+            ActivityInfo.CONFIG_ORIENTATION or ActivityInfo.CONFIG_SCREEN_SIZE
+        if (changes and captionChanges != 0) refreshWidgetCaptions(this)
     }
 
     @Volatile private var built: AppContainer? = null
