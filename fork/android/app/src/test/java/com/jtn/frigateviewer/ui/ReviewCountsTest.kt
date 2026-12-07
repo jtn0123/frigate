@@ -5,10 +5,10 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import com.jtn.frigateviewer.QueuedServerRule
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Severity
 import com.jtn.frigateviewer.data.buildHttpClient
-import com.jtn.frigateviewer.queuedServerRule
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.CoroutineScope
@@ -31,7 +31,7 @@ import org.robolectric.RobolectricTestRunner
 class ReviewCountsTest {
     @get:Rule val compose = createComposeRule()
 
-    @get:Rule val serverRule = queuedServerRule()
+    @get:Rule val serverRule = QueuedServerRule()
 
     @get:Rule val temp = TemporaryFolder()
 

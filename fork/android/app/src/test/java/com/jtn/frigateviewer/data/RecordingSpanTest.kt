@@ -1,7 +1,7 @@
 package com.jtn.frigateviewer.data
 
+import com.jtn.frigateviewer.QueuedServerRule
 import com.jtn.frigateviewer.nextRequest
-import com.jtn.frigateviewer.queuedServerRule
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -12,7 +12,7 @@ import org.junit.Test
 
 /** Fetching the clips a recording playlist strings together. */
 class RecordingSpanTest {
-    @get:Rule val serverRule = queuedServerRule()
+    @get:Rule val serverRule = QueuedServerRule()
     private val server: MockWebServer get() = serverRule.server
 
     private fun api() = FrigateApi(buildHttpClient(null, pin = null), server.url("/").toString())

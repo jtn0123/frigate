@@ -1,7 +1,7 @@
 package com.jtn.frigateviewer.data
 
+import com.jtn.frigateviewer.QueuedServerRule
 import com.jtn.frigateviewer.nextRequest
-import com.jtn.frigateviewer.queuedServerRule
 import com.jtn.frigateviewer.ui.offsetRange
 import com.jtn.frigateviewer.ui.validationError
 import kotlinx.coroutines.test.runTest
@@ -16,7 +16,7 @@ import org.junit.Rule
 import org.junit.Test
 
 class SavedExportsTest {
-    @get:Rule val server = queuedServerRule()
+    @get:Rule val server = QueuedServerRule()
 
     private fun selectedRange(start: Long, end: Long, from: String, to: String, now: Long) =
         offsetRange(start, end, from, to)?.takeIf { it.validationError(now) == null }

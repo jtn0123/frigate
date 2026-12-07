@@ -19,7 +19,6 @@ import com.jtn.frigateviewer.tunnel.FakeBackend
 import com.jtn.frigateviewer.tunnel.FakeRoute
 import com.jtn.frigateviewer.tunnel.Reach
 import com.jtn.frigateviewer.tunnel.RemoteAccess
-import com.jtn.frigateviewer.waitOnMain
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
@@ -27,7 +26,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.job
-import kotlinx.coroutines.plus
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -51,8 +49,6 @@ class StartupScreenshotTest {
 
     private val storeScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
-    private val routeScope = storeScope + Dispatchers.Main.immediate
-
     private fun viewModel(store: SettingsStore, remote: RemoteAccess) =
         AppViewModel(SavedStateHandle(), store, remoteAccess = remote).also { vm ->
             storeScope.coroutineContext.job.invokeOnCompletion { vm.viewModelScope.cancel() }
@@ -70,7 +66,7 @@ class StartupScreenshotTest {
             store.save(ServerSettings(baseUrl = "https://frigate.example/", signedOut = true))
             store.tunnelPreferences.setExternalVpn(true)
         }
-        val remote = RemoteAccess(routeScope, store, FakeBackend(), FakeRoute(Reach.NOT_DIRECT), "test.viewer")
+        val remote = RemoteAccess(storeScope, store, FakeBackend(), FakeRoute(Reach.NOT_DIRECT), "test.viewer")
         remote.foreground()
         val vm = viewModel(store, remote)
         compose.setContent { FrigateTheme { App(vm) } }
@@ -112,14 +108,20 @@ class StartupScreenshotTest {
         compose.onRoot().captureRoboImage(roborazziOptions = ScreenshotTest.options)
     }
 
-    private fun showCameraGrid(store: SettingsStore, remote: RemoteAccess, restored: Boolean): AppViewModel {
-        remote.foreground()
-        // The screenshot starts on a known route. Finish its check before starting the camera reads.
-        waitOnMain("initial camera route") { remote.routeDecision.value.isSettled }
-        val vm = viewModel(store, remote)
-        if (!restored) waitOnMain("confirmed driveway camera") { vm.startup.confirmed?.any { it.name == "driveway" } == true }
-        compose.setContent { FrigateTheme { App(vm) } }
-        return vm
+    private fun awaitConfirmedPreview(vm: AppViewModel, remote: RemoteAccess) {
+        try {
+            compose.awaitMain(what = "confirmed camera roster and first driveway preview") {
+                val preview = vm.snapshots["driveway"]
+                org.junit.Assert.assertFalse("The first driveway preview failed before the simulated outage", preview.failed)
+                vm.startup.confirmed != null && preview.frame != null
+            }
+        } catch (error: AssertionError) {
+            val preview = vm.snapshots["driveway"]
+            val state = "routeSettled=${remote.routeDecision.value.isSettled}, rosterConfirmed=${vm.startup.confirmed != null}, " +
+                "previewReceived=${preview.frame != null}, previewFailed=${preview.failed}"
+            error.addSuppressed(AssertionError("Camera startup state: $state"))
+            throw error
+        }
     }
 
     private fun cameraRouteOutage(restored: Boolean, otherVpn: Boolean? = null) {
@@ -155,10 +157,12 @@ class StartupScreenshotTest {
                 }
             }
             val route = FakeRoute(if (restored) Reach.NOT_DIRECT else Reach.DIRECT)
-            val remote = RemoteAccess(routeScope, store, FakeBackend().apply { permitted = false }, route, "test.viewer")
-            val vm = showCameraGrid(store, remote, restored)
+            val remote = RemoteAccess(storeScope, store, FakeBackend().apply { permitted = false }, route, "test.viewer")
+            remote.foreground()
+            val vm = viewModel(store, remote)
+            compose.setContent { FrigateTheme { App(vm) } }
             if (!restored) {
-                compose.awaitMain(what = "first driveway preview") { vm.snapshots["driveway"].frame != null }
+                awaitConfirmedPreview(vm, remote)
                 offline.set(true)
                 route.otherVpn = otherVpn == true
                 route.reach = Reach.NOT_DIRECT

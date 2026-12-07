@@ -1,11 +1,11 @@
 package com.jtn.frigateviewer.ui
 
+import com.jtn.frigateviewer.QueuedServerRule
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.buildHttpClient
 import com.jtn.frigateviewer.nextRequest
-import com.jtn.frigateviewer.queuedServerRule
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -34,7 +34,7 @@ import org.junit.Test
  */
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class ReviewRefreshTest {
-    @get:Rule val serverRule = queuedServerRule()
+    @get:Rule val serverRule = QueuedServerRule()
     private val server: MockWebServer get() = serverRule.server
 
     private val api by lazy { FrigateApi(buildHttpClient(null, pin = null), server.url("/").toString()) }

@@ -1,7 +1,8 @@
 package com.jtn.frigateviewer.data
 
+import com.jtn.frigateviewer.HttpFailureRule
+import com.jtn.frigateviewer.QueuedServerRule
 import com.jtn.frigateviewer.nextRequest
-import com.jtn.frigateviewer.queuedServerRule
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -16,14 +17,19 @@ import org.junit.Test
 
 /** Signing in to a self-signed server like Frigate's port 8971, and to plain HTTP. */
 class SignInTest {
-    @get:Rule val serverRule = queuedServerRule()
+    @get:Rule val serverRule = QueuedServerRule()
     private val server: MockWebServer get() = serverRule.server
 
     private val serverCert = HeldCertificate.Builder().commonName("frigate.local").addSubjectAlternativeName("frigate.local").build()
     private val fingerprint = certificateFingerprint(serverCert.certificate)
     private val otherFingerprint = certificateFingerprint(HeldCertificate.Builder().build().certificate)
 
-    private val signIn = SignIn()
+    @get:Rule val httpFailures = HttpFailureRule()
+    private val signIn = observedSignIn()
+
+    private fun observedSignIn(routes: CleartextRoutes = CleartextRoutes.unavailable) =
+        SignIn(apiFor = { session -> FrigateApi(httpFailures.observe(session.client), session.settings.baseUrl) }, routes = routes)
+
     private fun url() = server.url("/").toString()
     private fun base() = FrigateApi.normalizeBaseUrl(url())
 
@@ -205,7 +211,7 @@ class SignInTest {
     @Test
     fun aPasswordOverPlainHttpToATailscaleAddressWaitsForConsent() = runTest {
         // Tailscale gives devices 100.64.0.0/10 addresses, as do mobile carriers: not refused, but asked about.
-        val networkSignIn = SignIn(CleartextRoutes { HttpPath("fixture") })
+        val networkSignIn = observedSignIn(CleartextRoutes { HttpPath("fixture") })
         val result = networkSignIn.signIn(ServerSettings(), "http://100.101.102.103:5000", "admin", "secret", selfSignedCert = false)
 
         assertEquals(SignInResult.NeedsHttpConsent("100.101.102.103", "fixture", NetworkKind.WIFI), result)

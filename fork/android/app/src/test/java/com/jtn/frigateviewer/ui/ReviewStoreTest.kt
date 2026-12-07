@@ -1,6 +1,7 @@
 package com.jtn.frigateviewer.ui
 
 import com.jtn.frigateviewer.HttpFailureRule
+import com.jtn.frigateviewer.QueuedServerRule
 import com.jtn.frigateviewer.data.CertificateChangedException
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
@@ -9,19 +10,16 @@ import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.Severity
 import com.jtn.frigateviewer.data.buildHttpClient
 import com.jtn.frigateviewer.nextRequest
-import com.jtn.frigateviewer.queuedServerRule
 import com.jtn.frigateviewer.runWithDeadline
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.SocketEffect
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -29,24 +27,28 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.ExternalResource
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class ReviewStoreTest {
-    @get:Rule val serverRule = queuedServerRule()
+    @get:Rule(order = 0)
+    val serverRule = QueuedServerRule()
 
-    @get:Rule val httpFailures = HttpFailureRule()
+    @get:Rule(order = 2)
+    val httpFailures = HttpFailureRule()
     private val server: MockWebServer get() = serverRule.server
 
     private val sessionLost = mutableListOf<UiText?>()
-    private val scope = CoroutineScope(Dispatchers.Unconfined + Job())
+    private val scope = CoroutineScope(Dispatchers.Unconfined)
     private val store = ReviewStore(scope) { sessionLost += it }
     private val api by lazy { FrigateApi(httpFailures.observe(buildHttpClient(null, pin = null)), server.url("/").toString()) }
 
-    @After
-    fun cancelStoreWork() {
-        scope.cancel()
+    // Capture the assertion's HTTP diagnostics before teardown cancels an in-flight request.
+    @get:Rule(order = 1)
+    val storeWork = object : ExternalResource() {
+        override fun after() = scope.cancel()
     }
 
     private fun review(id: String, camera: String, severity: String, start: Double, reviewed: Boolean = false) =

@@ -12,7 +12,7 @@ import org.junit.runner.Description
 import org.junit.runners.model.Statement
 
 class HttpFailureRuleTest {
-    @get:Rule val serverRule = queuedServerRule()
+    @get:Rule val serverRule = QueuedServerRule()
 
     @Test
     fun aFailedTestNamesTheRouteOfEachCallIncludingReusedConnections() {
@@ -25,15 +25,17 @@ class HttpFailureRuleTest {
             override fun evaluate() {
                 server.enqueue(MockResponse.Builder().code(200).build())
                 client.newCall(request).execute().use { assertEquals(200, it.code) }
-                // The second call uses the same connection and exhausts the fixture queue.
-                client.newCall(request).execute().use { assertEquals(599, it.code) }
+                server.enqueue(MockResponse.Builder().code(204).build())
+                client.newCall(request).execute().use { assertEquals(204, it.code) }
                 throw failure
             }
         }
 
         val error = assertThrows(AssertionError::class.java) { rule.apply(statement, Description.EMPTY).evaluate() }
         assertSame(failure, error)
-        val address = "127.0.0.1:${server.port}"
-        assertEquals("Call 1 tried $address\nCall 1 acquired $address\nCall 2 acquired $address", error.suppressed.single().message)
+        val address = "${server.socketAddress.address.hostAddress}:${server.port}"
+        val expected = "HTTP routes observed during this test (diagnostic information):\n" +
+            "Call 1 tried $address\nCall 1 acquired $address\nCall 2 acquired $address"
+        assertEquals(expected, error.suppressed.single().message)
     }
 }

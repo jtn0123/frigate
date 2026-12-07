@@ -26,6 +26,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.text.input.ImeAction
 import androidx.core.app.ActivityOptionsCompat
+import com.jtn.frigateviewer.QueuedServerRule
 import com.jtn.frigateviewer.data.ClipRange
 import com.jtn.frigateviewer.data.ClipRequest
 import com.jtn.frigateviewer.data.ExportInfo
@@ -34,7 +35,6 @@ import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.MediaFiles
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.buildHttpClient
-import com.jtn.frigateviewer.queuedServerRule
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.time.Clock
@@ -73,7 +73,7 @@ import org.robolectric.RobolectricTestRunner
 class ClipsTest {
     @get:Rule val compose = createComposeRule()
 
-    @get:Rule val serverRule = queuedServerRule()
+    @get:Rule val serverRule = QueuedServerRule()
 
     @get:Rule val temp = TemporaryFolder()
 

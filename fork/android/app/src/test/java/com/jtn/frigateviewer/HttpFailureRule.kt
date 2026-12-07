@@ -39,7 +39,10 @@ class HttpFailureRule : TestWatcher() {
 
     override fun failed(e: Throwable, description: Description) {
         errors.forEach { if (it !== e) e.addSuppressed(it) }
-        if (routes.isNotEmpty()) e.addSuppressed(AssertionError(routes.joinToString("\n")))
+        if (routes.isNotEmpty()) {
+            val summary = routes.joinToString("\n", prefix = "HTTP routes observed during this test (diagnostic information):\n")
+            e.addSuppressed(AssertionError(summary))
+        }
     }
 
     private fun InetSocketAddress.fixtureAddress(): String {
