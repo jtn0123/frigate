@@ -32,7 +32,7 @@ import kotlinx.coroutines.launch
 class ReviewStore(
     private val scope: CoroutineScope,
     private val limit: Int = FrigateApi.REVIEW_LIMIT,
-    clock: () -> Long = System::currentTimeMillis,
+    private val clock: () -> Long = System::currentTimeMillis,
     private val recentLimit: Int = RECENT_LIMIT,
     internal val elapsed: () -> Long = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) },
     private val onMark: (Set<String>, Boolean) -> Unit = { _, _ -> },
@@ -81,6 +81,15 @@ class ReviewStore(
         ReviewCounts.of(inScope, filtered)
     }
 
+    /** Unreviewed alerts on the chosen camera (or all cameras) in the active day. */
+    internal val unreviewedScopeAlerts by derivedStateOf {
+        val inScope = cameraFilter?.let { camera -> dayRows.filter { it.camera == camera } } ?: dayRows
+        inScope.count { it.isAlert && !it.reviewed }
+    }
+
+    /** Unreviewed alerts across all cameras in the active day. */
+    internal val unreviewedDayAlerts by derivedStateOf { dayRows.count { it.isAlert && !it.reviewed } }
+
     /**
      * What each camera's tile shows. A change to one camera's items leaves the
      * others' summaries equal, so their tiles are not drawn again.
@@ -102,6 +111,7 @@ class ReviewStore(
     private val pushedDuringRefresh = mutableMapOf<String, ReviewItem>()
 
     private var expiryDuringRefresh: Double? = null
+    private var lastLiveAt by mutableStateOf<Long?>(null)
 
     internal val fetches = ReviewFetches(
         scope,
@@ -134,6 +144,13 @@ class ReviewStore(
 
     val cachedAt get() = fetches.status.cachedAt
 
+    internal val listCachedAt: Long?
+        get() = if (!calendar.bounded) {
+            fetches.status.cachedAt?.let { fetched -> lastLiveAt?.let { maxOf(fetched, it) } ?: fetched }
+        } else {
+            calendar.history.status.cachedAt
+        }
+
     /** Only a complete, current list can confirm an empty camera. */
     val activityNotice: UiText? get() = activityNotice(reviews, fetches)
     internal val listNotice get() = activityNotice(listReviews, listFetches)
@@ -162,6 +179,7 @@ class ReviewStore(
         recordingDays.clear()
         calendar.reset()
         expiryDuringRefresh = null
+        lastLiveAt = null
         writes.clear()
         message = null
         marksDuringRefresh.clear()
@@ -184,6 +202,7 @@ class ReviewStore(
      * reviewed state shown here, since the feed's copy does not carry it.
      */
     fun upsert(item: ReviewItem) {
+        if (reviews is Remote.Ready) lastLiveAt = clock()
         calendar.upsert(item)
         if (refreshing) pushedDuringRefresh[item.id] = item
         reviews = reviews.map { list ->

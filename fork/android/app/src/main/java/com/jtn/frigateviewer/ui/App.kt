@@ -1,6 +1,7 @@
 package com.jtn.frigateviewer.ui
 
 import android.content.ClipData
+import android.content.Context
 import android.content.Intent
 import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
@@ -63,6 +64,7 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import coil3.ImageLoader
+import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.Remote
@@ -70,6 +72,7 @@ import com.jtn.frigateviewer.data.Session
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
 
 @Composable
 fun App(vm: AppViewModel) {
@@ -133,12 +136,7 @@ private fun SessionProgress(vm: AppViewModel) {
 private fun SignedIn(vm: AppViewModel, session: Session) {
     val context = LocalContext.current
     // Thumbnails go through the session's client so they carry the login token; memory only, never on disk.
-    val imageLoader = remember(session.client) {
-        ImageLoader.Builder(context)
-            .components { add(OkHttpNetworkFetcherFactory(callFactory = { session.client })) }
-            .diskCache(null)
-            .build()
-    }
+    val imageLoader = remember(vm, session.client) { vm.images.get(context, session.client) }
 
     // Back closes the top screen; with none, another tab returns to Cameras, and only there leaves the app.
     BackHandler(enabled = vm.nav.overlays.isNotEmpty() || vm.nav.tab != Tab.CAMERAS) {
@@ -435,3 +433,72 @@ private fun Tab.icon(selected: Boolean): ImageVector = when (this) {
 }
 
 private const val TABS_KEY = "tabs"
+
+/**
+ * Owned by [AppViewModel] so the memory-only [ImageLoader] survives activity recreations
+ * (such as font or display size changes), while sign-out, server switches, and view-model
+ * disposal empty the cache immediately without waiting for recomposition.
+ */
+internal class SessionImageLoader : AutoCloseable {
+    private var client: OkHttpClient? = null
+    private var cache: RetainedMemoryCache? = null
+    private var loader: ImageLoader? = null
+
+    fun get(context: Context, sessionClient: OkHttpClient): ImageLoader {
+        if (client === sessionClient) loader?.let { return it }
+        clear()
+        val app = context.applicationContext
+        val retained = RetainedMemoryCache(MemoryCache.Builder().maxSizePercent(app).build())
+        val built = ImageLoader.Builder(app)
+            .components { add(OkHttpNetworkFetcherFactory(callFactory = { sessionClient })) }
+            .memoryCache(retained)
+            .diskCache(null)
+            .build()
+        client = sessionClient
+        cache = retained
+        loader = built
+        return built
+    }
+
+    fun clear() {
+        val oldLoader = loader
+        val oldCache = cache
+        loader = null
+        cache = null
+        client = null
+        // Release after shutdown: ImageLoader.shutdown() calls RetainedMemoryCache.clear(),
+        // which only trims to the background budget, so release() must follow to empty it.
+        oldLoader?.shutdown()
+        oldCache?.release()
+    }
+
+    override fun close() = clear()
+}
+
+/**
+ * Wraps Coil's [MemoryCache] for a memory-only loader (`diskCache(null)`).
+ *
+ * [clear] deliberately breaks the normal [MemoryCache.clear] contract: Coil's
+ * `AndroidSystemCallbacks.onTrimMemory` (at `TRIM_MEMORY_BACKGROUND` and above),
+ * `onLowMemory`, and `ImageLoader.shutdown()` all call [clear], which would otherwise
+ * wipe every seen thumbnail as soon as the app goes to the background. Instead, [clear]
+ * trims to [backgroundBytes] (4 MiB) so recently seen thumbnails survive an outage.
+ * Callers tearing down a session MUST call [release] after `ImageLoader.shutdown()` to
+ * empty the underlying cache completely.
+ */
+internal class RetainedMemoryCache(
+    private val delegate: MemoryCache,
+    private val backgroundBytes: Long = BACKGROUND_CACHE_BYTES,
+) : MemoryCache by delegate {
+    /** Trims to [backgroundBytes] rather than emptying; called by Coil on background trim and shutdown. */
+    override fun clear() {
+        delegate.trimToSize(minOf(backgroundBytes, delegate.maxSize))
+    }
+
+    /** Empties the underlying cache completely; must be called after `ImageLoader.shutdown()`. */
+    fun release() = delegate.clear()
+
+    private companion object {
+        const val BACKGROUND_CACHE_BYTES = 4L * 1024 * 1024
+    }
+}

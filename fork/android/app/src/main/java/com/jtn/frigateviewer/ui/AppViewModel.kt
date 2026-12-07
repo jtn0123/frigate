@@ -125,7 +125,8 @@ class AppViewModel(
     /** False until settings load, so the login screen does not flash on start. */
     var loaded by mutableStateOf(false)
         private set
-    private val viewerSettings = ViewerSettings()
+    internal val images = SessionImageLoader().also(::addCloseable)
+    private val viewerSettings = ViewerSettings(images::clear)
     private var currentSession by viewerSettings::session
     val session get() = currentSession
     val savedSettings get() = viewerSettings.saved
@@ -804,11 +805,12 @@ class AppViewModel(
     }
 }
 
-private class ViewerSettings {
+private class ViewerSettings(private val onSessionChange: () -> Unit) {
     private var current by mutableStateOf<Session?>(null)
     var session: Session?
         get() = current
         set(value) {
+            if (current?.client !== value?.client) onSessionChange()
             if (value != null) active = value.settings
             current = value
         }

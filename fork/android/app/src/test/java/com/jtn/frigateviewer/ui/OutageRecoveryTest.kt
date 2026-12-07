@@ -265,7 +265,8 @@ class OutageRecoveryTest {
         down.set(true)
         compose.runOnIdle { vm.refreshReviews() }
         compose.awaitMain { vm.reviewStore.cachedAt != null && !vm.refreshingReviews }
-        compose.onNodeWithText("Last 24 hours · Can't reach Frigate").assertIsDisplayed()
+        compose.onNodeWithText("Last 24 hours · 1 to review").assertIsDisplayed()
+        compose.onAllNodesWithText("Can't reach Frigate").assertCountEquals(1)
         compose.onNodeWithText("Can't reach Frigate").assertIsDisplayed()
         compose.onNodeWithText("Activity unavailable", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Activity update failed", substring = true).assertDoesNotExist()

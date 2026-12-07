@@ -16,10 +16,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BrokenImage
 import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material3.Icon
@@ -33,6 +35,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -47,6 +51,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -62,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
+import coil3.compose.AsyncImagePainter
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.Session
@@ -77,15 +83,16 @@ fun ReviewRow(
     imageLoader: ImageLoader,
     showCamera: Boolean = true,
     trackReviews: Boolean = true,
+    retryKey: Int = 0,
     onSwipe: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     if (onSwipe == null || !trackReviews || item.reviewed) {
-        ReviewRowContent(item, cameraLabel, session, imageLoader, showCamera, trackReviews, swipeAction = null, onClick)
+        ReviewRowContent(item, cameraLabel, session, imageLoader, showCamera, trackReviews, retryKey, swipeAction = null, onClick)
         return
     }
     SwipeToReview(onSwipe) {
-        ReviewRowContent(item, cameraLabel, session, imageLoader, showCamera, trackReviews, swipeAction = onSwipe, onClick)
+        ReviewRowContent(item, cameraLabel, session, imageLoader, showCamera, trackReviews, retryKey, swipeAction = onSwipe, onClick)
     }
 }
 
@@ -138,6 +145,7 @@ private fun ReviewRowContent(
     imageLoader: ImageLoader,
     showCamera: Boolean,
     trackReviews: Boolean,
+    retryKey: Int,
     swipeAction: (() -> Unit)?,
     onClick: () -> Unit,
 ) {
@@ -213,18 +221,11 @@ private fun ReviewRowContent(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.height(THUMB_HEIGHT).aspectRatio(16f / 9f)) {
-            // Reviewed items fade back so the ones still to look at stand out. Only the picture
-            // fades: faded text would fall below a readable contrast, so it turns grey instead.
-            AsyncImage(
-                model = session.api.thumbnailUrl(item),
+            ReviewThumbnail(
+                url = session.api.thumbnailUrl(item),
                 imageLoader = imageLoader,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .alpha(if (reviewed) REVIEWED_ALPHA else 1f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Palette.Surface),
+                reviewed = reviewed,
+                retryKey = retryKey,
             )
             if (peek.owner === owner) {
                 ReviewPeekPopup(session, item.id, peek.held) { peek.close(owner) }
@@ -293,6 +294,61 @@ internal fun whereLine(item: ReviewItem, cameraLabel: String, showCamera: Boolea
     if (item.title().equals(severity, ignoreCase = true)) return UiText.Plain("")
     return uiText(if (item.isAlert) R.string.rev_alert else R.string.rev_detection)
 }
+
+/**
+ * A review row's thumbnail: keeps seen pictures visible from the session's memory cache
+ * during an outage, shows a placeholder icon when a picture never loaded, and retries failed
+ * pictures at most once per recovery (including one that was still loading when recovery ran).
+ */
+@Composable
+private fun ReviewThumbnail(url: String, imageLoader: ImageLoader, reviewed: Boolean, retryKey: Int) {
+    var state by remember(url, imageLoader) { mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty) }
+    var attempt by remember(url, imageLoader) { mutableIntStateOf(0) }
+    var attemptRetryKey by remember(url, imageLoader) { mutableIntStateOf(retryKey) }
+    LaunchedEffect(retryKey, state) {
+        if (state is AsyncImagePainter.State.Error && retryKey > attemptRetryKey) {
+            attemptRetryKey = retryKey
+            attempt++
+        }
+    }
+    val alpha = if (reviewed) REVIEWED_ALPHA else 1f
+    Box(
+        Modifier
+            .fillMaxSize()
+            .alpha(alpha)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Palette.Surface),
+        contentAlignment = Alignment.Center,
+    ) {
+        // Reviewed items fade back so the ones still to look at stand out. Only the picture
+        // fades: faded text would fall below a readable contrast, so it turns grey instead.
+        key(attempt) {
+            AsyncImage(
+                model = url,
+                imageLoader = imageLoader,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                onState = { state = it },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (state is AsyncImagePainter.State.Success) Modifier.testTag(THUMBNAIL_LOADED_TAG) else Modifier),
+            )
+        }
+        if (state is AsyncImagePainter.State.Error) {
+            Icon(
+                Icons.Outlined.BrokenImage,
+                contentDescription = stringResource(R.string.rev_thumbnail_unavailable),
+                tint = Palette.TextSecondary,
+                modifier = Modifier
+                    .size(24.dp)
+                    .testTag(THUMBNAIL_PLACEHOLDER_TAG),
+            )
+        }
+    }
+}
+
+internal const val THUMBNAIL_LOADED_TAG = "review-thumbnail-loaded"
+internal const val THUMBNAIL_PLACEHOLDER_TAG = "review-thumbnail-placeholder"
 
 private const val REVIEWED_ALPHA = 0.55f
 private val THUMB_HEIGHT = 68.dp
