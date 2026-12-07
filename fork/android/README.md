@@ -95,8 +95,8 @@ WireGuard for this visit even if the direct check answered or automatic use is o
 
 When it does not connect, **Settings > Remote access > Connection log** shows each step: the
 direct check (which network, how long, what failed), the tunnel starting, and the bytes
-sent and received while it waits for the VPN server. The log distinguishes a server
-handshake, an answer from Frigate, an anonymous request that requires sign-in, and a
+sent and received while it waits for the VPN server. The log distinguishes a VPN server
+handshake, an answer from Frigate, a check that requires a login, and a
 loaded camera picture. Route generations identify which observations belong together.
 A 5xx response over verified HTTPS can identify the configured origin during an outage.
 A working tunnel stays up in that case. A rejected certificate or a generic HTTP proxy

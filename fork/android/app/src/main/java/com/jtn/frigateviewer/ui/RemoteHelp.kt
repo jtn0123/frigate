@@ -47,7 +47,6 @@ import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.tunnel.OriginAnswer
 import com.jtn.frigateviewer.tunnel.RemoteAccess
 import com.jtn.frigateviewer.tunnel.TunnelStatus
-import com.jtn.frigateviewer.tunnel.refreshNetworkState
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -145,7 +144,8 @@ internal fun LoginRemoteHelp(vm: AppViewModel, retry: () -> Unit) {
 
 internal val RemoteAccess.hasTunnelLog get() = tunnel != null || log.entries.isNotEmpty()
 
-internal val RemoteAccess.canOfferWiFiman get() = status != TunnelStatus.NoNetwork && hasNetwork
+internal val RemoteAccess.canOfferWiFiman
+    get() = status != TunnelStatus.NoNetwork && status != TunnelStatus.Connected && hasNetwork
 
 internal val RemoteAccess.unreachable get() = status == TunnelStatus.ExternalUnavailable || status == TunnelStatus.FrigateUnreachable ||
     status == TunnelStatus.OtherVpnInTheWay || status == TunnelStatus.NeedsPermission || status == TunnelStatus.NoNetwork ||
@@ -201,15 +201,10 @@ private fun RouteActions(
         }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        remote.refreshNetworkState()
         if (returningFromVpn) {
             returningFromVpn = false
             retryRoute()
         }
-    }
-    var showWiFiman by remember(remote) { mutableStateOf(remote.canOfferWiFiman) }
-    if (remote.status != TunnelStatus.Checking && remote.status != TunnelStatus.Connecting) {
-        showWiFiman = remote.canOfferWiFiman
     }
     val centered = alignment == Alignment.CenterHorizontally
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp, alignment)) {
@@ -220,7 +215,7 @@ private fun RouteActions(
             compact = compact,
             onClick = ::retryRoute,
         )
-        if (showWiFiman) {
+        if (remote.canOfferWiFiman) {
             RouteActionButton(
                 label = stringResource(R.string.wg_wifiman),
                 centered = centered,

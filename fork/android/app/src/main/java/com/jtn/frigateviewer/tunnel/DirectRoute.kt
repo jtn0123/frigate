@@ -76,6 +76,9 @@ enum class Reach { DIRECT, ORIGIN_ERROR, NOT_DIRECT, NO_NETWORK }
  */
 data class Probe(val reach: Reach, val detail: String, val otherVpn: Boolean = false, val answer: OriginAnswer = OriginAnswer.UNREACHED)
 
+/** Snapshot of the network outside the app's own tunnel. */
+data class RouteNetwork(val hasNetwork: Boolean, val otherVpn: Boolean)
+
 /** Checks the way to the server that does not go through the app's own tunnel. */
 interface DirectRoute {
     /** [ownTunnelUp]: the app's tunnel runs, so a VPN that does not say whose it is, is taken to be it. */
@@ -94,8 +97,8 @@ interface DirectRoute {
      */
     fun otherVpnOn(ownTunnelUp: Boolean): Boolean
 
-    /** Whether any network is available without counting the app's own tunnel. */
-    fun hasNetwork(ownTunnelUp: Boolean): Boolean = true
+    /** Current network availability and other-VPN state outside the app's own tunnel. */
+    fun networkState(ownTunnelUp: Boolean): RouteNetwork = RouteNetwork(hasNetwork = true, otherVpn = otherVpnOn(ownTunnelUp))
 
     /** Calls [onChange] as networks, VPNs included, come and go until the result is closed. */
     fun watch(ownTunnelUp: () -> Boolean = { false }, onChange: () -> Unit): AutoCloseable
@@ -305,7 +308,11 @@ class AndroidDirectRoute(context: Context) : DirectRoute {
 
     override fun otherVpnOn(ownTunnelUp: Boolean): Boolean = plan(ownTunnelUp) == ProbePlan.OtherVpn
 
-    override fun hasNetwork(ownTunnelUp: Boolean): Boolean = plan(ownTunnelUp) != ProbePlan.NoNetwork
+    override fun networkState(ownTunnelUp: Boolean): RouteNetwork = when (plan(ownTunnelUp)) {
+        ProbePlan.NoNetwork -> RouteNetwork(hasNetwork = false, otherVpn = false)
+        ProbePlan.OtherVpn -> RouteNetwork(hasNetwork = true, otherVpn = true)
+        is ProbePlan.Over -> RouteNetwork(hasNetwork = true, otherVpn = false)
+    }
 
     private fun plan(ownTunnelUp: Boolean): ProbePlan<Network> {
         val default = connectivity.activeNetwork?.let { network ->

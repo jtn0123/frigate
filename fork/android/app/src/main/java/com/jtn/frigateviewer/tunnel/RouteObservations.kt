@@ -56,7 +56,7 @@ internal class RouteObservations(private val log: TunnelLog) {
 
     fun sessionRefused() {
         signInRequired = true
-        log.add("Frigate requires sign-in for the current session, route $routeGeneration")
+        log.add("Saved sign-in expired, route $routeGeneration")
     }
 
     var pictureLoaded by mutableStateOf(false)
@@ -113,6 +113,6 @@ internal class RouteObservations(private val log: TunnelLog) {
         }
         lastPath = path
         originAnswer = answer
-        if (answer == OriginAnswer.SIGN_IN) log.add("Frigate requires sign-in for the anonymous probe")
+        if (answer == OriginAnswer.SIGN_IN) log.add("Server requires a login")
     }
 }

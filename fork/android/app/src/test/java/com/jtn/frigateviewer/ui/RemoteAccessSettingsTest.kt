@@ -36,7 +36,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import mockwebserver3.SocketEffect
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -461,50 +463,51 @@ class RemoteAccessSettingsTest {
 
     @Test
     fun freshSignInHidesConnectionLogAndOffersWiFimanWhenUnreachableWithNetwork() {
-        val deadUrl = MockWebServer().use {
-            it.start()
-            it.url("/").toString().replaceFirst("http://", "https://")
-        }
-        val route = FakeRoute(Reach.NOT_DIRECT)
-        val remote = RemoteAccess(main, store, backend, route, "test.app").also { it.start() }
-        remote.foreground()
-        val vm = AppViewModel(androidx.lifecycle.SavedStateHandle(), store, remoteAccess = remote)
-        try {
-            compose.setContent {
-                Column {
-                    LoginRemoteHelp(vm, retry = {})
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse.Builder().onRequestStart(SocketEffect.CloseSocket()).build())
+            server.start()
+            val url = server.url("/").toString().replaceFirst("http://", "https://")
+            val route = FakeRoute(Reach.NOT_DIRECT)
+            val remote = RemoteAccess(main, store, backend, route, "test.app").also { it.start() }
+            remote.foreground()
+            val vm = AppViewModel(androidx.lifecycle.SavedStateHandle(), store, remoteAccess = remote)
+            try {
+                compose.setContent {
+                    Column {
+                        LoginRemoteHelp(vm, retry = {})
+                    }
                 }
+                compose.awaitMain { remote.status == TunnelStatus.NotSetUp }
+                compose.onNodeWithText("Connection log").assertDoesNotExist()
+                compose.onNodeWithText("Open WiFiman").assertDoesNotExist()
+                compose.onNodeWithText("Retry").assertDoesNotExist()
+
+                // A real failed sign-in with no tunnel shows Retry and Open WiFiman, without Connection log or "Off".
+                compose.runOnIdle { vm.login(url, "admin", "secret", selfSignedCert = false) }
+                compose.awaitMain { vm.loginError != null }
+                compose.awaitText("Open WiFiman")
+                compose.onNodeWithText("Retry").assertExists()
+                compose.onNodeWithText("Connection log").assertDoesNotExist()
+                compose.onNodeWithText("Off. The app only connects directly.").assertDoesNotExist()
+
+                // With no network, Open WiFiman hides while Retry remains.
+                route.reach = Reach.NO_NETWORK
+                compose.runOnIdle { remote.check() }
+                compose.awaitMain { !remote.hasNetwork }
+                compose.onNodeWithText("Open WiFiman").assertDoesNotExist()
+                compose.onNodeWithText("Retry").assertExists()
+
+                // Once the log has an entry, Connection log appears.
+                compose.runOnIdle { remote.log.add("Direct check failed") }
+                compose.awaitText("Connection log")
+            } finally {
+                vm.viewModelScope.cancel()
             }
-            compose.awaitMain { remote.status == TunnelStatus.NotSetUp }
-            compose.onNodeWithText("Connection log").assertDoesNotExist()
-            compose.onNodeWithText("Open WiFiman").assertDoesNotExist()
-            compose.onNodeWithText("Retry").assertDoesNotExist()
-
-            // A real failed sign-in with no tunnel shows Retry and Open WiFiman, without Connection log or "Off".
-            compose.runOnIdle { vm.login(deadUrl, "admin", "secret", selfSignedCert = false) }
-            compose.awaitMain { vm.loginError != null }
-            compose.awaitText("Open WiFiman")
-            compose.onNodeWithText("Retry").assertExists()
-            compose.onNodeWithText("Connection log").assertDoesNotExist()
-            compose.onNodeWithText("Off. The app only connects directly.").assertDoesNotExist()
-
-            // With no network, Open WiFiman hides while Retry remains.
-            route.reach = Reach.NO_NETWORK
-            compose.runOnIdle { remote.check() }
-            compose.awaitMain { !remote.hasNetwork }
-            compose.onNodeWithText("Open WiFiman").assertDoesNotExist()
-            compose.onNodeWithText("Retry").assertExists()
-
-            // Once the log has an entry, Connection log appears.
-            compose.runOnIdle { remote.log.add("Direct check failed") }
-            compose.awaitText("Connection log")
-        } finally {
-            vm.viewModelScope.cancel()
         }
     }
 
     @Test
-    fun wifiManShowsAcrossUnreachableSetupsWithNetworkAndStaysStableWhileConnecting() {
+    fun wifiManFollowsNetworkAndHidesWhileTunnelIsConnected() {
         val route = FakeRoute(Reach.NOT_DIRECT)
         val remote = RemoteAccess(main, store, backend, route, "test.app", handshakeMs = 100).also { it.start() }
         runBlocking {
@@ -523,14 +526,17 @@ class RemoteAccessSettingsTest {
         compose.awaitText("Off. The app only connects directly.")
         compose.onNodeWithText("Open WiFiman").assertExists()
 
-        // StoppedOutside with network: Open WiFiman is still offered.
+        // While the app's own tunnel is Connected, hide Open WiFiman so Teleport does not knock it off.
         runBlocking { store.saveTunnel(TunnelSettings(tunnelFile(), "home", enabled = true)) }
         compose.awaitText("Away from home, connected through the tunnel.")
+        compose.onNodeWithText("Open WiFiman").assertDoesNotExist()
+
+        // StoppedOutside with network: Open WiFiman is offered again.
         compose.runOnIdle { backend.stopOutside() }
         compose.awaitText("The tunnel was turned off outside the app, so it stays off for now.")
         compose.onNodeWithText("Open WiFiman").assertExists()
 
-        // In-flight retry transitioning Failed -> Connecting keeps Open WiFiman visible without jumping.
+        // In-flight retry stays stable while transitioning into Connecting.
         backend.answers = false
         backend.upMs = 200
         compose.runOnIdle { remote.startTunnel() }

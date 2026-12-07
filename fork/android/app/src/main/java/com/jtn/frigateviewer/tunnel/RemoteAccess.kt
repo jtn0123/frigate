@@ -167,16 +167,13 @@ class RemoteAccess(
     /** Whether another app's VPN carries the app's connections now. */
     val otherVpnOn: Boolean get() = route.otherVpnOn(ownTunnelUp = connection.config != null)
 
-    /** Whether any network is available now, without counting the app's own tunnel. */
-    internal val hasNetworkNow: Boolean get() = route.hasNetwork(ownTunnelUp = connection.config != null)
+    private var routeNetwork by mutableStateOf(route.networkState(ownTunnelUp = false))
 
-    /** Whether another app's VPN was active at the last check or resume; observable in Compose. */
-    var otherVpnActive by mutableStateOf(route.otherVpnOn(ownTunnelUp = false))
-        internal set
+    /** Whether another app's VPN was active at the last check; observable in Compose. */
+    val otherVpnActive: Boolean get() = routeNetwork.otherVpn
 
-    /** Whether a network was available at the last check or resume; observable in Compose. */
-    var hasNetwork by mutableStateOf(route.hasNetwork(ownTunnelUp = false))
-        internal set
+    /** Whether a network was available at the last check; observable in Compose. */
+    val hasNetwork: Boolean get() = routeNetwork.hasNetwork
 
     internal var foreground = false
         private set
@@ -328,7 +325,7 @@ class RemoteAccess(
         }
     }
 
-    /** The running tunnel's traffic, refreshed for the Tunnel log screen; null while it is down. */
+    /** The running tunnel's traffic, refreshed for the Connection log screen; null while it is down. */
     suspend fun refreshStats() = connection.refresh()
 
     private suspend fun decide(recovery: Boolean): Boolean {
@@ -359,7 +356,7 @@ class RemoteAccess(
         }
         currentCoroutineContext().ensureActive()
         if (outcome !in REACHABLE && routeReady) observations.invalidate()
-        refreshNetworkState()
+        routeNetwork = route.networkState(ownTunnelUp = connection.config != null)
         status = outcome
         observations.settled(outcome, target)
         return foreground && outcome.needsRecovery(routeReady)
@@ -505,12 +502,6 @@ class RemoteAccess(
             TunnelStatus.Connected,
         )
     }
-}
-
-/** Updates the observable network flags from the live route state. */
-internal fun RemoteAccess.refreshNetworkState() {
-    otherVpnActive = otherVpnOn
-    hasNetwork = hasNetworkNow
 }
 
 /**

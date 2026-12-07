@@ -46,7 +46,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.GraphicsMode
 
-/** The Tunnel log: what the tunnel did, live, and the report to copy, over a fake tunnel. */
+/** The Connection log: what the app tried, live, and the report to copy, over a fake tunnel. */
 // Real text layout, so long entries wrap as on a phone.
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @RunWith(RobolectricTestRunner::class)
