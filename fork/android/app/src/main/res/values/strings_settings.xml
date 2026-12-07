@@ -6,7 +6,7 @@
     <string name="set_sign_out">Sign out</string>
     <string name="set_change_server_confirm">Change server?</string>
     <string name="set_sign_out_confirm">Sign out?</string>
-    <string name="set_sign_out_detail">Open screens close, and you sign in again to see your cameras. Saved clips and pictures stay in your gallery.</string>
+    <string name="set_sign_out_detail">Open screens close so you can connect again. Saved clips and pictures stay in your gallery.</string>
     <string name="set_group_server">Server</string>
     <string name="set_group_remote_access">Remote access</string>
     <string name="set_group_review">Review</string>

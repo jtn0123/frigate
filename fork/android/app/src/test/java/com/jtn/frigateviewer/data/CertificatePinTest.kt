@@ -5,6 +5,7 @@ import java.io.IOException
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import mockwebserver3.SocketEffect
 import mockwebserver3.junit4.MockWebServerRule
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
@@ -38,6 +39,16 @@ class CertificatePinTest {
     fun acceptsThePinnedCertificate() = runTest {
         server.enqueue(MockResponse.Builder().body("0.17.0").build())
         assertEquals("0.17.0", api(CertificatePin(serverFingerprint)).version())
+    }
+
+    @Test
+    fun aClosedTlsConnectionIsOfflineEvenWhenThePinIsCorrect() = runTest {
+        server.enqueue(MockResponse.Builder().onRequestStart(SocketEffect.CloseSocket()).build())
+        val pin = CertificatePin(serverFingerprint)
+        val client = buildHttpClient(null, pin).newBuilder().retryOnConnectionFailure(false).build()
+        val api = FrigateApi(client, server.url("/").toString())
+        assertEquals(Remote.Failed(Failure.Offline), remote { api.version() })
+        assertEquals("The peer closed before presenting a certificate", null, pin.seen)
     }
 
     @Test
@@ -82,6 +93,7 @@ class CertificatePinTest {
             api(CertificatePin(otherFingerprint)).version()
             fail("A certificate that does not match the pin was accepted")
         } catch (e: IOException) {
+            assertEquals(Failure.CertificateChanged, failureOf(e))
             val change = e.certificateChange()
             assertNotNull("Expected a certificate change, got $e", change)
             assertEquals(otherFingerprint, change!!.expected)
@@ -95,6 +107,7 @@ class CertificatePinTest {
             api(pin = null).version()
             fail("A self-signed certificate was trusted without a pin")
         } catch (e: IOException) {
+            assertEquals(Failure.CertificateRejected, failureOf(e))
             assertEquals(null, e.certificateChange())
         }
     }
@@ -107,6 +120,7 @@ class CertificatePinTest {
             api(pin).version()
             fail("A self-signed certificate was trusted on first use")
         } catch (e: IOException) {
+            assertEquals(Failure.CertificateUntrusted, failureOf(e))
             val untrusted = e.untrustedCertificate()
             assertNotNull("Expected an untrusted certificate, got $e", untrusted)
             assertEquals(serverFingerprint, untrusted!!.actual)

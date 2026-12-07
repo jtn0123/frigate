@@ -14,6 +14,7 @@ import java.net.InetAddress
 import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
 import javax.net.SocketFactory
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withTimeoutOrNull
@@ -183,6 +184,12 @@ internal suspend fun probe(
                 ""
             } catch (e: IOException) {
                 failureDetail(e, url.host)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (expectedFailure: Exception) {
+                // Network and TLS providers can also fail outside the IOException hierarchy.
+                // Their messages can contain private hostnames or certificate details.
+                "route probe failed (${expectedFailure::class.simpleName})"
             }
         }
     } ?: "no answer in $budgetMs ms"

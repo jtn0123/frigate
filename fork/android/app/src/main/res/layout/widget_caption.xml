@@ -1,0 +1,166 @@
+<?xml version="1.0" encoding="utf-8"?>
+<RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:clipChildren="false"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <FrameLayout
+        style="@style/WidgetLargeMessage"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+
+        <TextView
+            android:id="@+id/widget_message"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:gravity="center"
+            android:paddingHorizontal="16dp"
+            android:paddingBottom="24dp"
+            android:text="@string/widget_loading"
+            android:textColor="#FFDDDDDD"
+            android:textSize="14sp" />
+    </FrameLayout>
+
+    <!-- Reserve space above the fade for the expanded Refresh target. -->
+    <FrameLayout
+        style="@style/WidgetRefreshExtra"
+        android:layout_width="1dp"
+        android:layout_height="42dp"
+        android:layout_alignParentTop="true"
+        android:importantForAccessibility="no"
+        android:visibility="invisible" />
+
+    <!-- Refresh can use the top of this area. Only the text and its 24dp fade dim the picture. -->
+    <RelativeLayout
+        android:id="@+id/widget_caption_area"
+        android:clipChildren="false"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_alignParentBottom="true"
+        style="@style/WidgetCaptionAnchor"
+        android:gravity="bottom">
+
+        <FrameLayout
+            android:id="@+id/widget_scrim"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_alignTop="@id/widget_caption"
+            android:layout_alignBottom="@id/widget_caption"
+            android:layout_marginTop="-24dp"
+            android:background="@drawable/widget_scrim" />
+
+        <LinearLayout
+            android:id="@+id/widget_caption"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="vertical"
+            android:paddingHorizontal="12dp">
+
+            <TextView
+                style="@style/WidgetLabel"
+                android:includeFontPadding="false"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="#FFFFFFFF"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                style="@style/WidgetStatus"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="3"
+                android:includeFontPadding="false"
+                android:textColor="#FFEEEEEE"
+                android:textSize="12sp" />
+
+            <TextView
+                style="@style/WidgetBriefStatus"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:visibility="gone"
+                android:includeFontPadding="false"
+                android:textColor="#FFEEEEEE"
+                android:textSize="12sp" />
+
+            <FrameLayout
+                style="@style/WidgetCompactCaption"
+                android:paddingBottom="4dp"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:visibility="gone">
+                <TextView
+                    android:id="@+id/widget_problem"
+                    android:includeFontPadding="false"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textColor="#FFEEEEEE"
+                    android:textSize="12sp" />
+            </FrameLayout>
+
+            <!-- An expanded caption keeps up to 6dp below the last complete status line. -->
+            <FrameLayout
+                style="@style/WidgetStatusInset"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:importantForAccessibility="no"
+                android:minHeight="6dp" />
+        </LinearLayout>
+    </RelativeLayout>
+
+    <TextView
+        android:id="@+id/widget_badge"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:minHeight="48dp"
+        android:layout_alignParentStart="true"
+        android:layout_alignParentTop="true"
+        android:background="@drawable/widget_badge"
+        android:gravity="center"
+        android:minWidth="48dp"
+        android:paddingHorizontal="19dp"
+        android:paddingVertical="12dp"
+        android:textColor="#FFFFFFFF"
+        android:textSize="13sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
+    <!-- Clear this anchor when large text needs the space beside the Refresh button. -->
+    <FrameLayout
+        style="@style/WidgetRefreshAnchor"
+        android:layout_width="1dp"
+        android:layout_height="0dp"
+        android:layout_alignTop="@id/widget_caption_area"
+        android:importantForAccessibility="no"
+        android:visibility="invisible" />
+
+    <!-- A short widget can put the text beside Refresh. Otherwise the target ends above the name. -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_alignParentTop="true"
+        style="@style/WidgetRefreshBounds"
+        android:layout_marginBottom="-8dp">
+
+        <ImageView
+            android:id="@+id/widget_refresh"
+            android:layout_width="48dp"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|end"
+            android:layout_marginEnd="2dp"
+            android:layout_marginBottom="1dp"
+            android:minHeight="48dp"
+            android:scaleType="centerInside"
+            android:contentDescription="@string/widget_refresh"
+            android:src="@drawable/widget_refresh_button" />
+    </FrameLayout>
+</RelativeLayout>

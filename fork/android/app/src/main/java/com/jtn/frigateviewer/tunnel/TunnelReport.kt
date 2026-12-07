@@ -1,6 +1,7 @@
 package com.jtn.frigateviewer.tunnel
 
 import android.os.Process
+import com.jtn.frigateviewer.AppPattern
 import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -156,11 +157,11 @@ internal fun libraryReportLines(lines: List<String>, limit: Int = LIBRARY_LINES)
  */
 private const val UAPI_HARMLESS = "  (harmless: a control socket for the official WireGuard app, which this app does not use)"
 
-private val HOSTNAME = Regex("""(?i)(?<![\w.-])(?:[\w-]+\.)+[a-z][\w-]*(?![\w.-])""")
+private val HOSTNAME = AppPattern.HOSTNAME.regex
 
 private fun maskLibraryHosts(line: String): String = HOSTNAME.replace(line) { maskHost(it.value) }
 
-private val WORKER = Regex("""worker \d+ - (started|stopped)""")
+private val WORKER = AppPattern.WORKER.regex
 private const val LIBRARY_LINES = 120
 private const val LOG_SCAN = 2_000
 private const val MS_PER_S = 1_000L

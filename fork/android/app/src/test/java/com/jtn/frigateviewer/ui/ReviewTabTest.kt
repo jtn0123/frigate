@@ -25,13 +25,16 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.jtn.frigateviewer.awaitValue
+import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Severity
+import com.jtn.frigateviewer.data.buildHttpClient
 import java.io.File
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.SSLPeerUnverifiedException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -73,6 +76,32 @@ class ReviewTabTest {
             }
         }
         compose.runOnIdle { vm.nav.tab = Tab.REVIEW }
+    }
+
+    @Test
+    fun retryRestoresThePickedDayAfterACertificateError() {
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        val picked = today.minusDays(2)
+        val start = picked.atTime(12, 0).atZone(zone).toEpochSecond()
+        val row = """[{"id":"picked","camera":"front","severity":"alert","start_time":$start,"thumb_path":"/t.webp"}]"""
+        val vm = compose.showApp(serverRule.server, temp.root, scope) { req ->
+            if (req.url.encodedPath == "/api/review" && req.url.queryParameter("before") != null) json(row) else null
+        }
+        val client = buildHttpClient(null, null).newBuilder().addInterceptor { throw SSLPeerUnverifiedException("hostname") }.build()
+        val untrusted = FrigateApi(client, serverRule.server.url("/").toString())
+        compose.runOnIdle {
+            vm.nav.tab = Tab.REVIEW
+            vm.reviewStore.calendar.selectDay(untrusted, picked, today, zone)
+        }
+        compose.awaitText("Could not verify the server's certificate")
+        compose.onNodeWithText("Change server").performScrollTo().performClick()
+        compose.onNodeWithText("Change server?").assertExists()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.onNodeWithText("Retry").performScrollTo().performClick()
+        compose.awaitMain(what = "the picked day's row") { vm.filteredReviews.singleOrNull()?.id == "picked" }
+        compose.onNodeWithText("Could not verify the server's certificate").assertDoesNotExist()
+        assertEquals(picked, compose.runOnIdle { vm.reviewStore.calendar.pickedDay })
     }
 
     @Test

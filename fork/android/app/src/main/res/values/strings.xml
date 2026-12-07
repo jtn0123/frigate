@@ -5,6 +5,8 @@
     <string name="widget_refresh">Refresh</string>
     <string name="widget_loading">Loading…</string>
     <string name="widget_choose_camera">Choose a camera</string>
+    <string name="widget_away_short">Away: open Frigate</string>
+    <string name="widget_certificate_at">%1$s · Cert. error</string>
     <string name="widget_sign_in">Sign in to Frigate</string>
     <string name="widget_away">Away: open Frigate to refresh</string>
     <string name="widget_refreshing">Refreshing…</string>
@@ -69,7 +71,10 @@
     <string name="failure_invalid_address">Invalid server address</string>
     <string name="failure_certificate_changed">The server\'s certificate changed. Sign in again to check the new one before trusting it.</string>
     <string name="failure_certificate_untrusted">The server\'s certificate is not trusted yet. Sign in again to check it before trusting it.</string>
-    <string name="failure_certificate_rejected">Certificate not trusted. Turn on \"Self-signed certificate\" for Frigate\'s default port 8971.</string>
+    <string name="login_certificate_rejected">Certificate not trusted. Turn on \"Self-signed certificate\" for Frigate\'s default port 8971.</string>
+
+    <string name="failure_certificate_rejected">Could not verify the server\'s certificate</string>
+    <string name="failure_certificate_retry">Check the server address and your phone\'s date and time, then try again.</string>
 
     <!-- Marking review items (ui/ReviewStore.kt); the last argument is why it failed. -->
     <string name="review_mark_one_failed">Could not mark this event reviewed (%1$s)</string>

@@ -14,6 +14,7 @@ import android.view.View
 import android.widget.RemoteViews
 import androidx.core.os.BundleCompat
 import com.jtn.frigateviewer.R
+import kotlin.math.roundToInt
 
 private const val COMPACT_WIDTH_DP = 150
 private const val COMPACT_HEIGHT_DP = 95
@@ -22,6 +23,8 @@ private const val LABEL_SP = 15f
 private const val STATUS_SP = 12f
 private const val DEFAULT_HEIGHT_DP = 110 // minHeight in camera_widget_info.xml
 private const val REFRESH_SPACE_DP = 50
+private const val REFRESH_TEXT_INSET_DP = 40
+private const val COMPACT_BOTTOM_DP = 4
 private const val CAPTION_ROW_SP = 20
 private const val MAX_STATUS_LINES = 3
 
@@ -37,34 +40,71 @@ internal fun refreshWidgetCaptions(context: Context) {
     }
 }
 
-internal fun resizedCaption(context: Context, id: Int) = RemoteViews(context.packageName, R.layout.widget_camera).apply {
-    fitCaption(context, id)
+internal class CaptionIds(landscape: Boolean) {
+    val label = if (landscape) R.id.widget_land_label else R.id.widget_label
+    val status = if (landscape) R.id.widget_land_status else R.id.widget_status
+    val refreshAnchor = if (landscape) R.id.widget_land_refresh_anchor else R.id.widget_refresh_anchor
+    val refreshExtra = if (landscape) R.id.widget_land_refresh_extra else R.id.widget_refresh_extra
+    val briefStatus = if (landscape) R.id.widget_land_brief_status else R.id.widget_brief_status
+    val statusInset = if (landscape) R.id.widget_land_status_inset else R.id.widget_status_inset
+    val message = if (landscape) R.id.widget_land_large_message else R.id.widget_large_message
+    val compact = if (landscape) R.id.widget_land_compact_caption else R.id.widget_compact_caption
 }
 
-internal fun RemoteViews.fitCaption(context: Context, id: Int) {
-    val options = AppWidgetManager.getInstance(context).getAppWidgetOptions(id)
-    val size = options.widgetSize(context.resources.configuration)
+internal class WidgetFits(private val context: Context, id: Int) {
+    private val options = AppWidgetManager.getInstance(context).getAppWidgetOptions(id)
+
+    fun applyTo(views: RemoteViews, landscape: Boolean): CaptionIds {
+        val ids = CaptionIds(landscape)
+        views.fitCaption(context, options.widgetSize(context.resources.configuration, landscape), ids)
+        return ids
+    }
+}
+
+// AppWidgetService merges only top-level actions. Keep both fits in the mergeable outer
+// layout so a resize survives a later host rotation with the provider process stopped.
+internal fun resizedCaption(context: Context, id: Int) = RemoteViews(context.packageName, R.layout.widget_camera).apply {
+    val fits = WidgetFits(context, id)
+    fits.applyTo(this, landscape = true)
+    fits.applyTo(this, landscape = false)
+}
+
+private fun RemoteViews.fitCaption(context: Context, size: SizeF, ids: CaptionIds) {
     val height = size.height.toInt()
     val lines = context.statusLines(height)
     val compact = size.width.toInt() in 1..COMPACT_WIDTH_DP || height in 1..COMPACT_HEIGHT_DP || lines == 0
-    setInt(R.id.widget_status, "setMaxLines", lines)
-    setViewVisibility(R.id.widget_refresh_extra, if (compact) View.GONE else View.INVISIBLE)
-    setViewVisibility(R.id.widget_status_inset, if (compact) View.GONE else View.INVISIBLE)
-    setViewVisibility(R.id.widget_status, if (compact) View.GONE else View.VISIBLE)
-    setViewVisibility(R.id.widget_large_message, if (compact) View.GONE else View.VISIBLE)
-    setTextViewTextSize(R.id.widget_label, TypedValue.COMPLEX_UNIT_SP, if (compact) COMPACT_LABEL_SP else LABEL_SP)
-    setViewVisibility(R.id.widget_compact_caption, if (compact) View.VISIBLE else View.GONE)
+    placeRefresh(context, ids, beside = lines == 0 && context.resources.configuration.fontScale > 1f)
+    setInt(ids.status, "setMaxLines", lines)
+    setViewVisibility(ids.refreshExtra, if (compact) View.GONE else View.INVISIBLE)
+    setViewVisibility(ids.statusInset, if (compact) View.GONE else View.INVISIBLE)
+    setViewVisibility(ids.status, if (!compact && lines > 1) View.VISIBLE else View.GONE)
+    setViewVisibility(ids.briefStatus, if (!compact && lines == 1) View.VISIBLE else View.GONE)
+    setViewVisibility(ids.message, if (compact) View.GONE else View.VISIBLE)
+    setTextViewTextSize(ids.label, TypedValue.COMPLEX_UNIT_SP, if (compact) COMPACT_LABEL_SP else LABEL_SP)
+    setViewVisibility(ids.compact, if (compact) View.VISIBLE else View.GONE)
+}
+
+private fun RemoteViews.placeRefresh(context: Context, ids: CaptionIds, beside: Boolean) {
+    val density = context.resources.displayMetrics.density
+    val end = if (beside) (REFRESH_TEXT_INSET_DP * density).roundToInt() else 0
+    val rtl = context.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+    setViewPadding(ids.label, if (rtl) end else 0, 0, if (rtl) 0 else end, 0)
+    setViewPadding(ids.compact, if (rtl) end else 0, 0, if (rtl) 0 else end, (COMPACT_BOTTOM_DP * density).roundToInt())
+    setViewVisibility(ids.refreshAnchor, if (beside) View.GONE else View.INVISIBLE)
 }
 
 /** Launchers supply portrait and landscape bounds together, even while only one is displayed. */
-private fun Bundle.widgetSize(config: Configuration): SizeF {
-    val portrait = config.orientation != Configuration.ORIENTATION_LANDSCAPE
+private fun Bundle.widgetSize(config: Configuration, landscape: Boolean): SizeF {
+    val portrait = !landscape
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         val sizes = BundleCompat.getParcelableArrayList(this, AppWidgetManager.OPTION_APPWIDGET_SIZES, SizeF::class.java)
         if (sizes != null && sizes.size > 2) {
             // Options from several fold states have no orientation labels. Fit any placement
             // the current screen can contain, including shorter placements on the cover display.
-            val fitting = sizes.filter { it.width <= config.screenWidthDp && it.height <= config.screenHeightDp }.ifEmpty { sizes }
+            val swap = landscape != (config.orientation == Configuration.ORIENTATION_LANDSCAPE)
+            val width = if (swap) config.screenHeightDp else config.screenWidthDp
+            val height = if (swap) config.screenWidthDp else config.screenHeightDp
+            val fitting = sizes.filter { it.width <= width && it.height <= height }.ifEmpty { sizes }
             return SizeF(fitting.minOf { it.width }, fitting.minOf { it.height })
         }
         // The portrait placement has the taller cell height. Keep its matching width.

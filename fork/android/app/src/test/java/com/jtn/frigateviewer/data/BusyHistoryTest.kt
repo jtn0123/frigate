@@ -2,12 +2,22 @@ package com.jtn.frigateviewer.data
 
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.nextRequest
+import com.jtn.frigateviewer.ui.FULL_EVERY_MS
+import com.jtn.frigateviewer.ui.MIN_GAP_MS
 import com.jtn.frigateviewer.ui.ReviewStore
 import com.jtn.frigateviewer.ui.uiText
+import java.io.EOFException
+import java.io.IOException
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -121,6 +131,81 @@ class BusyHistoryTest {
         assertEquals(first, store.filtered.map { it.id })
         store.fetches.showOlder(recovered)!!.join()
         assertEquals(second, store.filtered.map { it.id })
+    }
+
+    @Test
+    fun temporaryFailuresKeepTheExpandedRowsAndResumeAtTheDeeperCursor() = runTest {
+        val closed = SSLHandshakeException("Connection closed by peer").apply { initCause(EOFException()) }
+        for (error in listOf(
+            closed, NoRouteToHostException(), UnknownHostException(), RequestCancelled(), SocketTimeoutException(),
+            HttpException(503, "unavailable"), HttpException(429, "busy"), IllegalArgumentException("bad reply"), IOException(),
+        )) {
+            checkRecovery(error, keepsRows = true)
+        }
+    }
+
+    @Test
+    fun losingTheRowsRestartsPagingAtTheFirstUnreadRow() = runTest {
+        for (error in listOf(
+            SSLPeerUnverifiedException("hostname"),
+            SessionReconnecting(),
+            AuthException("expired"),
+            ResourceRefused(AuthResource.REVIEW),
+            HttpException(403, "forbidden"),
+            HttpException(404, "missing"),
+            SSLHandshakeException("changed").apply { initCause(CertificateChangedException("A", "B")) },
+            SSLHandshakeException("untrusted").apply { initCause(CertificateUntrustedException("B")) },
+        )) {
+            checkRecovery(error, keepsRows = false)
+        }
+    }
+
+    @Test
+    fun aRefusalDuringARecentReadOrShowOlderAlsoDiscardsTheOldCursor() = runTest {
+        for (read in listOf(Read.RECENT, Read.OLDER)) {
+            checkRecovery(ResourceRefused(AuthResource.REVIEW), keepsRows = false, read = read)
+        }
+    }
+
+    private enum class Read { FULL, RECENT, OLDER }
+
+    private suspend fun TestScope.checkRecovery(error: Exception, keepsRows: Boolean, read: Read = Read.FULL) {
+        var elapsed = 0L
+        val store = ReviewStore(backgroundScope, limit = 2, elapsed = { elapsed }) {}
+        val api = api(alerts.takeLast(100))
+        val client = buildHttpClient(null, null).newBuilder().addInterceptor { throw error }.build()
+        val down = FrigateApi(client, server.server.url("/").toString())
+        store.refresh(api)!!.join()
+        val first = store.filtered.toList()
+        store.fetches.showOlder(api)!!.join()
+        val second = store.filtered.toList()
+        assertTrue(second.size > first.size)
+        elapsed += if (read == Read.FULL) FULL_EVERY_MS else MIN_GAP_MS
+        when (read) {
+            Read.FULL, Read.RECENT -> store.refreshRecent(down)!!.join()
+            Read.OLDER -> store.fetches.showOlder(down)!!.join()
+        }
+        if (keepsRows) {
+            assertEquals(error.toString(), second, store.filtered)
+            assertTrue(store.cachedAt != null && store.fetches.pageLimitReached)
+        } else {
+            assertEquals(Remote.Failed(failureOf(error)), store.reviews)
+            assertFalse(store.capped || store.fetches.pageLimitReached)
+        }
+
+        elapsed += FULL_EVERY_MS
+        store.refreshRecent(api)!!.join()
+        val recovered = if (keepsRows) second else first
+        assertEquals(error.toString(), recovered, store.filtered)
+        assertTrue(store.capped && store.fetches.pageLimitReached)
+        store.fetches.showOlder(api)!!.join()
+        assertTrue(store.filtered.size > recovered.size)
+        if (keepsRows) {
+            assertEquals(recovered, store.filtered.take(recovered.size))
+            assertEquals(recovered.last().startTime - 1, store.filtered[recovered.size].startTime, 0.0)
+        } else {
+            assertEquals(second, store.filtered)
+        }
     }
 
     @Test

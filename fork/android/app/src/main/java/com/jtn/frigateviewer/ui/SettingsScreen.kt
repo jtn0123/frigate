@@ -40,6 +40,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,13 +59,37 @@ import com.jtn.frigateviewer.data.Session
 import java.text.DateFormat
 import java.util.Date
 
+internal val LocalSessionExit = staticCompositionLocalOf<EmptyAction?> { null }
+
+@Composable
+internal fun confirmedSessionExit(changesServer: Boolean, onExit: () -> Unit): EmptyAction {
+    var confirmSignOut by rememberSaveable(changesServer) { mutableStateOf(false) }
+    val signOut = stringResource(if (changesServer) R.string.set_change_server else R.string.set_sign_out)
+    if (confirmSignOut) {
+        AlertDialog(
+            onDismissRequest = { confirmSignOut = false },
+            title = {
+                Text(stringResource(if (changesServer) R.string.set_change_server_confirm else R.string.set_sign_out_confirm))
+            },
+            text = { Text(stringResource(R.string.set_sign_out_detail)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmSignOut = false
+                    onExit()
+                }) { Text(signOut, color = Palette.Alert) }
+            },
+            dismissButton = { TextButton(onClick = { confirmSignOut = false }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+
+    return remember(signOut) { EmptyAction(signOut) { confirmSignOut = true } }
+}
+
 @Composable
 fun SettingsScreen(vm: AppViewModel, session: Session) {
     val settings by session.settingsFlow.collectAsState()
     var showCertificate by rememberSaveable { mutableStateOf(false) }
-    var confirmSignOut by rememberSaveable { mutableStateOf(false) }
-    val changesServer = settings.username.isEmpty()
-    val signOut = stringResource(if (changesServer) R.string.set_change_server else R.string.set_sign_out)
+    val signOut = LocalSessionExit.current ?: confirmedSessionExit(settings.username.isEmpty(), vm::logout)
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(title = stringResource(R.string.set_title), subtitle = null)
         TabSheet {
@@ -152,7 +177,7 @@ fun SettingsScreen(vm: AppViewModel, session: Session) {
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .clickable(role = Role.Button) { confirmSignOut = true }
+                            .clickable(role = Role.Button, onClick = signOut.onClick)
                             .heightIn(min = 56.dp)
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -160,7 +185,7 @@ fun SettingsScreen(vm: AppViewModel, session: Session) {
                     ) {
                         Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = null, tint = Palette.Alert)
                         Text(
-                            signOut,
+                            signOut.label,
                             style = MaterialTheme.typography.bodyLarge,
                             color = Palette.Alert,
                         )
@@ -168,23 +193,6 @@ fun SettingsScreen(vm: AppViewModel, session: Session) {
                 }
             }
         }
-    }
-
-    if (confirmSignOut) {
-        AlertDialog(
-            onDismissRequest = { confirmSignOut = false },
-            title = {
-                Text(stringResource(if (changesServer) R.string.set_change_server_confirm else R.string.set_sign_out_confirm))
-            },
-            text = { Text(stringResource(R.string.set_sign_out_detail)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmSignOut = false
-                    vm.logout()
-                }) { Text(signOut, color = Palette.Alert) }
-            },
-            dismissButton = { TextButton(onClick = { confirmSignOut = false }) { Text(stringResource(R.string.cancel)) } },
-        )
     }
 
     if (showCertificate) {

@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.data
 
+import com.jtn.frigateviewer.AppPattern
 import java.io.IOException
 import java.io.OutputStream
 import java.net.HttpURLConnection.HTTP_NOT_FOUND
@@ -25,7 +26,7 @@ data class ExportInfo(
     @Transient val failedJob: Boolean = false,
 ) {
     internal val downloadKey get() = "export/$id"
-    internal val fileName get() = name.replace(Regex("[^\\p{L}\\p{N} ._-]"), "_").trim(' ', '.').take(120).ifEmpty { "clip" } + ".mp4"
+    internal val fileName get() = name.replace(AppPattern.UNSAFE_FILENAME.regex, "_").trim(' ', '.').take(120).ifEmpty { "clip" } + ".mp4"
     internal val status get() = when {
         inProgress -> ExportStatus.PREPARING
         videoPath.isBlank() -> ExportStatus.FAILED

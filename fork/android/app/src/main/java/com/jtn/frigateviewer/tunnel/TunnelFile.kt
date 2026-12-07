@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.tunnel
 
+import com.jtn.frigateviewer.AppPattern
 import com.jtn.frigateviewer.data.StorageFailure
 import com.jtn.frigateviewer.data.StorageState
 import com.jtn.frigateviewer.data.TunnelSettings
@@ -25,7 +26,7 @@ suspend fun RemoteAccess.import(name: String, text: String): String? {
 /** The file's name without its `.conf`, however the file app cased it, as "Home.CONF". */
 internal fun tunnelName(fileName: String): String = fileName.replace(CONF_SUFFIX, "")
 
-private val CONF_SUFFIX = Regex("""\.conf$""", RegexOption.IGNORE_CASE)
+private val CONF_SUFFIX = AppPattern.CONF_SUFFIX.regex
 
 fun RemoteAccess.setEnabled(enabled: Boolean) {
     val current = tunnel ?: return

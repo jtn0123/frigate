@@ -53,6 +53,8 @@ class WidgetDisplayTest {
         }
         val stamp = healthy.removePrefix("Updated ")
         val failure = caption(WidgetContent.Failed(Failure.Offline))
-        assertTrue(failure, failure.startsWith("Last picture $stamp · "))
+        assertTrue(failure, failure.startsWith("$stamp · "))
+        assertEquals("Sign in to Frigate · $stamp", caption(WidgetContent.LoginRedirect))
+        assertEquals("Camera offline · $stamp", caption(WidgetContent.CameraOffline()))
     }
 }

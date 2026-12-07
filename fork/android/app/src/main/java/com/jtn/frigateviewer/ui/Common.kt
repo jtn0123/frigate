@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -60,6 +61,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.Remote
 
 @Composable
@@ -73,13 +75,17 @@ fun <T> RemoteContent(
         Remote.Loading -> placeholder?.invoke() ?: Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(strokeWidth = 2.dp)
         }
-        is Remote.Failed -> EmptyState(
-            Icons.Outlined.CloudOff,
-            stringResource(R.string.rev_load_failed),
-            detail = state.text.resolve(),
-            tint = Palette.Alert,
-            action = EmptyAction(stringResource(R.string.retry), onRetry),
-        )
+        is Remote.Failed -> {
+            val certificate = state.failure == Failure.CertificateRejected
+            EmptyState(
+                if (certificate) Icons.Outlined.Lock else Icons.Outlined.CloudOff,
+                if (certificate) state.text.resolve() else stringResource(R.string.rev_load_failed),
+                detail = if (certificate) stringResource(R.string.failure_certificate_retry) else state.text.resolve(),
+                tint = Palette.Alert,
+                action = EmptyAction(stringResource(R.string.retry), onRetry),
+                secondaryAction = if (certificate) LocalSessionExit.current else null,
+            )
+        }
         is Remote.Ready -> content(state.value)
     }
 }
@@ -127,6 +133,7 @@ fun EmptyState(
     detail: String? = null,
     tint: Color = Palette.TextSecondary,
     action: EmptyAction? = null,
+    secondaryAction: EmptyAction? = null,
 ) {
     BoxWithConstraints(modifier.fillMaxSize()) {
         // Inside a list the height is unbounded: the list scrolls, and there is nothing to center in.
@@ -164,6 +171,9 @@ fun EmptyState(
                     modifier = Modifier.padding(top = 8.dp),
                 ) { Text(action.label) }
             }
+            if (secondaryAction != null) {
+                TextButton(onClick = secondaryAction.onClick) { Text(secondaryAction.label) }
+            }
         }
     }
 }
@@ -172,12 +182,13 @@ private const val EMPTY_TINT = 0.14f
 
 /** A tab's content on a sheet with rounded top corners, set into the header's band of color. */
 @Composable
-fun TabSheet(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+fun TabSheet(modifier: Modifier = Modifier, scrollable: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier
             .fillMaxSize()
             .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
-            .background(Palette.Background),
+            .background(Palette.Background)
+            .then(if (scrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier),
         content = content,
     )
 }

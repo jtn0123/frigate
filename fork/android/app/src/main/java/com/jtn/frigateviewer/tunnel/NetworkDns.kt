@@ -9,24 +9,22 @@ import android.os.CancellationSignal
 import androidx.annotation.ChecksSdkIntAtLeast
 import java.net.InetAddress
 import java.net.UnknownHostException
+import java.util.concurrent.CompletableFuture
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.future.await
 import kotlinx.coroutines.suspendCancellableCoroutine
 
 /** A DNS lookup that can be cancelled at the network switch or at the probe deadline. */
 internal suspend fun networkAddresses(network: Network?, host: String): Array<InetAddress> {
     // Match session lookup semantics, including search domains and Android multicast DNS.
     // Android's blocking resolver has no cancellation API. A late result cannot outlive the probe deadline.
-    return suspendCancellableCoroutine { result ->
-        kotlinx.coroutines.Dispatchers.IO.asExecutor().execute {
-            try {
-                result.resume(network?.getAllByName(host) ?: InetAddress.getAllByName(host))
-            } catch (e: UnknownHostException) {
-                result.resumeWithException(e)
-            }
-        }
-    }
+    return CompletableFuture.supplyAsync(
+        { network?.getAllByName(host) ?: InetAddress.getAllByName(host) },
+        Dispatchers.IO.asExecutor(),
+    ).await()
 }
 
 /**

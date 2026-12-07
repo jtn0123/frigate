@@ -1,9 +1,10 @@
 package com.jtn.frigateviewer.tunnel
 
 import androidx.compose.runtime.mutableStateListOf
+import com.google.common.net.InetAddresses
+import com.jtn.frigateviewer.AppPattern
 import java.net.Inet6Address
 import java.net.InetAddress
-import java.net.UnknownHostException
 
 /**
  * What the tunnel did and why, newest last, for the Tunnel log screen and
@@ -69,15 +70,15 @@ class TunnelLog(
 /** Bytes through the tunnel and when its server last answered. */
 data class TunnelStats(val sentBytes: Long, val receivedBytes: Long, val lastHandshakeMs: Long?)
 
-private val NATIVE_DNS = Regex("""DNS host "[^"]*"""", RegexOption.IGNORE_CASE)
+private val NATIVE_DNS = AppPattern.NATIVE_DNS.regex
 
-private val IPV4 = Regex("""\b(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\b""")
+private val IPV4 = AppPattern.IPV4.regex
 
 /** Hex groups joined by colons, which may be an IPv6 address; [ipv6] checks it is one. */
-private val IPV6 = Regex("""(?<![0-9A-Za-z:.])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?![0-9A-Za-z:])""")
+private val IPV6 = AppPattern.IPV6.regex
 
 /** A WireGuard key: 32 bytes in base64, so 43 characters and an `=`. */
-private val KEY = Regex("""(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=(?![A-Za-z0-9+/=])""")
+private val KEY = AppPattern.KEY.regex
 
 /** [text] with each key replaced and each address cut to its kind and last part, like `public …12`. */
 fun redact(text: String): String = maskAddresses(KEY.replace(NATIVE_DNS.replace(text, "DNS host (hidden)"), "(key hidden)"))
@@ -103,8 +104,8 @@ fun maskAddresses(text: String): String {
 private fun ipv6(text: String): Inet6Address? {
     if ("::" !in text && text.count { it == ':' } != IPV6_COLONS) return null
     return try {
-        InetAddress.getByName(text) as? Inet6Address
-    } catch (_: UnknownHostException) {
+        InetAddresses.forString(text) as? Inet6Address
+    } catch (_: IllegalArgumentException) {
         null
     }
 }

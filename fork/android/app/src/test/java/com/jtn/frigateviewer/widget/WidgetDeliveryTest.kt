@@ -66,6 +66,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -167,6 +168,34 @@ class WidgetDeliveryTest {
     }
 
     @Test
+    fun hostReplayHonorsSessionAndCameraRefusalsEvenWithASavedDisplay() = runBlocking {
+        val choices = WidgetChoices(context)
+        val settings = context.container.settingsStore.settings.first()
+        val owner = requireNotNull(settings.widgetOwner)
+        val updates = WidgetUpdates(context)
+        updates.local(intArrayOf(1))
+        val pictures = WidgetPictures(context)
+        pictures.save(owner, "camera1", WidgetPicture(requireNotNull(decodeFrame(jpegBytes())), 0, false))
+        choices.markAttempt(1)
+        val access = WidgetAccess(context)
+        access.refuse(settings)
+        suspend fun replay(expected: String) {
+            choices.displays[1] = WidgetContent.Cached(3)
+            assertTrue(updates.local(intArrayOf(1), WidgetUpdateReason.Host).isEmpty())
+            val view = shadowOf(widgetManager).getViewFor(1)
+            assertEquals(expected, view.findViewById<TextView>(R.id.widget_message).text.toString())
+            assertNull(view.findViewById<ImageView>(R.id.widget_frame).drawable)
+            assertEquals(android.view.View.GONE, view.findViewById<TextView>(R.id.widget_badge).visibility)
+            assertNotNull(pictures.read(owner, "camera1"))
+        }
+        replay(context.getString(R.string.widget_sign_in))
+        access.restore()
+        pictures.access.hold(owner, "camera1", WidgetContent.Failed(com.jtn.frigateviewer.data.Failure.Forbidden))
+        replay(context.getString(R.string.widget_access_denied))
+        assertEquals(0, server.server.requestCount)
+    }
+
+    @Test
     fun tappingRefreshWithinTheHostWindowFetchesImmediately() = runBlocking {
         CameraWidget.prepare(context, intArrayOf(1))
         val jobs = manager.getWorkInfosByTagFlow(WidgetWorker::class.java.name)
@@ -225,7 +254,7 @@ class WidgetDeliveryTest {
         fun status() = shadowOf(widgetManager).getViewFor(1).findViewById<TextView>(R.id.widget_status).text.toString()
         val stamp = DateFormat.getTimeFormat(context).format(Date(saved.fetchedAt))
         val failure = status()
-        assertTrue(failure, failure.startsWith("Last picture ") && "$stamp · " in failure)
+        assertTrue(failure, "$stamp · " in failure)
         assertEquals(saved.fetchedAt, pictures.read(owner, "camera1")?.fetchedAt)
 
         observeColdStart()

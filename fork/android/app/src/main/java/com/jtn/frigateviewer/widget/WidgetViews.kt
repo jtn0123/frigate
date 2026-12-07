@@ -25,29 +25,39 @@ internal fun views(
     val picture = choice?.let { content.pictureFor(cached) }
     val message = context.emptyMessage(choice, content)
     val label = choice?.label.orEmpty().takeUnless { private }.orEmpty()
-    setTextViewText(R.id.widget_label, label)
-    setViewVisibility(R.id.widget_label, if (label.isEmpty()) View.GONE else View.VISIBLE)
-    val caption = picture?.let { context.caption(it, now, content) }.orEmpty()
-    setTextViewText(R.id.widget_status, caption)
+    val caption = picture?.let { context.caption(it, now, content) } ?: Caption("")
+    removeAllViews(R.id.widget_controls)
+    addView(R.id.widget_controls, fittedCaptions(context, id, label, caption))
     val problem = when {
         picture == null -> message
-        picture.offline -> caption
+        picture.offline -> caption.text
         else -> context.status(content)
     }
     setTextViewText(R.id.widget_problem, problem)
     setViewVisibility(R.id.widget_problem, if (problem.isEmpty()) View.GONE else View.VISIBLE)
     setInt(R.id.widget_problem, "setMaxLines", if (label.isEmpty()) 2 else 1)
-    fitCaption(context, id)
     setTextViewText(R.id.widget_message, message)
     setViewVisibility(R.id.widget_message, if (picture == null) View.VISIBLE else View.GONE)
     if (picture == null) setImageViewResource(R.id.widget_frame, 0) else setImageViewBitmap(R.id.widget_frame, picture.bitmap)
     val count = content.toReview.takeIf { picture != null } ?: 0
     val badge = showBadge(context, count)
-    val description = listOf(label, if (picture == null) message else caption, badge).filter(String::isNotEmpty).joinToString(", ")
+    val description = listOf(label, if (picture == null) message else caption.spoken, badge).filter(String::isNotEmpty).joinToString(", ")
     setContentDescription(android.R.id.background, description)
     setOnClickPendingIntent(R.id.widget_badge, CameraWidget.reviewIntent(context))
     setOnClickPendingIntent(R.id.widget_refresh, CameraWidget.refreshIntent(context, id))
     setOnClickPendingIntent(android.R.id.background, bodyIntent(context, id, choice, content))
+}
+
+private fun fittedCaptions(context: Context, id: Int, label: String, caption: Caption): RemoteViews {
+    val fits = WidgetFits(context, id)
+    fun fitted(landscape: Boolean) = RemoteViews(context.packageName, R.layout.widget_caption).apply {
+        val ids = fits.applyTo(this, landscape)
+        setTextViewText(ids.label, label)
+        setViewVisibility(ids.label, if (label.isEmpty()) View.GONE else View.VISIBLE)
+        setTextViewText(ids.status, caption.text)
+        setTextViewText(ids.briefStatus, caption.brief)
+    }
+    return RemoteViews(fitted(true), fitted(false))
 }
 
 private fun WidgetContent.pictureFor(cached: WidgetPicture?): WidgetPicture? = when {
@@ -75,11 +85,15 @@ private fun bodyIntent(context: Context, id: Int, choice: WidgetChoice?, content
         CameraWidget.openIntent(context, id, choice.camera.takeUnless { content.redacted })
     }
 
-private fun Context.caption(picture: WidgetPicture, now: Long, content: WidgetContent): String {
+private data class Caption(val text: String, val spoken: String = text, val brief: String = text)
+
+private fun Context.caption(picture: WidgetPicture, now: Long, content: WidgetContent): Caption {
     // Frigate does not supply the capture time of an offline preview.
     if (picture.offline) {
-        return listOfNotNull(status(content).takeIf(String::isNotEmpty), getString(R.string.widget_camera_offline))
-            .distinct().joinToString(" · ")
+        return Caption(
+            listOfNotNull(status(content).takeIf(String::isNotEmpty), getString(R.string.widget_camera_offline))
+                .distinct().joinToString(" · "),
+        )
     }
     val fetched = Date(picture.fetchedAt)
     val zone = ZoneId.systemDefault()
@@ -91,10 +105,22 @@ private fun Context.caption(picture: WidgetPicture, now: Long, content: WidgetCo
     val stale = content is WidgetContent.Failed || content is WidgetContent.CameraOffline ||
         content == WidgetContent.Interrupted || content == WidgetContent.LoginRedirect
     return if (stale) {
-        listOfNotNull(getString(R.string.widget_last_picture, stamp), reason).joinToString(" · ")
+        staleCaption(content, stamp, reason)
     } else {
-        listOfNotNull(reason, getString(R.string.widget_updated, stamp)).joinToString(" · ")
+        Caption(listOfNotNull(reason, getString(R.string.widget_updated, stamp)).joinToString(" · "))
     }
+}
+
+private fun Context.staleCaption(content: WidgetContent, stamp: String, reason: String?): Caption {
+    val visibleReason = if (content is WidgetContent.Failed && content.unreachable) getString(R.string.widget_away_short) else reason
+    val actionFirst = content == WidgetContent.LoginRedirect || content is WidgetContent.CameraOffline
+    val text = (if (actionFirst) listOfNotNull(visibleReason, stamp) else listOfNotNull(stamp, visibleReason)).joinToString(" · ")
+    val brief = if (content is WidgetContent.Failed && content.reason == Failure.CertificateRejected) {
+        getString(R.string.widget_certificate_at, stamp)
+    } else {
+        text
+    }
+    return Caption(text, listOfNotNull(getString(R.string.widget_last_picture, stamp), reason).joinToString(" · "), brief)
 }
 
 private fun RemoteViews.showBadge(context: Context, count: Int): String {

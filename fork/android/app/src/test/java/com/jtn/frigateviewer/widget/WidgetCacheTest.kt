@@ -327,7 +327,7 @@ class WidgetCacheTest {
         assertTrue(text(7, R.id.widget_status).contains(context.getString(R.string.widget_refreshing)))
         fetch.cancelAndJoin()
         val disconnected = context.getSystemService(android.net.ConnectivityManager::class.java).activeNetwork == null
-        val terminal = context.getString(if (disconnected) R.string.widget_away else R.string.widget_interrupted)
+        val terminal = context.getString(if (disconnected) R.string.widget_away_short else R.string.widget_interrupted)
         for (id in ids) {
             assertNotNull(image(id))
             assertTrue(text(id, R.id.widget_status).contains(terminal))
@@ -376,7 +376,7 @@ class WidgetCacheTest {
                     assertEquals(original.fetchedAt, pictures.read(owner, "yard")?.fetchedAt)
                     assertNotNull(image())
                     assertTrue(
-                        text(7, R.id.widget_status).startsWith("Last picture ") && text(7, R.id.widget_status).endsWith("Camera offline"),
+                        text(7, R.id.widget_status).startsWith("Camera offline · "),
                     )
                 } else if (header == "X-Frigate-Offline") {
                     assertNotNull(image())

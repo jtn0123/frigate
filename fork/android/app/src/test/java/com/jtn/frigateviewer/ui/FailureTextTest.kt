@@ -14,6 +14,7 @@ import com.jtn.frigateviewer.data.RequestCancelled
 import com.jtn.frigateviewer.data.ResourceRefused
 import com.jtn.frigateviewer.data.SessionReconnecting
 import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.SerializationException
 import org.junit.Assert.assertEquals
@@ -27,14 +28,14 @@ import org.robolectric.RobolectricTestRunner
 class FailureTextTest {
     @Test
     fun aReplyTheAppCannotReadDoesNotBlameTheAddress() {
-        val text = describeError(SerializationException("unexpected token")).english()
+        val text = describeLoginError(SerializationException("unexpected token")).english()
         assertNotEquals("Invalid server address", text)
         assertEquals(Failure.BadResponse.text.english(), text)
     }
 
     @Test
     fun onlyAnAddressThatCannotBeParsedIsInvalid() {
-        assertEquals("Invalid server address", describeError(InvalidAddressException()).english())
+        assertEquals("Invalid server address", describeLoginError(InvalidAddressException()).english())
     }
 
     @Test
@@ -54,8 +55,12 @@ class FailureTextTest {
             "The server's certificate is not trusted yet. Sign in again to check it before trusting it.",
             Failure.CertificateUntrusted.text.english(),
         )
-        assertEquals(true, Failure.CertificateRejected.text.english().startsWith("Certificate not trusted"))
-        assertEquals("Something went wrong", describeError(java.io.IOException("Unexpected bytes at /api/example")).english())
+        assertEquals("Could not verify the server's certificate", Failure.CertificateRejected.text.english())
+        assertEquals(
+            "Certificate not trusted. Turn on \"Self-signed certificate\" for Frigate's default port 8971.",
+            describeLoginError(SSLPeerUnverifiedException("hostname")).english(),
+        )
+        assertEquals("Something went wrong", describeLoginError(java.io.IOException("Unexpected bytes at /api/example")).english())
     }
 
     @Test
@@ -67,7 +72,7 @@ class FailureTextTest {
             AppIssue.MEDIA_WRITE to "Could not write the file on this phone. Check the available storage",
             AppIssue.MEDIA_PUBLISH to "Could not add the file to the gallery",
         )
-        reasons.forEach { (issue, expected) -> assertEquals(expected, describeError(AppIOException(issue)).english()) }
+        reasons.forEach { (issue, expected) -> assertEquals(expected, describeLoginError(AppIOException(issue)).english()) }
     }
 
     @Test
@@ -83,10 +88,10 @@ class FailureTextTest {
 
     @Test
     fun foregroundTransportFailuresUseStringResources() {
-        assertEquals(uiText(com.jtn.frigateviewer.R.string.auth_request_cancelled), describeError(RequestCancelled()))
-        assertEquals(uiText(com.jtn.frigateviewer.R.string.auth_reconnecting), describeError(SessionReconnecting()))
+        assertEquals(uiText(com.jtn.frigateviewer.R.string.auth_request_cancelled), describeLoginError(RequestCancelled()))
+        assertEquals(uiText(com.jtn.frigateviewer.R.string.auth_reconnecting), describeLoginError(SessionReconnecting()))
         for (resource in AuthResource.entries) {
-            assertEquals(uiText(resource.message), describeError(ResourceRefused(resource)))
+            assertEquals(uiText(resource.message), describeLoginError(ResourceRefused(resource)))
         }
     }
 

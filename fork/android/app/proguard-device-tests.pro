@@ -772,9 +772,21 @@
 }
 -keep class com.google.common.util.concurrent.SettableFuture {
 }
+-keep @interface com.google.errorprone.annotations.CanIgnoreReturnValue {
+}
+-keep @interface com.google.errorprone.annotations.InlineMe {
+  public java.lang.String replacement();
+}
+-keep @interface com.google.errorprone.annotations.MustBeClosed {
+}
 -keep class com.jtn.frigateviewer.AppContainer {
   public <init>(com.jtn.frigateviewer.data.SettingsStore, com.jtn.frigateviewer.data.MediaFiles, kotlin.jvm.functions.Function0, kotlin.jvm.functions.Function2, int, kotlin.jvm.internal.DefaultConstructorMarker);
   public com.jtn.frigateviewer.data.SettingsStore getSettingsStore();
+}
+-keep enum com.jtn.frigateviewer.AppPattern {
+  public static kotlin.enums.EnumEntries getEntries();
+  public kotlin.text.Regex getRegex();
+  public java.lang.String getSource();
 }
 -keep class com.jtn.frigateviewer.FrigateApp {
   public com.jtn.frigateviewer.AppContainer getContainer();
@@ -815,6 +827,10 @@
   com.jtn.frigateviewer.data.TokenCipher$Companion Companion;
 }
 -keep class com.jtn.frigateviewer.tunnel.RemoteAccess {
+}
+-keep class com.jtn.frigateviewer.tunnel.TunnelLogKt {
+  public static java.lang.String describeHost(java.lang.String);
+  public static java.lang.String maskAddresses(java.lang.String);
 }
 -keep class com.jtn.frigateviewer.tunnel.WireGuardBackend {
   public <init>(android.content.Context);
@@ -887,6 +903,9 @@
 -keep class kotlin.ResultKt {
   public static java.lang.Object createFailure(java.lang.Throwable);
   public static void throwOnFailure(java.lang.Object);
+}
+-keep class kotlin.TuplesKt {
+  public static kotlin.Pair to(java.lang.Object, java.lang.Object);
 }
 -keep class kotlin.Unit {
   kotlin.Unit INSTANCE;
@@ -1188,6 +1207,7 @@
 }
 -keep class kotlin.text.Regex {
   public <init>(java.lang.String);
+  public java.lang.String getPattern();
   public java.lang.String replace(java.lang.CharSequence, java.lang.String);
 }
 -keep class kotlin.text.StringsKt {
