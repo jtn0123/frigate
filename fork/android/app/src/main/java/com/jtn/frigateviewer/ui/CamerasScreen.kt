@@ -32,7 +32,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,11 +65,16 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
     val cameras = (vm.cameras as? Remote.Ready)?.value
     val settings by session.settingsFlow.collectAsState()
     val columns = settings.gridColumns
+    val effectiveActivityNotice = if (vm.isUnconfirmedReviewTimeout && vm.remoteAccess?.unreachable != true) {
+        null
+    } else {
+        vm.reviewStore.activityNotice
+    }
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(
             title = stringResource(R.string.cameras_title),
             subtitle = cameras?.let { list ->
-                val toReview = if (vm.trackReviews && vm.reviewStore.activityNotice == null) vm.unreviewedAlerts else 0
+                val toReview = if (vm.trackReviews && effectiveActivityNotice == null) vm.unreviewedAlerts else 0
                 vm.reviewStore.qualifyCounts(camerasSubtitle(list.size, toReview).resolve())
             },
         ) {
@@ -89,15 +96,31 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
             vm.refreshReviews()
             vm.snapshots.reloadAll()
         }
-        val serverUnreachable = vm.remoteAccess?.unreachable == true ||
-            vm.cameraStatus.lastFailure?.isUnreachable == true ||
-            (vm.cameras as? Remote.Failed)?.failure?.isUnreachable == true
+        val serverUnreachable = vm.remoteAccess?.unreachable == true || vm.hasUnreachableGridLoad
+        val unconfirmedTimeout = vm.isUnconfirmedCameraTimeout || vm.isUnconfirmedReviewTimeout
+        val confirmOutage: () -> Unit = {
+            val needsConfirm = !serverUnreachable && (vm.cameraStatus.cachedAt == null || vm.isUnconfirmedCameraTimeout)
+            if (needsConfirm && !vm.cameraStatus.refreshing) {
+                if (unconfirmedTimeout || vm.remoteAccess?.outage?.reportUnreachable() == null) {
+                    vm.refreshCamerasSilently()
+                }
+            }
+        }
+        LaunchedEffect(vm.feed.outageSignal) {
+            if (vm.feed.consumeOutageSignal()) confirmOutage()
+        }
+        LaunchedEffect(vm.feed.connected) {
+            if (vm.feed.connected) {
+                val recovering = vm.cameraStatus.cachedAt != null || vm.remoteAccess?.unreachable == true
+                if (!vm.hasUnreachableGridLoad || recovering) vm.remoteAccess?.outage?.clear()
+                if (recovering && vm.remoteAccess?.outage?.reportReachable() == null) {
+                    vm.refreshCamerasSilently()
+                }
+            }
+        }
         TabSheet(scrollable = vm.cameras == rejected && vm.remoteAccess?.unreachable == true) {
             if (showCameraRemoteHelp(vm, onRetry = retryAll)) return@TabSheet
-            val cameraNoticeShown = vm.cameraStatus.cachedAt != null ||
-                vm.cameras is Remote.Failed ||
-                (vm.remoteAccess?.unreachable == true && vm.cameras == Remote.Loading)
-            if (!cameraNoticeShown) ActivityNotice(vm, onRetry = retryAll)
+            if (!vm.cameraNoticeHandledByRemoteHelp) ActivityNotice(vm, onRetry = retryAll)
             RemoteContent(vm.cameras, onRetry = retryAll, placeholder = { CameraGridSkeleton(columns) }) { list ->
                 PullToRefreshBox(
                     isRefreshing = vm.cameraStatus.refreshing || vm.refreshingReviews,
@@ -123,6 +146,26 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
                             val visible by remember(grid) {
                                 derivedStateOf { grid.layoutInfo.visibleItemsInfo.mapTo(mutableSetOf()) { it.key } }
                             }
+                            val picturesUnreachable by remember(list, vm.snapshots) {
+                                derivedStateOf {
+                                    val active = list.filter { it.enabled && it.name in visible }
+                                    active.isNotEmpty() &&
+                                        active.all { vm.snapshots[it.name].consecutiveUnreachable >= PICTURE_OUTAGE_FAILURES }
+                                }
+                            }
+                            var hadUnreachablePictures by remember { mutableStateOf(false) }
+                            LaunchedEffect(picturesUnreachable) {
+                                if (picturesUnreachable) {
+                                    hadUnreachablePictures = true
+                                    confirmOutage()
+                                } else if (hadUnreachablePictures) {
+                                    hadUnreachablePictures = false
+                                    if (!vm.hasUnreachableGridLoad) {
+                                        vm.remoteAccess?.outage?.clear()
+                                        vm.remoteAccess?.outage?.reportReachable()
+                                    }
+                                }
+                            }
                             LazyVerticalStaggeredGrid(
                                 state = grid,
                                 columns = cells,
@@ -138,7 +181,7 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
                                         camera = camera,
                                         visible = camera.name in visible,
                                         summary = vm.reviewSummary(camera.name),
-                                        activityNotice = vm.reviewStore.activityNotice,
+                                        activityNotice = effectiveActivityNotice,
                                         now = if (vm.feed.connected) {
                                             vm.feed.activity[camera.name]?.let(
                                                 ::activityLabel,
@@ -180,14 +223,19 @@ internal fun CameraTile(
     val nowMillis = LocalNow.current
     val res = LocalResources.current
     val latestTitle = summary.latest?.title(LocalObjectAttributes.current).orEmpty()
+    val repeatedNotice = activityNotice == uiText(R.string.status_cant_reach) ||
+        activityNotice == uiText(R.string.status_update_failed)
     val activity = summary.latest?.let { latest ->
         stringResource(
             R.string.camera_tile_activity,
             latestTitle,
             timeAgo(latest.startTime, nowMillis).resolve(),
         )
+    } ?: when {
+        repeatedNotice -> null
+        activityNotice != null -> activityNotice.resolve()
+        else -> stringResource(if (capped) R.string.status_no_matches else R.string.camera_tile_no_activity)
     }
-        ?: activityNotice?.resolve() ?: stringResource(if (capped) R.string.status_no_matches else R.string.camera_tile_no_activity)
     // Its picture is out of date, so a screen reader says so as well as the tag on it. Derived,
     // so each new picture does not compose the tile again, only a change of what is said.
     val snapshots = LocalSnapshots.current
@@ -222,7 +270,7 @@ internal fun CameraTile(
                     val spoken = summary.latest?.let { latest ->
                         res.getString(R.string.camera_tile_activity, latestTitle, spokenAge(latest.startTime, nowMillis).resolve(res))
                     } ?: activity
-                    append(res.getString(R.string.list_part, spoken))
+                    if (spoken != null) append(res.getString(R.string.list_part, spoken))
                 }
                 onClick {
                     onClick()
@@ -270,13 +318,15 @@ internal fun CameraTile(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                activity,
-                style = MaterialTheme.typography.bodySmall,
-                color = Color(0xCCFFFFFF),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (activity != null) {
+                Text(
+                    activity,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color(0xCCFFFFFF),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -319,6 +369,9 @@ private val BADGE_ROOM = 40.dp
 
 /** Under a minute, omit "Last updated just now" so failure notices stay plain. */
 private const val RECENT_UPDATE_MS = 60_000L
+
+/** Consecutive unreachable picture failures on all visible cameras before confirming an outage. */
+private const val PICTURE_OUTAGE_FAILURES = 2
 
 @Composable
 internal fun cachedStatusText(updatedAt: Long, unreachable: Boolean, failed: Boolean): String {

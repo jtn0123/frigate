@@ -100,22 +100,46 @@ class FrigateApi(private val client: OkHttpClient, baseUrl: String) {
             .close()
     }
 
-    suspend fun version(): String = getBody(url("api/version")) { it.trim() }
-
-    suspend fun config(): ServerConfig = try {
-        getBody(url("api/fork/app/config"), ::parseConfig)
-    } catch (e: HttpException) {
-        if (e.code != java.net.HttpURLConnection.HTTP_NOT_FOUND) throw e
-        getBody(url("api/config"), ::parseConfig)
+    internal val feedClient: OkHttpClient by lazy {
+        val targetPingMs = TimeUnit.SECONDS.toMillis(FEED_PING_INTERVAL_SECONDS).toInt()
+        val targetReadMs = TimeUnit.SECONDS.toMillis(QUICK_READ_TIMEOUT_SECONDS).toInt()
+        val needsPing = client.pingIntervalMillis !in 1..targetPingMs
+        val needsRead = client.readTimeoutMillis !in 1..targetReadMs
+        if (!needsPing && !needsRead) {
+            client
+        } else {
+            client.newBuilder().apply {
+                if (needsPing) pingInterval(FEED_PING_INTERVAL_SECONDS, TimeUnit.SECONDS)
+                if (needsRead) readTimeout(QUICK_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            }.build()
+        }
     }
 
-    suspend fun stats(): ServerStats = getBody(url("api/stats"), ::parseStats)
+    internal val quickClient: OkHttpClient by lazy {
+        val targetMs = TimeUnit.SECONDS.toMillis(QUICK_READ_TIMEOUT_SECONDS).toInt()
+        if (client.readTimeoutMillis in 1..targetMs) {
+            client
+        } else {
+            client.newBuilder().readTimeout(QUICK_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS).build()
+        }
+    }
+
+    suspend fun version(): String = getBody(url("api/version")) { it.trim() }
+
+    suspend fun config(quickRead: Boolean = false): ServerConfig = try {
+        getBody(url("api/fork/app/config"), quickRead = quickRead, parse = ::parseConfig)
+    } catch (e: HttpException) {
+        if (e.code != java.net.HttpURLConnection.HTTP_NOT_FOUND) throw e
+        getBody(url("api/config"), quickRead = quickRead, parse = ::parseConfig)
+    }
+
+    suspend fun stats(): ServerStats = getBody(url("api/stats"), parse = ::parseStats)
 
     /** One JPEG frame of the camera's current view. */
     suspend fun latestFrame(camera: String, height: Int): ByteArray = snapshot(camera, height).bytes
 
     /** Frigate's live feed of reviews, motion and camera switches, on the same login as everything else. */
-    fun feed(): Flow<FeedEvent> = eventFeed(client, url("ws").toString())
+    fun feed(): Flow<FeedEvent> = eventFeed(feedClient, url("ws").toString())
 
     internal fun url(path: String): HttpUrl = base.newBuilder().addPathSegments(path).build()
 
@@ -123,8 +147,8 @@ class FrigateApi(private val client: OkHttpClient, baseUrl: String) {
      * Fetches [url] and hands its body to [parse] on the same IO thread, so
      * decoding a large reply never runs on the caller's dispatcher (often Main).
      */
-    internal suspend fun <T> getBody(url: HttpUrl, parse: (String) -> T): T =
-        call(Request.Builder().url(url).build()) { parse(it.body.string()) }
+    internal suspend fun <T> getBody(url: HttpUrl, quickRead: Boolean = false, parse: (String) -> T): T =
+        call(Request.Builder().url(url).build(), quickRead = quickRead) { parse(it.body.string()) }
 
     /** The JSON at [url], decoded as [T] like [getBody]. */
     internal suspend inline fun <reified T> getJson(url: HttpUrl): T = getBody(url) { json.decodeFromString<T>(it) }
@@ -134,8 +158,8 @@ class FrigateApi(private val client: OkHttpClient, baseUrl: String) {
      * caller cancels the call itself, so a timeout such as the widget's really
      * stops waiting for a slow server instead of blocking until OkHttp gives up.
      */
-    internal suspend fun <T> call(request: Request, read: (Response) -> T): T = withContext(Dispatchers.IO) {
-        val call = client.newCall(request)
+    internal suspend fun <T> call(request: Request, quickRead: Boolean = false, read: (Response) -> T): T = withContext(Dispatchers.IO) {
+        val call = (if (quickRead) quickClient else client).newCall(request)
         suspendCancellableCoroutine { pending ->
             // Register before the blocking read starts, even when the IO dispatcher is busy.
             pending.invokeOnCancellation { call.cancel() }

@@ -2,6 +2,7 @@ package com.jtn.frigateviewer.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.WindowInfo
@@ -78,6 +79,7 @@ fun ComposeContentTestRule.showApp(
 fun ComposeContentTestRule.awaitMain(timeoutMs: Long = WAIT_MS, what: String = "the condition", condition: () -> Boolean) {
     waitUntil(what, timeoutMs, between = {
         runMainLooper(MAIN_STEP_MS)
+        Snapshot.sendApplyNotifications()
         mainClock.advanceTimeByFrame()
     }, condition = condition)
     waitForIdle()

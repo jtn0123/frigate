@@ -38,12 +38,17 @@ internal class SnapshotTooLargeException : IOException("Snapshot too large")
 /** Bound even chunked responses and responses transparently decompressed by OkHttp. */
 private const val MAX_SNAPSHOT_BYTES = 8L * 1024 * 1024
 
-suspend fun FrigateApi.snapshot(camera: String, height: Int, includePlaceholder: Boolean = true): SnapshotReply {
+suspend fun FrigateApi.snapshot(
+    camera: String,
+    height: Int,
+    includePlaceholder: Boolean = true,
+    quickRead: Boolean = false,
+): SnapshotReply {
     val address = base.newBuilder().addPathSegment("api").addPathSegment(camera).addPathSegment("latest.jpg")
         .addQueryParameter("height", height.toString())
         .addQueryParameter("cache", System.currentTimeMillis().toString())
         .build()
-    return call(Request.Builder().url(address).build()) { response ->
+    return call(Request.Builder().url(address).build(), quickRead = quickRead) { response ->
         if (response.priorResponse != null &&
             (response.body.contentType()?.subtype == "html" || "login" in response.request.url.pathSegments)
         ) {

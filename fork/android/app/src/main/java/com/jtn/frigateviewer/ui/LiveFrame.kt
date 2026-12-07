@@ -85,6 +85,6 @@ fun LiveFrame(
 
 /** A saved offline preview is a picture. The camera-error graphic counts as a missed refresh. */
 internal suspend fun FrigateApi.cameraPreview(camera: String, height: Int): PreviewFrame? {
-    val reply = snapshot(camera, height, includePlaceholder = false)
+    val reply = snapshot(camera, height, includePlaceholder = false, quickRead = true)
     return if (reply.placeholder) null else PreviewFrame(reply.bytes, reply.offline, maxHeight = height)
 }

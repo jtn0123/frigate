@@ -196,10 +196,14 @@ class SnapshotsTest {
     fun aWarmReturnLabelsTheOldImageWhileTheNewRequestIsPending() = runTest {
         val snapshots = Snapshots(clock = { now }, decode = { _, _ -> picture })
         snapshots.refresh("yard", 5_000) { PreviewFrame(byteArrayOf(1), offline = false) }
+        snapshots.refresh("yard", 5_000) { throw HttpException(503, "down") }
+        snapshots.refresh("yard", 5_000) { throw HttpException(503, "down") }
+        assertEquals(2, snapshots["yard"].consecutiveUnreachable)
         now += 60_000
         val following = launch { snapshots.follow("yard", 5_000) { kotlinx.coroutines.awaitCancellation() } }
         runCurrent()
         assertEquals("Last available image", snapshots["yard"].label?.english())
+        assertEquals(0, snapshots["yard"].consecutiveUnreachable)
         assertEquals(now - 60_000, snapshots["yard"].checkedAt)
         following.cancel()
     }

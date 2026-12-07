@@ -186,6 +186,27 @@ class RemoteAccess(
     /** The tunnel was turned off outside the app, and that is not explained by another VPN taking over yet. */
     internal var stoppedOutside = false
 
+    /** Whether remote access manages the route (another VPN app selected, or the WireGuard tunnel enabled or manually started). */
+    val managesRoute: Boolean get() = externalVpn || tunnel?.enabled == true || manualStart
+
+    /** One-shot route checks driven by app-level reachability failures and automatic recoveries. */
+    val outage = RouteOutage(
+        canReportUnreachable = {
+            foreground && managesRoute && status.isActiveServerRoute && rounds.active?.isActive != true
+        },
+        canReportReachable = {
+            foreground && managesRoute && status.isStaleUnreachable && rounds.active?.isActive != true
+        },
+        recheck = {
+            recheckingFromOutage = true
+            try {
+                check(reusePending = true)
+            } finally {
+                recheckingFromOutage = false
+            }
+        },
+    )
+
     /** The running tunnel's traffic as last read; null while it is down. */
     val stats get() = connection.stats
 
@@ -193,6 +214,7 @@ class RemoteAccess(
     private val rounds = RouteRounds(scope)
     private var idleJob: Job? = null
     private var networkChanged = false
+    private var recheckingFromOutage = false
     private var watching: AutoCloseable? = null
     private val changing = Mutex()
 
@@ -261,6 +283,7 @@ class RemoteAccess(
     fun background() {
         foreground = false
         rounds.cancel()
+        outage.reset()
         if (routeReady) observations.invalidate()
         status = TunnelStatus.Inactive
         observations.settled(status)
@@ -287,6 +310,7 @@ class RemoteAccess(
 
     /** Decides again, after [settleMs] so a burst of network changes is checked once. */
     fun check(settleMs: Long = 0, reusePending: Boolean = false, preservePeer: Boolean = false): Job {
+        if (!recheckingFromOutage) outage.reset()
         if (reusePending) rounds.active?.takeIf { it.isActive }?.let { return it }
         rounds.cancel()
         observations.checking()
@@ -552,6 +576,47 @@ private fun TunnelException.forLog(): String {
     val detail = (cause as? TunnelException)?.cause ?: cause
     return "Tunnel did not start: $message (${detail?.message ?: "no detail"})"
 }
+
+/**
+ * Guards automatic route rechecks triggered by app-level reachability failures so each
+ * outage runs at most one check instead of looping, and rechecks once on automatic recovery.
+ */
+class RouteOutage internal constructor(
+    private val canReportUnreachable: () -> Boolean,
+    private val canReportReachable: () -> Boolean,
+    private val recheck: () -> Job,
+) {
+    private var outageChecked = false
+    private var recoveryChecked = false
+
+    internal fun reset() {
+        outageChecked = false
+        recoveryChecked = false
+    }
+
+    fun clear() {
+        outageChecked = false
+    }
+
+    fun reportUnreachable(): Job? {
+        if (outageChecked || !canReportUnreachable()) return null
+        outageChecked = true
+        recoveryChecked = false
+        return recheck()
+    }
+
+    fun reportReachable(): Job? {
+        if (recoveryChecked || !canReportReachable()) return null
+        recoveryChecked = true
+        return recheck()
+    }
+}
+
+private val TunnelStatus.isActiveServerRoute: Boolean
+    get() = this is TunnelStatus.ServerRoute && this !is TunnelStatus.Idle
+
+private val TunnelStatus.isStaleUnreachable: Boolean
+    get() = this == TunnelStatus.ExternalUnavailable || this == TunnelStatus.FrigateUnreachable
 
 private fun TunnelStatus.needsRecovery(ready: Boolean) = when (this) {
     TunnelStatus.Home, TunnelStatus.OtherVpn -> !ready

@@ -1,15 +1,18 @@
 package com.jtn.frigateviewer.ui
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.jtn.frigateviewer.data.AuthException
 import com.jtn.frigateviewer.data.CameraActivity
+import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FeedCommands
 import com.jtn.frigateviewer.data.FeedEvent
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.ResourceRefused
 import com.jtn.frigateviewer.data.ReviewItem
+import com.jtn.frigateviewer.data.failureOf
 import java.io.IOException
 import kotlinx.coroutines.delay
 
@@ -45,6 +48,35 @@ class LiveFeed(
         private set
 
     /**
+     * Increments once per outage when the live feed confirms the server is unreachable
+     * (a ping/read timeout on a previously open feed, or two consecutive unreachable failures).
+     * A single brief non-timeout drop that recovers on retry does not increment it.
+     */
+    var outageSignal by mutableIntStateOf(0)
+        private set
+
+    /** Whether the current disconnect confirmed an outage; resets when the feed connects again or switches session. */
+    var outageConfirmed by mutableStateOf(false)
+        private set
+
+    /** Current [outageSignal] while [outageConfirmed] is true, or 0 otherwise. */
+    internal val confirmedOutageSignal: Int get() = if (outageConfirmed) outageSignal else 0
+
+    /** True when [signal] was recorded during the currently confirmed outage. */
+    internal fun matchesConfirmedOutage(signal: Int): Boolean = outageConfirmed && signal == outageSignal
+
+    private var consecutiveUnreachable = 0
+    private var handledOutageSignal = 0
+    private var sessionApi: FrigateApi? = null
+
+    /** Returns true once for each new [outageSignal] while disconnected, so re-entering Cameras does not re-trigger. */
+    internal fun consumeOutageSignal(): Boolean {
+        if (outageSignal == handledOutageSignal || connected) return false
+        handledOutageSignal = outageSignal
+        return true
+    }
+
+    /**
      * Follows the feed until cancelled, reconnecting after a drop with a growing pause.
      * With [returning], as when the app comes back to the screen, the feed was closed
      * meanwhile, so the first connection also runs [onReconnect] for what it missed.
@@ -52,12 +84,20 @@ class LiveFeed(
     suspend fun follow(returning: Boolean = false) {
         var pause = RETRY_MIN_MS
         var first = !returning
+        consecutiveUnreachable = 0
         while (true) {
             val api = api() ?: return
+            syncSession(api)
+            var failedUnreachable: Failure? = null
+            var wasConnected = false
             try {
                 api.feed().collect { event ->
                     if (event is FeedEvent.Connected) {
+                        wasConnected = true
                         connected = true
+                        consecutiveUnreachable = 0
+                        outageConfirmed = false
+                        handledOutageSignal = outageSignal
                         onCommands(event.commands)
                         pause = RETRY_MIN_MS
                         if (!first) onReconnect()
@@ -67,21 +107,41 @@ class LiveFeed(
                 }
             } catch (_: AuthException) {
                 // Only a close from the current feed can request a profile check.
-                if (api() === api) {
-                    if (!retryClosure()) return
-                }
+                if (api() === api && !retryClosure()) return
                 continue
             } catch (_: ResourceRefused) {
                 return
-            } catch (_: IOException) {
+            } catch (error: IOException) {
                 // Dropped; polling covers the gap until it reconnects.
+                failedUnreachable = failureOf(error).takeIf { it.isUnreachable }
             } finally {
                 activity = emptyMap()
                 connected = false
                 onCommands(null)
             }
+            recordDisconnect(wasConnected, failedUnreachable)
             delay(pause)
             pause = (pause * 2).coerceAtMost(RETRY_MAX_MS)
+        }
+    }
+
+    private fun syncSession(current: FrigateApi) {
+        if (sessionApi === current) return
+        sessionApi = current
+        outageConfirmed = false
+        handledOutageSignal = outageSignal
+    }
+
+    private fun recordDisconnect(wasConnected: Boolean, failure: Failure?) {
+        if (failure == null) {
+            consecutiveUnreachable = 0
+            return
+        }
+        consecutiveUnreachable++
+        val confirmed = (wasConnected && failure == Failure.Timeout) || consecutiveUnreachable >= OUTAGE_FAILURES
+        if (confirmed && !outageConfirmed) {
+            outageConfirmed = true
+            outageSignal++
         }
     }
 
@@ -118,5 +178,6 @@ class LiveFeed(
     private companion object {
         const val RETRY_MIN_MS = 2_000L
         const val RETRY_MAX_MS = 60_000L
+        const val OUTAGE_FAILURES = 2
     }
 }

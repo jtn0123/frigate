@@ -119,10 +119,10 @@ private fun socketEvents(client: OkHttpClient, url: String): Flow<FeedEvent> = c
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 // A refused upgrade is the session ending, not the connection dropping.
                 close(
-                    if (response?.code == HTTP_UNAUTHORIZED) {
-                        AuthException("Not authorized for the live feed (HTTP $HTTP_UNAUTHORIZED)")
-                    } else {
-                        t as? IOException ?: IOException(t)
+                    when {
+                        response?.code == HTTP_UNAUTHORIZED -> AuthException("Not authorized for the live feed (HTTP $HTTP_UNAUTHORIZED)")
+                        response != null -> HttpException(response.code, "Live feed unavailable (HTTP ${response.code})")
+                        else -> t as? IOException ?: IOException(t)
                     },
                 )
             }

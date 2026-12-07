@@ -11,6 +11,7 @@ import com.jtn.frigateviewer.data.AuthException
 import com.jtn.frigateviewer.data.HttpException
 import com.jtn.frigateviewer.data.SessionPictures
 import com.jtn.frigateviewer.data.decodeBoundedBitmap
+import com.jtn.frigateviewer.data.failureOf
 import java.io.IOException
 import java.net.HttpURLConnection.HTTP_FORBIDDEN
 import kotlinx.coroutines.CoroutineScope
@@ -39,6 +40,8 @@ data class Snapshot(
     val cached: Boolean = false,
     /** How often it is meant to refresh. */
     val intervalMs: Long = 0,
+    /** Consecutive unreachable errors (timeout, offline, 502/503/504) since the last good frame. */
+    val consecutiveUnreachable: Int = 0,
 ) {
     /**
      * How long the picture has been out of date, once it is more than twice
@@ -60,6 +63,7 @@ data class Snapshot(
     fun resuming(now: Long, interval: Long) = copy(
         cached = cached || (frame != null && now - takenAt > STALE_INTERVALS * interval),
         intervalMs = interval,
+        consecutiveUnreachable = 0,
     )
 
     private companion object {
@@ -140,12 +144,14 @@ class Snapshots(
     suspend fun refresh(camera: String, intervalMs: Long, onSessionLost: () -> Unit = {}, fetch: suspend () -> PreviewFrame?) {
         val request = Any()
         requests[camera] = request
+        var unreachableFailure = false
         val reply = try {
             fetch()
         } catch (_: AuthException) {
             onSessionLost()
             null
         } catch (error: IOException) {
+            unreachableFailure = failureOf(error).isUnreachable
             if (requests[camera] === request && error is HttpException && error.code == HTTP_FORBIDDEN) {
                 writes?.forget(camera)
                 states.remove(camera)
@@ -167,7 +173,13 @@ class Snapshots(
                 intervalMs = intervalMs,
             )
         } else {
-            old.copy(checkedAt = now, failed = true, offlinePreview = old.offlinePreview || reply?.offline == true, intervalMs = intervalMs)
+            old.copy(
+                checkedAt = now,
+                failed = true,
+                offlinePreview = old.offlinePreview || reply?.offline == true,
+                intervalMs = intervalMs,
+                consecutiveUnreachable = if (unreachableFailure) old.consecutiveUnreachable + 1 else 0,
+            )
         }
         states[camera] = next
         if (bitmap != null) writes?.offer(camera, bitmap.asAndroidBitmap(), next.takenAt, reply.offline)

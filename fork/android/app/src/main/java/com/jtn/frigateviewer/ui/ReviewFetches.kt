@@ -213,7 +213,7 @@ internal class ReviewFetches(
             null
         } else {
             lastFetchAt = elapsed()
-            read { api.reviewPage(recentLimit, newest.toLong() - OVERLAP_SECONDS) }.map { it.items }
+            read { api.reviewPage(recentLimit, newest.toLong() - OVERLAP_SECONDS, quickRead = true) }.map { it.items }
         }
         when {
             started != generation -> Unit

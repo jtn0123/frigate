@@ -8,12 +8,17 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -57,17 +62,60 @@ internal fun wifiManIntent(launch: (String) -> Intent?): Intent =
 
 private val NETWORK_FAILURES = setOf(Failure.Offline, Failure.Timeout, Failure.ServerNotFound)
 
+private const val LOAD_OUTAGE_TIMEOUTS = 2
+
+internal val AppViewModel.isUnconfirmedCameraTimeout: Boolean
+    get() = cameraStatus.lastFailure == Failure.Timeout &&
+        cameraStatus.consecutiveTimeouts < LOAD_OUTAGE_TIMEOUTS &&
+        !feed.matchesConfirmedOutage(cameraStatus.timeoutOutageSignal)
+
+internal val AppViewModel.isUnconfirmedReviewTimeout: Boolean
+    get() = reviewStore.fetches.status.lastFailure == Failure.Timeout &&
+        reviewStore.fetches.status.consecutiveTimeouts < LOAD_OUTAGE_TIMEOUTS &&
+        !feed.matchesConfirmedOutage(reviewStore.fetches.status.timeoutOutageSignal)
+
+internal val AppViewModel.hasUnreachableCameraLoad: Boolean
+    get() = (cameraStatus.lastFailure?.isUnreachable == true && !isUnconfirmedCameraTimeout) ||
+        (cameras as? Remote.Failed)?.failure?.isUnreachable == true
+
+internal val AppViewModel.hasUnreachableReviewLoad: Boolean
+    get() = (reviewStore.fetches.status.lastFailure?.isUnreachable == true && !isUnconfirmedReviewTimeout) ||
+        (reviews as? Remote.Failed)?.failure?.isUnreachable == true
+
+internal val AppViewModel.hasUnreachableGridLoad: Boolean
+    get() = hasUnreachableCameraLoad || hasUnreachableReviewLoad
+
+internal val AppViewModel.isServerHttpUnreachableOnly: Boolean
+    get() {
+        val failures = listOfNotNull(
+            cameraStatus.lastFailure,
+            (cameras as? Remote.Failed)?.failure,
+            reviewStore.fetches.status.lastFailure,
+            (reviews as? Remote.Failed)?.failure,
+        ).filter { it.isUnreachable }
+        return failures.isNotEmpty() && failures.all { it is Failure.Http }
+    }
+
+internal val AppViewModel.cameraNoticeHandledByRemoteHelp: Boolean
+    get() = cameraStatus.cachedAt != null ||
+        cameras is Remote.Failed ||
+        remoteAccess?.unreachable == true ||
+        hasUnreachableReviewLoad ||
+        isUnconfirmedReviewTimeout
+
 @Composable
 internal fun showCameraRemoteHelp(vm: AppViewModel, onRetry: () -> Unit = vm::refreshCameras): Boolean {
     val remote = vm.remoteAccess
     val cameras = (vm.cameras as? Remote.Ready)?.value
-    if (remote != null) ObserveCameraPictures(vm, remote, cameras)
+    val loadUnreachable = vm.hasUnreachableGridLoad
+    if (remote != null) ObserveCameraPictures(vm, remote, cameras, loadUnreachable)
     val failure = (vm.cameras as? Remote.Failed)?.takeIf {
-        it.failure in NETWORK_FAILURES || remote?.unreachable == true
+        it.failure.isUnreachable || remote?.unreachable == true
     }
     val cachedAt = vm.cameraStatus.cachedAt
     val restored = cachedAt != null && vm.startup.confirmed == null
     val routeBlocked = remote?.unreachable == true && (vm.cameras == Remote.Loading || restored)
+    val allowWiFiman = remote?.unreachable == true || !vm.isServerHttpUnreachableOnly
     val retryAfterRoute: (Boolean, Boolean) -> Unit = { published, becameReady ->
         if (!published) vm.refreshCameras()
         vm.refreshReviews()
@@ -85,19 +133,43 @@ internal fun showCameraRemoteHelp(vm: AppViewModel, onRetry: () -> Unit = vm::re
                 val text = if (failure.failure.isUnreachable) stringResource(R.string.status_cant_reach) else failure.text.resolve()
                 Text(text, textAlign = TextAlign.Center)
             }
-            if (cachedAt != null) CachedCameraText(vm.cameraStatus, cachedAt, remote.unreachable, TextAlign.Center)
-            RouteHelp(remote, centered = true, shortUnreachable = showsCantReach, onRouteResult = retryAfterRoute)
+            if (cachedAt != null) {
+                Text(
+                    cachedStatusText(
+                        updatedAt = cachedAt,
+                        unreachable = remote.unreachable || vm.hasUnreachableCameraLoad,
+                        failed = vm.cameraStatus.lastFailure != null,
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Palette.TextSecondary,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            RouteHelp(
+                remote,
+                centered = true,
+                shortUnreachable = showsCantReach,
+                allowWiFiman = allowWiFiman,
+                onRouteResult = retryAfterRoute,
+            )
         }
         return showOnlyRoute
     }
+    val reviewUnreachable = vm.hasUnreachableReviewLoad
     if (cachedAt != null) {
-        if (remote?.unreachable == true) {
-            Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp)) {
-                CachedCameraText(vm.cameraStatus, cachedAt, unreachable = true, TextAlign.Start)
-                RouteConsent(remote, compact = true)
-                RouteActions(remote, Alignment.Start, compact = true, onCheck = vm.cameraStatus::begin, onRouteResult = retryAfterRoute)
+        val unreachable = remote?.unreachable == true || vm.hasUnreachableGridLoad
+        val unconfirmedTimeout = vm.isUnconfirmedCameraTimeout && !unreachable
+        val refreshingClean = vm.cameraStatus.lastFailure == null && (vm.cameraStatus.refreshing || vm.startup.reading)
+        if (unconfirmedTimeout) {
+            if (restored) {
+                Text(
+                    cachedStatusText(updatedAt = cachedAt, unreachable = false, failed = false),
+                    Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Palette.TextSecondary,
+                )
             }
-        } else if (vm.cameraStatus.lastFailure == null && (vm.cameraStatus.refreshing || vm.startup.reading)) {
+        } else if (!unreachable && refreshingClean) {
             Text(
                 cachedStatusText(updatedAt = cachedAt, unreachable = false, failed = false),
                 Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -105,28 +177,136 @@ internal fun showCameraRemoteHelp(vm: AppViewModel, onRetry: () -> Unit = vm::re
                 color = Palette.TextSecondary,
             )
         } else {
-            CachedStatusLine(vm.cameraStatus, cachedAt, onRetry)
+            val text = cachedStatusText(
+                updatedAt = cachedAt,
+                unreachable = unreachable,
+                failed = vm.cameraStatus.lastFailure != null || reviewUnreachable,
+            )
+            CompactCameraNotice(
+                text = text,
+                unreachable = unreachable,
+                remote = remote,
+                allowWiFiman = allowWiFiman,
+                onRetry = onRetry,
+                onCheck = vm.cameraStatus::begin,
+                onRouteResult = retryAfterRoute,
+            )
         }
+    } else if (cameras != null && (remote?.unreachable == true || reviewUnreachable)) {
+        val reviewCachedAt = vm.reviewStore.cachedAt
+        val text = if (reviewCachedAt != null) {
+            cachedStatusText(updatedAt = reviewCachedAt, unreachable = true, failed = true)
+        } else {
+            stringResource(R.string.status_cant_reach)
+        }
+        CompactCameraNotice(
+            text = text,
+            unreachable = true,
+            remote = remote,
+            allowWiFiman = allowWiFiman,
+            onRetry = onRetry,
+            onCheck = vm.cameraStatus::begin,
+            onRouteResult = retryAfterRoute,
+        )
     }
     return false
 }
 
+private val TunnelStatus.compactHelp: UiText?
+    get() = when (this) {
+        TunnelStatus.ExternalUnavailable -> uiText(R.string.wg_external_check_vpn)
+        TunnelStatus.FrigateUnreachable -> uiText(R.string.wg_peer_only_short)
+        TunnelStatus.StoppedOutside, is TunnelStatus.Failed -> statusText(this)
+        else -> null
+    }
+
 @Composable
-private fun CachedCameraText(status: RefreshStatus, updatedAt: Long, unreachable: Boolean, align: TextAlign) {
-    Text(
-        cachedStatusText(
-            updatedAt = updatedAt,
-            unreachable = unreachable || status.lastFailure?.isUnreachable == true,
-            failed = status.lastFailure != null,
-        ),
-        style = MaterialTheme.typography.bodySmall,
-        color = Palette.TextSecondary,
-        textAlign = align,
-    )
+private fun CompactCameraNotice(
+    text: String,
+    unreachable: Boolean,
+    remote: RemoteAccess?,
+    allowWiFiman: Boolean,
+    onRetry: () -> Unit,
+    onCheck: () -> Unit,
+    onRouteResult: (published: Boolean, becameReady: Boolean) -> Unit,
+) {
+    if (remote == null || !unreachable) {
+        RetryLine(text, Modifier.padding(horizontal = 16.dp), onRetry = onRetry)
+        return
+    }
+    val helpLine = remote.status.compactHelp
+    val hasConsent = remote.status == TunnelStatus.NeedsPermission || remote.status == TunnelStatus.OtherVpnInTheWay
+    val showWiFiman = allowWiFiman && remote.canOfferWiFiman
+    if (helpLine == null && !hasConsent && !showWiFiman) {
+        // Matches RetryLine so airplane-mode and server-down notices share one layout.
+        val scope = rememberCoroutineScope()
+        var checking by remember { mutableStateOf(false) }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Outlined.CloudOff, contentDescription = null, tint = Palette.Alert, modifier = Modifier.size(18.dp))
+            Text(
+                text,
+                style = MaterialTheme.typography.bodySmall,
+                color = Palette.TextSecondary,
+                modifier = Modifier.weight(1f).padding(start = 8.dp),
+            )
+            TextButton(
+                enabled = !checking,
+                onClick = {
+                    if (checking) return@TextButton
+                    checking = true
+                    onCheck()
+                    scope.launch {
+                        try {
+                            val beforeDecision = remote.routeDecision.value
+                            val beforeReady = remote.readyGeneration
+                            remote.check(reusePending = true).join()
+                            onRouteResult(remote.routeDecision.value != beforeDecision, remote.readyGeneration != beforeReady)
+                        } finally {
+                            checking = false
+                        }
+                    }
+                },
+            ) {
+                Text(stringResource(R.string.retry))
+            }
+        }
+        return
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Icon(
+            Icons.Outlined.CloudOff,
+            contentDescription = null,
+            tint = Palette.Alert,
+            modifier = Modifier.padding(top = 1.dp).size(18.dp),
+        )
+        Column(Modifier.weight(1f).padding(start = 8.dp)) {
+            Text(text, style = MaterialTheme.typography.bodySmall, color = Palette.TextSecondary)
+            helpLine?.let {
+                Text(
+                    it.resolve(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Palette.TextSecondary,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+            RouteConsent(remote, compact = true)
+            RouteActions(
+                remote,
+                Alignment.Start,
+                compact = true,
+                allowWiFiman = allowWiFiman,
+                onCheck = onCheck,
+                onRouteResult = onRouteResult,
+            )
+        }
+    }
 }
 
 @Composable
-private fun ObserveCameraPictures(vm: AppViewModel, remote: RemoteAccess, cameras: List<Camera>?) {
+private fun ObserveCameraPictures(vm: AppViewModel, remote: RemoteAccess, cameras: List<Camera>?, loadUnreachable: Boolean) {
     val generation = remote.routeGeneration
     LaunchedEffect(generation, cameras, remote.routeReady) {
         if (cameras != null && remote.routeReady) {
@@ -139,6 +319,19 @@ private fun ObserveCameraPictures(vm: AppViewModel, remote: RemoteAccess, camera
             }
                 .first { it }
             remote.observations.picture(generation)
+        }
+    }
+    var hadUnreachableLoad by remember(remote) { mutableStateOf(false) }
+    LaunchedEffect(remote, loadUnreachable) {
+        if (loadUnreachable) {
+            hadUnreachableLoad = true
+            remote.outage.reportUnreachable()
+        } else {
+            remote.outage.clear()
+            if (hadUnreachableLoad) {
+                hadUnreachableLoad = false
+                remote.outage.reportReachable()
+            }
         }
     }
 }
@@ -175,6 +368,7 @@ internal fun RouteHelp(
     remote: RemoteAccess,
     centered: Boolean,
     shortUnreachable: Boolean = false,
+    allowWiFiman: Boolean = true,
     onRouteResult: ((published: Boolean, becameReady: Boolean) -> Unit)? = null,
     retryLogin: (() -> Unit)? = null,
 ) {
@@ -191,7 +385,13 @@ internal fun RouteHelp(
         )
     }
     RouteConsent(remote)
-    RouteActions(remote, if (centered) Alignment.CenterHorizontally else Alignment.Start, retryLogin, onRouteResult = onRouteResult)
+    RouteActions(
+        remote,
+        if (centered) Alignment.CenterHorizontally else Alignment.Start,
+        retryLogin,
+        allowWiFiman = allowWiFiman,
+        onRouteResult = onRouteResult,
+    )
 }
 
 @Composable
@@ -209,6 +409,7 @@ private fun RouteActions(
     alignment: Alignment.Horizontal,
     retryLogin: (() -> Unit)? = null,
     compact: Boolean = false,
+    allowWiFiman: Boolean = true,
     onCheck: () -> Unit = {},
     onRouteResult: ((published: Boolean, becameReady: Boolean) -> Unit)? = null,
 ) {
@@ -251,7 +452,7 @@ private fun RouteActions(
             compact = compact,
             onClick = ::retryRoute,
         )
-        if (remote.canOfferWiFiman) {
+        if (allowWiFiman && remote.canOfferWiFiman) {
             RouteActionButton(
                 label = stringResource(R.string.wg_wifiman),
                 centered = centered,
