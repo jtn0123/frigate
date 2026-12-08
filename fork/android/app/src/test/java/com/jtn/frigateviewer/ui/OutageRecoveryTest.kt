@@ -263,10 +263,7 @@ class OutageRecoveryTest {
         compose.awaitText("Last 24 hours · 1 to review")
 
         down.set(true)
-        compose.runOnIdle {
-            vm.refreshCameras()
-            vm.refreshReviews()
-        }
+        compose.runOnIdle { vm.refreshReviews() }
         compose.awaitMain { vm.cameraStatus.cachedAt != null && vm.reviewStore.cachedAt != null && !vm.refreshingReviews }
         compose.onNodeWithText("Last 24 hours · 1 to review").assertIsDisplayed()
         compose.onAllNodesWithText("Can't reach Frigate").assertCountEquals(1)
@@ -304,7 +301,6 @@ class OutageRecoveryTest {
 
         // Outage when tapping Show older: single notice, single Retry, no top banner.
         down.set(true)
-        compose.runOnIdle { vm.refreshCameras() }
         compose.onNodeWithText("Show older").performClick()
         compose.awaitMain {
             vm.cameraStatus.cachedAt != null && vm.reviewStore.listFetches.olderFailure != null && !vm.refreshingReviews
@@ -408,10 +404,7 @@ class OutageRecoveryTest {
 
         // A later server 503 outage: list failure wins, olderFailure clears, single banner notice without header duplicate.
         status.set(503)
-        compose.runOnIdle {
-            vm.refreshCameras()
-            vm.refreshReviews()
-        }
+        compose.runOnIdle { vm.refreshReviews() }
         compose.awaitMain {
             vm.cameraStatus.cachedAt != null &&
                 vm.reviewStore.cachedAt != null &&

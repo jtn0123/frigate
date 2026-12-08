@@ -86,5 +86,8 @@ private const val MAX_VERSION_BYTES = 256L
 
 internal suspend fun DirectRoute.probeTunnel(target: ProbeTarget, log: TunnelLog, elapsed: () -> Long, generation: Int): Probe =
     throughTunnel(target).also {
-        log.add("Checking Frigate through the tunnel: ${it.detail}", reportDetail = "${elapsed()} ms since setup, route $generation")
+        log.add(
+            "Checking Frigate through the tunnel: ${it.screenDetail()}",
+            reportDetail = it.reportNote("${elapsed()} ms since setup, route $generation"),
+        )
     }

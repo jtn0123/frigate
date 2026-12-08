@@ -94,7 +94,7 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
         store.recordingDays.load(session.api, ReviewDayScope(store.cameraFilter, today, zone), refresh = true)
         source.refresh(session.api)
         if (vm.remoteAccess?.unreachable == true) vm.remoteAccess.check(reusePending = true)
-        if (vm.hasUnreachableCameraLoad) vm.refreshCamerasSilently()
+        if (!vm.cameraStatus.refreshing && !vm.startup.reading) vm.refreshCamerasSilently()
     }
     ObserveSharedOutage(vm)
     val sharedOutage = vm.remoteAccess?.unreachable == true || vm.hasUnreachableCameraLoad
@@ -235,7 +235,7 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
                             item {
                                 ShowOlderFooter(source, sharedOutage) {
                                     source.showOlder(session.api)
-                                    if (vm.hasUnreachableCameraLoad) vm.refreshCamerasSilently()
+                                    if (!vm.cameraStatus.refreshing && !vm.startup.reading) vm.refreshCamerasSilently()
                                 }
                             }
                         }

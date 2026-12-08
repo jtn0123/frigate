@@ -52,6 +52,7 @@ internal class ReviewFetches(
     private val show: (Remote<List<ReviewItem>>, finished: Boolean) -> Unit,
 ) {
     val status = RefreshStatus(clock)
+    internal var onUnreachableFailure: () -> Unit = {}
     private val paging = ReviewPaging()
     val capped get() = paging.capped
     val pageLimitReached get() = paging.continuation != null
@@ -156,6 +157,7 @@ internal class ReviewFetches(
         olderFailure = null
         lastFailedAt = if (status.cachedAt != null) clock() else null
         show(next, true)
+        if (rows is Remote.Failed && rows.failure.isUnreachable) onUnreachableFailure()
     }
 
     /** A bounded batch starting at the saved per-severity boundaries. A failed read can retry the same batch. */
@@ -179,6 +181,7 @@ internal class ReviewFetches(
                     status.updateCachedFailure(rows.failure, startedNetwork)
                     if (!wasFailed) immediateRecovery = true
                     if (status.cachedAt != null) lastFailedAt = clock()
+                    if (rows.failure.isUnreachable) onUnreachableFailure()
                 } else {
                     finishRows(previous, rows, startedNetwork)
                 }

@@ -120,7 +120,7 @@ class Snapshots(
 
     internal fun preload(cameras: List<String>, scope: CoroutineScope) {
         if (pictures == null) return
-        cameras.forEach { camera ->
+        cameras.take(MAX_PRELOAD_CAMERAS).forEach { camera ->
             if (states[camera]?.frame == null) scope.launch { restore(camera, intervalMs = 0) }
         }
     }
@@ -248,3 +248,4 @@ internal fun stalePictureLabel(staleMs: Long): UiText {
 }
 
 private const val MAX_RETRY_MS = 15_000L
+private const val MAX_PRELOAD_CAMERAS = 8

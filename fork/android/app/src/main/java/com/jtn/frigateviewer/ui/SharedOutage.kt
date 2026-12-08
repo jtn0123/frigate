@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -21,6 +22,10 @@ internal const val OUTAGE_CONFIRM_TIMEOUTS = 2
 internal fun ObserveSharedOutage(vm: AppViewModel, onConnectedRecovery: () -> Unit = {}) {
     val latestRecovery by rememberUpdatedState(onConnectedRecovery)
     var handledSignal by remember(vm) { mutableIntStateOf(0) }
+    val loadUnreachable = vm.hasUnreachableCameraLoad
+    LaunchedEffect(vm, loadUnreachable) {
+        if (loadUnreachable) vm.remoteAccess?.outage?.reportUnreachable()
+    }
     LaunchedEffect(vm, vm.feed.confirmedOutageSignal) {
         val signal = vm.feed.confirmedOutageSignal
         if (signal != 0 && signal != handledSignal) {
@@ -41,8 +46,11 @@ internal fun ObserveSharedOutage(vm: AppViewModel, onConnectedRecovery: () -> Un
             }
         }
     }
+    var lastConnected by remember(vm) { mutableStateOf(vm.feed.connected) }
     LaunchedEffect(vm, vm.feed.connected) {
-        if (vm.feed.connected) {
+        val reconnected = vm.feed.connected && !lastConnected
+        lastConnected = vm.feed.connected
+        if (reconnected) {
             val recovering = vm.cameraStatus.cachedAt != null || vm.remoteAccess?.unreachable == true
             if (!vm.hasUnreachableCameraLoad || recovering) vm.remoteAccess?.outage?.clear()
             val recoveryJob = if (recovering) {

@@ -9,7 +9,6 @@ import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Profile
 import com.jtn.frigateviewer.data.Remote
-import com.jtn.frigateviewer.data.profile
 import com.jtn.frigateviewer.tunnel.ObservedOutage
 import com.jtn.frigateviewer.tunnel.RemoteAccess
 import kotlinx.coroutines.CoroutineScope
@@ -124,8 +123,6 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
 
 internal suspend fun FrigateApi.quickConfig() = config(quickRead = true)
 
-internal suspend fun FrigateApi.quickProfile() = profile(quickRead = true)
-
 internal fun AppViewModel.resumeCameraRead(): Job? =
     refreshCameras(null, silent = (startup.confirmed != null || cameraStatus.cachedAt != null) && !cameraStatus.refreshing)
 
@@ -137,6 +134,13 @@ internal fun AppViewModel.wireOutageSignals(liveFeed: LiveFeed) {
     val tracker = OutageRecoveryTracker(this, liveFeed)
     startup.status.onStateChanged = { succeeded -> tracker.onStateChanged(isCamera = true, succeeded = succeeded) }
     reviewStore.fetches.status.onStateChanged = { succeeded -> tracker.onStateChanged(isCamera = false, succeeded = succeeded) }
+    val confirmFromReview: () -> Unit = {
+        if (!hasUnreachableCameraLoad && !cameraStatus.refreshing && !startup.reading) {
+            refreshCamerasSilently()
+        }
+    }
+    reviewStore.fetches.onUnreachableFailure = confirmFromReview
+    reviewStore.calendar.history.onUnreachableFailure = confirmFromReview
     startup.onEnd = {
         tracker.reset()
         remoteAccess?.outage?.reportObserved(ObservedOutage.NONE)
@@ -348,17 +352,31 @@ internal suspend fun <T> com.jtn.frigateviewer.tunnel.RemoteAccess?.onCameraRout
 internal class CameraProfile(
     private val scope: CoroutineScope,
     private val loadRole: (Deferred<Remote<Profile>>) -> Unit,
-    private val read: suspend (FrigateApi) -> Remote<Profile>,
+    private val read: suspend (FrigateApi, Boolean) -> Remote<Profile>,
 ) {
     private var pending: Deferred<Remote<Profile>>? = null
     private var retryable = false
 
-    fun load(api: FrigateApi): Deferred<Remote<Profile>> {
+    fun load(api: FrigateApi, quickRead: Boolean = true): Deferred<Remote<Profile>> {
         pending?.takeUnless { retryable }?.let { return it }
         retryable = false
-        return scope.async { read(api).also { retryable = it is Remote.Failed } }.also {
+        return scope.async { read(api, quickRead).also { retryable = it is Remote.Failed } }.also {
             pending = it
             loadRole(it)
+        }
+    }
+
+    /** Awaits [pendingProfile] (or loads one), falling back to a full read timeout if config answered and quick profile timed out. */
+    suspend fun resolveForConfig(
+        api: FrigateApi,
+        configReady: Boolean,
+        pendingProfile: Deferred<Remote<Profile>>?,
+    ): Remote<Profile> {
+        val initial = (pendingProfile ?: load(api, quickRead = !configReady)).await()
+        return if (configReady && initial == Remote.Failed(Failure.Timeout)) {
+            load(api, quickRead = false).await()
+        } else {
+            initial
         }
     }
 

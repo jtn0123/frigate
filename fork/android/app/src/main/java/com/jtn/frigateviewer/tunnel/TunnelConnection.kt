@@ -121,7 +121,7 @@ internal class TunnelConnection(
     suspend fun directProbe(target: ProbeTarget, generation: Int): Probe {
         val started = clock()
         val probe = route.check(target.baseUrl, config != null, target.fingerprint)
-        log.add("Direct check: ${probe.detail}", reportDetail = "${clock() - started} ms, route $generation")
+        log.add("Direct check: ${probe.screenDetail()}", reportDetail = probe.reportNote("${clock() - started} ms, route $generation"))
         return probe
     }
 

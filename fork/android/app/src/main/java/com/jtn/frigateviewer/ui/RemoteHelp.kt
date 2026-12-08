@@ -374,7 +374,7 @@ internal fun RouteHelp(
                 remote.status == TunnelStatus.OtherVpn
             ) ->
             uiText(R.string.wg_external_check_vpn).takeIf { allowWiFiman && remote.canOfferWiFiman }
-        remote.status != TunnelStatus.NotSetUp -> statusText(remote.status)
+        remote.status != TunnelStatus.NotSetUp -> remote.displayStatus
         else -> null
     }
     status?.let {

@@ -109,8 +109,11 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
         LaunchedEffect(vm.feed.outageSignal) {
             if (vm.feed.consumeOutageSignal()) confirmOutage()
         }
-        LaunchedEffect(vm.feed.connected) {
-            if (vm.feed.connected) {
+        var lastConnected by remember(vm) { mutableStateOf(vm.feed.connected) }
+        LaunchedEffect(vm, vm.feed.connected) {
+            val reconnected = vm.feed.connected && !lastConnected
+            lastConnected = vm.feed.connected
+            if (reconnected) {
                 val recovering = vm.cameraStatus.cachedAt != null || vm.remoteAccess?.unreachable == true
                 if (!vm.hasUnreachableCameraLoad || recovering) vm.remoteAccess?.outage?.clear()
                 if (recovering && vm.remoteAccess?.outage?.reportReachable() == null) {

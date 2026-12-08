@@ -531,10 +531,7 @@ class ReviewOutageTest {
                 compose.onAllNodesWithTag(THUMBNAIL_PLACEHOLDER_TAG, useUnmergedTree = true).fetchSemanticsNodes().size == 1
         }
         down.set(true)
-        compose.runOnIdle {
-            vm.refreshCameras()
-            vm.refreshReviews()
-        }
+        compose.runOnIdle { vm.refreshReviews() }
         compose.awaitMain { vm.cameraStatus.cachedAt != null && vm.reviewStore.cachedAt != null && !vm.refreshingReviews }
         compose.awaitText("Can't reach Frigate")
         compose.onNodeWithText("Last 24 hours · 2 to review").assertExists()

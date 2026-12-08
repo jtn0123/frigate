@@ -34,6 +34,7 @@ import com.jtn.frigateviewer.data.StorageState
 import com.jtn.frigateviewer.data.cleartextAccess
 import com.jtn.frigateviewer.data.freshProfile
 import com.jtn.frigateviewer.data.motionActivity
+import com.jtn.frigateviewer.data.profile
 import com.jtn.frigateviewer.data.ptzInfo
 import com.jtn.frigateviewer.data.remote
 import com.jtn.frigateviewer.data.review
@@ -182,9 +183,9 @@ class AppViewModel(
     /** Switching cameras' detection and recording, and moving PTZ cameras, for admins. */
     val controls = CameraControl(sessionScope)
 
-    private val profiles = CameraProfile(sessionScope, controls::loadRole) { api ->
+    private val profiles = CameraProfile(sessionScope, controls::loadRole) { api, quickRead ->
         val account = savedSettings.username
-        load { remoteAccess.onCameraRoute(api::quickProfile) }.forAccount(account)
+        load { remoteAccess.onCameraRoute { api.profile(quickRead) } }.forAccount(account)
     }
 
     /** Searching past the last 24 hours; kept while its results are opened. */
@@ -605,9 +606,9 @@ class AppViewModel(
         cameraRefreshPending = !path.isSettled || authState != AuthState.READY
         if (cameraRefreshPending) return null
         return sessionScope.launch {
-            val pendingProfile = if (startup.cameras is Remote.Ready) profiles.load(api) else null
+            val pendingProfile = if (startup.cameras is Remote.Ready) profiles.load(api, quickRead = true) else null
             val config = verified?.onRoute(path)?.let { Remote.Ready(it) } ?: remote { remoteAccess.onCameraRoute(api::quickConfig) }
-            val profile = if (startup.needsProfile(config)) (pendingProfile ?: profiles.load(api)).await() else null
+            val profile = if (startup.needsProfile(config)) profiles.resolveForConfig(api, config is Remote.Ready, pendingProfile) else null
             if (read != cameraRead) return@launch
             if (path != checks.route()) {
                 refreshCameras(null, silent)

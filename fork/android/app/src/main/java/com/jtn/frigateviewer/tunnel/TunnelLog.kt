@@ -42,7 +42,8 @@ class TunnelLog(
         val added = synchronized(list) {
             val now = clock()
             val last = list.lastOrNull()
-            if (last != null && last.text == safe && now - last.at < repeatMs) return@synchronized false
+            val repeated = last != null && last.text == safe && last.reportText == safeReport
+            if (repeated && now - last.at < repeatMs) return@synchronized false
             list += Entry(now, safe, safeReport)
             if (list.size > capacity) list.removeRange(0, list.size - capacity)
             true
