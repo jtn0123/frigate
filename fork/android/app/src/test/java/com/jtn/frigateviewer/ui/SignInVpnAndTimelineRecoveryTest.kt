@@ -385,7 +385,7 @@ class SignInVpnAndTimelineRecoveryTest {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val player = compose.runOnIdle { ExoPlayer.Builder(context).build() }
         try {
-            val playback = VodPlayback(player, timelineErrors = true)
+            val playback = VodPlayback(player)
             compose.runOnIdle {
                 // Playback was playing at 6:18:25 (85_000 ms into the window).
                 playback.recordPosition(85_000L)

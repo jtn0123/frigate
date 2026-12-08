@@ -238,13 +238,20 @@ internal fun PlaybackLayout(
     actions: @Composable RowScope.() -> Unit = {},
     steps: Steps? = null,
     frameCamera: String = title,
-    playback: VodPlayback = rememberVodPlayback(session, url),
+    exportMp4: Boolean = false,
+    playback: VodPlayback? = null,
     detailsKey: String = url,
     missingVideo: (@Composable () -> Unit)? = null,
     fullscreenDetails: Boolean = false,
     revealDetails: Boolean = false,
     details: @Composable () -> Unit,
 ) {
+    val ownedOutage = if (playback == null) {
+        rememberOutageAwareVodPlayback(vm, session, url, exportMp4 = exportMp4)
+    } else {
+        null
+    }
+    val activePlayback = playback ?: checkNotNull(ownedOutage).playback
     val landscape = isLandscape()
     val setFullscreen = rememberFullscreenToggle()
     ImmersiveEffect(landscape)
@@ -258,7 +265,7 @@ internal fun PlaybackLayout(
     if (landscape) {
         Column(Modifier.fillMaxSize().background(Color.Black)) {
             Box(Modifier.fillMaxWidth().weight(1f)) {
-                VodVideo(playback, Modifier.fillMaxSize(), missingVideo, vm.media, frameCamera, fullscreenBar = true)
+                VodVideo(activePlayback, Modifier.fillMaxSize(), missingVideo, vm.media, frameCamera, fullscreenBar = true)
                 // One row, so a long title ends short of the actions rather than under them. The
                 // shade keeps white icons legible over a bright picture.
                 Row(
@@ -310,6 +317,12 @@ internal fun PlaybackLayout(
                         .heightIn(max = LocalWindowInfo.current.containerDpSize.height * 0.5f)
                         .background(Palette.Chrome).safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                 ) { details() }
+            } else if (!fullscreenDetails && ownedOutage?.showInlineUnreachable == true) {
+                RetryLine(
+                    stringResource(R.string.status_cant_reach),
+                    Modifier.fillMaxWidth().background(Palette.Chrome).safeDrawingPadding().padding(horizontal = 16.dp),
+                    onRetry = ownedOutage.retryUnreachable,
+                )
             }
         }
         return
@@ -328,12 +341,19 @@ internal fun PlaybackLayout(
                 .clip(RoundedCornerShape(20.dp))
                 .background(Color.Black),
         ) {
-            VodVideo(playback, Modifier.fillMaxSize(), missingVideo, vm.media, frameCamera)
+            VodVideo(activePlayback, Modifier.fillMaxSize(), missingVideo, vm.media, frameCamera)
             Box(Modifier.align(Alignment.TopEnd)) {
                 OverlayIconButton(Icons.Filled.Fullscreen, stringResource(R.string.rev_fullscreen)) { setFullscreen(true) }
             }
         }
         TabSheet(Modifier.padding(top = 12.dp)) {
+            if (ownedOutage?.showInlineUnreachable == true) {
+                RetryLine(
+                    stringResource(R.string.status_cant_reach),
+                    Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                    onRetry = ownedOutage.retryUnreachable,
+                )
+            }
             // Each item opens at the top of its details, though stepping keeps the screen.
             key(detailsKey) {
                 Column(

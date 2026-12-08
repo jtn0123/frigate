@@ -32,12 +32,23 @@ import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.data.MotionBucket
+import com.jtn.frigateviewer.data.ReviewItem
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
 /** Half-open playback bounds. [date] identifies the selected date even when an event spans midnight. */
 internal data class TimelineDay(val date: LocalDate, val from: Long, val end: Long) {
+    /** Upper bound available at [currentNow] epoch seconds, never shrinking below [end]. */
+    fun availableEnd(currentNow: Long, zone: ZoneId, rolling: Boolean, eventEnd: Long? = null): Long {
+        val liveEnd = currentNow - LIVE_EDGE_SECONDS
+        if (rolling) return maxOf(end, liveEnd)
+        val nextMidnight = date.plusDays(1).atStartOfDay(zone).toEpochSecond()
+        val until = if (eventEnd != null) maxOf(nextMidnight, eventEnd.coerceAtMost(currentNow) + EVENT_CONTEXT_SECONDS) else nextMidnight
+        return maxOf(end, minOf(until, liveEnd))
+    }
+
     companion object {
         fun containing(start: Long, now: Long, zone: ZoneId, eventEnd: Long? = null): TimelineDay {
             val date = Instant.ofEpochSecond(start.coerceAtMost(now)).atZone(zone).toLocalDate()
@@ -56,6 +67,50 @@ internal data class TimelineDay(val date: LocalDate, val from: Long, val end: Lo
 private const val EVENT_CONTEXT_SECONDS = 3600L
 private const val DAY_SECONDS = 86400L
 internal const val LIVE_EDGE_SECONDS = 30L
+
+/** Minimum newly recorded span before extending a Timeline window past its loaded end. */
+internal const val MIN_EXTENSION_SECONDS = 60L
+
+/**
+ * Target upper bound to search for the next window from [windowEnd], given the currently loaded
+ * [loadedEnd] and the fresh [availableEnd] from the wall clock. Advances normally across internal
+ * 2-hour slices inside [loadedEnd], and extends past [loadedEnd] only once at least
+ * [MIN_EXTENSION_SECONDS] of newer time has accumulated since [loadedEnd] and [checkedNoFootageEnd].
+ */
+internal fun nextWindowSearchEnd(
+    windowEnd: Long,
+    loadedEnd: Long,
+    availableEnd: Long,
+    checkedNoFootageEnd: Long = 0L,
+): Long? {
+    val floorBase = maxOf(loadedEnd, checkedNoFootageEnd)
+    val extended = if (availableEnd - floorBase >= MIN_EXTENSION_SECONDS) availableEnd else loadedEnd
+    return when {
+        windowEnd < loadedEnd && extended > checkedNoFootageEnd -> extended
+        windowEnd >= loadedEnd && extended > loadedEnd -> extended
+        else -> null
+    }
+}
+
+/** Merges motion buckets from an extended tail range into the base day without duplicating timestamps. */
+internal fun mergeMotionBuckets(base: List<MotionBucket>, extra: List<MotionBucket>): List<MotionBucket> {
+    if (extra.isEmpty()) return base
+    if (base.isEmpty()) return extra
+    val merged = LinkedHashMap<Double, MotionBucket>(base.size + extra.size)
+    base.forEach { merged[it.startTime] = it }
+    extra.forEach { merged[it.startTime] = it }
+    return merged.values.sortedBy { it.startTime }
+}
+
+/** Merges review marks from an extended tail range into the base day, updating ongoing items by id. */
+internal fun mergeTimelineEvents(base: List<ReviewItem>, extra: List<ReviewItem>): List<ReviewItem> {
+    if (extra.isEmpty()) return base
+    if (base.isEmpty()) return extra
+    val merged = LinkedHashMap<String, ReviewItem>(base.size + extra.size)
+    base.forEach { merged[it.id] = it }
+    extra.forEach { merged[it.id] = it }
+    return merged.values.sortedBy { it.startTime }
+}
 
 @Composable
 internal fun RecordingDayPicker(
