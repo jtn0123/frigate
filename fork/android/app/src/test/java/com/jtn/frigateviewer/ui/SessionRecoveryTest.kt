@@ -66,7 +66,7 @@ class SessionRecoveryTest : ViewerSessionFixture() {
             hooks.remove("/api/profile")
             if (trigger == "FOREGROUND") runOnMain { vm.foreground(true) }
             await("automatic recovery") { vm.authState == AuthState.READY && vm.session != null }
-            assertTrue(vm.authHistory.entries.any { "API $trigger " in it.text })
+            assertTrue(vm.authHistory.entries.any { "API $trigger " in it.reportText })
         }
     }
 
@@ -162,12 +162,14 @@ class SessionRecoveryTest : ViewerSessionFixture() {
         runBlocking { store.update { it.copy(appLock = true) } }
         await("lock enabled") { vm.appLock }
         runOnMain { vm.openExpiredAlert(generation) }
-        assertFalse(runOnMain { vm.authHistory.entries.any { "API ALERT" in it.text } })
+        assertFalse(runOnMain { vm.authHistory.entries.any { "API ALERT" in it.reportText } })
         runOnMain { vm.lock.unlocked() }
         runOnMain { vm.openExpiredAlert(generation - 1) }
         assertTrue(runOnMain { vm.session != null })
         runOnMain { vm.openExpiredAlert(generation) }
-        await("valid profile checked") { vm.authState == AuthState.READY && vm.authHistory.entries.any { "TRANSITION_READY" in it.text } }
+        await("valid profile checked") {
+            vm.authState == AuthState.READY && vm.authHistory.entries.any { "TRANSITION_READY" in it.reportText }
+        }
         assertTrue(runOnMain { vm.session != null })
         failing["/api/profile"] = 401
         runOnMain { vm.openExpiredAlert(generation) }
@@ -388,7 +390,7 @@ class SessionRecoveryTest : ViewerSessionFixture() {
                 MockResponse.Builder().addHeader("Set-Cookie", "frigate_token=$next; Path=/").body("version").build()
             }
             runBlocking { session.api.version() }
-            await("failed renewal") { vm.authHistory.entries.any { "RENEWAL_TEMPORARY" in it.text } && session.token == next }
+            await("failed renewal") { vm.authHistory.entries.any { "RENEWAL_TEMPORARY" in it.reportText } && session.token == next }
             assertTrue(store.settings.awaitValue("saved settings").token != next)
             failed.set(false)
             hooks.remove("/api/version")
@@ -406,7 +408,7 @@ class SessionRecoveryTest : ViewerSessionFixture() {
                 MockResponse.Builder().addHeader("Set-Cookie", "frigate_token=other; Path=/").body("""{"username":"$name"}""").build()
             }
             runOnMain { vm.foreground(true) }
-            await("history without blocking the viewer") { vm.authHistory.entries.any { "KEEP_ALIVE_$result" in it.text } }
+            await("history without blocking the viewer") { vm.authHistory.entries.any { "KEEP_ALIVE_$result" in it.reportText } }
             assertEquals(AuthState.READY, runOnMain { vm.authState })
             assertEquals("jwt1", store.settings.awaitValue("saved settings").token)
         }

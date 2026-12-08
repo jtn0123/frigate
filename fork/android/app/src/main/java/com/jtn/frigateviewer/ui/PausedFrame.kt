@@ -96,6 +96,7 @@ internal fun SavePausedFrame(
     val save: () -> Unit = {
         val position = player.currentPosition
         val duration = player.duration
+        val clipStartMs = player.currentMediaItem?.clippingConfiguration?.startPositionMs ?: 0L
         val window = FrameWindow.fromPlaylist(player.currentMediaItem?.localConfiguration?.uri?.toString())
         // Capture at the video's dimensions before a network round trip can change the displayed picture.
         val size = player.videoSize
@@ -105,7 +106,7 @@ internal fun SavePausedFrame(
             try {
                 var frameTime: Double? = null
                 val fetched = remote {
-                    window?.frameTime(api, position, duration)?.let { at ->
+                    window?.frameTime(api, position, duration, clipStartMs)?.let { at ->
                         frameTime = at
                         api.recordingFrame(window.camera, at)
                     }

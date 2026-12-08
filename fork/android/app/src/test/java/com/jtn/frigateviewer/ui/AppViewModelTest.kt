@@ -415,8 +415,9 @@ class AppViewModelTest : ViewerSessionFixture() {
         assertEquals(AuthResource.COMMAND, (failure as ResourceRefused).resource)
         assertEquals(1, paths.count { it == "/api/reviews/viewed" })
         assertEquals("jwt1", store.settings.awaitValue("saved settings").token)
-        val history = vm.authHistory.entries.joinToString { it.text }
+        val history = vm.authHistory.entries.joinToString { it.reportText }
         assertTrue("SNAPSHOT 401" in history)
+        assertFalse(vm.authHistory.entries.any { "SNAPSHOT 401" in it.text })
         listOf("Cookie", "jwt1", "frigate_token", "secret_query", "hidden", "admin").forEach { assertFalse(it in history) }
     }
 
@@ -594,7 +595,7 @@ class AppViewModelTest : ViewerSessionFixture() {
         await("connected again") { remote.status == TunnelStatus.Connected }
         Snapshot.sendApplyNotifications()
         await("settled refusal") { vm.authState == AuthState.READY && vm.session == null }
-        assertTrue(vm.authHistory.entries.any { "API ROUTE" in it.text })
+        assertTrue(vm.authHistory.entries.any { "API ROUTE" in it.reportText })
         assertEquals(uiText(R.string.auth_server_ended), runOnMain { vm.loginError })
     }
 

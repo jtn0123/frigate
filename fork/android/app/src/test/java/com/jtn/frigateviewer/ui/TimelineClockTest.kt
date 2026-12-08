@@ -108,6 +108,46 @@ class TimelineClockTest {
         assertWall(1100.0, clock.wallAt(11_500))
         assertEquals(5_500L, clock.positionAt(1004.0))
         assertEquals(11_500L, clock.positionAt(1050.0))
+        assertEquals(1_500L, clock.initialLeadInMs)
+    }
+
+    @Test
+    fun clippedLeadInStartsMonotonicallyAtSpanStartAndMapsInverse() {
+        // First clip has 4.75 s of keyframe lead-in (10 s media for 5.25 s wall span), followed by a normal 10 s clip.
+        val raw = TimelineClock(1004, 1020, listOf(span(1004.0, 1009.25, 10_000), span(1009.25, 1019.25, 10_000)))
+        assertEquals(4_750L, raw.initialLeadInMs)
+        assertEquals(20_000L, raw.totalMs)
+
+        val clipped = raw.withClipStart(raw.initialLeadInMs)
+        assertEquals(4_750L, clipped.clipStartMs)
+        assertEquals(0L, clipped.initialLeadInMs)
+        assertEquals(15_250L, clipped.totalMs)
+        assertTrue(clipped.matchesDuration(15_250L))
+        assertFalse(clipped.matchesDuration(20_000L))
+
+        // Wall clock advances immediately from 0 ms without holding at 1004.0.
+        assertWall(1004.0, clipped.wallAt(0))
+        assertWall(1005.0, clipped.wallAt(1_000))
+        assertWall(1009.25, clipped.wallAt(5_250))
+        assertWall(1015.0, clipped.wallAt(11_000))
+        assertWall(1019.25, clipped.wallAt(15_250))
+
+        // Frame timestamps and seek positions stay aligned after clipping.
+        assertEquals(1004.0, clipped.frameTimeAt(0)!!, 0.001)
+        assertEquals(1015.0, clipped.frameTimeAt(11_000)!!, 0.001)
+        assertNull(clipped.frameTimeAt(15_250))
+        assertEquals(0L, clipped.positionAt(1004.0))
+        assertEquals(1_000L, clipped.positionAt(1005.0))
+        assertEquals(5_250L, clipped.positionAt(1009.25))
+        assertEquals(11_000L, clipped.positionAt(1015.0))
+
+        // No-op when already at that clip start or when linear, and never clips away the whole playlist.
+        assertTrue(clipped.withClipStart(4_750L) === clipped)
+        val linear = TimelineClock(1004, 1020, emptyList())
+        assertEquals(0L, linear.initialLeadInMs)
+        assertEquals(0L, linear.withClipStart(4_750L).clipStartMs)
+        val allLeadIn = TimelineClock(1004, 1005, listOf(span(1004.0, 1004.05, 5_000)))
+        assertEquals(0L, allLeadIn.initialLeadInMs)
     }
 
     @Test

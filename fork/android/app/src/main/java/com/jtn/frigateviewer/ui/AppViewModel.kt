@@ -249,7 +249,7 @@ class AppViewModel(
     private var foreground = false
     private var wasForeground = false
 
-    private fun authEvent(code: String) = authHistory.add(code)
+    private fun authEvent(code: String) = authHistory.add(authEventText(code), reportDetail = code)
 
     private val reader = SavedSessionReader(viewModelScope, store) { settings ->
         if (!loaded) {

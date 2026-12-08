@@ -18,18 +18,45 @@ import kotlin.math.roundToLong
  * With no spans known, playlist time is taken as wall time from [from], as
  * when the spans could not be fetched.
  */
-internal class TimelineClock(val from: Long, val to: Long, spans: List<RecordingSpan>) {
-    private val clips: List<Clip>
+internal class TimelineClock private constructor(
+    val from: Long,
+    val to: Long,
+    private val clips: List<Clip>,
+    private val rawTotalMs: Long,
+    clipStartMs: Long,
+) {
+    constructor(from: Long, to: Long, spans: List<RecordingSpan>, clipStartMs: Long = 0L) : this(
+        from = from,
+        to = to,
+        built = buildClips(from, to, spans),
+        clipStartMs = clipStartMs,
+    )
 
-    /** Milliseconds of media in the whole playlist. */
-    val totalMs: Long
+    private constructor(from: Long, to: Long, built: BuiltClips, clipStartMs: Long) : this(
+        from = from,
+        to = to,
+        clips = built.clips,
+        rawTotalMs = built.totalMs,
+        clipStartMs = clipStartMs,
+    )
 
-    init {
-        var offset = 0L
-        clips = spans.sortedBy { it.startTime }.mapNotNull { trim(it) }.map { span ->
-            Clip(span.startTime, span.endTime, offset, span.durationMs).also { offset += span.durationMs }
+    /** Leading media clipped off the start of this playlist (such as a keyframe lead-in), in ms. */
+    val clipStartMs: Long = if (clips.isEmpty()) 0L else clipStartMs.coerceIn(0L, (rawTotalMs - 1L).coerceAtLeast(0L))
+
+    /** Milliseconds of playable media in the playlist after any [clipStartMs] trim. */
+    val totalMs: Long = (rawTotalMs - this.clipStartMs).coerceAtLeast(0L)
+
+    /** Unclipped keyframe lead-in before the first clip's wall start, or 0 if clipping would leave no playable clip. */
+    val initialLeadInMs: Long
+        get() {
+            val lead = (clips.firstOrNull()?.leadInMs?.minus(clipStartMs) ?: 0L).coerceAtLeast(0L)
+            return if (lead > 0L && totalMs - lead >= MIN_CLIP_MS) lead else 0L
         }
-        totalMs = offset
+
+    /** The same playlist with its first [startMs] milliseconds clipped off. */
+    fun withClipStart(startMs: Long): TimelineClock {
+        val target = startMs.coerceAtLeast(0L)
+        return if (target == clipStartMs || clips.isEmpty()) this else TimelineClock(from, to, clips, rawTotalMs, target)
     }
 
     /** Allow small segment rounding differences, bounded so a missing segment cannot masquerade as rounding. */
@@ -47,8 +74,11 @@ internal class TimelineClock(val from: Long, val to: Long, spans: List<Recording
         return when {
             isLinear -> min(from + position / MS, to.toDouble())
             position >= totalMs -> clips.last().mediaEnd
-            else -> clips[lastIndex { it.offsetMs <= position }].let { clip ->
-                clip.start + (position - clip.offsetMs - clip.leadInMs).coerceAtLeast(0) / MS
+            else -> {
+                val rawPosition = position + clipStartMs
+                clips[lastIndex { it.offsetMs <= rawPosition }].let { clip ->
+                    clip.start + (rawPosition - clip.offsetMs - clip.leadInMs).coerceAtLeast(0) / MS
+                }
             }
         }
     }
@@ -58,8 +88,9 @@ internal class TimelineClock(val from: Long, val to: Long, spans: List<Recording
      */
     fun frameTimeAt(positionMs: Long): Double? {
         if (positionMs !in 0 until totalMs) return null
-        val clip = clips[lastIndex { it.offsetMs <= positionMs }]
-        return wallAt(positionMs).takeIf { positionMs - clip.offsetMs >= clip.leadInMs }
+        val rawPosition = positionMs + clipStartMs
+        val clip = clips[lastIndex { it.offsetMs <= rawPosition }]
+        return wallAt(positionMs).takeIf { rawPosition - clip.offsetMs >= clip.leadInMs }
     }
 
     /**
@@ -71,7 +102,9 @@ internal class TimelineClock(val from: Long, val to: Long, spans: List<Recording
         wall < from || wall > to -> null
         isLinear -> ((wall - from) * MS).roundToLong()
         else -> clipFor(wall)?.let { clip ->
-            clip.offsetMs + clip.leadInMs + ((wall - clip.start) * MS).roundToLong().coerceIn(0, clip.durationMs - clip.leadInMs)
+            val rawPosition = clip.offsetMs + clip.leadInMs +
+                ((wall - clip.start) * MS).roundToLong().coerceIn(0, clip.durationMs - clip.leadInMs)
+            (rawPosition - clipStartMs).coerceAtLeast(0L)
         }
     }
 
@@ -100,21 +133,7 @@ internal class TimelineClock(val from: Long, val to: Long, spans: List<Recording
         return low - 1
     }
 
-    /** [span] cut to the range as the server cuts it, or null when it leaves the clip out. */
-    private fun trim(span: RecordingSpan): RecordingSpan? {
-        var start = span.startTime
-        var end = span.endTime
-        var duration = span.durationMs
-        if (start < from) {
-            duration -= ((from - start) * MS).toLong()
-            start = from.toDouble()
-        }
-        if (end > to) {
-            duration -= ((end - to) * MS).toLong()
-            end = to.toDouble()
-        }
-        return if (duration >= MIN_CLIP_MS && end > start) RecordingSpan(start, end, duration) else null
-    }
+    private class BuiltClips(val clips: List<Clip>, val totalMs: Long)
 
     private class Clip(val start: Double, end: Double, val offsetMs: Long, val durationMs: Long) {
         /** Media from before [start], from snapping back to a keyframe; it plays as [start]. */
@@ -129,6 +148,30 @@ internal class TimelineClock(val from: Long, val to: Long, spans: List<Recording
 
         /** The server leaves out a clip shorter than this, too short for a frame. */
         const val MIN_CLIP_MS = 100L
+
+        fun buildClips(from: Long, to: Long, spans: List<RecordingSpan>): BuiltClips {
+            var offset = 0L
+            val built = spans.sortedBy { it.startTime }.mapNotNull { trim(from, to, it) }.map { span ->
+                Clip(span.startTime, span.endTime, offset, span.durationMs).also { offset += span.durationMs }
+            }
+            return BuiltClips(built, offset)
+        }
+
+        /** [span] cut to the range as the server cuts it, or null when it leaves the clip out. */
+        fun trim(from: Long, to: Long, span: RecordingSpan): RecordingSpan? {
+            var start = span.startTime
+            var end = span.endTime
+            var duration = span.durationMs
+            if (start < from) {
+                duration -= ((from - start) * MS).toLong()
+                start = from.toDouble()
+            }
+            if (end > to) {
+                duration -= ((end - to) * MS).toLong()
+                end = to.toDouble()
+            }
+            return if (duration >= MIN_CLIP_MS && end > start) RecordingSpan(start, end, duration) else null
+        }
     }
 }
 

@@ -242,7 +242,7 @@ class CameraRouteTest : ViewerSessionFixture() {
             listOf(1_000L, 2_000L, 4_000L).forEachIndexed { index, backoff ->
                 scheduler.advanceTimeBy(backoff)
                 scheduler.awaitIo("verification after backoff ${index + 1}") {
-                    vm.authHistory.entries.count { "API BACKOFF" in it.text } == index + 1 && vm.authState == AuthState.RECONNECT
+                    vm.authHistory.entries.count { "API BACKOFF" in it.reportText } == index + 1 && vm.authState == AuthState.RECONNECT
                 }
             }
             assertTrue(route.tunnelProbes >= 2)

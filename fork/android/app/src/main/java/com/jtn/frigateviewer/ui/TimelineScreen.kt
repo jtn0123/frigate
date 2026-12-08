@@ -199,6 +199,7 @@ private fun TimelinePlayback(
     val at = rememberSaveable(day) { mutableLongStateOf(start.coerceIn(from, latest)) }
     var playFrom by rememberSaveable(day) { mutableLongStateOf(at.longValue) }
     var playTo by rememberSaveable(day) { mutableLongStateOf(playlistEnd(playFrom, end)) }
+    var playClipStartMs by rememberSaveable(day) { mutableLongStateOf(0L) }
     // Per-day landing intent; kept across failed coverage retries, cleared on success or scrub.
     var preferLatest by rememberSaveable(day) { mutableStateOf(landAtEnd) }
     var scrubbing by remember(day) { mutableStateOf(false) }
@@ -339,6 +340,7 @@ private fun TimelinePlayback(
         session,
         url,
         timelineCamera = camera.name,
+        clipStartMs = playClipStartMs,
         continueAtEnd = { queuedWindow != null || nextSearchEnd() != null },
         serverUnreachable = serverUnreachable,
         prefetchLeadMs = PREFETCH_LEAD_MS,
@@ -365,6 +367,7 @@ private fun TimelinePlayback(
                 if (!scrubbing) {
                     at.longValue = queued.clock.wallAt(0).toLong().coerceAtMost(nextEnd - 1)
                 }
+                playClipStartMs = queued.clock.clipStartMs
                 playFrom = queued.clock.from
                 playTo = queued.clock.to
             }
@@ -475,17 +478,22 @@ private fun TimelinePlayback(
         }
         if (playback.player.finishedPlaying) {
             if (searchEnd > extendedEnd) extendedEnd = searchEnd
-            clock = next
+            val clipStartMs = next.initialLeadInMs
+            val clippedNext = next.withClipStart(clipStartMs)
+            clock = clippedNext
             gap = null
             stopAtEnd = false
             rewindRequested = false
-            if (!scrubbing) at.longValue = next.wallAt(0).toLong().coerceAtMost(searchEnd - 1)
-            playFrom = next.from
-            playTo = next.to
+            if (!scrubbing) at.longValue = clippedNext.wallAt(0).toLong().coerceAtMost(searchEnd - 1)
+            playClipStartMs = clipStartMs
+            playFrom = clippedNext.from
+            playTo = clippedNext.to
         } else if (!scrubbing && playback.isApproachingEnd(PREFETCH_LEAD_MS, playback.player.currentPosition)) {
-            val nextUrl = session.api.vodUrl(camera.name, next.from, next.to)
-            queuedWindow = QueuedWindow(next, searchEnd)
-            playback.appendUrl(nextUrl)
+            val clipStartMs = next.initialLeadInMs
+            val clippedNext = next.withClipStart(clipStartMs)
+            val nextUrl = session.api.vodUrl(camera.name, clippedNext.from, clippedNext.to)
+            queuedWindow = QueuedWindow(clippedNext, searchEnd)
+            playback.appendUrl(nextUrl, clipStartMs)
         }
     }
     LaunchedEffect(session.api, camera.name, day, windowStart, windowEnd, lookup, coverageAttempt) {
@@ -522,13 +530,16 @@ private fun TimelinePlayback(
                 return@LaunchedEffect
             }
             if (searchEnd > extendedEnd) extendedEnd = searchEnd
-            clock = next
+            val clipStartMs = next.initialLeadInMs
+            val clippedNext = next.withClipStart(clipStartMs)
+            clock = clippedNext
             gap = null
-            if (!scrubbing && (next.from != playFrom || at.longValue == playFrom)) {
-                at.longValue = next.wallAt(0).toLong().coerceAtMost(searchEnd - 1)
+            if (!scrubbing && (clippedNext.from != playFrom || at.longValue == playFrom)) {
+                at.longValue = clippedNext.wallAt(0).toLong().coerceAtMost(searchEnd - 1)
             }
-            playFrom = next.from
-            playTo = next.to
+            playClipStartMs = clipStartMs
+            playFrom = clippedNext.from
+            playTo = clippedNext.to
             return@LaunchedEffect
         }
         val fetchEarlier: suspend (Long, Long) -> List<RecordingSpan>? = { after, before ->
@@ -546,12 +557,14 @@ private fun TimelinePlayback(
         resolvedFor = windowStart
         when (result) {
             is CoverageLookup.Playable -> {
-                val next = result.clock
+                val keepClip = result.clock.from == playFrom && result.clock.to == playTo
+                val next = if (keepClip) result.clock.withClipStart(playClipStartMs) else result.clock
                 if (!next.isLinear) preferLatest = false
                 coverageFailure = if (next.isLinear) lastFailure ?: Failure.Other else null
                 clock = next
                 gap = null
                 if (!scrubbing && (next.from != playFrom || at.longValue == playFrom)) at.longValue = next.wallAt(0).toLong()
+                if (!keepClip) playClipStartMs = 0L
                 playFrom = next.from
                 playTo = next.to
             }
@@ -559,6 +572,7 @@ private fun TimelinePlayback(
                 preferLatest = false
                 coverageFailure = null
                 clock = null
+                playClipStartMs = 0L
                 gap = result
             }
         }
@@ -592,6 +606,7 @@ private fun TimelinePlayback(
                 gap = null
                 queuedWindow = null
                 prefetchTargetEnd = null
+                playClipStartMs = 0L
                 playFrom = at.longValue
                 playTo = playlistEnd(at.longValue, end)
             }
