@@ -62,6 +62,45 @@ class TestRecordingPacketIntegrity(unittest.TestCase):
         self.assertFalse(result.audio_present)
         self.assertEqual(result.keyframes, (0,))
 
+    def test_keyframes_floor_fractional_ms_and_preserve_exact_integers(self):
+        # 48300/12288 s = 3930.6640625 ms previously rounded up to 3931 ms,
+        # causing nginx-vod to skip past the keyframe.
+        data = media_probe(10)
+        video_packets = data["packets"]
+        # Replace packets around 3.93 s and 5.0 s with exact test PTS values
+        # while keeping contiguous packet intervals and monotone DTS.
+        video_packets[98]["pts_time"] = str(48300 / 12288)
+        video_packets[98]["dts_time"] = str(48300 / 12288)
+        video_packets[98]["flags"] = "K_"
+        video_packets[99]["pts_time"] = "3.930999"
+        video_packets[99]["dts_time"] = "3.930999"
+        video_packets[99]["flags"] = "K_"
+        video_packets[125]["pts_time"] = "5.000000"
+        video_packets[125]["dts_time"] = "5.000000"
+        video_packets[125]["flags"] = "K_"
+        result = inspect_recording(data, 10)
+        self.assertEqual(result.reason, "ok")
+        self.assertEqual(result.keyframes, (0, 3930, 5000))
+
+    def test_keyframes_preserve_exact_integer_offset_with_nonzero_video_start(self):
+        # (0.634 - 0.064) * 1000 is 569.9999999999999 in binary float; exact
+        # integer offsets must stay 570 while fractional offsets still floor.
+        data = media_probe(5)
+        offset = 0.064
+        data["format"]["start_time"] = str(offset)
+        for packet in data["packets"]:
+            packet["pts_time"] = str(float(packet["pts_time"]) + offset)
+            packet["dts_time"] = str(float(packet["dts_time"]) + offset)
+        data["packets"][14]["pts_time"] = str(offset + 0.57)
+        data["packets"][14]["dts_time"] = str(offset + 0.57)
+        data["packets"][14]["flags"] = "K_"
+        data["packets"][98]["pts_time"] = str(offset + 48300 / 12288)
+        data["packets"][98]["dts_time"] = str(offset + 48300 / 12288)
+        data["packets"][98]["flags"] = "K_"
+        result = inspect_recording(data, 5 + offset)
+        self.assertEqual(result.reason, "ok")
+        self.assertEqual(result.keyframes, (0, 570, 3930))
+
     def test_normal_aac_with_encoder_priming_is_valid(self):
         data = media_probe(10, 0)
         data["packets"] = data["packets"][:-1] + [

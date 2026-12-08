@@ -184,6 +184,16 @@ def _video_seek_offset(data: dict[str, Any], video_start: float) -> float | None
     return offset if 0 < offset <= 1 else None
 
 
+def _keyframe_offset_ms(pts_time: float, video_start: float) -> int:
+    """Convert a keyframe PTS to a floored ms offset that never lands late.
+
+    nginx-vod aligns seeks forward to the first keyframe at or after the
+    requested offset, so rounding up by a fraction of a ms skips the keyframe.
+    A 1 ns epsilon avoids dropping exact-integer offsets from float subtraction.
+    """
+    return max(0, math.floor((pts_time - video_start) * 1000 + 1e-6))
+
+
 def inspect_recording(
     data: Any, source_seconds: float, expected_audio: bool | None = None
 ) -> RecordingIntegrity:
@@ -212,7 +222,7 @@ def inspect_recording(
     keyframes = tuple(
         sorted(
             {
-                max(0, round((float(packet["pts_time"]) - intervals[0][0]) * 1000))
+                _keyframe_offset_ms(float(packet["pts_time"]), intervals[0][0])
                 for packet in video_packets
                 if "K" in str(packet.get("flags", ""))
             }

@@ -11,6 +11,7 @@ from frigate.const import MAX_SEGMENT_DURATION
 from frigate.jobs.debug_replay import RecordingDebugReplaySource
 from frigate.models import Recordings
 from frigate.util.recording_coverage import (
+    _clip_key_frames,
     _rows_query,
     coverage_spans,
     manifest_intervals,
@@ -211,7 +212,8 @@ class TestRecordingCoverage(CoverageDbTestCase):
         """A mid-file resume's back-snap lead-in appears in the realized duration.
 
         Sub resumes at 1010 with a 7000ms inpoint; the stored keyframe
-        index snaps back to 6000ms, so the clip serves 1000ms of pre-span
+        index snaps back to 6000ms (shifted 1ms early to 5999ms for
+        nginx-vod seek safety), so the clip serves 1001ms of pre-span
         content on top of the 3000ms span.
         """
         self._insert("m1", 1000.0, 1010.0, "main")
@@ -221,7 +223,7 @@ class TestRecordingCoverage(CoverageDbTestCase):
         )
         assert timeline == [
             {"start_time": 1000.0, "end_time": 1010.0, "duration": 10000},
-            {"start_time": 1010.0, "end_time": 1013.0, "duration": 4000},
+            {"start_time": 1010.0, "end_time": 1013.0, "duration": 4001},
         ]
 
     def test_realized_timeline_no_keyframe_index_serves_whole_file(self):
@@ -379,18 +381,69 @@ class TestClipKeyFrames(unittest.TestCase):
         keyframes = [0, 1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000]
         plan = plan_clip(self._row(keyframes), 1000.0, 1010.0)
         assert plan.clip_from_ms is None
-        assert plan.key_frame_durations == [1000] * 9
+        assert plan.key_frame_durations == [999] + [1000] * 8
         assert plan.first_key_frame_offset_ms == 0
 
     def test_mid_file_clip_offsets_are_clip_relative(self):
-        # start 3.5s in: clipFrom snaps back to the 3000ms keyframe, so
-        # the emitted offsets must be relative to that snapped start
+        # start 3.5s in: clipFrom snaps back to the 3000ms keyframe (shifted
+        # 1ms early to 2999ms), so emitted offsets stay clip-relative
         keyframes = [0, 1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000]
         plan = plan_clip(self._row(keyframes), 1003.5, 1010.0)
-        assert plan.clip_from_ms == 3000
-        assert plan.duration_ms == 7000
+        assert plan.clip_from_ms == 2999
+        assert plan.duration_ms == 7001
         assert plan.key_frame_durations == [1000] * 6
         assert plan.first_key_frame_offset_ms == 0
+
+    def test_rounded_up_stored_keyframe_snaps_before_real_keyframe(self):
+        # Pre-B69 row: real keyframe at 48300/12288 s = 3930.664 ms was stored
+        # as 3931. Read-side safety shifts clipFrom to 3930 <= 3930.664 so
+        # nginx-vod does not skip the keyframe and drop the clip.
+        real_kf_ms = 48300 / 12288 * 1000
+        row = SimpleNamespace(
+            path="/tmp/street.mp4",
+            start_time=1000.0,
+            end_time=1008.930664,
+            duration=8.930664,
+            keyframes=[0, 3931],
+        )
+        plan = plan_clip(row, 1004.0, 1008.930664)
+        assert plan.clip_from_ms is not None
+        assert plan.clip_from_ms <= real_kf_ms
+        assert plan.clip_from_ms == 3930
+        assert plan.duration_ms == 5000
+        assert plan.key_frame_durations is None
+        assert plan.first_key_frame_offset_ms == 0
+
+    def test_exact_integer_keyframe_stays_on_intended_keyframe(self):
+        # Exact-integer keyframes shift 1 ms early, landing on the same real
+        # keyframe in nginx-vod without regressing to an earlier GOP.
+        plan = plan_clip(self._row([0, 3000, 6000]), 1003.5, 1010.0)
+        assert plan.clip_from_ms == 2999
+        assert plan.duration_ms == 7001
+        assert plan.key_frame_durations == [3000]
+        assert plan.first_key_frame_offset_ms == 0
+        # Absolute next cut is 2999 + 3000 = 5999 <= 6000
+        assert plan.clip_from_ms + plan.key_frame_durations[0] == 5999
+
+    def test_keyframe_zero_stays_at_zero(self):
+        # Keyframe 0 must never shift negative.
+        plan = plan_clip(self._row([0, 5000]), 1002.0, 1010.0)
+        assert plan.clip_from_ms == 0
+        assert plan.duration_ms == 10000
+        assert plan.key_frame_durations == [4999]
+        assert plan.first_key_frame_offset_ms == 0
+
+    def test_clip_key_frames_mid_playlist_and_nonzero_first_offset(self):
+        # Mid-playlist full clip with pre-B69 rounded keyframe 3931 shifts cut
+        # to 3930 <= 3930.664 ms.
+        assert _clip_key_frames([0, 3931], None, 8930) == ([3930], 0)
+        # Nonzero first keyframe shifts firstKeyFrameOffset 1 ms early too.
+        assert _clip_key_frames([500, 3931], None, 8930) == ([3431], 499)
+        # Mid-file clip with multiple rounded keyframes keeps absolute cuts
+        # at or before each real keyframe (3930 + 3931 = 7861 <= 7861.328).
+        assert _clip_key_frames([0, 3931, 7862], 3930, 5000) == ([3931], 0)
+        # Colliding shifted keyframes deduplicate instead of emitting 0 ms gaps.
+        assert _clip_key_frames([0, 1], None, 10000) == (None, 0)
 
     def test_no_index_reports_none(self):
         plan = plan_clip(self._row(None), 1000.0, 1010.0)
@@ -406,7 +459,7 @@ class TestClipKeyFrames(unittest.TestCase):
         # a keyframe landing exactly on the clip end would only declare
         # a zero-length tail segment
         plan = plan_clip(self._row([0, 5000, 10000]), 1000.0, 1010.0)
-        assert plan.key_frame_durations == [5000]
+        assert plan.key_frame_durations == [4999]
 
 
 class TestVodManifestKeyFrames(CoverageDbTestCase):
@@ -425,13 +478,29 @@ class TestVodManifestKeyFrames(CoverageDbTestCase):
             keyframes=[0, 2000, 4000, 6000, 8000],
         )
         clips = self._clips(1000.0, 1010.0)
-        assert clips[0]["keyFrameDurations"] == [2000, 2000, 2000, 2000]
+        assert clips[0]["keyFrameDurations"] == [1999, 2000, 2000, 2000]
         assert "firstKeyFrameOffset" not in clips[0]
 
     def test_unindexed_row_keeps_whole_clip_placeholder(self):
         self._insert("m1", 1000.0, 1010.0, "main")
         clips = self._clips(1000.0, 1010.0)
         assert clips[0]["keyFrameDurations"] == [10000]
+
+    def test_rounded_keyframes_keep_manifest_and_timeline_consistent(self):
+        self._insert("m1", 1000.0, 1008.930664, "main", keyframes=[0, 3931])
+        self._insert("m2", 1008.930664, 1018.930664, "main", keyframes=[0, 3931])
+        response = _vod_response("front_door", 1004.0, 1018.930664)
+        mapping = json.loads(response.body)
+        clips = mapping["sequences"][0]["clips"]
+        timeline = realized_timeline(
+            resolve_coverage("front_door", 1004.0, 1018.930664), None
+        )
+        assert clips[0]["clipFrom"] == 3930
+        assert clips[0]["keyFrameDurations"] == [5000]
+        assert "clipFrom" not in clips[1]
+        assert clips[1]["keyFrameDurations"] == [3930]
+        assert mapping["durations"] == [5000, 10000]
+        assert [t["duration"] for t in timeline] == mapping["durations"]
 
 
 class TestVodAudioCutShort(CoverageDbTestCase):
@@ -474,7 +543,7 @@ class TestVodAudioCutShort(CoverageDbTestCase):
         # nginx-vod keeps the track while any sample lies past clipFrom
         self._insert_pair(5.001)
         clips = self._clips(1005.0, 1020.0)
-        assert clips[0]["clipFrom"] == 5000
+        assert clips[0]["clipFrom"] == 4999
         assert len(clips) == 2
 
     def test_clip_starting_on_audio_end_is_skipped(self):

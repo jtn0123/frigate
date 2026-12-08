@@ -736,11 +736,12 @@ class TestHttpMedia(BaseTestHttp):
                     assert realized == mapping["durations"]
 
             # the [1020,1023) span (7000ms into sub_2) snaps back to the
-            # stored 6000ms keyframe, serving 4000ms for a 3000ms span
+            # stored 6000ms keyframe (5999ms with 1ms seek safety), serving
+            # 4001ms for a 3000ms span
             auto = coverage["timelines"]["auto"]
             resume = next(t for t in auto if t["start_time"] == 1020)
             assert resume["end_time"] == 1023
-            assert resume["duration"] == 4000
+            assert resume["duration"] == 4001
 
     def test_vod_dual_coverage_serves_merged_single_sequence(self):
         """Full dual coverage on the default route is a merged main-preferred
@@ -871,8 +872,8 @@ class TestHttpMedia(BaseTestHttp):
             body = response.json()
             clips = body["sequences"][0]["clips"]
             # the 5000ms boundary inpoint snaps back to the stored 4000ms
-            # keyframe
-            assert clips[0]["clipFrom"] == 4000
+            # keyframe (shifted 1ms early to 3999ms for nginx-vod seek safety)
+            assert clips[0]["clipFrom"] == 3999
             for clip in clips[1:]:
                 assert "clipFrom" not in clip
 
@@ -1932,13 +1933,25 @@ class TestHttpMedia(BaseTestHttp):
                         assert response.status_code == 404
                         continue
 
+                    expected_clip_from = (
+                        None
+                        if case.vod_clip_from_ms is None
+                        else max(0, case.vod_clip_from_ms - 1)
+                    )
+                    expected_duration = (
+                        case.vod_duration_ms
+                        + (case.vod_clip_from_ms - expected_clip_from)
+                        if case.vod_clip_from_ms is not None
+                        and expected_clip_from is not None
+                        else case.vod_duration_ms
+                    )
                     self._assert_vod_response(
                         response,
                         [
                             (
                                 f"/media/recordings/{case.name}.mp4",
-                                case.vod_clip_from_ms,
-                                case.vod_duration_ms,
+                                expected_clip_from,
+                                expected_duration,
                             )
                         ],
                     )

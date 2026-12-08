@@ -81,7 +81,7 @@ class TestVodAudioBackfill(BackfillTestCase):
 
         probe.assert_awaited_once()
         assert [c["path"] for c in clips] == ["/tmp/m1.mp4", "/tmp/m2.mp4"]
-        assert clips[0]["clipFrom"] == 5000
+        assert clips[0]["clipFrom"] == 4999
         assert self._stored("m1") is None
 
     def test_clip_from_segment_start_is_not_probed(self):
