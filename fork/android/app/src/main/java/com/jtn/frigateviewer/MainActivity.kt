@@ -74,6 +74,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // Every theme is dark, so the bars' icons stay light whatever the system's own mode.
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
+        // Start restoring the saved session and camera list immediately instead of waiting for the first Compose frame.
+        vm.loaded
         // Once only: a recreated activity has already opened it.
         if (savedInstanceState == null) openFromWidget(intent)
         if (savedInstanceState?.getBoolean("expiry_pending") != false) expiredGeneration = expiryGeneration(this, intent)

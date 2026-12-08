@@ -1,17 +1,29 @@
 package com.jtn.frigateviewer.ui
 
 import android.net.Uri
+import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.viewModelScope
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Remote
+import com.jtn.frigateviewer.data.ServerSettings
+import com.jtn.frigateviewer.tunnel.FakeBackend
+import com.jtn.frigateviewer.tunnel.FakeRoute
+import com.jtn.frigateviewer.tunnel.Reach
+import com.jtn.frigateviewer.tunnel.RemoteAccess
+import com.jtn.frigateviewer.tunnel.TunnelStatus
+import java.io.File
+import java.time.Duration
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.concurrent.CountDownLatch
@@ -23,6 +35,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.job
+import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
 import mockwebserver3.RecordedRequest
 import mockwebserver3.SocketEffect
@@ -39,6 +53,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -321,6 +336,193 @@ class PlayerOutageRecoveryTest {
         } finally {
             holdFirst.countDown()
         }
+    }
+
+    private fun setupExternalVpnHarnessApp(
+        harness: PlayerTestHarness,
+        down: AtomicBoolean,
+        socket: AtomicReference<WebSocket?>,
+        wsAttempts: AtomicInteger,
+        vodAttempts: AtomicInteger,
+        configCalls: AtomicInteger,
+    ): Triple<AppViewModel, RemoteAccess, FakeRoute> {
+        useDefaultNetwork(networkCapabilities(metered = false))
+        val route = FakeRoute(Reach.DIRECT, otherVpn = false)
+        val store = testSettingsStore(File(temp.newFolder(), "player-fast-recovery.preferences_pb"), scope)
+        val url = server.server.url("/").toString()
+        runBlocking {
+            store.save(ServerSettings(baseUrl = url, noLoginConfirmed = setOf(FrigateApi.normalizeBaseUrl(url))))
+            store.tunnelPreferences.setExternalVpn(true)
+        }
+        val remote = RemoteAccess(scope, store, FakeBackend(), route, "test.viewer").also { it.start() }
+        remote.foreground()
+        server.server.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = when {
+                request.url.encodedPath == "/api/fork/app/config" -> {
+                    configCalls.incrementAndGet()
+                    if (down.get()) json("{}", 503) else json(singleCamera)
+                }
+                request.url.encodedPath == "/api/review" -> if (down.get()) json("{}", 503) else json(reviewJson())
+                request.url.encodedPath == "/api/version" -> json("0.18.3")
+                request.url.encodedPath.startsWith("/vod/") -> {
+                    vodAttempts.incrementAndGet()
+                    MockResponse.Builder().onResponseStart(SocketEffect.Stall).build()
+                }
+                request.url.encodedPath == "/ws" -> {
+                    wsAttempts.incrementAndGet()
+                    if (down.get()) json("{}", 503) else MockResponse.Builder().webSocketUpgrade(openSocket(socket)).build()
+                }
+                else -> json("{}")
+            }
+        }
+        val vm = AppViewModel(SavedStateHandle(), store, remoteAccess = remote).also { model ->
+            scope.coroutineContext.job.invokeOnCompletion { model.viewModelScope.cancel() }
+        }
+        compose.setContent {
+            CompositionLocalProvider(
+                LocalPlayerFactory provides { harness.wrap(it.build()) },
+                LocalClock provides { fixedNow * 1000 },
+            ) {
+                FrigateTheme { Phone(false) { App(vm) } }
+            }
+        }
+        return Triple(vm, remote, route)
+    }
+
+    private fun timelineSharedOutageRoute(
+        request: RecordedRequest,
+        apiDown: AtomicBoolean,
+        socket: AtomicReference<WebSocket?>,
+        vodAttempts: AtomicInteger,
+        motionAttempts: AtomicInteger,
+    ): MockResponse? {
+        val from = fixedNow - 7_000
+        val to = fixedNow - 5_000
+        val coverage = """{"spans":[{"start_time":$from,"end_time":$to,"streams":["main"]}],"codecs_compatible":true,""" +
+            """"timelines":{"auto":[{"start_time":$from,"end_time":$to,"duration":2000000}],"main":[],"sub":[]}}"""
+        return when {
+            request.url.encodedPath == "/api/fork/app/config" -> if (apiDown.get()) json("{}", 503) else json(singleCamera)
+            request.url.encodedPath == "/api/driveway/recordings/summary" -> json("""[{"day":"$day"}]""")
+            request.url.encodedPath.startsWith("/api/driveway/recordings") -> json(coverage)
+            request.url.encodedPath == "/api/review" -> json("[]")
+            request.url.encodedPath == "/api/review/activity/motion" -> {
+                motionAttempts.incrementAndGet()
+                if (apiDown.get()) json("{}", 503) else json("[]")
+            }
+            request.url.encodedPath.startsWith("/vod/") -> {
+                vodAttempts.incrementAndGet()
+                if (apiDown.get()) json("{}", 502) else MockResponse.Builder().onResponseStart(SocketEffect.Stall).build()
+            }
+            // Keep /ws open throughout so recovery must come from sharedOutage clearing, not a feed reconnect.
+            request.url.encodedPath == "/ws" -> MockResponse.Builder().webSocketUpgrade(openSocket(socket)).build()
+            else -> null
+        }
+    }
+
+    @Test
+    fun eventPlayerRecoversPromptlyAfterLongOutageWithDeepFeedBackoffAndSingleRouteCheck() {
+        val down = AtomicBoolean(false)
+        val socket = AtomicReference<WebSocket?>(null)
+        val wsAttempts = AtomicInteger()
+        val vodAttempts = AtomicInteger()
+        val configCalls = AtomicInteger()
+        val harness = PlayerTestHarness()
+        val (vm, remote, route) = setupExternalVpnHarnessApp(harness, down, socket, wsAttempts, vodAttempts, configCalls)
+        compose.awaitMain { vm.feed.connected && vm.reviews is Remote.Ready && remote.status == TunnelStatus.Home }
+        compose.runOnIdle { vm.openEvent(vm.reviewById("e1")!!) }
+        compose.awaitMain { harness.ready }
+
+        compose.runOnIdle {
+            harness.state = Player.STATE_READY
+            harness.positionMs = 45_000L
+            harness.notifyState(Player.STATE_READY)
+        }
+        compose.mainClock.advanceTimeBy(300)
+        compose.waitForIdle()
+        compose.runOnIdle {
+            harness.state = null
+            harness.positionMs = null
+            harness.notifyState(Player.STATE_BUFFERING)
+        }
+        compose.awaitMain { harness.real.playbackState == Player.STATE_BUFFERING }
+
+        val checksBeforeOutage = route.checkedWithTunnel.size
+        down.set(true)
+        route.reach = Reach.NOT_DIRECT
+        confirmFeedOutage(vm, socket, wsAttempts)
+        compose.awaitMain {
+            remote.status == TunnelStatus.ExternalUnavailable &&
+                vm.cameraStatus.cachedAt != null &&
+                !vm.startup.reading &&
+                harness.real.playbackState == Player.STATE_IDLE
+        }
+        assertEquals("One automatic route check on outage", checksBeforeOutage + 1, route.checkedWithTunnel.size)
+
+        // Advance deep into the outage so LiveFeed enters 32 s backoff and CameraStartup reaches its 10 s cap.
+        repeat(3) {
+            val before = configCalls.get()
+            compose.mainClock.advanceTimeBy(10_500)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10_500))
+            compose.awaitMain { configCalls.get() > before && !vm.startup.reading }
+        }
+        assertEquals("Still only one route check during prolonged outage", checksBeforeOutage + 1, route.checkedWithTunnel.size)
+
+        // Server returns: Event player recovers within CameraStartup's 10 s cap (not 30+ s) and wakes LiveFeed.
+        val vodBefore = vodAttempts.get()
+        down.set(false)
+        route.reach = Reach.DIRECT
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10_500))
+        compose.waitForIdle()
+        compose.awaitMain(what = "Event player recovers within 10 s after long outage") {
+            vm.cameraStatus.cachedAt == null && remote.status == TunnelStatus.Home && vodAttempts.get() > vodBefore
+        }
+        compose.onNodeWithText("Can't reach Frigate").assertDoesNotExist()
+        assertEquals(45_000L, compose.runOnIdle { harness.real.currentPosition })
+        assertTrue("No extra route checks beyond the single outage check", route.checkedWithTunnel.size <= checksBeforeOutage + 1)
+    }
+
+    @Test
+    fun timelineRecoversFromErrorAndLookupsWhenSharedOutageClearsWithoutFeedReconnect() {
+        val apiDown = AtomicBoolean(false)
+        val socket = AtomicReference<WebSocket?>(null)
+        val vodAttempts = AtomicInteger()
+        val motionAttempts = AtomicInteger()
+        val harness = PlayerTestHarness()
+        val vm = showHarnessApp(harness) { timelineSharedOutageRoute(it, apiDown, socket, vodAttempts, motionAttempts) }
+        compose.awaitMain { vm.feed.connected }
+
+        apiDown.set(true)
+        compose.runOnIdle { vm.refreshCamerasSilently() }
+        compose.awaitMain { vm.hasUnreachableCameraLoad }
+        compose.runOnIdle { vm.nav.push(Overlay.Timeline("driveway", fixedNow - 6_000)) }
+        compose.awaitMain { harness.ready && motionAttempts.get() >= 1 }
+        compose.runOnIdle {
+            harness.state = Player.STATE_READY
+            harness.positionMs = 35_000L
+            harness.notifyState(Player.STATE_READY)
+        }
+        compose.mainClock.advanceTimeBy(300)
+        compose.waitForIdle()
+        compose.runOnIdle {
+            harness.real.stop()
+            harness.state = Player.STATE_IDLE
+            harness.positionMs = 0L
+            harness.notifyError(http502Error())
+        }
+        compose.awaitText("Can't reach Frigate")
+
+        val vodBefore = vodAttempts.get()
+        val motionBefore = motionAttempts.get()
+        apiDown.set(false)
+        harness.state = null
+        harness.positionMs = null
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10_500))
+        compose.waitForIdle()
+        compose.awaitMain(what = "Timeline reloads lookups and recovers player error when shared outage clears") {
+            !vm.hasUnreachableCameraLoad && vodAttempts.get() > vodBefore && motionAttempts.get() > motionBefore
+        }
+        compose.onNodeWithText("Can't reach Frigate").assertDoesNotExist()
+        assertEquals(35_000L, compose.runOnIdle { harness.real.currentPosition })
     }
 
     private fun momentLateLookupRoute(

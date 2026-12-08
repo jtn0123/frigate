@@ -23,14 +23,17 @@ import androidx.test.core.app.ApplicationProvider
 import com.jtn.frigateviewer.awaitValue
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.TunnelSettings
+import com.jtn.frigateviewer.tunnel.DirectRoute
 import com.jtn.frigateviewer.tunnel.FakeBackend
 import com.jtn.frigateviewer.tunnel.FakeRoute
+import com.jtn.frigateviewer.tunnel.Probe
 import com.jtn.frigateviewer.tunnel.Reach
 import com.jtn.frigateviewer.tunnel.RemoteAccess
 import com.jtn.frigateviewer.tunnel.TunnelStatus
 import com.jtn.frigateviewer.tunnel.startTunnel
 import com.jtn.frigateviewer.tunnel.tunnelFile
 import java.io.File
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -357,6 +360,55 @@ class RemoteAccessSettingsTest {
         compose.awaitMain { route.checkedWithTunnel.size > checksBefore }
         assertNull(remote.tunnel)
         assertEquals(0, backend.permissionAsks.get())
+    }
+
+    @Test
+    fun enablingExternalVpnShowsCheckingImmediatelyInsteadOfOffStatus() {
+        runBlocking {
+            store.save(ServerSettings(baseUrl = "http://192.168.1.20:5000/"))
+            store.saveTunnel(null)
+        }
+        val inner = FakeRoute(Reach.DIRECT, otherVpn = false)
+        var gate: CompletableDeferred<Unit>? = null
+        val route = object : DirectRoute by inner {
+            override suspend fun check(baseUrl: String, ownTunnelUp: Boolean, fingerprint: String?): Probe {
+                gate?.await()
+                return inner.check(baseUrl, ownTunnelUp, fingerprint)
+            }
+        }
+        val remote = RemoteAccess(main, store, backend, route, "com.jtn.frigateviewer", handshakeMs = 100).also { it.start() }
+        remote.foreground()
+        compose.setContent { Column { RemoteAccessSettings(remote, onShowLog = {}) } }
+        compose.awaitMain { remote.status == TunnelStatus.NotSetUp }
+
+        // Hold the direct probe in flight while toggling "Use another VPN app" ON:
+        // Settings must show the checking state immediately, never "Off. The app only connects directly.".
+        val probeGate = CompletableDeferred<Unit>()
+        gate = probeGate
+        compose.onNodeWithText("Use another VPN app").performClick()
+        compose.awaitMain { remote.externalVpn }
+        compose.onNodeWithText("Off. The app only connects directly.").assertDoesNotExist()
+        compose.awaitText("Checking whether Frigate is reachable…")
+
+        probeGate.complete(Unit)
+        compose.awaitText("Frigate is reachable.")
+
+        // Also check when toggling ON from an imported-but-off WireGuard tunnel (TunnelStatus.Off).
+        gate = null
+        compose.onNodeWithText("Use another VPN app").performClick()
+        compose.awaitMain { !remote.externalVpn }
+        runBlocking { store.saveTunnel(TunnelSettings(tunnelFile(), "home", enabled = false)) }
+        compose.awaitText("Off. The app only connects directly.")
+
+        val secondGate = CompletableDeferred<Unit>()
+        gate = secondGate
+        compose.onNodeWithText("Use another VPN app").performClick()
+        compose.awaitMain { remote.externalVpn }
+        compose.onNodeWithText("Off. The app only connects directly.").assertDoesNotExist()
+        compose.awaitText("Checking whether Frigate is reachable…")
+
+        secondGate.complete(Unit)
+        compose.awaitText("Frigate is reachable.")
     }
 
     @Test

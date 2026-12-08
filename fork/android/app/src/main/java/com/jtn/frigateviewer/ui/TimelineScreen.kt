@@ -197,13 +197,17 @@ private fun TimelinePlayback(
     val latest = end - 1
     val at = rememberSaveable(day) { mutableLongStateOf(start.coerceIn(from, latest)) }
     var playFrom by rememberSaveable(day) { mutableLongStateOf(at.longValue) }
+    var playTo by rememberSaveable(day) { mutableLongStateOf(playlistEnd(playFrom, end)) }
     // Per-day landing intent; kept across failed coverage retries, cleared on success or scrub.
     var preferLatest by rememberSaveable(day) { mutableStateOf(landAtEnd) }
     var scrubbing by remember(day) { mutableStateOf(false) }
     val windowStart = playFrom
-    val windowEnd = playlistEnd(windowStart, end)
-    var advance by remember(day, playFrom) { mutableStateOf(false) }
-    var advanceTargetEnd by remember(day, playFrom) { mutableLongStateOf(end) }
+    val windowEnd = playTo
+    var advance by remember(day, playFrom, playTo) { mutableStateOf(false) }
+    var advanceTargetEnd by remember(day, playFrom, playTo) { mutableLongStateOf(end) }
+    var queuedClock by remember(session.api, camera.name, day, windowStart, windowEnd) { mutableStateOf<TimelineClock?>(null) }
+    var prefetchTargetEnd by remember(session.api, camera.name, day, windowStart, windowEnd) { mutableStateOf<Long?>(null) }
+    var prefetchFailedEnd by remember(session.api, camera.name, day, windowStart, windowEnd) { mutableLongStateOf(0L) }
     var clock by remember(session.api, camera.name, day) { mutableStateOf<TimelineClock?>(null) }
     var gap by remember(session.api, camera.name, day) { mutableStateOf<CoverageLookup.Gap?>(null) }
     var coverageAttempt by remember(day) { mutableIntStateOf(0) }
@@ -316,9 +320,9 @@ private fun TimelinePlayback(
     val url = session.api.vodUrl(camera.name, windowStart, windowEnd)
     val displayClock = remember(clock, windowStart, windowEnd) { clockFor(clock, windowStart, windowEnd) }
     val known = displayClock.takeUnless { it.isLinear }
-    var checkedNoFootageEnd by remember(day, windowStart) { mutableLongStateOf(0L) }
-    var stopAtEnd by remember(day, windowStart) { mutableStateOf(false) }
-    var rewindRequested by remember(day, windowStart) { mutableStateOf(false) }
+    var checkedNoFootageEnd by remember(day, windowStart, windowEnd) { mutableLongStateOf(0L) }
+    var stopAtEnd by remember(day, windowStart, windowEnd) { mutableStateOf(false) }
+    var rewindRequested by remember(day, windowStart, windowEnd) { mutableStateOf(false) }
     val nextSearchEnd = {
         nextWindowSearchEnd(
             windowEnd = windowEnd,
@@ -331,8 +335,36 @@ private fun TimelinePlayback(
         session,
         url,
         timelineCamera = camera.name,
-        continueAtEnd = { nextSearchEnd() != null },
+        continueAtEnd = { queuedClock != null || nextSearchEnd() != null },
         serverUnreachable = serverUnreachable,
+        prefetchLeadMs = PREFETCH_LEAD_MS,
+        onApproachingEnd = {
+            val idle = queuedClock == null && prefetchTargetEnd == null && !advance
+            val atLoadedEnd = !scrubbing && windowEnd >= end && activeGap == null
+            if (playFrom == windowStart && atLoadedEnd && idle) {
+                val target = nextSearchEnd()
+                if (target != null && target != prefetchFailedEnd) {
+                    prefetchTargetEnd = target
+                }
+            }
+        },
+        onMediaItemChanged = { uri ->
+            val next = queuedClock
+            if (next != null && uri == session.api.vodUrl(camera.name, next.from, next.to)) {
+                clock = next
+                gap = null
+                queuedClock = null
+                prefetchTargetEnd = null
+                advance = false
+                stopAtEnd = false
+                rewindRequested = false
+                if (!scrubbing) {
+                    at.longValue = next.wallAt(0).toLong().coerceAtMost(latest)
+                }
+                playFrom = next.from
+                playTo = next.to
+            }
+        },
         onDeferredRewind = {
             rewindRequested = true
             stopAtEnd = false
@@ -341,7 +373,9 @@ private fun TimelinePlayback(
         onEnded = {
             if (!scrubbing && playFrom == windowStart) {
                 known?.let { at.longValue = it.wallAt(it.totalMs).toLong().coerceAtMost(latest) }
-                if (!stopAtEnd && !advance) {
+                val readyToAdvance = !stopAtEnd && !advance
+                val noPendingExtension = prefetchTargetEnd == null && queuedClock == null
+                if (readyToAdvance && noPendingExtension) {
                     val target = nextSearchEnd()
                     if (target != null) {
                         advanceTargetEnd = target
@@ -382,7 +416,54 @@ private fun TimelinePlayback(
         }
     }
     val readSpans = LocalRecordingSpans.current
-    LaunchedEffect(session.api, camera.name, day, windowStart, lookup, coverageAttempt) {
+    LaunchedEffect(session.api, camera.name, day, windowStart, windowEnd, prefetchTargetEnd) {
+        val target = prefetchTargetEnd ?: return@LaunchedEffect
+        val searchEnd = maxOf(end, target)
+        val fetchSpans: suspend (Long, Long) -> List<RecordingSpan>? = { after, before ->
+            when (val reply = loadRemote({ sessionLost() }) { readSpans(session.api, camera.name, after, before) }) {
+                is Remote.Ready -> reply.value
+                is Remote.Failed -> null
+                Remote.Loading -> null
+            }
+        }
+        val next = firstPlayableWindow(windowEnd, searchEnd, fetchSpans)
+        if (playFrom != windowStart || playTo != windowEnd || prefetchTargetEnd != target) return@LaunchedEffect
+        prefetchTargetEnd = null
+        if (next == null) {
+            checkedNoFootageEnd = searchEnd
+            if (playback.player.finishedPlaying) {
+                if (rewindRequested) playback.player.seekToDefaultPosition()
+                rewindRequested = false
+                stopAtEnd = true
+            }
+            return@LaunchedEffect
+        }
+        if (windowEnd >= end && next.isLinear) {
+            prefetchFailedEnd = searchEnd
+            if (playback.player.finishedPlaying) stopAtEnd = true
+            return@LaunchedEffect
+        }
+        if (playback.player.finishedPlaying) {
+            if (searchEnd > extendedEnd) extendedEnd = searchEnd
+            clock = next
+            gap = null
+            stopAtEnd = false
+            rewindRequested = false
+            if (!scrubbing) at.longValue = next.wallAt(0).toLong().coerceAtMost(searchEnd - 1)
+            playFrom = next.from
+            playTo = next.to
+        } else if (!scrubbing && playback.isApproachingEnd(PREFETCH_LEAD_MS, playback.player.currentPosition)) {
+            if (searchEnd > extendedEnd) extendedEnd = searchEnd
+            val nextUrl = session.api.vodUrl(camera.name, next.from, next.to)
+            queuedClock = next
+            playback.appendUrl(nextUrl)
+            if (playback.player.finishedPlaying && playback.player.hasNextMediaItem()) {
+                playback.player.seekToNextMediaItem()
+                playback.player.prepare()
+            }
+        }
+    }
+    LaunchedEffect(session.api, camera.name, day, windowStart, windowEnd, lookup, coverageAttempt) {
         if (clock?.from == lookup && clock?.isLinear == false) {
             if (!following) resolvedFor = windowStart
             return@LaunchedEffect
@@ -422,6 +503,7 @@ private fun TimelinePlayback(
                 at.longValue = next.wallAt(0).toLong().coerceAtMost(searchEnd - 1)
             }
             playFrom = next.from
+            playTo = next.to
             return@LaunchedEffect
         }
         val fetchEarlier: suspend (Long, Long) -> List<RecordingSpan>? = { after, before ->
@@ -446,6 +528,7 @@ private fun TimelinePlayback(
                 gap = null
                 if (!scrubbing && (next.from != playFrom || at.longValue == playFrom)) at.longValue = next.wallAt(0).toLong()
                 playFrom = next.from
+                playTo = next.to
             }
             is CoverageLookup.Gap -> {
                 preferLatest = false
@@ -482,7 +565,10 @@ private fun TimelinePlayback(
             }
             else -> {
                 gap = null
+                queuedClock = null
+                prefetchTargetEnd = null
                 playFrom = at.longValue
+                playTo = playlistEnd(at.longValue, end)
             }
         }
     }
@@ -522,8 +608,21 @@ private fun TimelinePlayback(
     val showInlineUnreachable = serverUnreachable && !videoShowsUnreachable
     val suppressUnreachableLines = videoShowsUnreachable || showInlineUnreachable
     val showTimesUnavailable = activeGap == null && clock?.isLinear == true && !videoShowsRetryableError && !coverageUnreachable
+    var hadSharedOutage by remember(playback) { mutableStateOf(false) }
+    LaunchedEffect(playback, sharedOutage, outage.dismissed) {
+        if (sharedOutage) {
+            hadSharedOutage = true
+        } else if (hadSharedOutage && !outage.dismissed) {
+            hadSharedOutage = false
+            reloadTimelineData()
+            when {
+                playback.outagePaused && activeGap == null && playback.error == null -> playback.resumeFromOutage()
+                playback.errorDuringOutage || playerUnreachable -> playback.recoverFromError()
+            }
+        }
+    }
     ObserveSharedOutage(vm) {
-        val sharedCleared = vm.remoteAccess?.unreachable != true && !vm.hasUnreachableGridLoad
+        val sharedCleared = vm.remoteAccess?.unreachable != true && !vm.hasUnreachableCameraLoad
         val needsRecovery = apiUnreachable || playback.outagePaused || playback.errorDuringOutage || playerUnreachable
         if (sharedCleared && needsRecovery) {
             reloadTimelineData()
@@ -892,6 +991,7 @@ private class TimelineColors(
 private const val HOUR_SECONDS = 3_600L
 private const val FIVE_MINUTES = 300L
 private const val LIVE_RETRY_SECONDS = 120L
+private const val PREFETCH_LEAD_MS = 25_000L
 private const val QUARTER_HOUR = 900L
 private const val WINDOW_SECONDS = 7_200.0
 private const val GAP_ICON_ALPHA = 0.72f

@@ -85,14 +85,14 @@ class LiveFeedOutageTest {
 
         val api = FrigateApi(base, "https://nvr.lan:5000/")
         assertEquals(5_000, api.feedClient.pingIntervalMillis)
-        assertEquals(10_000, api.feedClient.readTimeoutMillis)
+        assertEquals(8_000, api.feedClient.readTimeoutMillis)
         assertEquals(8_000, api.feedClient.connectTimeoutMillis)
         assertSame(base.connectionPool, api.feedClient.connectionPool)
         assertSame(base.dispatcher, api.feedClient.dispatcher)
         assertSame(base.cookieJar, api.feedClient.cookieJar)
         assertSame(base.certificatePinner, api.feedClient.certificatePinner)
 
-        assertEquals(10_000, api.quickClient.readTimeoutMillis)
+        assertEquals(8_000, api.quickClient.readTimeoutMillis)
         assertEquals(30_000, api.quickClient.pingIntervalMillis)
         assertEquals(8_000, api.quickClient.connectTimeoutMillis)
         assertSame(base.connectionPool, api.quickClient.connectionPool)
@@ -122,7 +122,7 @@ class LiveFeedOutageTest {
         }
         val api = FrigateApi(client, serverRule.server.url("/").toString())
 
-        // Cameras confirming reads and the event feed upgrade use the 10 s read timeout.
+        // Cameras confirming reads and the event feed upgrade use the 8 s read timeout.
         api.config(quickRead = true)
         api.reviewPage(limit = 50, after = 1L, quickRead = true)
         api.snapshot("front", 180, includePlaceholder = false, quickRead = true)
@@ -138,10 +138,10 @@ class LiveFeedOutageTest {
 
         assertEquals(
             listOf(
-                "/api/fork/app/config" to 10_000,
-                "/api/review" to 10_000,
-                "/api/front/latest.jpg" to 10_000,
-                "/ws" to 10_000,
+                "/api/fork/app/config" to 8_000,
+                "/api/review" to 8_000,
+                "/api/front/latest.jpg" to 8_000,
+                "/ws" to 8_000,
                 "/api/fork/app/config" to 30_000,
                 "/api/review" to 30_000,
                 "/api/review" to 30_000,

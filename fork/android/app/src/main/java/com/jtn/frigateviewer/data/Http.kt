@@ -154,7 +154,7 @@ internal const val PING_INTERVAL_SECONDS = 30L
 
 /** Tighter ping and read bounds for the event feed and Cameras outage confirmation requests only. */
 internal const val FEED_PING_INTERVAL_SECONDS = 5L
-internal const val QUICK_READ_TIMEOUT_SECONDS = 10L
+internal const val QUICK_READ_TIMEOUT_SECONDS = 8L
 
 /** SHA-256 of the certificate, as colon-separated uppercase hex like browsers show it. */
 fun certificateFingerprint(certificate: X509Certificate): String =

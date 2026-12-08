@@ -408,7 +408,12 @@ class RemoteAccess(
         val outcome = when {
             externalVpn && !manualStart && url.isNotBlank() -> {
                 connection.close("using another VPN app")
-                if (foreground) withoutTunnel(connection.directProbe(target, routeGeneration)) else TunnelStatus.Inactive
+                if (foreground) {
+                    if (status !in SETTLED) status = TunnelStatus.Checking
+                    withoutTunnel(connection.directProbe(target, routeGeneration))
+                } else {
+                    TunnelStatus.Inactive
+                }
             }
             blocked != null -> {
                 val now = blocked

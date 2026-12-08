@@ -100,6 +100,7 @@ internal class VodPlayback(
     val hidePlaylistTime: Boolean = false,
     private val serverUnreachable: State<Boolean> = mutableStateOf(false),
     private val onRetryAction: (() -> Unit)? = null,
+    private val appendSource: ((String) -> Unit)? = null,
 ) {
     val zoom = ZoomState()
     var error by mutableStateOf<UiText?>(null)
@@ -167,6 +168,19 @@ internal class VodPlayback(
         resumePositionMs?.let(player::seekTo)
         player.prepare()
         player.play()
+    }
+
+    /** Appends [url] to the player's current playlist so playback crosses window ends without stopping. */
+    internal fun appendUrl(url: String) {
+        appendSource?.invoke(url)
+    }
+
+    internal fun isApproachingEnd(prefetchLeadMs: Long, position: Long): Boolean {
+        if (prefetchLeadMs <= 0L || !player.playWhenReady || player.hasNextMediaItem()) return false
+        if (error != null || outagePaused) return false
+        val duration = player.duration
+        val speed = player.playbackParameters.speed.coerceAtLeast(1f)
+        return duration > 0L && duration - position <= (prefetchLeadMs * speed).toLong()
     }
 
     /** Runs any caller retry hook (such as reloading timeline coverage) before retrying playback. */
@@ -300,7 +314,10 @@ internal fun rememberVodPlayback(
     keepFrame: Boolean = true,
     continueAtEnd: () -> Boolean = { false },
     serverUnreachable: Boolean = false,
+    prefetchLeadMs: Long = 0L,
+    onApproachingEnd: (() -> Unit)? = null,
     onEnded: (() -> Unit)? = null,
+    onMediaItemChanged: ((String) -> Unit)? = null,
     onDeferredRewind: (() -> Unit)? = null,
     onRetry: (() -> Unit)? = null,
     onPosition: ((Long) -> Unit)? = null,
@@ -314,6 +331,12 @@ internal fun rememberVodPlayback(
     val deferredRewind by rememberUpdatedState(onDeferredRewind)
     val latestUnreachable = rememberUpdatedState(serverUnreachable)
     val latestRetry by rememberUpdatedState(onRetry)
+    val latestApproachingEnd by rememberUpdatedState(onApproachingEnd)
+    val latestMediaItemChanged by rememberUpdatedState(onMediaItemChanged)
+    val mediaSourceFactory = remember(session.client, exportMp4) {
+        val data = OkHttpDataSource.Factory(session.client)
+        if (exportMp4) ProgressiveMediaSource.Factory(data) else HlsMediaSource.Factory(data)
+    }
     val playback = remember(session.client, playerKey) {
         val builder = ExoPlayer.Builder(context)
             .setAudioAttributes(VideoAudio, true)
@@ -321,6 +344,8 @@ internal fun rememberVodPlayback(
         val player = newPlayer(builder).apply { playWhenReady = resume.playOnResume }
         // Media3's Play button rewinds an ended item before calling play(). At a window boundary,
         // keep the end position so the pending play request continues into the next recording.
+        // Hide track-skip commands for Timeline's internal slices so prefetched windows never
+        // expose playlist-skip controls.
         val viewPlayer = if (timelineCamera == null) {
             player
         } else {
@@ -328,6 +353,18 @@ internal fun rememberVodPlayback(
                 override fun seekToDefaultPosition() {
                     if (playbackState == Player.STATE_ENDED && continueWindow()) deferredRewind?.invoke() else super.seekToDefaultPosition()
                 }
+
+                override fun getAvailableCommands(): Player.Commands = super.getAvailableCommands()
+                    .buildUpon()
+                    .removeAll(
+                        Player.COMMAND_SEEK_TO_NEXT,
+                        Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                        Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                    )
+                    .build()
+
+                override fun isCommandAvailable(command: Int): Boolean =
+                    command !in TIMELINE_HIDDEN_COMMANDS && super.isCommandAvailable(command)
             }
         }
         VodPlayback(
@@ -338,13 +375,20 @@ internal fun rememberVodPlayback(
             hidePlaylistTime = timelineCamera != null,
             serverUnreachable = latestUnreachable,
             onRetryAction = { latestRetry?.invoke() },
+            appendSource = { nextUrl ->
+                val index = player.currentMediaItemIndex
+                if (timelineCamera != null && index > 0) player.removeMediaItems(0, index)
+                player.addMediaSource(mediaSourceFactory.createMediaSource(MediaItem.fromUri(nextUrl)))
+            },
         )
     }
     val player = playback.player
     LaunchedEffect(player, url) {
-        val data = OkHttpDataSource.Factory(session.client)
-        val factory = if (exportMp4) ProgressiveMediaSource.Factory(data) else HlsMediaSource.Factory(data)
-        val source = factory.createMediaSource(MediaItem.fromUri(url))
+        // A prefetched Timeline window already became the active media item seamlessly: keep playing.
+        if (player.currentMediaItem?.localConfiguration?.uri?.toString() == url && player.playerError == null) {
+            return@LaunchedEffect
+        }
+        val source = mediaSourceFactory.createMediaSource(MediaItem.fromUri(url))
         val offset = if (player.currentMediaItem == null) resume.positionMs else 0L
         playback.resetPositions()
         playback.error = null
@@ -391,6 +435,15 @@ internal fun rememberVodPlayback(
                 }
             }
 
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                val uri = mediaItem?.localConfiguration?.uri?.toString() ?: return
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) {
+                    playback.resetPositions()
+                    playback.recordPosition(player.currentPosition)
+                    latestMediaItemChanged?.invoke(uri)
+                }
+            }
+
             override fun onPlayerError(e: PlaybackException) {
                 if (refusesSession(e)) sessionLost()
                 playback.captureRecoveryPosition()
@@ -415,7 +468,7 @@ internal fun rememberVodPlayback(
     val latestEnded by rememberUpdatedState(onEnded)
     // Track playback position for every player so Retry resumes from where it stopped,
     // and report ticks to callers (such as Timeline) that follow playback progress.
-    LaunchedEffect(player, url) {
+    LaunchedEffect(player, url, prefetchLeadMs) {
         while (true) {
             if (player.currentMediaItem?.localConfiguration?.uri.toString() == url) {
                 when {
@@ -423,8 +476,18 @@ internal fun rememberVodPlayback(
                         val position = player.currentPosition
                         playback.recordPosition(position)
                         latestPosition?.invoke(position)
+                        if (latestApproachingEnd != null && playback.isApproachingEnd(prefetchLeadMs, position)) {
+                            latestApproachingEnd?.invoke()
+                        }
                     }
-                    player.finishedPlaying -> latestEnded?.invoke()
+                    player.finishedPlaying -> {
+                        if (player.hasNextMediaItem()) {
+                            player.seekToNextMediaItem()
+                            player.prepare()
+                        } else {
+                            latestEnded?.invoke()
+                        }
+                    }
                 }
             }
             delay(POSITION_INTERVAL_MS)
@@ -782,6 +845,12 @@ private const val POSITION_INTERVAL_MS = 250L
 
 /** Dark enough for white text over a bright picture, light enough to still see it. */
 private const val SCRIM_ALPHA = 0.72f
+
+private val TIMELINE_HIDDEN_COMMANDS = setOf(
+    Player.COMMAND_SEEK_TO_NEXT,
+    Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+    Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+)
 
 // Only network transport error codes belong here; ERROR_CODE_TIMEOUT is a player operation timeout.
 private val UNREACHABLE_PLAYBACK_ERROR_CODES = setOf(
