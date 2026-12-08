@@ -69,6 +69,7 @@ fun <T> RemoteContent(
     state: Remote<T>,
     onRetry: () -> Unit,
     placeholder: (@Composable () -> Unit)? = null,
+    unreachableAsServerOutage: Boolean = true,
     content: @Composable (T) -> Unit,
 ) {
     when (state) {
@@ -79,7 +80,7 @@ fun <T> RemoteContent(
             val certificate = state.failure == Failure.CertificateRejected
             val title = when {
                 certificate -> state.text.resolve()
-                state.failure.isUnreachable -> stringResource(R.string.status_cant_reach)
+                state.failure.isUnreachable && unreachableAsServerOutage -> stringResource(R.string.status_cant_reach)
                 else -> stringResource(R.string.rev_load_failed)
             }
             EmptyState(

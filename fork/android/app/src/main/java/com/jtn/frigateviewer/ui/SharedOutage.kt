@@ -25,15 +25,15 @@ internal fun ObserveSharedOutage(vm: AppViewModel, onConnectedRecovery: () -> Un
         val signal = vm.feed.confirmedOutageSignal
         if (signal != 0 && signal != handledSignal) {
             handledSignal = signal
-            val serverUnreachable = vm.remoteAccess?.unreachable == true || vm.hasUnreachableGridLoad
+            val serverUnreachable = vm.remoteAccess?.unreachable == true || vm.hasUnreachableCameraLoad
             if (!serverUnreachable && !vm.cameraStatus.refreshing && !vm.startup.reading) {
-                val unconfirmedTimeout = vm.isUnconfirmedCameraTimeout || vm.isUnconfirmedReviewTimeout
+                val unconfirmedTimeout = vm.isUnconfirmedCameraTimeout
                 val routeCheck = if (unconfirmedTimeout) null else vm.remoteAccess?.outage?.reportUnreachable()
                 if (routeCheck == null) {
                     vm.refreshCamerasSilently()
                 } else {
                     routeCheck.join()
-                    val stillUnconfirmed = vm.remoteAccess?.unreachable != true && !vm.hasUnreachableGridLoad
+                    val stillUnconfirmed = vm.remoteAccess?.unreachable != true && !vm.hasUnreachableCameraLoad
                     if (stillUnconfirmed && !vm.cameraStatus.refreshing && !vm.startup.reading) {
                         vm.refreshCamerasSilently()
                     }
@@ -44,7 +44,7 @@ internal fun ObserveSharedOutage(vm: AppViewModel, onConnectedRecovery: () -> Un
     LaunchedEffect(vm, vm.feed.connected) {
         if (vm.feed.connected) {
             val recovering = vm.cameraStatus.cachedAt != null || vm.remoteAccess?.unreachable == true
-            if (!vm.hasUnreachableGridLoad || recovering) vm.remoteAccess?.outage?.clear()
+            if (!vm.hasUnreachableCameraLoad || recovering) vm.remoteAccess?.outage?.clear()
             val recoveryJob = if (recovering) {
                 vm.remoteAccess?.outage?.reportReachable() ?: vm.refreshCamerasSilently()
             } else {
@@ -53,7 +53,6 @@ internal fun ObserveSharedOutage(vm: AppViewModel, onConnectedRecovery: () -> Un
             recoveryJob?.join()
             if (vm.hasUnreachableReviewLoad) {
                 (vm.reviewStore.fetches.pendingCatchUp ?: vm.session?.api?.let(vm.reviewStore::refreshRecent))?.join()
-                if (!vm.hasUnreachableGridLoad) vm.remoteAccess?.outage?.clear()
             }
             latestRecovery()
         }

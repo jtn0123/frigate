@@ -26,7 +26,8 @@ data class PtzInfo(val canMove: Boolean, val canZoom: Boolean, val presets: List
     val any: Boolean get() = canMove || canZoom || presets.isNotEmpty()
 }
 
-suspend fun FrigateApi.profile(): Profile = getJson(url("api/profile"))
+suspend fun FrigateApi.profile(quickRead: Boolean = false): Profile =
+    getBody(url("api/profile"), quickRead = quickRead) { json.decodeFromString<Profile>(it) }
 
 suspend fun FrigateApi.ptzInfo(camera: String): PtzInfo = getBody(url("api/$camera/ptz/info")) { reply ->
     val root = json.parseToJsonElement(reply).jsonObject

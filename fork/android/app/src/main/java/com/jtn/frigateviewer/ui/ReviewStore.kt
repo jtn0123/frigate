@@ -164,8 +164,8 @@ class ReviewStore(
         }
 
     /** Only a complete, current list can confirm an empty camera. */
-    val activityNotice: UiText? get() = activityNotice(reviews, fetches)
-    internal val listNotice get() = activityNotice(listReviews, listFetches)
+    val activityNotice: UiText? get() = activityNotice(reviews, fetches, serverUnreachable = false)
+    internal val listNotice get() = activityNotice(listReviews, listFetches, serverUnreachable = false)
 
     internal val nextExpiryElapsed: Long?
         get() {
@@ -385,11 +385,11 @@ fun adjacentReviews(list: List<ReviewItem>, item: ReviewItem): Pair<ReviewItem?,
     return list.getOrNull(index + 1) to list.getOrNull(index - 1)
 }
 
-private fun activityNotice(rows: Remote<List<ReviewItem>>, source: ReviewFetches): UiText? = when {
+internal fun activityNotice(rows: Remote<List<ReviewItem>>, source: ReviewFetches, serverUnreachable: Boolean): UiText? = when {
     rows is Remote.Loading || (source.refreshing && rows !is Remote.Ready) -> uiText(R.string.status_activity_loading)
-    rows is Remote.Failed -> uiText(if (rows.failure.isUnreachable) R.string.status_cant_reach else R.string.status_activity_failed)
+    rows is Remote.Failed -> uiText(if (serverUnreachable) R.string.status_cant_reach else R.string.status_activity_failed)
     source.status.cachedAt != null -> uiText(
-        if (source.status.lastFailure?.isUnreachable == true) R.string.status_cant_reach else R.string.status_update_failed,
+        if (serverUnreachable) R.string.status_cant_reach else R.string.status_update_failed,
     )
     else -> null
 }

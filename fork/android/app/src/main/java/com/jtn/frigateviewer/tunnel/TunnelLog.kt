@@ -20,7 +20,7 @@ class TunnelLog(
     private val echo: (String) -> Unit = {},
     private val repeatMs: Long = REPEAT_MS,
 ) {
-    class Entry(val at: Long, val text: String) {
+    class Entry(val at: Long, val text: String, val reportText: String = text) {
         internal val id = nextId.incrementAndGet()
         private companion object {
             val nextId = java.util.concurrent.atomic.AtomicLong()
@@ -36,17 +36,18 @@ class TunnelLog(
      */
     val entries: List<Entry> get() = synchronized(list) { list.toList() }
 
-    fun add(text: String) {
+    fun add(text: String, reportDetail: String? = null) {
         val safe = redact(text)
+        val safeReport = reportDetail?.let { redact("$text ($it)") } ?: safe
         val added = synchronized(list) {
             val now = clock()
             val last = list.lastOrNull()
             if (last != null && last.text == safe && now - last.at < repeatMs) return@synchronized false
-            list += Entry(now, safe)
+            list += Entry(now, safe, safeReport)
             if (list.size > capacity) list.removeRange(0, list.size - capacity)
             true
         }
-        if (added) echo(safe)
+        if (added) echo(safeReport)
     }
 
     /** Empties the log, returning what it held so [restore] can put it back. */

@@ -9,6 +9,7 @@ import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Profile
 import com.jtn.frigateviewer.data.Remote
+import com.jtn.frigateviewer.data.profile
 import com.jtn.frigateviewer.tunnel.ObservedOutage
 import com.jtn.frigateviewer.tunnel.RemoteAccess
 import kotlinx.coroutines.CoroutineScope
@@ -123,33 +124,21 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
 
 internal suspend fun FrigateApi.quickConfig() = config(quickRead = true)
 
+internal suspend fun FrigateApi.quickProfile() = profile(quickRead = true)
+
+internal fun AppViewModel.resumeCameraRead(): Job? =
+    refreshCameras(null, silent = (startup.confirmed != null || cameraStatus.cachedAt != null) && !cameraStatus.refreshing)
+
 internal fun AppViewModel.refreshCamerasSilently(): Job? = refreshCameras(null, silent = true)
 
 internal fun AppViewModel.wireOutageSignals(liveFeed: LiveFeed) {
     startup.status.outageSignal = { liveFeed.confirmedOutageSignal }
     reviewStore.fetches.status.outageSignal = { liveFeed.confirmedOutageSignal }
-    var hadCameraOutage = false
-    var hadReviewOutage = false
-    val handleState: (Boolean, Boolean) -> Unit = { isCamera, succeeded ->
-        val cameraUnreachable = cameraStatus.failedResult?.isUnreachable == true && !isUnconfirmedCameraTimeout
-        val reviewUnreachable = reviewStore.fetches.status.failedResult?.isUnreachable == true && !isUnconfirmedReviewTimeout
-        val recoveredFromOutage = succeeded && (
-            (isCamera && hadCameraOutage && !cameraUnreachable) ||
-                (!isCamera && hadReviewOutage && !reviewUnreachable)
-            )
-        hadCameraOutage = cameraUnreachable
-        hadReviewOutage = reviewUnreachable
-        if (recoveredFromOutage) {
-            liveFeed.onServerReachable()
-            if (isCamera && reviewUnreachable) refreshRecentReviews()
-        }
-        remoteAccess?.let { syncObservedOutage(it, succeeded) }
-    }
-    startup.status.onStateChanged = { succeeded -> handleState(true, succeeded) }
-    reviewStore.fetches.status.onStateChanged = { succeeded -> handleState(false, succeeded) }
+    val tracker = OutageRecoveryTracker(this, liveFeed)
+    startup.status.onStateChanged = { succeeded -> tracker.onStateChanged(isCamera = true, succeeded = succeeded) }
+    reviewStore.fetches.status.onStateChanged = { succeeded -> tracker.onStateChanged(isCamera = false, succeeded = succeeded) }
     startup.onEnd = {
-        hadCameraOutage = false
-        hadReviewOutage = false
+        tracker.reset()
         remoteAccess?.outage?.reportObserved(ObservedOutage.NONE)
     }
     val remote = remoteAccess ?: return
@@ -158,10 +147,35 @@ internal fun AppViewModel.wireOutageSignals(liveFeed: LiveFeed) {
     reviewStore.fetches.status.networkGeneration = networkGen
 }
 
+private class OutageRecoveryTracker(private val vm: AppViewModel, private val liveFeed: LiveFeed) {
+    private var hadCameraOutage = false
+    private var hadReviewOutage = false
+
+    fun reset() {
+        hadCameraOutage = false
+        hadReviewOutage = false
+    }
+
+    fun onStateChanged(isCamera: Boolean, succeeded: Boolean) {
+        val cameraUnreachable = vm.cameraStatus.failedResult?.isUnreachable == true && !vm.isUnconfirmedCameraTimeout
+        val reviewUnreachable = vm.reviewStore.fetches.status.failedResult?.isUnreachable == true && !vm.isUnconfirmedReviewTimeout
+        val recoveredFromOutage = succeeded && (
+            (isCamera && hadCameraOutage && !cameraUnreachable) ||
+                (!isCamera && hadReviewOutage && !reviewUnreachable)
+            )
+        hadCameraOutage = cameraUnreachable
+        hadReviewOutage = reviewUnreachable
+        if (recoveredFromOutage) {
+            liveFeed.onServerReachable()
+            if (isCamera && reviewUnreachable) vm.refreshRecentReviews()
+        }
+        vm.remoteAccess?.let { vm.syncObservedOutage(it, succeeded = isCamera && succeeded) }
+    }
+}
+
 internal fun AppViewModel.syncObservedOutage(remote: RemoteAccess, succeeded: Boolean = false) {
     val cameraUnreachable = cameraStatus.failedResult?.isUnreachable == true && !isUnconfirmedCameraTimeout
-    val reviewUnreachable = reviewStore.fetches.status.failedResult?.isUnreachable == true && !isUnconfirmedReviewTimeout
-    if (!cameraUnreachable && !reviewUnreachable) {
+    if (!cameraUnreachable) {
         if (succeeded && cameras is Remote.Ready) {
             remote.outage.observeReachable()
         } else {

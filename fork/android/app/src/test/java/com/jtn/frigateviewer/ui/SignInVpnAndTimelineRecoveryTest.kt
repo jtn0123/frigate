@@ -592,16 +592,17 @@ class SignInVpnAndTimelineRecoveryTest {
         }
         compose.awaitMain { vm.feed.connected && vm.reviews is Remote.Ready && remote.status == TunnelStatus.Home }
 
-        // Only /api/review starts returning 503 while cameras and /ws stay up; one automatic route check runs.
+        // Only /api/review starts returning 503 while cameras and /ws stay up: not a server outage, so zero route checks.
         val checksBeforeOutage = route.checkedWithTunnel.size
         reviewDown.set(true)
         compose.runOnIdle { vm.refreshReviews() }
-        compose.awaitMain { vm.hasUnreachableReviewLoad && route.checkedWithTunnel.size == checksBeforeOutage + 1 }
-        val checksAfterFirst = route.checkedWithTunnel.size
+        compose.awaitMain { vm.hasUnreachableReviewLoad && !vm.refreshingReviews }
+        assertEquals(checksBeforeOutage, route.checkedWithTunnel.size)
         assertEquals(null, vm.cameraStatus.cachedAt)
+        compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
 
         // Open Timeline (which runs ObserveSharedOutage); repeated feed reconnects while Review is still 503
-        // must not re-arm the automatic route check.
+        // must not trigger automatic route checks.
         compose.runOnIdle { vm.nav.push(Overlay.Timeline("street", fixedNow - 6000)) }
         compose.awaitMain { players.size == 1 }
         repeat(3) {
@@ -610,11 +611,10 @@ class SignInVpnAndTimelineRecoveryTest {
             compose.awaitMain { !vm.feed.connected }
             compose.mainClock.advanceTimeBy(3_000)
             compose.awaitMain { wsAttempts.get() >= beforeDrop + 1 && vm.feed.connected }
-            compose.runOnIdle { remote.outage.reportUnreachable() }
             compose.waitForIdle()
             assertEquals(
-                "Feed reconnect must not re-arm automatic route checks while Review still fails",
-                checksAfterFirst,
+                "Feed reconnect must not run automatic route checks while only Review fails",
+                checksBeforeOutage,
                 route.checkedWithTunnel.size,
             )
         }

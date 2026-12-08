@@ -171,9 +171,15 @@ private fun TunnelLogContent(
             ) {
                 item {
                     Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(statusText(remote.status).resolve(), style = MaterialTheme.typography.bodyLarge)
+                        Text(remote.displayStatus.resolve(), style = MaterialTheme.typography.bodyLarge)
                         RouteObservations(remote)
-                        Text(trafficText(remote.stats).resolve(), style = MaterialTheme.typography.bodySmall, color = Palette.TextSecondary)
+                        if (remote.tunnel != null || remote.stats != null) {
+                            Text(
+                                trafficText(remote.stats).resolve(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Palette.TextSecondary,
+                            )
+                        }
                     }
                 }
                 if (entries.isEmpty()) {

@@ -245,7 +245,7 @@ private fun ObserveSettingsOutage(vm: AppViewModel, session: Session) {
     val remote = vm.remoteAccess
     val showingOutage = remote != null && remote.hasNetwork && (
         remote.status == TunnelStatus.ExternalUnavailable ||
-            (remote.observedOutage != ObservedOutage.NONE && (!remote.managesRoute || remote.externalVpn))
+            remote.observedOutage != ObservedOutage.NONE
         )
     LaunchedEffect(vm, session.api, showingOutage) {
         if (!showingOutage) return@LaunchedEffect

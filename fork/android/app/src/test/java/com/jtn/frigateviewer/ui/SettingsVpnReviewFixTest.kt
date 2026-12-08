@@ -156,7 +156,7 @@ class SettingsVpnReviewFixTest {
         compose.awaitMain(what = "Settings slow poll recovers within ~15-20s") {
             remote.status == TunnelStatus.Home && vm.cameraStatus.cachedAt == null
         }
-        compose.awaitText("The server answers directly, so the tunnel is off.")
+        compose.awaitText("Frigate is reachable.")
         assertEquals("No extra route check during Settings slow recovery poll", checksBeforeOutage + 1, route.checkedWithTunnel.size)
         assertTrue(
             "Expected bounded silent camera reads, got ${configCalls.get() - callsBeforeRecover}",
@@ -211,7 +211,7 @@ class SettingsVpnReviewFixTest {
         route.reach = Reach.DIRECT
         compose.mainClock.advanceTimeBy(16_000)
         compose.awaitMain { vm.cameraStatus.cachedAt == null }
-        compose.awaitText("The server answers directly, so the tunnel is off.")
+        compose.awaitText("Frigate is reachable.")
         assertEquals(checksBefore + 1, route.checkedWithTunnel.size)
 
         // Outage B starts on Settings (no route check while on Settings), then user opens Cameras -> gets its one automatic route check.

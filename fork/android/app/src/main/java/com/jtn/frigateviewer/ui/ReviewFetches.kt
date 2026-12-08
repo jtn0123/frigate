@@ -415,6 +415,10 @@ internal fun ReviewStore.headerDetail(trackReviews: Boolean, notice: UiText? = l
     }
 }
 
+internal fun ReviewStore.activityNotice(serverUnreachable: Boolean): UiText? = activityNotice(reviews, fetches, serverUnreachable)
+
+internal fun ReviewStore.listNotice(serverUnreachable: Boolean): UiText? = activityNotice(listReviews, listFetches, serverUnreachable)
+
 private fun ReviewStore.emptyHeaderDetail(counts: ReviewCounts): UiText = when {
     severity == Severity.ALERT && counts.alerts == 0 -> uiText(R.string.rev_empty_alerts)
     severity == Severity.DETECTION && counts.detections == 0 -> uiText(R.string.rev_empty_detections)

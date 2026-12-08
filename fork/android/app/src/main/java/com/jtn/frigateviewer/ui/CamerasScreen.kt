@@ -96,11 +96,11 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
             vm.refreshReviews()
             vm.snapshots.reloadAll()
         }
-        val serverUnreachable = vm.remoteAccess?.unreachable == true || vm.hasUnreachableGridLoad
-        val unconfirmedTimeout = vm.isUnconfirmedCameraTimeout || vm.isUnconfirmedReviewTimeout
+        val serverUnreachable = vm.remoteAccess?.unreachable == true || vm.hasUnreachableCameraLoad
+        val unconfirmedTimeout = vm.isUnconfirmedCameraTimeout
         val confirmOutage: () -> Unit = {
             val needsConfirm = !serverUnreachable && (vm.cameraStatus.cachedAt == null || vm.isUnconfirmedCameraTimeout)
-            if (needsConfirm && !vm.cameraStatus.refreshing) {
+            if (needsConfirm && !vm.cameraStatus.refreshing && !vm.startup.reading) {
                 if (unconfirmedTimeout || vm.remoteAccess?.outage?.reportUnreachable() == null) {
                     vm.refreshCamerasSilently()
                 }
@@ -112,7 +112,7 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
         LaunchedEffect(vm.feed.connected) {
             if (vm.feed.connected) {
                 val recovering = vm.cameraStatus.cachedAt != null || vm.remoteAccess?.unreachable == true
-                if (!vm.hasUnreachableGridLoad || recovering) vm.remoteAccess?.outage?.clear()
+                if (!vm.hasUnreachableCameraLoad || recovering) vm.remoteAccess?.outage?.clear()
                 if (recovering && vm.remoteAccess?.outage?.reportReachable() == null) {
                     vm.refreshCamerasSilently()
                 }
@@ -120,10 +120,9 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
         }
         TabSheet(scrollable = vm.cameras == rejected && vm.remoteAccess?.unreachable == true) {
             if (showCameraRemoteHelp(vm, onRetry = retryAll)) return@TabSheet
-            if (!vm.cameraNoticeHandledByRemoteHelp) ActivityNotice(vm, onRetry = retryAll)
             RemoteContent(vm.cameras, onRetry = retryAll, placeholder = { CameraGridSkeleton(columns) }) { list ->
                 PullToRefreshBox(
-                    isRefreshing = vm.cameraStatus.refreshing || vm.refreshingReviews,
+                    isRefreshing = vm.cameraStatus.refreshing || (vm.refreshingReviews && vm.reviews is Remote.Ready),
                     onRefresh = retryAll,
                 ) {
                     if (list.isEmpty()) {
@@ -160,7 +159,7 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
                                     confirmOutage()
                                 } else if (hadUnreachablePictures) {
                                     hadUnreachablePictures = false
-                                    if (!vm.hasUnreachableGridLoad) {
+                                    if (!vm.hasUnreachableCameraLoad) {
                                         vm.remoteAccess?.outage?.clear()
                                         vm.remoteAccess?.outage?.reportReachable()
                                     }
@@ -225,8 +224,6 @@ internal fun CameraTile(
     val nowMillis = LocalNow.current
     val res = LocalResources.current
     val latestTitle = summary.latest?.title(LocalObjectAttributes.current).orEmpty()
-    val repeatedNotice = activityNotice == uiText(R.string.status_cant_reach) ||
-        activityNotice == uiText(R.string.status_update_failed)
     val activity = summary.latest?.let { latest ->
         stringResource(
             R.string.camera_tile_activity,
@@ -234,9 +231,7 @@ internal fun CameraTile(
             timeAgo(latest.startTime, nowMillis).resolve(),
         )
     } ?: when {
-        repeatedNotice && !hasReviews -> null
-        repeatedNotice -> stringResource(if (capped) R.string.status_no_matches else R.string.camera_tile_no_activity)
-        activityNotice != null -> activityNotice.resolve()
+        activityNotice != null && !hasReviews -> null
         else -> stringResource(if (capped) R.string.status_no_matches else R.string.camera_tile_no_activity)
     }
     // Its picture is out of date, so a screen reader says so as well as the tag on it. Derived,
@@ -298,6 +293,7 @@ internal fun CameraTile(
                 height = snapshotHeight(constraints.maxHeight),
                 modifier = Modifier.fillMaxSize(),
                 contentScale = if (compact) ContentScale.Crop else ContentScale.Fit,
+                showSpinner = !outage,
                 showStaleLabel = showPictureAge,
             )
         } else {
@@ -408,11 +404,16 @@ internal fun cachedStatusText(updatedAt: Long, unreachable: Boolean, failed: Boo
 }
 
 @Composable
-internal fun CachedStatusLine(status: RefreshStatus, updatedAt: Long, onRetry: () -> Unit) {
+internal fun CachedStatusLine(
+    status: RefreshStatus,
+    updatedAt: Long,
+    unreachable: Boolean = status.lastFailure?.isUnreachable == true,
+    onRetry: () -> Unit,
+) {
     RetryLine(
         cachedStatusText(
             updatedAt = updatedAt,
-            unreachable = status.lastFailure?.isUnreachable == true,
+            unreachable = unreachable,
             failed = status.lastFailure != null,
         ),
         Modifier.padding(horizontal = 16.dp),
@@ -430,12 +431,12 @@ internal fun CachedUpdateLine(message: Int, updatedAt: Long, onRetry: () -> Unit
 }
 
 @Composable
-internal fun ActivityNotice(vm: AppViewModel, onRetry: () -> Unit = vm::refreshReviews) {
+internal fun ActivityNotice(vm: AppViewModel, serverUnreachable: Boolean = false, onRetry: () -> Unit = vm::refreshReviews) {
     val cachedAt = vm.reviewStore.cachedAt
     if (cachedAt != null) {
-        CachedStatusLine(vm.reviewStore.fetches.status, cachedAt, onRetry)
+        CachedStatusLine(vm.reviewStore.fetches.status, cachedAt, unreachable = serverUnreachable, onRetry = onRetry)
     } else {
-        vm.reviewStore.activityNotice?.let { ActivityNotice(it, onRetry) }
+        vm.reviewStore.activityNotice(serverUnreachable)?.let { ActivityNotice(it, onRetry) }
     }
 }
 

@@ -77,9 +77,9 @@ internal class TunnelConnection(
         val resolved = resolved(text, preferIpv6)
         val hosts = resolved.peers.map { it.endpoint.get().host }
         if (skipUnchanged && hosts == endpoints) return false
-        log.add("Endpoint family: ${hosts.map(::endpointFamily).distinct().joinToString()}")
+        log.add("VPN server address: ${hosts.map(::endpointFamily).distinct().joinToString()}")
         requireStartAllowed(mayStart)
-        close("validating a fresh VPN endpoint")
+        close("trying a refreshed VPN address")
         val now = clock()
         if (now < restartSettlesAt) delay(restartSettlesAt - now)
         requireStartAllowed(mayStart)
@@ -121,8 +121,7 @@ internal class TunnelConnection(
     suspend fun directProbe(target: ProbeTarget, generation: Int): Probe {
         val started = clock()
         val probe = route.check(target.baseUrl, config != null, target.fingerprint)
-        log.add("Direct check: ${probe.detail}")
-        log.add("Direct check took ${clock() - started} ms, route $generation")
+        log.add("Direct check: ${probe.detail}", reportDetail = "${clock() - started} ms, route $generation")
         return probe
     }
 

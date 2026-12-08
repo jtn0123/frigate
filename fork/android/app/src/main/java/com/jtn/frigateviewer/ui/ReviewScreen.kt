@@ -99,7 +99,8 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
     ObserveSharedOutage(vm)
     val sharedOutage = vm.remoteAccess?.unreachable == true || vm.hasUnreachableCameraLoad
     val unconfirmedListTimeout = source.status.isUnconfirmedTimeout(vm.feed) && !sharedOutage
-    val listNotice = store.listNotice.takeUnless { unconfirmedListTimeout && store.listReviews is Remote.Ready }
+    val listNotice = store.listNotice(serverUnreachable = sharedOutage)
+        .takeUnless { unconfirmedListTimeout && store.listReviews is Remote.Ready }
     val effectiveNotice = listNotice ?: if (sharedOutage) uiText(R.string.status_cant_reach) else null
     val items = vm.filteredReviews
     // Counted once per change of the list or filters, not each minute as the times move on.
@@ -178,7 +179,7 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
                 val bannerAt = cachedAt ?: store.lastSyncedAt.takeIf { sharedOutage }
                 val now = maxOf(LocalNow.current, source.lastFailedAt ?: 0L)
                 val updatedAt = bannerAt ?: now
-                val unreachable = sharedOutage || source.status.lastFailure?.isUnreachable == true
+                val unreachable = sharedOutage
                 val failed = sharedOutage || source.status.lastFailure != null
                 CompositionLocalProvider(LocalNow provides now) {
                     RetryLine(
@@ -188,7 +189,12 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
                     )
                 }
             }
-            RemoteContent(reviews, onRetry = refresh, placeholder = { ReviewListSkeleton() }) {
+            RemoteContent(
+                reviews,
+                onRetry = refresh,
+                placeholder = { ReviewListSkeleton() },
+                unreachableAsServerOutage = sharedOutage,
+            ) {
                 PullToRefreshBox(isRefreshing = source.refreshing, onRefresh = refresh, modifier = Modifier.weight(1f)) {
                     val byDay = remember(items) { items.groupBy { localDate(it.startTime) } }
                     val list = rememberLazyListState()
@@ -226,7 +232,12 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
                             }
                         }
                         if (source.pageLimitReached) {
-                            item { ShowOlderFooter(source) { source.showOlder(session.api) } }
+                            item {
+                                ShowOlderFooter(source, sharedOutage) {
+                                    source.showOlder(session.api)
+                                    if (vm.hasUnreachableCameraLoad) vm.refreshCamerasSilently()
+                                }
+                            }
                         }
                     }
                 }
@@ -375,10 +386,10 @@ private fun ReviewEmpty(vm: AppViewModel, modifier: Modifier) {
 }
 
 @Composable
-private fun ShowOlderFooter(source: ReviewFetches, onShowOlder: () -> Unit) {
+private fun ShowOlderFooter(source: ReviewFetches, serverUnreachable: Boolean, onShowOlder: () -> Unit) {
     val failure = source.olderFailure
     if (failure != null) {
-        val message = if (failure.isUnreachable) {
+        val message = if (serverUnreachable && failure.isUnreachable) {
             stringResource(R.string.status_cant_reach)
         } else {
             stringResource(R.string.review_show_older_failed)

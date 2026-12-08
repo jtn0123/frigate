@@ -332,7 +332,7 @@ class OutageSpeedAndRouteTest {
     }
 
     @Test
-    fun reviewOnlyUnreachableHidesLiveBadgesWhileNoticeShows() {
+    fun reviewOnlyUnreachableKeepsCamerasLiveAndShowsReviewOnlyNotice() {
         val reviewDown = AtomicBoolean(false)
         val vm = compose.showApp(server.server, temp.root, scope) { request ->
             when (request.url.encodedPath) {
@@ -347,9 +347,13 @@ class OutageSpeedAndRouteTest {
 
         reviewDown.set(true)
         compose.runOnIdle { vm.refreshReviews() }
-        compose.awaitText("Can't reach Frigate")
-        compose.onNodeWithText("PERSON +1", useUnmergedTree = true).assertDoesNotExist()
-        compose.onNodeWithText("MOTION", useUnmergedTree = true).assertDoesNotExist()
+        compose.awaitMain { vm.reviewStore.cachedAt != null && !vm.refreshingReviews }
+        compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("PERSON +1", useUnmergedTree = true).assertIsDisplayed()
+
+        compose.runOnIdle { vm.nav.tab = Tab.REVIEW }
+        compose.awaitText("Couldn't update", substring = true)
+        compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
     }
 
     @Test

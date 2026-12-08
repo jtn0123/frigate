@@ -5,6 +5,9 @@
     <string name="wg_android_settings">Open Android VPN settings</string>
     <string name="wg_external_unavailable">Frigate is unreachable. Check your VPN connection.</string>
     <string name="wg_external_check_vpn">Check your VPN connection.</string>
+    <string name="wg_external_reachable">Frigate is reachable.</string>
+    <string name="wg_external_reachable_vpn">Frigate is reachable through your VPN.</string>
+    <string name="wg_external_checking">Checking whether Frigate is reachable…</string>
     <string name="wg_no_handshake">The VPN server has not answered yet.</string>
     <string name="wg_peer_only">The VPN server answered, but Frigate is unreachable.</string>
     <string name="wg_peer_only_short">The VPN server answered, but Frigate did not.</string>
@@ -17,11 +20,10 @@
     <string name="wg_no_store">WiFiman and its store page could not be opened.</string>
     <string name="wg_handshake">VPN server answered</string>
     <string name="wg_reached">Frigate answered</string>
-    <string name="wg_sign_in">Server requires a login</string>
     <string name="wg_session_login">Saved sign-in expired. Sign in again.</string>
     <string name="wg_picture">Camera picture loaded</string>
     <string name="wg_start_anyway">Start the tunnel anyway</string>
     <string name="wg_start_anyway_detail">Use WireGuard for this visit, even if the server answers directly.</string>
     <string name="wg_start_anyway_detail_other_vpn">Use WireGuard for this visit, even if the server answers directly. Android may disconnect your other VPN.</string>
-    <string name="wg_inactive">Route checks resume when the app opens.</string>
+    <string name="wg_inactive">Connection checks resume when the app opens.</string>
 </resources>

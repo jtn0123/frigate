@@ -34,7 +34,6 @@ import com.jtn.frigateviewer.data.StorageState
 import com.jtn.frigateviewer.data.cleartextAccess
 import com.jtn.frigateviewer.data.freshProfile
 import com.jtn.frigateviewer.data.motionActivity
-import com.jtn.frigateviewer.data.profile
 import com.jtn.frigateviewer.data.ptzInfo
 import com.jtn.frigateviewer.data.remote
 import com.jtn.frigateviewer.data.review
@@ -185,7 +184,7 @@ class AppViewModel(
 
     private val profiles = CameraProfile(sessionScope, controls::loadRole) { api ->
         val account = savedSettings.username
-        load { remoteAccess.onCameraRoute(api::profile) }.forAccount(account)
+        load { remoteAccess.onCameraRoute(api::quickProfile) }.forAccount(account)
     }
 
     /** Searching past the last 24 hours; kept while its results are opened. */
@@ -583,8 +582,6 @@ class AppViewModel(
 
     fun refreshCameras(): Job? = refreshCameras(null)
 
-    private fun resumeCameraRead() = refreshCameras(null, silent = startup.confirmed != null && !cameraStatus.refreshing)
-
     internal fun refreshCameras(verified: LoginConfig?, silent: Boolean = false): Job? {
         val api = session?.api
         val path = checks.route()
@@ -608,9 +605,9 @@ class AppViewModel(
         cameraRefreshPending = !path.isSettled || authState != AuthState.READY
         if (cameraRefreshPending) return null
         return sessionScope.launch {
+            val pendingProfile = if (startup.cameras is Remote.Ready) profiles.load(api) else null
             val config = verified?.onRoute(path)?.let { Remote.Ready(it) } ?: remote { remoteAccess.onCameraRoute(api::quickConfig) }
-            // A role limited to some cameras would only get 403s from the others.
-            val profile = if (startup.needsProfile(config)) profiles.load(api).await() else null
+            val profile = if (startup.needsProfile(config)) (pendingProfile ?: profiles.load(api)).await() else null
             if (read != cameraRead) return@launch
             if (path != checks.route()) {
                 refreshCameras(null, silent)
@@ -722,7 +719,7 @@ class AppViewModel(
         profiles.reset()
         // Read at once for the controls, even when the camera list cannot be.
         session?.let { profiles.load(it.api) }
-        refreshCameras(verified)
+        refreshCameras(verified, silent = cached != null)
         refreshReviews()
         loadVersion()
         session?.let { nav.resumeReview(reviewStore, it) }

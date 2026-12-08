@@ -182,9 +182,10 @@ class TimelineReviewOutageTest {
         assertEquals("Confirming read must actually run on WS-only outage", configsBeforeDrop + 1, configCalls.get())
         compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
 
-        // Two consecutive Review timeouts confirm the outage and show the single notice.
+        // Two consecutive Review timeouts while cameras are reachable show Review's own notice, not "Can't reach Frigate".
         compose.runOnIdle { vm.reviewStore.fetches.status.finish(vm.reviews, Remote.Failed(Failure.Timeout)) }
-        compose.awaitText("Can't reach Frigate")
+        compose.awaitText("Couldn't update", substring = true)
+        compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
         compose.onAllNodesWithText("Retry").assertCountEquals(1)
     }
 

@@ -435,7 +435,7 @@ class RemoteAccess(
         val key = route.networkKey(connection.config != null)
         val cached = if (reopening && !otherVpnOn) evidence.recent(key) else null
         reopening = false
-        if (cached != null) log.add("Reusing recent route evidence on this network")
+        if (cached != null) log.add("Using recent connection check on this network")
         val probe = cached ?: connection.directProbe(target, routeGeneration)
         // A VPN that took over from the tunnel explains why it was stopped.
         if (probe.otherVpn) stoppedOutside = false
@@ -470,7 +470,14 @@ class RemoteAccess(
                 connection.resetWait()
             }
         }
-        if (status != next) WITHOUT_TUNNEL[next]?.let(log::add)
+        if (status != next) {
+            val message = if (externalVpn && next == TunnelStatus.OtherVpn) {
+                "Reached through another VPN"
+            } else {
+                WITHOUT_TUNNEL[next]
+            }
+            message?.let(log::add)
+        }
         val path = next.directPath
         if (path != null && probe.reach == Reach.DIRECT) {
             observations.ready(probe.answer, path)

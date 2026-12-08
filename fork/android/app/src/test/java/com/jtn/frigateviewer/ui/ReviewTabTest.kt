@@ -177,12 +177,12 @@ class ReviewTabTest {
         } finally {
             release.countDown()
         }
-        compose.awaitText("Today · Can't reach Frigate")
+        compose.awaitText("Today · Activity unavailable")
         previous.performClick()
-        compose.awaitText("Yesterday · Can't reach Frigate")
+        compose.awaitText("Yesterday · Activity unavailable")
         val next = compose.onNodeWithContentDescription("Next recorded day")
         next.performClick()
-        compose.awaitText("Today · Can't reach Frigate")
+        compose.awaitText("Today · Activity unavailable")
         next.performClick()
         compose.awaitText("Nothing in the last 24 hours.")
         next.assertIsNotEnabled()

@@ -326,7 +326,13 @@ class CamerasOutagePolishTest {
         }
         compose.awaitMain { vm.reviewStore.fetches.status.lastFailure == Failure.Offline }
         assertEquals(beforeGen, vm.reviewStore.fetches.status.failureNetworkGeneration)
-        compose.awaitText("Can't reach Frigate", substring = true)
+        compose.waitForIdle()
+        compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Open WiFiman").assertDoesNotExist()
+        compose.onNodeWithText("Check your VPN connection.").assertDoesNotExist()
+        compose.runOnIdle { vm.nav.tab = Tab.REVIEW }
+        compose.awaitText("Couldn't update", substring = true)
+        compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Open WiFiman").assertDoesNotExist()
         compose.onNodeWithText("Check your VPN connection.").assertDoesNotExist()
     }

@@ -347,7 +347,7 @@ class RemoteAccessSettingsTest {
         remote.foreground()
         compose.setContent { Column { RemoteAccessSettings(remote, onShowLog = {}) } }
         compose.onNodeWithText("Use another VPN app").performClick()
-        compose.awaitText("The server answers through another VPN, so the tunnel is off.")
+        compose.awaitText("Frigate is reachable through your VPN.")
         compose.onNodeWithText("Retry").assertDoesNotExist()
         route.reach = Reach.NOT_DIRECT
         compose.runOnIdle { remote.check() }
