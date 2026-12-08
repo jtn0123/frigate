@@ -294,7 +294,7 @@ private fun AuthHistory(vm: AppViewModel) {
                         )
                     } else {
                         val clock = remember { DateFormat.getTimeInstance() }
-                        entries.forEach { Text("${clock.format(Date(it.at))}  ${it.text}", style = MonoSmall) }
+                        entries.forEach { Text("${clock.format(Date(it.at))}  ${authEventText(it.text).resolve()}", style = MonoSmall) }
                     }
                 }
             },
@@ -308,6 +308,7 @@ private fun AuthHistory(vm: AppViewModel) {
                                 "App ${BuildConfig.VERSION_NAME} (${BuildConfig.BUILD_TYPE})",
                                 "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), ${Build.MANUFACTURER} ${Build.MODEL}",
                             ),
+                            resources = res,
                         )
                         context.getSystemService(ClipboardManager::class.java)
                             .setPrimaryClip(ClipData.newPlainText(res.getString(R.string.auth_history_report_title), report))

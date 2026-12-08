@@ -46,11 +46,11 @@ internal class TimelineClock private constructor(
     /** Milliseconds of playable media in the playlist after any [clipStartMs] trim. */
     val totalMs: Long = (rawTotalMs - this.clipStartMs).coerceAtLeast(0L)
 
-    /** Unclipped keyframe lead-in before the first clip's wall start, or 0 if clipping would leave no playable clip. */
+    /** Unclipped keyframe lead-in before the first clip's wall start, or 0 below the clip threshold or if too little media remains. */
     val initialLeadInMs: Long
         get() {
             val lead = (clips.firstOrNull()?.leadInMs?.minus(clipStartMs) ?: 0L).coerceAtLeast(0L)
-            return if (lead > 0L && totalMs - lead >= MIN_CLIP_MS) lead else 0L
+            return if (lead >= MIN_CLIP_LEAD_IN_MS && totalMs - lead >= MIN_CLIP_MS) lead else 0L
         }
 
     /** The same playlist with its first [startMs] milliseconds clipped off. */
@@ -148,6 +148,9 @@ internal class TimelineClock private constructor(
 
         /** The server leaves out a clip shorter than this, too short for a frame. */
         const val MIN_CLIP_MS = 100L
+
+        /** Tiny lead-ins (rounding drift or a couple of frames) stay unclipped so crossings remain gapless. */
+        const val MIN_CLIP_LEAD_IN_MS = 150L
 
         fun buildClips(from: Long, to: Long, spans: List<RecordingSpan>): BuiltClips {
             var offset = 0L

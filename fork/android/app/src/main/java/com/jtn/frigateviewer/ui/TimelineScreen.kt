@@ -558,13 +558,25 @@ private fun TimelinePlayback(
         when (result) {
             is CoverageLookup.Playable -> {
                 val keepClip = result.clock.from == playFrom && result.clock.to == playTo
-                val next = if (keepClip) result.clock.withClipStart(playClipStartMs) else result.clock
+                val validatedClipStartMs = when {
+                    !keepClip -> 0L
+                    result.clock.isLinear -> playClipStartMs
+                    playClipStartMs == 0L -> 0L
+                    else -> minOf(playClipStartMs, result.clock.initialLeadInMs)
+                }
+                val next = if (validatedClipStartMs > 0L && !result.clock.isLinear) {
+                    result.clock.withClipStart(validatedClipStartMs)
+                } else {
+                    result.clock
+                }
                 if (!next.isLinear) preferLatest = false
                 coverageFailure = if (next.isLinear) lastFailure ?: Failure.Other else null
                 clock = next
                 gap = null
-                if (!scrubbing && (next.from != playFrom || at.longValue == playFrom)) at.longValue = next.wallAt(0).toLong()
-                if (!keepClip) playClipStartMs = 0L
+                val clipChanged = validatedClipStartMs != playClipStartMs
+                val resetPlayhead = next.from != playFrom || at.longValue == playFrom || clipChanged
+                if (!scrubbing && resetPlayhead) at.longValue = next.wallAt(0).toLong()
+                if (clipChanged) playClipStartMs = validatedClipStartMs
                 playFrom = next.from
                 playTo = next.to
             }
@@ -572,7 +584,6 @@ private fun TimelinePlayback(
                 preferLatest = false
                 coverageFailure = null
                 clock = null
-                playClipStartMs = 0L
                 gap = result
             }
         }

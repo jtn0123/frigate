@@ -148,6 +148,14 @@ class TimelineClockTest {
         assertEquals(0L, linear.withClipStart(4_750L).clipStartMs)
         val allLeadIn = TimelineClock(1004, 1005, listOf(span(1004.0, 1004.05, 5_000)))
         assertEquals(0L, allLeadIn.initialLeadInMs)
+
+        // Lead-in threshold (150 ms): tiny rounding/frame jitter stays unclipped; >= 150 ms clips.
+        val zeroLeadIn = TimelineClock(1004, 1020, listOf(span(1004.0, 1014.0, 10_000)))
+        assertEquals(0L, zeroLeadIn.initialLeadInMs)
+        val belowThreshold = TimelineClock(1004, 1020, listOf(span(1004.0, 1013.851, 10_000)))
+        assertEquals(0L, belowThreshold.initialLeadInMs)
+        val atThreshold = TimelineClock(1004, 1020, listOf(span(1004.0, 1013.85, 10_000)))
+        assertEquals(150L, atThreshold.initialLeadInMs)
     }
 
     @Test

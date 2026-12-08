@@ -417,7 +417,6 @@ class AppViewModelTest : ViewerSessionFixture() {
         assertEquals("jwt1", store.settings.awaitValue("saved settings").token)
         val history = vm.authHistory.entries.joinToString { it.reportText }
         assertTrue("SNAPSHOT 401" in history)
-        assertFalse(vm.authHistory.entries.any { "SNAPSHOT 401" in it.text })
         listOf("Cookie", "jwt1", "frigate_token", "secret_query", "hidden", "admin").forEach { assertFalse(it in history) }
     }
 
