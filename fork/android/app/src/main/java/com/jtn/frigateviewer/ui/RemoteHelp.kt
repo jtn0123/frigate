@@ -49,6 +49,7 @@ import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.Camera
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.Remote
+import com.jtn.frigateviewer.tunnel.ObservedOutage
 import com.jtn.frigateviewer.tunnel.OriginAnswer
 import com.jtn.frigateviewer.tunnel.RemoteAccess
 import com.jtn.frigateviewer.tunnel.TunnelStatus
@@ -77,7 +78,7 @@ internal val AppViewModel.hasUnreachableReviewLoad: Boolean
         (reviews as? Remote.Failed)?.failure?.isUnreachable == true
 
 internal val AppViewModel.hasUnreachableGridLoad: Boolean
-    get() = hasUnreachableCameraLoad || hasUnreachableReviewLoad
+    get() = hasUnreachableCameraLoad
 
 private val Failure?.isTransportUnreachable: Boolean
     get() = this != null && isUnreachable && this !is Failure.Http
@@ -85,21 +86,10 @@ private val Failure?.isTransportUnreachable: Boolean
 internal val AppViewModel.hasTransportUnreachableOnCurrentNetwork: Boolean
     get() {
         val networkGen = remoteAccess?.networkGeneration ?: 0
-        val cameraTransport = !isUnconfirmedCameraTimeout &&
+        return !isUnconfirmedCameraTimeout &&
             cameraStatus.failedResult.isTransportUnreachable &&
             cameraStatus.failureNetworkGeneration == networkGen
-        val reviewTransport = !isUnconfirmedReviewTimeout &&
-            reviewStore.fetches.status.failedResult.isTransportUnreachable &&
-            reviewStore.fetches.status.failureNetworkGeneration == networkGen
-        return cameraTransport || reviewTransport
     }
-
-internal val AppViewModel.cameraNoticeHandledByRemoteHelp: Boolean
-    get() = cameraStatus.cachedAt != null ||
-        cameras is Remote.Failed ||
-        remoteAccess?.unreachable == true ||
-        hasUnreachableReviewLoad ||
-        isUnconfirmedReviewTimeout
 
 @Composable
 internal fun showCameraRemoteHelp(vm: AppViewModel, onRetry: () -> Unit = vm::refreshCameras): Boolean {
@@ -153,9 +143,8 @@ internal fun showCameraRemoteHelp(vm: AppViewModel, onRetry: () -> Unit = vm::re
         }
         return showOnlyRoute
     }
-    val reviewUnreachable = vm.hasUnreachableReviewLoad
     if (cachedAt != null) {
-        val unreachable = remote?.unreachable == true || vm.hasUnreachableGridLoad
+        val unreachable = remote?.unreachable == true || vm.hasUnreachableCameraLoad
         val unconfirmedTimeout = vm.isUnconfirmedCameraTimeout && !unreachable
         val refreshingClean = vm.cameraStatus.lastFailure == null && (vm.cameraStatus.refreshing || vm.startup.reading)
         if (unconfirmedTimeout) {
@@ -178,7 +167,7 @@ internal fun showCameraRemoteHelp(vm: AppViewModel, onRetry: () -> Unit = vm::re
             val text = cachedStatusText(
                 updatedAt = cachedAt,
                 unreachable = unreachable,
-                failed = vm.cameraStatus.lastFailure != null || reviewUnreachable,
+                failed = vm.cameraStatus.lastFailure != null,
             )
             CompactCameraNotice(
                 text = text,
@@ -190,15 +179,9 @@ internal fun showCameraRemoteHelp(vm: AppViewModel, onRetry: () -> Unit = vm::re
                 onRouteResult = retryAfterRoute,
             )
         }
-    } else if (cameras != null && (remote?.unreachable == true || reviewUnreachable)) {
-        val reviewCachedAt = vm.reviewStore.cachedAt
-        val text = if (reviewCachedAt != null) {
-            cachedStatusText(updatedAt = reviewCachedAt, unreachable = true, failed = true)
-        } else {
-            stringResource(R.string.status_cant_reach)
-        }
+    } else if (cameras != null && remote?.unreachable == true) {
         CompactCameraNotice(
-            text = text,
+            text = stringResource(R.string.status_cant_reach),
             unreachable = true,
             remote = remote,
             allowWiFiman = allowWiFiman,
@@ -391,7 +374,7 @@ internal fun RouteHelp(
                 remote.status == TunnelStatus.OtherVpn
             ) ->
             uiText(R.string.wg_external_check_vpn).takeIf { allowWiFiman && remote.canOfferWiFiman }
-        remote.status != TunnelStatus.NotSetUp -> statusText(remote.status)
+        remote.status != TunnelStatus.NotSetUp -> remote.displayStatus
         else -> null
     }
     status?.let {
@@ -554,9 +537,9 @@ internal fun TunnelIdlePreference(remote: RemoteAccess) {
 
 @Composable
 internal fun RouteObservations(remote: RemoteAccess) {
+    val inOutage = remote.observedOutage != ObservedOutage.NONE || remote.unreachable
     if (remote.stats?.lastHandshakeMs != null) Text(stringResource(R.string.wg_handshake))
-    if (remote.observations.originAnswer != OriginAnswer.UNREACHED) Text(stringResource(R.string.wg_reached))
-    if (remote.observations.originAnswer == OriginAnswer.SIGN_IN) Text(stringResource(R.string.wg_sign_in))
+    if (!inOutage && remote.observations.originAnswer != OriginAnswer.UNREACHED) Text(stringResource(R.string.wg_reached))
     if (remote.observations.signInRequired) Text(stringResource(R.string.wg_session_login))
-    if (remote.observations.pictureLoaded) Text(stringResource(R.string.wg_picture))
+    if (!inOutage && remote.observations.pictureLoaded) Text(stringResource(R.string.wg_picture))
 }

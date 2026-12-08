@@ -56,7 +56,7 @@ internal class RouteObservations(private val log: TunnelLog) {
 
     fun sessionRefused() {
         signInRequired = true
-        log.add("Saved sign-in expired, route $routeGeneration")
+        log.add("Saved sign-in expired", reportDetail = "route $routeGeneration")
     }
 
     var pictureLoaded by mutableStateOf(false)
@@ -67,7 +67,7 @@ internal class RouteObservations(private val log: TunnelLog) {
     fun picture(generation: Int) {
         if (routeReady && generation == routeGeneration && !pictureLoaded) {
             pictureLoaded = true
-            log.add("Picture loaded, route $generation")
+            log.add("Camera picture loaded", reportDetail = "route $generation")
         }
     }
 
@@ -109,10 +109,10 @@ internal class RouteObservations(private val log: TunnelLog) {
         if (lastPath != path || !routeReady) {
             beginChange()
             readyGeneration = routeGeneration
-            log.add("Frigate reached, route $routeGeneration")
+            val detail = if (answer == OriginAnswer.SIGN_IN) "route $routeGeneration, login-protected" else "route $routeGeneration"
+            log.add("Frigate answered", reportDetail = detail)
         }
         lastPath = path
         originAnswer = answer
-        if (answer == OriginAnswer.SIGN_IN) log.add("Server requires a login")
     }
 }

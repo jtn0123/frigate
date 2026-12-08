@@ -356,8 +356,9 @@ private fun CameraActivity(vm: AppViewModel, session: Session, camera: Camera, i
                 Modifier.padding(start = 20.dp, end = 16.dp, top = 14.dp, bottom = 6.dp),
             )
         }
-        if (vm.reviewStore.activityNotice != null) {
-            item { ActivityNotice(vm) }
+        val serverUnreachable = vm.remoteAccess?.unreachable == true || vm.hasUnreachableCameraLoad
+        if (vm.reviewStore.activityNotice(serverUnreachable) != null) {
+            item { ActivityNotice(vm, serverUnreachable = serverUnreachable) }
         } else if (pageLimit != null) {
             item { InfoNotice(pageLimit.resolve()) }
         } else if (events.isEmpty()) {

@@ -24,7 +24,7 @@ internal class CameraStartup(private val cache: StartupCache, initial: Snapshots
     var confirmed by mutableStateOf<List<Camera>?>(null)
         private set
     val status = RefreshStatus()
-    var reading = false
+    var reading by mutableStateOf(false)
         private set
     var cameras by mutableStateOf<Remote<List<Camera>>>(Remote.Loading)
         private set
@@ -42,6 +42,7 @@ internal class CameraStartup(private val cache: StartupCache, initial: Snapshots
             Remote.Loading
         } else {
             status.restore(cached.updatedAt)
+            snapshots.preload(cached.cameras.filter { it.enabled }.map { it.name }, scope)
             Remote.Ready(cached.cameras)
         }
     }
@@ -94,7 +95,7 @@ internal class CameraStartup(private val cache: StartupCache, initial: Snapshots
         if (cachedAt == null) {
             retryDelay = FIRST_RETRY_MS
         } else {
-            if (foreground) scheduleRetry()
+            if (foreground) scheduleRetry(configFailed = config is Remote.Failed)
             if (previous == cameras) return
         }
         val list = (cameras as? Remote.Ready)?.value
@@ -115,11 +116,13 @@ internal class CameraStartup(private val cache: StartupCache, initial: Snapshots
         else -> Remote.Loading
     }
 
-    private fun scheduleRetry() {
-        val wait = retryDelay
-        retryDelay = (wait * 2).coerceAtMost(30_000L)
+    private fun scheduleRetry(configFailed: Boolean) {
+        val confirmingColdStart =
+            configFailed && confirmed == null && status.lastFailure == Failure.Timeout && status.consecutiveTimeouts == 1
+        val wait = if (confirmingColdStart) 0L else retryDelay
+        if (!confirmingColdStart) retryDelay = (wait * 2).coerceAtMost(30_000L)
         retryJob = scope?.launch {
-            delay(wait)
+            if (wait > 0L) delay(wait)
             retry()
         }
     }

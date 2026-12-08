@@ -41,6 +41,7 @@ private fun StringBuilder.reportBody(
     about.forEach(::appendLine)
     appendLine()
     appendLine("Status: ${describeStatus(remote.status)}")
+    if (remote.observedOutage != ObservedOutage.NONE) appendLine("Observed outage: ${remote.observedOutage}")
     val tunnel = remote.tunnel
     appendLine(
         "Tunnel: ${if (tunnel == null) "none imported" else "\"${redact(tunnel.name)}\", turned ${if (tunnel.enabled) "on" else "off"}"}",
@@ -59,10 +60,14 @@ private fun StringBuilder.reportBody(
         val handshake = stats.lastHandshakeMs?.let { "${(now - it) / MS_PER_S} s ago" } ?: "never"
         appendLine("Traffic: sent ${stats.sentBytes} bytes, received ${stats.receivedBytes} bytes, last handshake $handshake")
     }
+    appendReportLog(remote, libraryLines)
+}
+
+private fun StringBuilder.appendReportLog(remote: RemoteAccess, libraryLines: List<String>) {
     appendLine()
     appendLine("Log:")
     val clock = SimpleDateFormat("HH:mm:ss", Locale.US)
-    remote.log.entries.forEach { appendLine("${clock.format(Date(it.at))}  ${it.text}") }
+    remote.log.entries.forEach { appendLine("${clock.format(Date(it.at))}  ${it.reportText}") }
     if (libraryLines.isNotEmpty()) {
         appendLine()
         appendLine("WireGuard:")

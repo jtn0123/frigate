@@ -254,7 +254,7 @@ class OutageRecoveryTest {
         val down = AtomicBoolean(false)
         val vm = compose.showApp(server.server, temp.root, scope) { request ->
             when (request.url.encodedPath) {
-                "/api/fork/app/config" -> json(config)
+                "/api/fork/app/config" -> if (down.get()) json("{}", 503) else json(config)
                 "/api/review" -> if (down.get()) json("{}", 503) else json(alert)
                 else -> null
             }
@@ -264,7 +264,7 @@ class OutageRecoveryTest {
 
         down.set(true)
         compose.runOnIdle { vm.refreshReviews() }
-        compose.awaitMain { vm.reviewStore.cachedAt != null && !vm.refreshingReviews }
+        compose.awaitMain { vm.cameraStatus.cachedAt != null && vm.reviewStore.cachedAt != null && !vm.refreshingReviews }
         compose.onNodeWithText("Last 24 hours · 1 to review").assertIsDisplayed()
         compose.onAllNodesWithText("Can't reach Frigate").assertCountEquals(1)
         compose.onNodeWithText("Can't reach Frigate").assertIsDisplayed()
@@ -278,11 +278,16 @@ class OutageRecoveryTest {
         val down = AtomicBoolean(false)
         val holdRetry = AtomicReference<CountDownLatch?>(null)
         val vm = compose.showApp(server.server, temp.root, scope) { req ->
-            if (req.url.encodedPath == "/api/review") {
-                holdRetry.get()?.let { check(it.await(10, TimeUnit.SECONDS)) }
-                if (down.get()) json("{}", 503) else history.page(req)
-            } else {
-                null
+            when (req.url.encodedPath) {
+                "/api/fork/app/config" -> {
+                    holdRetry.get()?.let { check(it.await(10, TimeUnit.SECONDS)) }
+                    if (down.get()) json("{}", 503) else null
+                }
+                "/api/review" -> {
+                    holdRetry.get()?.let { check(it.await(10, TimeUnit.SECONDS)) }
+                    if (down.get()) json("{}", 503) else history.page(req)
+                }
+                else -> null
             }
         }
         compose.runOnIdle {
@@ -294,10 +299,12 @@ class OutageRecoveryTest {
         list.performScrollToIndex(1)
         compose.onNodeWithText("Show older").assertIsDisplayed()
 
-        // Only Show older failed: single notice, single Retry, no top banner.
+        // Outage when tapping Show older: single notice, single Retry, no top banner.
         down.set(true)
         compose.onNodeWithText("Show older").performClick()
-        compose.awaitMain { vm.reviewStore.listFetches.olderFailure != null && !vm.refreshingReviews }
+        compose.awaitMain {
+            vm.cameraStatus.cachedAt != null && vm.reviewStore.listFetches.olderFailure != null && !vm.refreshingReviews
+        }
         compose.onNodeWithText("Show older").assertDoesNotExist()
         compose.onAllNodesWithText("Retry").assertCountEquals(1)
         val olderRetry = hasText("Retry") and hasAnySibling(hasText("Can't reach Frigate"))
@@ -317,7 +324,7 @@ class OutageRecoveryTest {
             latch.countDown()
         }
 
-        compose.awaitMain { vm.filteredReviews.singleOrNull()?.camera == "driveway" }
+        compose.awaitMain { vm.filteredReviews.singleOrNull()?.camera == "driveway" && vm.cameraStatus.cachedAt == null }
         compose.onNode(hasContentDescription("Person: Alex", substring = true)).assertIsDisplayed()
         compose.onNodeWithText("Show older").assertDoesNotExist()
         compose.onNodeWithText("Can't reach Frigate").assertDoesNotExist()
@@ -370,12 +377,14 @@ class OutageRecoveryTest {
         val status = AtomicInteger(200)
         val calls = AtomicInteger()
         val vm = compose.showApp(server.server, temp.root, scope) { req ->
-            if (req.url.encodedPath == "/api/review") {
-                calls.incrementAndGet()
-                val code = status.get()
-                if (code == 200) history.page(req) else json("{}", code)
-            } else {
-                null
+            when (req.url.encodedPath) {
+                "/api/fork/app/config" -> if (status.get() == 503) json("{}", 503) else null
+                "/api/review" -> {
+                    calls.incrementAndGet()
+                    val code = status.get()
+                    if (code == 200) history.page(req) else json("{}", code)
+                }
+                else -> null
             }
         }
         compose.runOnIdle {
@@ -393,10 +402,15 @@ class OutageRecoveryTest {
         compose.onNodeWithText("Couldn't load older items").assertIsDisplayed()
         compose.onAllNodesWithText("Retry").assertCountEquals(1)
 
-        // A later list refresh fails with 503: list failure wins, olderFailure clears, single banner notice without header duplicate.
+        // A later server 503 outage: list failure wins, olderFailure clears, single banner notice without header duplicate.
         status.set(503)
         compose.runOnIdle { vm.refreshReviews() }
-        compose.awaitMain { vm.reviewStore.cachedAt != null && vm.reviewStore.listFetches.olderFailure == null && !vm.refreshingReviews }
+        compose.awaitMain {
+            vm.cameraStatus.cachedAt != null &&
+                vm.reviewStore.cachedAt != null &&
+                vm.reviewStore.listFetches.olderFailure == null &&
+                !vm.refreshingReviews
+        }
         compose.onNodeWithText("Last 24 hours").assertIsDisplayed()
         compose.onAllNodesWithText("Can't reach Frigate", substring = true).assertCountEquals(1)
         compose.onNodeWithText("Couldn't load older items").assertDoesNotExist()

@@ -20,6 +20,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** JPEG data with the server's explicit last-available-preview flag. */
@@ -117,12 +118,29 @@ class Snapshots(
         routeRevision.collectLatest { poll(camera, intervalMs, onSessionLost, fetch) }
     }
 
+    internal fun preload(cameras: List<String>, scope: CoroutineScope) {
+        if (pictures == null) return
+        cameras.take(MAX_PRELOAD_CAMERAS).forEach { camera ->
+            if (states[camera]?.frame == null) scope.launch { restore(camera, intervalMs = 0) }
+        }
+    }
+
     private suspend fun restore(camera: String, intervalMs: Long) {
         val disk = pictures ?: return
         val saved = disk.read(camera) ?: return
         val frame = decode(saved.jpeg, MAX_SNAPSHOT_HEIGHT) ?: return
-        if (pictures === disk && states[camera] == null) {
-            states[camera] = Snapshot(frame, saved.takenAt, clock(), cached = true, offlinePreview = saved.offline, intervalMs = intervalMs)
+        if (pictures === disk && states[camera]?.frame == null) {
+            val previous = states[camera]
+            states[camera] = Snapshot(
+                frame,
+                saved.takenAt,
+                clock(),
+                failed = previous?.failed == true,
+                cached = true,
+                offlinePreview = saved.offline,
+                intervalMs = previous?.intervalMs?.takeIf { it > 0 } ?: intervalMs,
+                consecutiveUnreachable = previous?.consecutiveUnreachable ?: 0,
+            )
         }
     }
 
@@ -230,3 +248,4 @@ internal fun stalePictureLabel(staleMs: Long): UiText {
 }
 
 private const val MAX_RETRY_MS = 15_000L
+private const val MAX_PRELOAD_CAMERAS = 8

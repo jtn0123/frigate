@@ -85,4 +85,9 @@ private val VERSION = AppPattern.VERSION.regex
 private const val MAX_VERSION_BYTES = 256L
 
 internal suspend fun DirectRoute.probeTunnel(target: ProbeTarget, log: TunnelLog, elapsed: () -> Long, generation: Int): Probe =
-    throughTunnel(target).also { log.add("Frigate probe: ${it.detail}, ${elapsed()} ms since setup, route $generation") }
+    throughTunnel(target).also {
+        log.add(
+            "Checking Frigate through the tunnel: ${it.screenDetail()}",
+            reportDetail = it.reportNote("${elapsed()} ms since setup, route $generation"),
+        )
+    }

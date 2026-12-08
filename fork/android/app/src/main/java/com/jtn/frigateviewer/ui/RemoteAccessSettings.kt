@@ -135,7 +135,7 @@ fun RemoteAccessSettings(remote: RemoteAccess, onShowLog: () -> Unit) {
     } else {
         Toggle(
             title = stringResource(R.string.set_wg_use_away),
-            description = (remote.unmanagedOutageStatus ?: statusText(remote.status)).resolve(),
+            description = remote.displayStatus.resolve(),
             checked = tunnel.enabled,
             onChange = remote::setEnabled,
             icon = Icons.Outlined.VpnKey,
@@ -338,7 +338,7 @@ internal val RemoteAccess.observedOutageStatus: UiText?
     get() = when {
         observedOutage == ObservedOutage.NONE -> null
         !hasNetwork -> uiText(R.string.set_status_no_network)
-        observedOutageOnCurrentNetwork -> uiText(R.string.wg_external_unavailable)
+        (externalVpn || !managesRoute) && observedOutageOnCurrentNetwork -> uiText(R.string.wg_external_unavailable)
         else -> uiText(R.string.status_cant_reach)
     }
 
@@ -354,8 +354,25 @@ internal val RemoteAccess.canRetryExternalVpn: Boolean
 
 internal val RemoteAccess.externalVpnStatus: UiText
     get() = when (status) {
-        TunnelStatus.Home, TunnelStatus.OtherVpn -> observedOutageStatus ?: statusText(status)
+        TunnelStatus.Home -> observedOutageStatus ?: uiText(R.string.wg_external_reachable)
+        TunnelStatus.OtherVpn -> observedOutageStatus ?: uiText(R.string.wg_external_reachable_vpn)
+        TunnelStatus.Checking -> uiText(R.string.wg_external_checking)
+        TunnelStatus.Connected -> when {
+            observedOutage == ObservedOutage.NONE -> statusText(status)
+            !hasNetwork -> uiText(R.string.set_status_no_network)
+            else -> uiText(R.string.status_cant_reach)
+        }
         else -> statusText(status)
+    }
+
+internal val RemoteAccess.displayStatus: UiText
+    get() = if (externalVpn) {
+        externalVpnStatus
+    } else {
+        when (status) {
+            is TunnelStatus.ServerRoute -> observedOutageStatus ?: statusText(status)
+            else -> statusText(status)
+        }
     }
 
 internal fun statusText(status: TunnelStatus): UiText = when (status) {

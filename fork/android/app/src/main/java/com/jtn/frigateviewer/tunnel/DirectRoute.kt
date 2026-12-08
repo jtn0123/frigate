@@ -76,6 +76,16 @@ enum class Reach { DIRECT, ORIGIN_ERROR, NOT_DIRECT, NO_NETWORK }
  */
 data class Probe(val reach: Reach, val detail: String, val otherVpn: Boolean = false, val answer: OriginAnswer = OriginAnswer.UNREACHED)
 
+/** Plain wording for on-screen Connection log lines; raw [Probe.detail] stays in copied/shared reports. */
+internal fun Probe.screenDetail(): String = when {
+    detail.startsWith("origin answered ") -> "Frigate answered with an error"
+    " (route probe failed (" in detail -> detail.substringBefore(" (route probe failed (") + " (check failed)"
+    else -> detail
+}
+
+internal fun Probe.reportNote(extra: String): String =
+    if (screenDetail() == detail) extra else "$detail; $extra"
+
 /** Snapshot of the network outside the app's own tunnel. */
 data class RouteNetwork(val hasNetwork: Boolean, val otherVpn: Boolean)
 

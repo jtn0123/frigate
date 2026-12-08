@@ -124,7 +124,7 @@ class SettingsVpnStatusTest {
 
         // Sit on Settings with "Use another VPN app" on.
         compose.runOnIdle { vm.nav.tab = Tab.SETTINGS }
-        compose.awaitText("The server answers directly, so the tunnel is off.")
+        compose.awaitText("Frigate is reachable.")
         val checksBefore = route.checkedWithTunnel.size
 
         // Outage starts while Settings stays open: feed confirms it and Settings updates without a route check.
@@ -140,7 +140,7 @@ class SettingsVpnStatusTest {
             compose.mainClock.advanceTimeBy(3_000)
             compose.waitForIdle()
         }
-        compose.awaitText("The server answers directly, so the tunnel is off.")
+        compose.awaitText("Frigate is reachable.")
         assertEquals("Recovering on Settings must not run an extra route check", checksBefore, route.checkedWithTunnel.size)
 
         // HTTP 503 while Settings stays open shows plain "Can't reach Frigate" without the VPN line or a route check.
@@ -202,7 +202,7 @@ class SettingsVpnStatusTest {
             compose.waitForIdle()
         }
         compose.awaitMain { remote.status == TunnelStatus.OtherVpn && vm.cameraStatus.cachedAt == null }
-        compose.awaitText("The server answers through another VPN, so the tunnel is off.")
+        compose.awaitText("Frigate is reachable through your VPN.")
         assertEquals(
             "Recovery on Settings must clear ExternalUnavailable without a new route check",
             checksBeforeOutage + 1,
@@ -366,12 +366,18 @@ class SettingsVpnStatusTest {
             scope.coroutineContext.job.invokeOnCompletion { model.viewModelScope.cancel() }
         }
         compose.setContent { FrigateTheme { App(vm) } }
-        compose.awaitMain { vm.startup.confirmed != null && vm.reviews is Remote.Ready && vm.snapshots["lot"].frame != null }
+        compose.awaitMain {
+            vm.startup.confirmed != null &&
+                vm.reviews is Remote.Ready &&
+                vm.snapshots["lot"].frame != null &&
+                !vm.snapshots["lot"].cached
+        }
         compose.onNodeWithText("No activity in 24h", useUnmergedTree = true).assertIsDisplayed()
 
         // Pause server, leave Cameras, and come back after stale window so Lot shows "Last available image".
         down.set(true)
         compose.runOnIdle { vm.nav.tab = Tab.SETTINGS }
+        compose.waitForIdle()
         now += 150_000L
         compose.runOnIdle {
             vm.refreshCameras()

@@ -123,33 +123,26 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
 
 internal suspend fun FrigateApi.quickConfig() = config(quickRead = true)
 
+internal fun AppViewModel.resumeCameraRead(): Job? =
+    refreshCameras(null, silent = (startup.confirmed != null || cameraStatus.cachedAt != null) && !cameraStatus.refreshing)
+
 internal fun AppViewModel.refreshCamerasSilently(): Job? = refreshCameras(null, silent = true)
 
 internal fun AppViewModel.wireOutageSignals(liveFeed: LiveFeed) {
     startup.status.outageSignal = { liveFeed.confirmedOutageSignal }
     reviewStore.fetches.status.outageSignal = { liveFeed.confirmedOutageSignal }
-    var hadCameraOutage = false
-    var hadReviewOutage = false
-    val handleState: (Boolean, Boolean) -> Unit = { isCamera, succeeded ->
-        val cameraUnreachable = cameraStatus.failedResult?.isUnreachable == true && !isUnconfirmedCameraTimeout
-        val reviewUnreachable = reviewStore.fetches.status.failedResult?.isUnreachable == true && !isUnconfirmedReviewTimeout
-        val recoveredFromOutage = succeeded && (
-            (isCamera && hadCameraOutage && !cameraUnreachable) ||
-                (!isCamera && hadReviewOutage && !reviewUnreachable)
-            )
-        hadCameraOutage = cameraUnreachable
-        hadReviewOutage = reviewUnreachable
-        if (recoveredFromOutage) {
-            liveFeed.onServerReachable()
-            if (isCamera && reviewUnreachable) refreshRecentReviews()
+    val tracker = OutageRecoveryTracker(this, liveFeed)
+    startup.status.onStateChanged = { succeeded -> tracker.onStateChanged(isCamera = true, succeeded = succeeded) }
+    reviewStore.fetches.status.onStateChanged = { succeeded -> tracker.onStateChanged(isCamera = false, succeeded = succeeded) }
+    val confirmFromReview: () -> Unit = {
+        if (!hasUnreachableCameraLoad && !cameraStatus.refreshing && !startup.reading) {
+            refreshCamerasSilently()
         }
-        remoteAccess?.let { syncObservedOutage(it, succeeded) }
     }
-    startup.status.onStateChanged = { succeeded -> handleState(true, succeeded) }
-    reviewStore.fetches.status.onStateChanged = { succeeded -> handleState(false, succeeded) }
+    reviewStore.fetches.onUnreachableFailure = confirmFromReview
+    reviewStore.calendar.history.onUnreachableFailure = confirmFromReview
     startup.onEnd = {
-        hadCameraOutage = false
-        hadReviewOutage = false
+        tracker.reset()
         remoteAccess?.outage?.reportObserved(ObservedOutage.NONE)
     }
     val remote = remoteAccess ?: return
@@ -158,10 +151,34 @@ internal fun AppViewModel.wireOutageSignals(liveFeed: LiveFeed) {
     reviewStore.fetches.status.networkGeneration = networkGen
 }
 
+private class OutageRecoveryTracker(private val vm: AppViewModel, private val liveFeed: LiveFeed) {
+    private var hadCameraOutage = false
+    private var hadReviewOutage = false
+
+    fun reset() {
+        hadCameraOutage = false
+        hadReviewOutage = false
+        liveFeed.outageConnectGeneration = 0
+    }
+
+    fun onStateChanged(isCamera: Boolean, succeeded: Boolean) {
+        val cameraUnreachable = vm.hasUnreachableCameraLoad
+        val reviewUnreachable = vm.hasUnreachableReviewLoad
+        if (cameraUnreachable && !hadCameraOutage) liveFeed.outageConnectGeneration = liveFeed.connectGeneration
+        val recovered = succeeded && (if (isCamera) hadCameraOutage && !cameraUnreachable else hadReviewOutage && !reviewUnreachable)
+        hadCameraOutage = cameraUnreachable
+        hadReviewOutage = reviewUnreachable
+        if (recovered) {
+            liveFeed.onServerReachable()
+            if (isCamera && reviewUnreachable) vm.refreshRecentReviews()
+        }
+        vm.remoteAccess?.let { vm.syncObservedOutage(it, succeeded = isCamera && succeeded) }
+    }
+}
+
 internal fun AppViewModel.syncObservedOutage(remote: RemoteAccess, succeeded: Boolean = false) {
     val cameraUnreachable = cameraStatus.failedResult?.isUnreachable == true && !isUnconfirmedCameraTimeout
-    val reviewUnreachable = reviewStore.fetches.status.failedResult?.isUnreachable == true && !isUnconfirmedReviewTimeout
-    if (!cameraUnreachable && !reviewUnreachable) {
+    if (!cameraUnreachable) {
         if (succeeded && cameras is Remote.Ready) {
             remote.outage.observeReachable()
         } else {
@@ -334,17 +351,31 @@ internal suspend fun <T> com.jtn.frigateviewer.tunnel.RemoteAccess?.onCameraRout
 internal class CameraProfile(
     private val scope: CoroutineScope,
     private val loadRole: (Deferred<Remote<Profile>>) -> Unit,
-    private val read: suspend (FrigateApi) -> Remote<Profile>,
+    private val read: suspend (FrigateApi, Boolean) -> Remote<Profile>,
 ) {
     private var pending: Deferred<Remote<Profile>>? = null
     private var retryable = false
 
-    fun load(api: FrigateApi): Deferred<Remote<Profile>> {
+    fun load(api: FrigateApi, quickRead: Boolean = true): Deferred<Remote<Profile>> {
         pending?.takeUnless { retryable }?.let { return it }
         retryable = false
-        return scope.async { read(api).also { retryable = it is Remote.Failed } }.also {
+        return scope.async { read(api, quickRead).also { retryable = it is Remote.Failed } }.also {
             pending = it
             loadRole(it)
+        }
+    }
+
+    /** Awaits [pendingProfile] (or loads one), falling back to a full read timeout if config answered and quick profile timed out. */
+    suspend fun resolveForConfig(
+        api: FrigateApi,
+        configReady: Boolean,
+        pendingProfile: Deferred<Remote<Profile>>?,
+    ): Remote<Profile> {
+        val initial = (pendingProfile ?: load(api, quickRead = !configReady)).await()
+        return if (configReady && initial == Remote.Failed(Failure.Timeout)) {
+            load(api, quickRead = false).await()
+        } else {
+            initial
         }
     }
 

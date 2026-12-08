@@ -498,7 +498,11 @@ class ReviewOutageTest {
             },
         ) { request ->
             when (request.url.encodedPath) {
-                "/api/fork/app/config" -> json("""{"cameras":{"driveway":{"friendly_name":"Driveway"}}}""")
+                "/api/fork/app/config" -> if (down.get()) {
+                    json("{}", 503)
+                } else {
+                    json("""{"cameras":{"driveway":{"friendly_name":"Driveway"}}}""")
+                }
                 "/api/review" -> if (down.get()) {
                     json("{}", 503)
                 } else {
@@ -528,7 +532,7 @@ class ReviewOutageTest {
         }
         down.set(true)
         compose.runOnIdle { vm.refreshReviews() }
-        compose.awaitMain { vm.reviewStore.cachedAt != null && !vm.refreshingReviews }
+        compose.awaitMain { vm.cameraStatus.cachedAt != null && vm.reviewStore.cachedAt != null && !vm.refreshingReviews }
         compose.awaitText("Can't reach Frigate")
         compose.onNodeWithText("Last 24 hours · 2 to review").assertExists()
         compose.onRoot().captureRoboImage(roborazziOptions = ScreenshotTest.options)

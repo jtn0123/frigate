@@ -139,7 +139,7 @@ class RouteDecisionTest : RemoteAccessFixture() {
         backend.upMs = 500
         val remote = remote()
         remote.foreground()
-        advanceUntil { remote.log.entries.any { "Endpoint family" in it.text } }
+        advanceUntil { remote.log.entries.any { "VPN server address" in it.text } }
         remote.background()
         elapse(1_000)
         assertEquals(1, backend.ups.size)
