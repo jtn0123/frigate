@@ -24,27 +24,41 @@ internal class TimelineClock private constructor(
     private val clips: List<Clip>,
     private val rawTotalMs: Long,
     clipStartMs: Long,
+    mediaShiftMs: Long = 0L,
 ) {
-    constructor(from: Long, to: Long, spans: List<RecordingSpan>, clipStartMs: Long = 0L) : this(
+    constructor(from: Long, to: Long, spans: List<RecordingSpan>, clipStartMs: Long = 0L, mediaShiftMs: Long = 0L) : this(
         from = from,
         to = to,
         built = buildClips(from, to, spans),
         clipStartMs = clipStartMs,
+        mediaShiftMs = mediaShiftMs,
     )
 
-    private constructor(from: Long, to: Long, built: BuiltClips, clipStartMs: Long) : this(
+    private constructor(from: Long, to: Long, built: BuiltClips, clipStartMs: Long, mediaShiftMs: Long) : this(
         from = from,
         to = to,
         clips = built.clips,
         rawTotalMs = built.totalMs,
         clipStartMs = clipStartMs,
+        mediaShiftMs = mediaShiftMs,
     )
 
     /** Leading media clipped off the start of this playlist (such as a keyframe lead-in), in ms. */
     val clipStartMs: Long = if (clips.isEmpty()) 0L else clipStartMs.coerceIn(0L, (rawTotalMs - 1L).coerceAtLeast(0L))
 
-    /** Milliseconds of playable media in the playlist after any [clipStartMs] trim. */
-    val totalMs: Long = (rawTotalMs - this.clipStartMs).coerceAtLeast(0L)
+    /**
+     * Missing leading media shifted earlier by HLS timestamp adjustment, in ms. Shifts playback
+     * positions relative to the unshifted playlist so wall-clock mapping, total playable duration,
+     * and in-buffer seek targets stay aligned with the frames ExoPlayer actually plays.
+     */
+    val mediaShiftMs: Long = if (clips.isEmpty()) {
+        mediaShiftMs.coerceAtLeast(0L)
+    } else {
+        mediaShiftMs.coerceIn(0L, (rawTotalMs - this.clipStartMs - 1L).coerceAtLeast(0L))
+    }
+
+    /** Milliseconds of playable media in the playlist after any [clipStartMs] and [mediaShiftMs] trim. */
+    val totalMs: Long = (rawTotalMs - this.clipStartMs - this.mediaShiftMs).coerceAtLeast(0L)
 
     /** Unclipped keyframe lead-in before the first clip's wall start, or 0 below the clip threshold or if too little media remains. */
     val initialLeadInMs: Long
@@ -56,7 +70,22 @@ internal class TimelineClock private constructor(
     /** The same playlist with its first [startMs] milliseconds clipped off. */
     fun withClipStart(startMs: Long): TimelineClock {
         val target = startMs.coerceAtLeast(0L)
-        return if (target == clipStartMs || clips.isEmpty()) this else TimelineClock(from, to, clips, rawTotalMs, target)
+        return if (target == clipStartMs || clips.isEmpty()) {
+            this
+        } else {
+            TimelineClock(from, to, clips, rawTotalMs, target, mediaShiftMs)
+        }
+    }
+
+    /** The same playlist with an effective [effectiveClipStartMs] and HLS [shiftMs] offset applied. */
+    fun withMediaAdjustment(effectiveClipStartMs: Long, shiftMs: Long): TimelineClock {
+        val targetClip = if (clips.isEmpty()) 0L else effectiveClipStartMs.coerceAtLeast(0L)
+        val targetShift = shiftMs.coerceAtLeast(0L)
+        return if (targetClip == clipStartMs && targetShift == mediaShiftMs) {
+            this
+        } else {
+            TimelineClock(from, to, clips, rawTotalMs, targetClip, targetShift)
+        }
     }
 
     /** Allow small segment rounding differences, bounded so a missing segment cannot masquerade as rounding. */
@@ -72,10 +101,10 @@ internal class TimelineClock private constructor(
     fun wallAt(positionMs: Long): Double {
         val position = max(positionMs, 0L)
         return when {
-            isLinear -> min(from + position / MS, to.toDouble())
+            isLinear -> min(from + (position + mediaShiftMs) / MS, to.toDouble())
             position >= totalMs -> clips.last().mediaEnd
             else -> {
-                val rawPosition = position + clipStartMs
+                val rawPosition = position + clipStartMs + mediaShiftMs
                 clips[lastIndex { it.offsetMs <= rawPosition }].let { clip ->
                     clip.start + (rawPosition - clip.offsetMs - clip.leadInMs).coerceAtLeast(0) / MS
                 }
@@ -88,7 +117,7 @@ internal class TimelineClock private constructor(
      */
     fun frameTimeAt(positionMs: Long): Double? {
         if (positionMs !in 0 until totalMs) return null
-        val rawPosition = positionMs + clipStartMs
+        val rawPosition = positionMs + clipStartMs + mediaShiftMs
         val clip = clips[lastIndex { it.offsetMs <= rawPosition }]
         return wallAt(positionMs).takeIf { rawPosition - clip.offsetMs >= clip.leadInMs }
     }
@@ -100,11 +129,11 @@ internal class TimelineClock private constructor(
      */
     fun positionAt(wall: Double): Long? = when {
         wall < from || wall > to -> null
-        isLinear -> ((wall - from) * MS).roundToLong()
+        isLinear -> (((wall - from) * MS).roundToLong() - mediaShiftMs).coerceAtLeast(0L)
         else -> clipFor(wall)?.let { clip ->
             val rawPosition = clip.offsetMs + clip.leadInMs +
                 ((wall - clip.start) * MS).roundToLong().coerceIn(0, clip.durationMs - clip.leadInMs)
-            (rawPosition - clipStartMs).coerceAtLeast(0L)
+            (rawPosition - clipStartMs - mediaShiftMs).coerceAtLeast(0L)
         }
     }
 

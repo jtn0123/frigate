@@ -323,7 +323,14 @@ private fun TimelinePlayback(
         mergeTimelineEvents((events as? Remote.Ready)?.value.orEmpty(), extraEvents)
     }
     val url = session.api.vodUrl(camera.name, windowStart, windowEnd)
-    val displayClock = remember(clock, windowStart, windowEnd) { clockFor(clock, windowStart, windowEnd) }
+    var mediaAdjustment by remember(session.api, camera.name, day) {
+        mutableStateOf<Pair<String, HlsTimelineAdjustment>?>(null)
+    }
+    val activeAdjustment = mediaAdjustment?.takeIf { it.first == url }?.second
+    val displayClock = remember(clock, windowStart, windowEnd, activeAdjustment) {
+        val base = clockFor(clock, windowStart, windowEnd)
+        activeAdjustment?.let { base.withMediaAdjustment(it.effectiveClipStartMs, it.mediaShiftMs) } ?: base
+    }
     val known = displayClock.takeUnless { it.isLinear }
     var checkedNoFootageEnd by remember(day, windowStart, windowEnd) { mutableLongStateOf(0L) }
     var stopAtEnd by remember(day, windowStart, windowEnd) { mutableStateOf(false) }
@@ -357,7 +364,11 @@ private fun TimelinePlayback(
             if (queued != null && uri == session.api.vodUrl(camera.name, queued.clock.from, queued.clock.to)) {
                 val nextEnd = maxOf(end, queued.searchEnd)
                 if (nextEnd > extendedEnd) extendedEnd = nextEnd
+                val adjustedClock = queued.adjustment?.let {
+                    queued.clock.withMediaAdjustment(it.effectiveClipStartMs, it.mediaShiftMs)
+                } ?: queued.clock
                 clock = queued.clock
+                mediaAdjustment = queued.adjustment?.let { uri to it }
                 gap = null
                 queuedWindow = null
                 prefetchTargetEnd = null
@@ -365,11 +376,19 @@ private fun TimelinePlayback(
                 stopAtEnd = false
                 rewindRequested = false
                 if (!scrubbing) {
-                    at.longValue = queued.clock.wallAt(0).toLong().coerceAtMost(nextEnd - 1)
+                    at.longValue = adjustedClock.wallAt(0).toLong().coerceAtMost(nextEnd - 1)
                 }
-                playClipStartMs = queued.clock.clipStartMs
+                playClipStartMs = queued.requestedClipStartMs
                 playFrom = queued.clock.from
                 playTo = queued.clock.to
+            }
+        },
+        onMediaAdjustment = { uri, adjustment ->
+            val queued = queuedWindow
+            when {
+                uri == url && playFrom == windowStart -> mediaAdjustment = uri to adjustment
+                queued != null && uri == session.api.vodUrl(camera.name, queued.clock.from, queued.clock.to) ->
+                    queuedWindow = queued.copy(adjustment = adjustment)
             }
         },
         onDeferredRewind = {
@@ -600,7 +619,7 @@ private fun TimelinePlayback(
             offset != null && playback.error == null && gap == null -> {
                 playback.recordPosition(offset)
                 playback.player.seekTo(offset)
-                at.longValue = known.wallAt(offset).toLong()
+                at.longValue = known.snap(at.longValue.toDouble())?.toLong() ?: at.longValue
             }
             playFrom == at.longValue -> {
                 if (gap == null) {
@@ -617,6 +636,7 @@ private fun TimelinePlayback(
                 gap = null
                 queuedWindow = null
                 prefetchTargetEnd = null
+                mediaAdjustment = null
                 playClipStartMs = 0L
                 playFrom = at.longValue
                 playTo = playlistEnd(at.longValue, end)
@@ -1016,7 +1036,12 @@ private fun DayOverview(from: Long, to: Long, at: () -> Long, reviews: List<Revi
     }
 }
 
-private data class QueuedWindow(val clock: TimelineClock, val searchEnd: Long)
+private data class QueuedWindow(
+    val clock: TimelineClock,
+    val searchEnd: Long,
+    val requestedClipStartMs: Long = clock.clipStartMs,
+    val adjustment: HlsTimelineAdjustment? = null,
+)
 
 private class TimelineColors(
     val motion: Color,

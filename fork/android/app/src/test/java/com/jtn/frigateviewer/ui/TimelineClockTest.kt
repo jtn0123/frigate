@@ -159,6 +159,37 @@ class TimelineClockTest {
     }
 
     @Test
+    fun mediaAdjustmentShiftsWallTimeAndFrameTimeWhileKeepingSeekPositionsInPlaylistSpace() {
+        // First clip has 3.95 s lead-in (dur 5 s, wall 1.05 s), followed by two 10 s clips (raw total 25 s).
+        val base = TimelineClock(
+            1000,
+            1022,
+            listOf(span(1000.0, 1001.05, 5_000), span(1001.05, 1011.05, 10_000), span(1011.05, 1021.05, 10_000)),
+            clipStartMs = 3_950L,
+        )
+        // Missing 5 s head reduces clipStartMs to 0 and shifts playback by +5 s.
+        val adjusted = base.withMediaAdjustment(effectiveClipStartMs = 0L, shiftMs = 5_000L)
+        assertEquals(0L, adjusted.clipStartMs)
+        assertEquals(5_000L, adjusted.mediaShiftMs)
+        assertEquals(20_000L, adjusted.totalMs)
+        assertWall(1001.05, adjusted.wallAt(0))
+        assertWall(1006.05, adjusted.wallAt(5_000))
+        assertWall(1021.05, adjusted.wallAt(20_000))
+        assertEquals(1006.05, adjusted.frameTimeAt(5_000)!!, 0.001)
+        // Seek positions shift symmetrically so wallAt(positionAt(t)) == t and late taps stay inside totalMs.
+        assertEquals(5_000L, adjusted.positionAt(1006.05))
+        assertEquals(18_000L, adjusted.positionAt(1019.05))
+        assertTrue(adjusted.withMediaAdjustment(0L, 5_000L) === adjusted)
+
+        val linear = TimelineClock(1000, 1030, emptyList()).withMediaAdjustment(1_000L, 5_000L)
+        assertEquals(0L, linear.clipStartMs)
+        assertEquals(5_000L, linear.mediaShiftMs)
+        assertWall(1005.0, linear.wallAt(0))
+        assertWall(1015.0, linear.wallAt(10_000))
+        assertEquals(10_000L, linear.positionAt(1015.0))
+    }
+
+    @Test
     fun aSegmentCutShortRunsOutBeforeItsEnd() {
         // Ten seconds of time but 8 seconds of media: the next clip starts 8 seconds in.
         val clock = TimelineClock(1000, 1200, listOf(span(1000.0, 1010.0, 8_000), span(1010.0, 1020.0)))

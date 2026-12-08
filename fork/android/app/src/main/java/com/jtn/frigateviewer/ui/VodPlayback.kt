@@ -69,7 +69,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.ClippingMediaSource
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
@@ -321,6 +320,7 @@ internal fun rememberVodPlayback(
     onApproachingEnd: (() -> Unit)? = null,
     onEnded: (() -> Unit)? = null,
     onMediaItemChanged: ((String) -> Unit)? = null,
+    onMediaAdjustment: ((String, HlsTimelineAdjustment) -> Unit)? = null,
     onDeferredRewind: (() -> Unit)? = null,
     onRetry: (() -> Unit)? = null,
     onPosition: ((Long) -> Unit)? = null,
@@ -336,24 +336,31 @@ internal fun rememberVodPlayback(
     val latestRetry by rememberUpdatedState(onRetry)
     val latestApproachingEnd by rememberUpdatedState(onApproachingEnd)
     val latestMediaItemChanged by rememberUpdatedState(onMediaItemChanged)
-    val mediaSourceFactory = remember(session.client, exportMp4) {
-        val data = OkHttpDataSource.Factory(session.client)
-        if (exportMp4) ProgressiveMediaSource.Factory(data) else HlsMediaSource.Factory(data)
+    val latestMediaAdjustment by rememberUpdatedState(onMediaAdjustment)
+    val dataSourceFactory = remember(session.client) { OkHttpDataSource.Factory(session.client) }
+    val progressiveFactory = remember(dataSourceFactory, exportMp4) {
+        if (exportMp4) ProgressiveMediaSource.Factory(dataSourceFactory) else null
     }
-    val createSource: (String, Long) -> MediaSource = remember(mediaSourceFactory) {
+    val createSource: (String, Long) -> MediaSource = remember(dataSourceFactory, progressiveFactory) {
         { targetUrl, startMs ->
-            val builder = MediaItem.Builder().setUri(targetUrl)
-            if (startMs > 0L) {
-                builder.setClippingConfiguration(
-                    MediaItem.ClippingConfiguration.Builder().setStartPositionMs(startMs).build(),
-                )
-            }
-            val item = builder.build()
-            val source = mediaSourceFactory.createMediaSource(item)
-            if (startMs > 0L) {
-                ClippingMediaSource.Builder(source).setClippingConfiguration(item.clippingConfiguration).build()
+            if (progressiveFactory != null) {
+                val builder = MediaItem.Builder().setUri(targetUrl).setTag(startMs)
+                if (startMs > 0L) {
+                    builder.setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder().setStartPositionMs(startMs).build(),
+                    )
+                }
+                val item = builder.build()
+                val source = progressiveFactory.createMediaSource(item)
+                if (startMs > 0L) {
+                    ClippingMediaSource.Builder(source).setClippingConfiguration(item.clippingConfiguration).build()
+                } else {
+                    source
+                }
             } else {
-                source
+                createVodHlsSource(dataSourceFactory, targetUrl, startMs) { adjustment ->
+                    latestMediaAdjustment?.invoke(targetUrl, adjustment)
+                }
             }
         }
     }
@@ -405,8 +412,10 @@ internal fun rememberVodPlayback(
     LaunchedEffect(player, url, clipStartMs) {
         // A prefetched Timeline window already became the active media item seamlessly: keep playing.
         val currentItem = player.currentMediaItem
+        val itemRequestedClipMs = (currentItem?.localConfiguration?.tag as? Long)
+            ?: currentItem?.clippingConfiguration?.startPositionMs
         val alreadyPlaying = currentItem?.localConfiguration?.uri?.toString() == url &&
-            currentItem.clippingConfiguration.startPositionMs == clipStartMs
+            itemRequestedClipMs == clipStartMs
         if (alreadyPlaying && player.playerError == null) {
             return@LaunchedEffect
         }
