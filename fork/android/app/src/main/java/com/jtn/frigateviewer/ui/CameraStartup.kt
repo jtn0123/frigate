@@ -120,7 +120,7 @@ internal class CameraStartup(private val cache: StartupCache, initial: Snapshots
         val confirmingColdStart =
             configFailed && confirmed == null && status.lastFailure == Failure.Timeout && status.consecutiveTimeouts == 1
         val wait = if (confirmingColdStart) 0L else retryDelay
-        if (!confirmingColdStart) retryDelay = (wait * 2).coerceAtMost(30_000L)
+        if (!confirmingColdStart) retryDelay = (wait * 2).coerceAtMost(MAX_RETRY_MS)
         retryJob = scope?.launch {
             if (wait > 0L) delay(wait)
             retry()
@@ -129,6 +129,7 @@ internal class CameraStartup(private val cache: StartupCache, initial: Snapshots
 
     private companion object {
         const val FIRST_RETRY_MS = 5_000L
+        const val MAX_RETRY_MS = 10_000L
     }
 }
 

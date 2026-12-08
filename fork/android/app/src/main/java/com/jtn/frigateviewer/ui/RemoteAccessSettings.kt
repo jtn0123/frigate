@@ -356,7 +356,7 @@ internal val RemoteAccess.externalVpnStatus: UiText
     get() = when (status) {
         TunnelStatus.Home -> observedOutageStatus ?: uiText(R.string.wg_external_reachable)
         TunnelStatus.OtherVpn -> observedOutageStatus ?: uiText(R.string.wg_external_reachable_vpn)
-        TunnelStatus.Checking -> uiText(R.string.wg_external_checking)
+        TunnelStatus.Checking -> observedOutageStatus ?: uiText(R.string.wg_external_checking)
         TunnelStatus.Connected -> when {
             observedOutage == ObservedOutage.NONE -> statusText(status)
             !hasNetwork -> uiText(R.string.set_status_no_network)

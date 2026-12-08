@@ -558,7 +558,7 @@ class ConnectionWordingAndOutageTest {
         val api = FrigateApi(client, server.server.url("/").toString())
         api.profile(quickRead = true)
         api.profile(quickRead = false)
-        assertEquals(listOf("/api/profile" to 10_000, "/api/profile" to 30_000), timeouts.toList())
+        assertEquals(listOf("/api/profile" to 8_000, "/api/profile" to 30_000), timeouts.toList())
 
         // Preload caps eager decoding to the first 8 cameras so large grids do not decode every off-screen tile at launch.
         val store = testSettingsStore(File(temp.root, "preload-cap.preferences_pb"), this)

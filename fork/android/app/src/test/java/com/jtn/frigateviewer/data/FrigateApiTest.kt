@@ -123,8 +123,8 @@ class FrigateApiTest {
         )
         val api = FrigateApi(plain, "http://nvr.lan:5000/")
         assertEquals(5_000, api.feedClient.pingIntervalMillis)
-        assertEquals(10_000, api.feedClient.readTimeoutMillis)
-        assertEquals(10_000, api.quickClient.readTimeoutMillis)
+        assertEquals(8_000, api.feedClient.readTimeoutMillis)
+        assertEquals(8_000, api.quickClient.readTimeoutMillis)
         assertEquals(plain.connectionPool, api.feedClient.connectionPool)
         assertEquals(plain.connectionPool, api.quickClient.connectionPool)
     }

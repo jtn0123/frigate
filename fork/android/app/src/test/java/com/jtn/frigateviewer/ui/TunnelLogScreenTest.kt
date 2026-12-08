@@ -26,7 +26,9 @@ import com.jtn.frigateviewer.tunnel.FakeBackend
 import com.jtn.frigateviewer.tunnel.FakeRoute
 import com.jtn.frigateviewer.tunnel.Reach
 import com.jtn.frigateviewer.tunnel.RemoteAccess
+import com.jtn.frigateviewer.tunnel.TunnelStatus
 import com.jtn.frigateviewer.tunnel.tunnelFile
+import com.jtn.frigateviewer.tunnel.tunnelReport
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -170,10 +172,43 @@ class TunnelLogScreenTest {
         val report = clipboard.primaryClip!!.getItemAt(0).text.toString()
         assertTrue(report.startsWith("Frigate tunnel report"))
         assertTrue("Status: " in report)
+        assertTrue("Use another VPN app: off" in report)
+        assertTrue("Tunnel: \"home\", turned on" in report)
+        assertFalse("Use away from home:" in report)
         assertTrue("Handshake sent" in report)
         val privateKey = config.lines().first { it.trim().startsWith("PrivateKey") }.substringAfter("=").trim()
         assertFalse(privateKey in report)
         assertFalse("PrivateKey" in report)
+    }
+
+    @Test
+    fun reportStatesExternalVpnAndUseAwayFromHomeWithoutLeakingAddresses() {
+        runBlocking {
+            store.save(ServerSettings(baseUrl = "https://192.168.1.20:8971/"))
+            store.saveTunnel(null)
+            store.tunnelPreferences.setExternalVpn(true)
+        }
+        val remote = RemoteAccess(main, store, FakeBackend(), FakeRoute(Reach.DIRECT), "com.jtn.frigateviewer", handshakeMs = 100)
+            .also { it.start() }
+        remote.foreground()
+        compose.awaitMain { remote.externalVpn && remote.status == TunnelStatus.Home }
+
+        val externalOn = tunnelReport(remote, "https://192.168.1.20:8971/", about = emptyList(), libraryLines = emptyList())
+        assertTrue(externalOn, "Use another VPN app: on" in externalOn)
+        assertTrue(externalOn, "Tunnel: none imported" in externalOn)
+        assertFalse(externalOn, "Use away from home:" in externalOn)
+        assertFalse(externalOn, "192.168.1.20" in externalOn)
+
+        runBlocking {
+            store.tunnelPreferences.setExternalVpn(false)
+            store.saveTunnel(TunnelSettings(config, "home", enabled = false))
+        }
+        compose.awaitMain { !remote.externalVpn && remote.tunnel?.enabled == false }
+        val tunnelOff = tunnelReport(remote, "https://192.168.1.20:8971/", about = emptyList(), libraryLines = emptyList())
+        assertTrue(tunnelOff, "Use another VPN app: off" in tunnelOff)
+        assertTrue(tunnelOff, "Tunnel: \"home\", turned off" in tunnelOff)
+        assertFalse(tunnelOff, "Use away from home:" in tunnelOff)
+        assertFalse(tunnelOff, "192.168.1.20" in tunnelOff)
     }
 
     @Test

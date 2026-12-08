@@ -26,6 +26,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -185,13 +186,42 @@ class ColdStartOutageTimeoutTest {
         }
     }
 
+    private fun timedStallDispatcher(
+        stalled: AtomicBoolean,
+        unblockAuxiliary: CountDownLatch,
+        configCalls: AtomicInteger,
+        profileCalls: AtomicInteger,
+        firstConfigStartedMs: AtomicLong,
+        secondConfigStartedMs: AtomicLong,
+    ): mockwebserver3.Dispatcher {
+        val base = stalledServerDispatcher(stalled, unblockAuxiliary, configCalls, profileCalls)
+        return object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest): MockResponse {
+                if (request.url.encodedPath == "/api/fork/app/config") {
+                    val nowMs = System.nanoTime() / 1_000_000L
+                    if (!firstConfigStartedMs.compareAndSet(0L, nowMs)) secondConfigStartedMs.compareAndSet(0L, nowMs)
+                }
+                return base.dispatch(request)
+            }
+        }
+    }
+
     @Test
     fun coldStartStalledConnectionConfirmsWithinTwentySecondsWithSingleRouteCheckAndRecovers() {
         val stalled = AtomicBoolean(true)
         val unblockAuxiliary = CountDownLatch(1)
         val configCalls = AtomicInteger()
         val profileCalls = AtomicInteger()
-        server.server.dispatcher = stalledServerDispatcher(stalled, unblockAuxiliary, configCalls, profileCalls)
+        val firstConfigStartedMs = AtomicLong(0L)
+        val secondConfigStartedMs = AtomicLong(0L)
+        server.server.dispatcher = timedStallDispatcher(
+            stalled,
+            unblockAuxiliary,
+            configCalls,
+            profileCalls,
+            firstConfigStartedMs,
+            secondConfigStartedMs,
+        )
         val (vm, remote, route) = prepareCachedStart("cold-stall-outage.preferences_pb")
         compose.setContent { FrigateTheme { App(vm) } }
 
@@ -205,20 +235,24 @@ class ColdStartOutageTimeoutTest {
             compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
             compose.onNode(hasContentDescription("Front", substring = true)).assertIsDisplayed()
 
-            // First real 10 s timeout stays quiet, schedules the second attempt, and triggers no route check yet.
-            compose.awaitMain(timeoutMs = 20_000L, what = "first real 10 s timeout") {
+            // First real 8 s timeout stays quiet, schedules the second attempt immediately, and triggers no route check yet.
+            compose.awaitMain(timeoutMs = 20_000L, what = "first real 8 s timeout") {
                 vm.cameraStatus.consecutiveTimeouts == 1 && configCalls.get() >= 2
             }
+            val retryGapMs = secondConfigStartedMs.get() - firstConfigStartedMs.get()
+            assertTrue("Confirming retry must start right after 8 s timeout (was ${retryGapMs}ms)", retryGapMs in 7_500L..11_000L)
             compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
             assertEquals("First timeout must not run an extra route check", checksAtStart, route.checkedWithTunnel.size)
             assertTrue("Profile read should run in parallel during cached cold start", profileCalls.get() >= 1)
 
-            // Confirming retry times out -> single notice + exactly one automatic route check.
-            compose.awaitMain(timeoutMs = 20_000L, what = "second real 10 s timeout confirms outage") {
+            // Confirming retry times out (~16 s total) -> single notice + exactly one automatic route check.
+            compose.awaitMain(timeoutMs = 20_000L, what = "second real 8 s timeout confirms outage") {
                 vm.cameraStatus.consecutiveTimeouts >= 2 &&
                     remote.status == TunnelStatus.ExternalUnavailable &&
                     compose.onAllNodesWithText("Can't reach Frigate", substring = true).fetchSemanticsNodes().size == 1
             }
+            val confirmedMs = System.nanoTime() / 1_000_000L - firstConfigStartedMs.get()
+            assertTrue("Two 8 s quick timeouts should confirm inside 20 s (was ${confirmedMs}ms)", confirmedMs < 20_000L)
             assertEquals("Outage must run exactly one automatic route check", checksAtStart + 1, route.checkedWithTunnel.size)
 
             // Staying down across further clock ticks must not run a second route check.
@@ -226,33 +260,32 @@ class ColdStartOutageTimeoutTest {
             compose.waitForIdle()
             assertEquals("Route checks must stay at one while outage continues", checksAtStart + 1, route.checkedWithTunnel.size)
 
-            // Server recovers: outage clears automatically (at most one recovery route check when /ws reconnects,
-            // and zero further checks afterward).
             stalled.set(false)
             unblockAuxiliary.countDown()
             route.reach = Reach.DIRECT
-            repeat(6) {
-                if (vm.cameraStatus.cachedAt == null && remote.status == TunnelStatus.Home) return@repeat
-                compose.mainClock.advanceTimeBy(5_000L)
-                compose.waitForIdle()
-            }
-            compose.awaitMain(timeoutMs = 10_000L, what = "cold-start outage recovery") {
-                vm.cameraStatus.cachedAt == null && vm.startup.confirmed != null && remote.status == TunnelStatus.Home
-            }
-            val checksAfterRecovery = route.checkedWithTunnel.size
-            assertTrue(
-                "Expected at most one outage check plus one feed-recovery check, got ${checksAfterRecovery - checksAtStart}",
-                checksAfterRecovery <= checksAtStart + 2,
-            )
-            compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
-            compose.mainClock.advanceTimeBy(10_000L)
-            compose.waitForIdle()
-            assertEquals("Zero extra route checks after recovery", checksAfterRecovery, route.checkedWithTunnel.size)
+            assertColdStartRecovers(vm, remote, route, checksAtStart)
         } finally {
             stalled.set(false)
             unblockAuxiliary.countDown()
             vm.viewModelScope.cancel()
         }
+    }
+
+    private fun assertColdStartRecovers(vm: AppViewModel, remote: RemoteAccess, route: FakeRoute, checksAtStart: Int) {
+        repeat(6) {
+            if (vm.cameraStatus.cachedAt == null && remote.status == TunnelStatus.Home) return@repeat
+            compose.mainClock.advanceTimeBy(5_000L)
+            compose.waitForIdle()
+        }
+        compose.awaitMain(timeoutMs = 10_000L, what = "cold-start outage recovery") {
+            vm.cameraStatus.cachedAt == null && vm.startup.confirmed != null && remote.status == TunnelStatus.Home
+        }
+        val checksAfterRecovery = route.checkedWithTunnel.size
+        assertTrue("At most one outage check plus one feed-recovery check", checksAfterRecovery <= checksAtStart + 2)
+        compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(10_000L)
+        compose.waitForIdle()
+        assertEquals("Zero extra route checks after recovery", checksAfterRecovery, route.checkedWithTunnel.size)
     }
 
     @Test

@@ -45,7 +45,7 @@ class StartupGridTest : ViewerSessionFixture() {
         }
 
         success()
-        for ((index, wait) in listOf(5_000L, 10_000L, 20_000L, 30_000L, 30_000L).withIndex()) {
+        for ((index, wait) in listOf(5_000L, 10_000L, 10_000L, 10_000L).withIndex()) {
             fail()
             advance(wait - 1)
             assertEquals(index, attempts)
@@ -55,9 +55,9 @@ class StartupGridTest : ViewerSessionFixture() {
         success()
         fail()
         advance(4_999)
-        assertEquals(5, attempts)
+        assertEquals(4, attempts)
         advance(1)
-        assertEquals(6, attempts)
+        assertEquals(5, attempts)
 
         fail()
         startup.cancelRetry()
@@ -67,7 +67,7 @@ class StartupGridTest : ViewerSessionFixture() {
         fail()
         startup.end()
         advance(60_000)
-        assertEquals(6, attempts)
+        assertEquals(5, attempts)
     }
 
     @Test
