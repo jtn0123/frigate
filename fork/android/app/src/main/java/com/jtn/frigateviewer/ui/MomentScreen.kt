@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Timeline
 import androidx.compose.material.icons.outlined.VideocamOff
@@ -32,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +56,7 @@ import com.jtn.frigateviewer.data.recordingSpans
 import com.jtn.frigateviewer.data.remote
 import com.jtn.frigateviewer.data.thumbnailUrl
 import com.jtn.frigateviewer.data.vodUrl
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 
 @Composable
@@ -110,7 +113,7 @@ internal fun MomentScreen(vm: AppViewModel, session: Session, moment: Overlay.Mo
                             Icon(Icons.Outlined.Timeline, contentDescription = null, modifier = Modifier.padding(end = 6.dp))
                             Text(stringResource(R.string.camera_open_timeline))
                         }
-                        MomentVideo(session, camera, moment.at, loader, vm.media, vm.cameraLabel(camera))
+                        MomentVideo(session, camera, moment.at, loader, vm.media, vm.cameraLabel(camera), vm = vm)
                     }
                     else -> EmptyState(Icons.Outlined.VideocamOff, stringResource(R.string.cam_unavailable))
                 }
@@ -158,6 +161,7 @@ internal fun MomentVideo(
     loader: ImageLoader,
     media: MediaFiles? = null,
     cameraLabel: String = camera,
+    vm: AppViewModel? = null,
 ) {
     val end = at + MOMENT_SECONDS
     var attempt by remember { mutableIntStateOf(0) }
@@ -171,15 +175,63 @@ internal fun MomentVideo(
     val urls = remember(session, camera, at) {
         listOf(session.api.recordingFrameUrl(camera, at.toDouble()), session.api.recordingFrameUrl(camera, at.toDouble(), TILE_HEIGHT))
     }
+    val sharedOutageRaw = vm != null && (vm.remoteAccess?.unreachable == true || vm.hasUnreachableGridLoad)
+    var dismissedSharedOutage by remember(vm) { mutableStateOf(false) }
+    val sharedOutage = sharedOutageRaw && !dismissedSharedOutage
+    val retryScope = rememberCoroutineScope()
+    val retryLookupOutage: () -> Unit = {
+        if (vm != null && sharedOutageRaw) {
+            dismissedSharedOutage = true
+            retryScope.launch {
+                try {
+                    val jobs = listOfNotNull(
+                        vm.remoteAccess?.takeIf { it.unreachable }?.check(reusePending = true),
+                        if (vm.hasUnreachableCameraLoad) vm.refreshCamerasSilently() else null,
+                        if (vm.hasUnreachableReviewLoad) vm.reviewStore.refresh(session.api) else null,
+                    )
+                    jobs.forEach { it.join() }
+                } finally {
+                    dismissedSharedOutage = false
+                }
+            }
+        }
+        attempt++
+    }
+    val readyPosition = (offset as? Remote.Ready)?.value
+    if (vm != null && readyPosition == null) {
+        ObserveSharedOutage(vm) {
+            val sharedCleared = vm.remoteAccess?.unreachable != true && !vm.hasUnreachableGridLoad
+            if (sharedCleared && (offset as? Remote.Failed)?.failure?.isUnreachable == true) attempt++
+        }
+    }
     Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
         when (val state = offset) {
-            Remote.Loading -> CircularProgressIndicator()
+            Remote.Loading -> if (sharedOutage) {
+                HistoricalPicture(urls, loader)
+                VodError(
+                    uiText(R.string.status_cant_reach),
+                    onRetry = retryLookupOutage,
+                    modifier = Modifier.fillMaxSize(),
+                    icon = Icons.Outlined.CloudOff,
+                )
+            } else {
+                CircularProgressIndicator()
+            }
             is Remote.Failed -> {
                 HistoricalPicture(urls, loader)
-                RetryLine(
-                    state.text.resolve(),
-                    Modifier.align(Alignment.BottomCenter).background(Palette.Chrome).padding(horizontal = 16.dp),
-                ) { attempt++ }
+                if (state.failure.isUnreachable) {
+                    VodError(
+                        uiText(R.string.status_cant_reach),
+                        onRetry = retryLookupOutage,
+                        modifier = Modifier.fillMaxSize(),
+                        icon = Icons.Outlined.CloudOff,
+                    )
+                } else {
+                    RetryLine(
+                        state.text.resolve(),
+                        Modifier.align(Alignment.BottomCenter).background(Palette.Chrome).padding(horizontal = 16.dp),
+                    ) { attempt++ }
+                }
             }
             is Remote.Ready -> {
                 val still = @Composable {
@@ -189,17 +241,35 @@ internal fun MomentVideo(
                 if (position == null) {
                     still()
                 } else {
-                    val playback = rememberVodPlayback(session, session.api.vodUrl(camera, at, end), initialPositionMs = position)
-                    if (playback.error != null && !missingPlaylist(playback.player.playerError)) {
+                    val outage = rememberOutageAwareVodPlayback(
+                        vm = vm,
+                        session = session,
+                        url = session.api.vodUrl(camera, at, end),
+                        initialPositionMs = position,
+                    )
+                    val playback = outage.playback
+                    val cause = playback.playerError ?: playback.player.playerError
+                    val unreachable = playback.outagePaused || (
+                        playback.error != null &&
+                            isUnreachablePlaybackError(cause, serverUnreachable = playback.isServerUnreachable)
+                        )
+                    if (playback.error != null && !unreachable && !missingPlaylist(cause)) {
                         HistoricalPicture(urls, loader)
                         RetryLine(
                             checkNotNull(playback.error).resolve(),
                             Modifier.align(Alignment.BottomCenter).background(Palette.Chrome).padding(horizontal = 16.dp),
                         ) {
-                            playback.retry()
+                            playback.performRetry()
                         }
                     } else {
                         VodVideo(playback, Modifier.fillMaxSize(), missingVideo = still, media = media, frameCamera = cameraLabel)
+                        if (outage.showInlineUnreachable) {
+                            RetryLine(
+                                stringResource(R.string.status_cant_reach),
+                                Modifier.align(Alignment.BottomCenter).background(Palette.Chrome).padding(horizontal = 16.dp),
+                                onRetry = outage.retryUnreachable,
+                            )
+                        }
                     }
                 }
             }

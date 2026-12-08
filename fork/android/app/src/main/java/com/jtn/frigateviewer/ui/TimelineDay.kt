@@ -38,6 +38,15 @@ import java.time.ZoneId
 
 /** Half-open playback bounds. [date] identifies the selected date even when an event spans midnight. */
 internal data class TimelineDay(val date: LocalDate, val from: Long, val end: Long) {
+    /** Upper bound available at [currentNow] epoch seconds, never shrinking below [end]. */
+    fun availableEnd(currentNow: Long, zone: ZoneId, rolling: Boolean, eventEnd: Long? = null): Long {
+        val liveEnd = currentNow - LIVE_EDGE_SECONDS
+        if (rolling) return maxOf(end, liveEnd)
+        val nextMidnight = date.plusDays(1).atStartOfDay(zone).toEpochSecond()
+        val until = if (eventEnd != null) maxOf(nextMidnight, eventEnd.coerceAtMost(currentNow) + EVENT_CONTEXT_SECONDS) else nextMidnight
+        return maxOf(end, minOf(until, liveEnd))
+    }
+
     companion object {
         fun containing(start: Long, now: Long, zone: ZoneId, eventEnd: Long? = null): TimelineDay {
             val date = Instant.ofEpochSecond(start.coerceAtMost(now)).atZone(zone).toLocalDate()

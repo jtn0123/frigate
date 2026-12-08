@@ -388,7 +388,7 @@ private fun SavedClipPlayer(vm: AppViewModel, session: Session, id: String, copy
                     },
                 )
             },
-            playback = rememberVodPlayback(session, url, exportMp4 = true),
+            exportMp4 = true,
         ) {
             Text(if (name == ready.name) camera else name)
             when (val download = vm.clips.states[ready.downloadKey]) {
@@ -402,6 +402,10 @@ private fun SavedClipPlayer(vm: AppViewModel, session: Session, id: String, copy
             }
         }
     } else {
+        ObserveSharedOutage(vm) {
+            val sharedCleared = vm.remoteAccess?.unreachable != true && !vm.hasUnreachableGridLoad
+            if (sharedCleared && (clip as? Remote.Failed)?.failure?.isUnreachable == true) attempt++
+        }
         Column {
             DetailHeader(stringResource(R.string.saved_clips), onBack = vm.nav::back)
             RemoteContent(clip, onRetry = { attempt++ }) {

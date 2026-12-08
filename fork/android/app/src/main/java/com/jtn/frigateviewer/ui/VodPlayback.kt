@@ -36,6 +36,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -87,6 +88,7 @@ import java.net.HttpURLConnection.HTTP_NOT_FOUND
 import java.net.HttpURLConnection.HTTP_UNAUTHORIZED
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** A recording's player, and why it could not play when it could not. */
 internal class VodPlayback(
@@ -157,7 +159,7 @@ internal class VodPlayback(
     }
 }
 
-/** Timeline-specific player error wording: uses the app's unified unreachable notice during outages. */
+/** Outage-aware player error wording: uses the app's unified unreachable notice during outages. */
 @OptIn(UnstableApi::class)
 internal fun timelinePlaybackError(e: PlaybackException, serverUnreachable: Boolean = false): UiText =
     if (isUnreachablePlaybackError(e, serverUnreachable)) uiText(R.string.status_cant_reach) else playbackError(e)
@@ -278,7 +280,8 @@ internal fun rememberVodPlayback(
     timelineCamera: String? = null,
     initialPositionMs: Long = 0,
     exportMp4: Boolean = false,
-    continueAtEnd: Boolean = false,
+    keepFrame: Boolean = true,
+    continueAtEnd: () -> Boolean = { false },
     serverUnreachable: Boolean = false,
     onEnded: (() -> Unit)? = null,
     onDeferredRewind: (() -> Unit)? = null,
@@ -306,17 +309,17 @@ internal fun rememberVodPlayback(
         } else {
             object : ForwardingPlayer(player) {
                 override fun seekToDefaultPosition() {
-                    if (playbackState == Player.STATE_ENDED && continueWindow) deferredRewind?.invoke() else super.seekToDefaultPosition()
+                    if (playbackState == Player.STATE_ENDED && continueWindow()) deferredRewind?.invoke() else super.seekToDefaultPosition()
                 }
             }
         }
         VodPlayback(
             player,
-            keepFrame = timelineCamera != null,
+            keepFrame = keepFrame || timelineCamera != null,
             api = session.api,
             viewPlayer = viewPlayer,
             hidePlaylistTime = timelineCamera != null,
-            timelineErrors = timelineCamera != null,
+            timelineErrors = true,
             serverUnreachable = latestUnreachable,
             onRetryAction = { latestRetry?.invoke() },
         )
@@ -366,11 +369,7 @@ internal fun rememberVodPlayback(
                 playback.captureRecoveryPosition()
                 playback.outagePaused = false
                 playback.playerError = e
-                playback.error = if (timelineCamera != null) {
-                    timelinePlaybackError(e, latestUnreachable.value)
-                } else {
-                    playbackError(e)
-                }
+                playback.error = timelinePlaybackError(e, latestUnreachable.value)
             }
         }
         player.addListener(listener)
@@ -404,6 +403,112 @@ internal fun rememberVodPlayback(
         }
     }
     return playback
+}
+
+/** Shared-outage state for non-Timeline recording players (event, recording, moment, saved clip). */
+internal class PlayerOutageState(
+    val playback: VodPlayback,
+    val showInlineUnreachable: Boolean,
+    val retryUnreachable: () -> Unit,
+)
+
+/**
+ * Wires a non-Timeline VOD player to the app's shared confirmed-outage signal ([ObserveSharedOutage]),
+ * stopping the buffering spinner and dimming the frame on a confirmed outage and resuming from the
+ * saved position on automatic recovery or Retry.
+ */
+@OptIn(UnstableApi::class)
+@Composable
+internal fun rememberOutageAwareVodPlayback(
+    vm: AppViewModel?,
+    session: Session,
+    url: String,
+    initialPositionMs: Long = 0,
+    exportMp4: Boolean = false,
+): PlayerOutageState {
+    val sharedOutageRaw = vm != null && (vm.remoteAccess?.unreachable == true || vm.hasUnreachableGridLoad)
+    var dismissedSharedOutage by remember(vm) { mutableStateOf(false) }
+    val sharedOutage = sharedOutageRaw && !dismissedSharedOutage
+    val retryScope = rememberCoroutineScope()
+    val retrySharedOutage: () -> Unit = {
+        if (vm != null && sharedOutageRaw) {
+            dismissedSharedOutage = true
+            retryScope.launch {
+                try {
+                    val jobs = listOfNotNull(
+                        vm.remoteAccess?.takeIf { it.unreachable }?.check(reusePending = true),
+                        if (vm.hasUnreachableCameraLoad) vm.refreshCamerasSilently() else null,
+                        if (vm.hasUnreachableReviewLoad) vm.reviewStore.refresh(session.api) else null,
+                    )
+                    jobs.forEach { it.join() }
+                } finally {
+                    dismissedSharedOutage = false
+                }
+            }
+        }
+    }
+    val playback = rememberVodPlayback(
+        session = session,
+        url = url,
+        initialPositionMs = initialPositionMs,
+        exportMp4 = exportMp4,
+        keepFrame = true,
+        serverUnreachable = sharedOutage,
+        onRetry = retrySharedOutage,
+    )
+    val playerError = playback.playerError ?: playback.player.playerError
+    val playerUnreachable = playback.error != null &&
+        !missingPlaylist(playerError) &&
+        isUnreachablePlaybackError(playerError, serverUnreachable = sharedOutage)
+    LaunchedEffect(playback, sharedOutage, playback.playbackState, playback.error) {
+        if (sharedOutage && playback.error == null && playback.playbackState == Player.STATE_BUFFERING) {
+            playback.pauseForOutage()
+        } else if (!sharedOutage && playback.outagePaused) {
+            if (playback.error == null) {
+                playback.resumeFromOutage()
+            } else {
+                playback.outagePaused = false
+            }
+        }
+    }
+    var hadOutage by remember(playback) { mutableStateOf(false) }
+    LaunchedEffect(playback, sharedOutage, dismissedSharedOutage) {
+        if (sharedOutage) {
+            hadOutage = true
+        } else if (hadOutage && !dismissedSharedOutage) {
+            hadOutage = false
+            if (playerUnreachable) playback.retry()
+        }
+    }
+    if (vm != null) {
+        ObserveSharedOutage(vm) {
+            val sharedCleared = vm.remoteAccess?.unreachable != true && !vm.hasUnreachableGridLoad
+            if (sharedCleared) {
+                when {
+                    playback.outagePaused -> playback.resumeFromOutage()
+                    playerUnreachable -> playback.retry()
+                }
+            }
+        }
+    }
+    val retryUnreachable: () -> Unit = {
+        retrySharedOutage()
+        when {
+            playback.error != null || playback.outagePaused -> playback.retry()
+            playback.player.playbackState != Player.STATE_READY &&
+                playback.player.playbackState != Player.STATE_ENDED -> {
+                playback.captureRecoveryPosition()
+                playback.player.stop()
+                playback.resumeFromOutage()
+            }
+        }
+    }
+    val videoShowsUnreachable = playback.outagePaused || playerUnreachable
+    return PlayerOutageState(
+        playback = playback,
+        showInlineUnreachable = sharedOutage && !videoShowsUnreachable,
+        retryUnreachable = retryUnreachable,
+    )
 }
 
 /**

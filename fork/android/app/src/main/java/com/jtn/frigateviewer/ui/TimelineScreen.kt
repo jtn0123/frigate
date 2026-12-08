@@ -160,7 +160,9 @@ fun TimelineScreen(vm: AppViewModel, session: Session, camera: Camera, entry: Ov
             camera = camera,
             start = start,
             day = day,
+            zone = zone,
             rolling = rolling,
+            eventEnd = entry.eventEnd.takeIf { picked == null },
             landAtEnd = rolling || pickedFromTail,
             now = now,
             summaryFailure = (summary as? Remote.Failed)?.failure,
@@ -179,7 +181,9 @@ private fun TimelinePlayback(
     camera: Camera,
     start: Long,
     day: TimelineDay,
+    zone: ZoneId,
     rolling: Boolean,
+    eventEnd: Long?,
     landAtEnd: Boolean,
     now: Long,
     summaryFailure: Failure?,
@@ -187,8 +191,10 @@ private fun TimelinePlayback(
     onRetrySummary: () -> Unit,
     picker: @Composable (Boolean) -> Unit,
 ) {
+    val wallClock = LocalClock.current
     val from = day.from
-    val end = day.end
+    var extendedEnd by rememberSaveable(day) { mutableLongStateOf(day.end) }
+    val end = maxOf(day.end, extendedEnd)
     val latest = end - 1
     val at = rememberSaveable(day) { mutableLongStateOf(start.coerceIn(from, latest)) }
     var playFrom by rememberSaveable(day) { mutableLongStateOf(at.longValue) }
@@ -198,6 +204,7 @@ private fun TimelinePlayback(
     val windowStart = playFrom
     val windowEnd = playlistEnd(windowStart, end)
     var advance by remember(day, playFrom) { mutableStateOf(false) }
+    var advanceTargetEnd by remember(day, playFrom) { mutableLongStateOf(end) }
     var clock by remember(session.api, camera.name, day) { mutableStateOf<TimelineClock?>(null) }
     var gap by remember(session.api, camera.name, day) { mutableStateOf<CoverageLookup.Gap?>(null) }
     var coverageAttempt by remember(day) { mutableIntStateOf(0) }
@@ -210,10 +217,17 @@ private fun TimelinePlayback(
     val range = MotionRange(camera.name, from, end, MOTION_SCALE_SECONDS)
     LaunchedEffect(session.api, range) { vm.motion.load(session.api, range) }
     val motion = vm.motion[range]
+    var shownMotion by remember(session.api, day) { mutableStateOf<List<MotionBucket>>(emptyList()) }
+    LaunchedEffect(motion) {
+        if (motion is Remote.Ready) shownMotion = motion.value
+    }
     var eventAttempt by remember(day) { mutableIntStateOf(0) }
-    var events by remember(session.api, range) { mutableStateOf<Remote<List<ReviewItem>>>(Remote.Loading) }
+    var events by remember(session.api, day) { mutableStateOf<Remote<List<ReviewItem>>>(Remote.Loading) }
     LaunchedEffect(session.api, range, eventAttempt) {
-        events = loadRemote({ sessionLost() }) { session.api.timelineEvents(camera.name, from, end) }
+        val loaded = loadRemote({ sessionLost() }) { session.api.timelineEvents(camera.name, from, end) }
+        if (loaded is Remote.Ready || events !is Remote.Ready) {
+            events = loaded
+        }
     }
     val retryEvents: () -> Unit = {
         events = Remote.Loading
@@ -275,25 +289,44 @@ private fun TimelinePlayback(
     val url = session.api.vodUrl(camera.name, windowStart, windowEnd)
     val displayClock = remember(clock, windowStart, windowEnd) { clockFor(clock, windowStart, windowEnd) }
     val known = displayClock.takeUnless { it.isLinear }
-    var noLaterFootage by remember(day, windowStart) { mutableStateOf(false) }
+    var checkedNoFootageEnd by remember(day, windowStart) { mutableLongStateOf(0L) }
+    var stopAtEnd by remember(day, windowStart) { mutableStateOf(false) }
     var rewindRequested by remember(day, windowStart) { mutableStateOf(false) }
-    val canContinue = windowEnd < end && !noLaterFootage
+    val currentSearchEnd = { maxOf(end, day.availableEnd(wallClock() / 1000, zone, rolling, eventEnd)) }
+    val canContinueNow = {
+        val target = currentSearchEnd()
+        windowEnd < target && target > checkedNoFootageEnd
+    }
     val playback = rememberVodPlayback(
         session,
         url,
         timelineCamera = camera.name,
-        continueAtEnd = canContinue,
+        continueAtEnd = canContinueNow,
         serverUnreachable = serverUnreachable,
-        onDeferredRewind = { rewindRequested = true },
+        onDeferredRewind = {
+            rewindRequested = true
+            stopAtEnd = false
+        },
         onRetry = retryTimelineManual,
         onEnded = {
             if (!scrubbing && playFrom == windowStart) {
                 known?.let { at.longValue = it.wallAt(it.totalMs).toLong().coerceAtMost(latest) }
-                if (canContinue) advance = true
+                if (!stopAtEnd && !advance) {
+                    val target = currentSearchEnd()
+                    if (windowEnd < target && target > checkedNoFootageEnd) {
+                        advanceTargetEnd = target
+                        advance = true
+                    } else {
+                        stopAtEnd = true
+                    }
+                }
             }
         },
     ) { ms ->
-        if (!scrubbing && playFrom == windowStart) at.longValue = displayClock.wallAt(ms).toLong().coerceAtMost(latest)
+        if (!scrubbing && playFrom == windowStart) {
+            stopAtEnd = false
+            at.longValue = displayClock.wallAt(ms).toLong().coerceAtMost(latest)
+        }
     }
     LaunchedEffect(playback, gap) {
         val empty = gap != null
@@ -336,23 +369,28 @@ private fun TimelinePlayback(
             }
         }
         if (following) {
-            val next = firstPlayableWindow(lookup, end, fetchSpans)
+            val searchEnd = maxOf(end, advanceTargetEnd)
+            val next = firstPlayableWindow(lookup, searchEnd, fetchSpans)
             if (playFrom != windowStart || !advance) return@LaunchedEffect
             if (!playback.player.finishedPlaying || scrubbing) {
                 rewindRequested = false
                 advance = false
                 return@LaunchedEffect
             }
-            if (next == null) {
+            if (next == null || (windowEnd >= end && next.isLinear)) {
                 if (rewindRequested) playback.player.seekToDefaultPosition()
                 rewindRequested = false
-                noLaterFootage = true
+                if (next == null) checkedNoFootageEnd = searchEnd
+                stopAtEnd = true
                 advance = false
                 return@LaunchedEffect
             }
+            if (searchEnd > extendedEnd) extendedEnd = searchEnd
             clock = next
             gap = null
-            if (!scrubbing && (next.from != playFrom || at.longValue == playFrom)) at.longValue = next.wallAt(0).toLong()
+            if (!scrubbing && (next.from != playFrom || at.longValue == playFrom)) {
+                at.longValue = next.wallAt(0).toLong().coerceAtMost(searchEnd - 1)
+            }
             playFrom = next.from
             return@LaunchedEffect
         }
@@ -389,6 +427,7 @@ private fun TimelinePlayback(
     }
     val play: (Long) -> Unit = { time ->
         rewindRequested = false
+        stopAtEnd = false
         scrubbing = false
         preferLatest = false
         at.longValue = time.coerceIn(from, latest)
@@ -421,7 +460,7 @@ private fun TimelinePlayback(
     // Only a change of whether there is one composes the buttons again, not each move of the playhead.
     val hasPrevious by remember(sorted, at) { derivedStateOf { previousReview(sorted, at.longValue, from) != null } }
     val hasNext by remember(sorted, at) { derivedStateOf { nextReview(sorted, at.longValue) != null } }
-    val nearLiveEdge = now - windowEnd <= LIVE_RETRY_SECONDS
+    val nearLiveEdge = maxOf(now, wallClock() / 1000) - windowEnd <= LIVE_RETRY_SECONDS
     val retryCoverage: () -> Unit = {
         retryTimelineManual()
         if (playback.error != null) playback.retry()
@@ -559,7 +598,7 @@ private fun TimelinePlayback(
             from = from,
             to = end,
             at = position,
-            motion = (motion as? Remote.Ready)?.value.orEmpty(),
+            motion = (motion as? Remote.Ready)?.value ?: shownMotion,
             reviews = sorted,
             onScrub = {
                 scrubbing = true
