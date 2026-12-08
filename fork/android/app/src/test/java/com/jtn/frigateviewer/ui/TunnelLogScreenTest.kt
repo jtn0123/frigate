@@ -173,7 +173,8 @@ class TunnelLogScreenTest {
         assertTrue(report.startsWith("Frigate tunnel report"))
         assertTrue("Status: " in report)
         assertTrue("Use another VPN app: off" in report)
-        assertTrue("Use away from home: on" in report)
+        assertTrue("Tunnel: \"home\", turned on" in report)
+        assertFalse("Use away from home:" in report)
         assertTrue("Handshake sent" in report)
         val privateKey = config.lines().first { it.trim().startsWith("PrivateKey") }.substringAfter("=").trim()
         assertFalse(privateKey in report)
@@ -194,7 +195,8 @@ class TunnelLogScreenTest {
 
         val externalOn = tunnelReport(remote, "https://192.168.1.20:8971/", about = emptyList(), libraryLines = emptyList())
         assertTrue(externalOn, "Use another VPN app: on" in externalOn)
-        assertTrue(externalOn, "Use away from home: off" in externalOn)
+        assertTrue(externalOn, "Tunnel: none imported" in externalOn)
+        assertFalse(externalOn, "Use away from home:" in externalOn)
         assertFalse(externalOn, "192.168.1.20" in externalOn)
 
         runBlocking {
@@ -204,7 +206,8 @@ class TunnelLogScreenTest {
         compose.awaitMain { !remote.externalVpn && remote.tunnel?.enabled == false }
         val tunnelOff = tunnelReport(remote, "https://192.168.1.20:8971/", about = emptyList(), libraryLines = emptyList())
         assertTrue(tunnelOff, "Use another VPN app: off" in tunnelOff)
-        assertTrue(tunnelOff, "Use away from home: off" in tunnelOff)
+        assertTrue(tunnelOff, "Tunnel: \"home\", turned off" in tunnelOff)
+        assertFalse(tunnelOff, "Use away from home:" in tunnelOff)
         assertFalse(tunnelOff, "192.168.1.20" in tunnelOff)
     }
 

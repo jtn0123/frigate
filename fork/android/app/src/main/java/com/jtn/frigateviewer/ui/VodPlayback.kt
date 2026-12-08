@@ -359,6 +359,7 @@ internal fun rememberVodPlayback(
                     .removeAll(
                         Player.COMMAND_SEEK_TO_NEXT,
                         Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                        Player.COMMAND_SEEK_TO_PREVIOUS,
                         Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
                     )
                     .build()
@@ -376,8 +377,6 @@ internal fun rememberVodPlayback(
             serverUnreachable = latestUnreachable,
             onRetryAction = { latestRetry?.invoke() },
             appendSource = { nextUrl ->
-                val index = player.currentMediaItemIndex
-                if (timelineCamera != null && index > 0) player.removeMediaItems(0, index)
                 player.addMediaSource(mediaSourceFactory.createMediaSource(MediaItem.fromUri(nextUrl)))
             },
         )
@@ -438,6 +437,10 @@ internal fun rememberVodPlayback(
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 val uri = mediaItem?.localConfiguration?.uri?.toString() ?: return
                 if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) {
+                    if (timelineCamera != null) {
+                        val index = player.currentMediaItemIndex
+                        if (index > 0) player.removeMediaItems(0, index)
+                    }
                     playback.resetPositions()
                     playback.recordPosition(player.currentPosition)
                     latestMediaItemChanged?.invoke(uri)
@@ -849,6 +852,7 @@ private const val SCRIM_ALPHA = 0.72f
 private val TIMELINE_HIDDEN_COMMANDS = setOf(
     Player.COMMAND_SEEK_TO_NEXT,
     Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+    Player.COMMAND_SEEK_TO_PREVIOUS,
     Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
 )
 

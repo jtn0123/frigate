@@ -77,6 +77,7 @@ import com.jtn.frigateviewer.data.vodUrl
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.delay
 
 internal val LocalRecordingSpans = staticCompositionLocalOf<suspend (FrigateApi, String, Long, Long) -> List<RecordingSpan>> {
     FrigateApi::recordingSpans
@@ -205,9 +206,10 @@ private fun TimelinePlayback(
     val windowEnd = playTo
     var advance by remember(day, playFrom, playTo) { mutableStateOf(false) }
     var advanceTargetEnd by remember(day, playFrom, playTo) { mutableLongStateOf(end) }
-    var queuedClock by remember(session.api, camera.name, day, windowStart, windowEnd) { mutableStateOf<TimelineClock?>(null) }
+    var queuedWindow by remember(session.api, camera.name, day, windowStart, windowEnd) { mutableStateOf<QueuedWindow?>(null) }
     var prefetchTargetEnd by remember(session.api, camera.name, day, windowStart, windowEnd) { mutableStateOf<Long?>(null) }
-    var prefetchFailedEnd by remember(session.api, camera.name, day, windowStart, windowEnd) { mutableLongStateOf(0L) }
+    var prefetchFailedCount by remember(session.api, camera.name, day, windowStart, windowEnd) { mutableIntStateOf(0) }
+    var prefetchRetryReady by remember(session.api, camera.name, day, windowStart, windowEnd) { mutableStateOf(true) }
     var clock by remember(session.api, camera.name, day) { mutableStateOf<TimelineClock?>(null) }
     var gap by remember(session.api, camera.name, day) { mutableStateOf<CoverageLookup.Gap?>(null) }
     var coverageAttempt by remember(day) { mutableIntStateOf(0) }
@@ -279,6 +281,8 @@ private fun TimelinePlayback(
         }
     }
     val reloadTimelineData: () -> Unit = {
+        prefetchFailedCount = 0
+        prefetchRetryReady = true
         if (gap == null && (clock?.from != windowStart || clock?.isLinear == true)) {
             if (clock?.isLinear == true) clock = null
             coverageAttempt++
@@ -335,34 +339,34 @@ private fun TimelinePlayback(
         session,
         url,
         timelineCamera = camera.name,
-        continueAtEnd = { queuedClock != null || nextSearchEnd() != null },
+        continueAtEnd = { queuedWindow != null || nextSearchEnd() != null },
         serverUnreachable = serverUnreachable,
         prefetchLeadMs = PREFETCH_LEAD_MS,
         onApproachingEnd = {
-            val idle = queuedClock == null && prefetchTargetEnd == null && !advance
+            val idle = queuedWindow == null && prefetchTargetEnd == null && !advance
+            val canPrefetch = idle && prefetchRetryReady && prefetchFailedCount < MAX_PREFETCH_FAILURES
             val atLoadedEnd = !scrubbing && windowEnd >= end && activeGap == null
-            if (playFrom == windowStart && atLoadedEnd && idle) {
-                val target = nextSearchEnd()
-                if (target != null && target != prefetchFailedEnd) {
-                    prefetchTargetEnd = target
-                }
+            if (playFrom == windowStart && atLoadedEnd && canPrefetch) {
+                nextSearchEnd()?.let { prefetchTargetEnd = it }
             }
         },
         onMediaItemChanged = { uri ->
-            val next = queuedClock
-            if (next != null && uri == session.api.vodUrl(camera.name, next.from, next.to)) {
-                clock = next
+            val queued = queuedWindow
+            if (queued != null && uri == session.api.vodUrl(camera.name, queued.clock.from, queued.clock.to)) {
+                val nextEnd = maxOf(end, queued.searchEnd)
+                if (nextEnd > extendedEnd) extendedEnd = nextEnd
+                clock = queued.clock
                 gap = null
-                queuedClock = null
+                queuedWindow = null
                 prefetchTargetEnd = null
                 advance = false
                 stopAtEnd = false
                 rewindRequested = false
                 if (!scrubbing) {
-                    at.longValue = next.wallAt(0).toLong().coerceAtMost(latest)
+                    at.longValue = queued.clock.wallAt(0).toLong().coerceAtMost(nextEnd - 1)
                 }
-                playFrom = next.from
-                playTo = next.to
+                playFrom = queued.clock.from
+                playTo = queued.clock.to
             }
         },
         onDeferredRewind = {
@@ -374,7 +378,7 @@ private fun TimelinePlayback(
             if (!scrubbing && playFrom == windowStart) {
                 known?.let { at.longValue = it.wallAt(it.totalMs).toLong().coerceAtMost(latest) }
                 val readyToAdvance = !stopAtEnd && !advance
-                val noPendingExtension = prefetchTargetEnd == null && queuedClock == null
+                val noPendingExtension = prefetchTargetEnd == null && queuedWindow == null
                 if (readyToAdvance && noPendingExtension) {
                     val target = nextSearchEnd()
                     if (target != null) {
@@ -402,17 +406,42 @@ private fun TimelinePlayback(
             playback.player.stop()
         }
     }
+    var recoveredThisOutage by remember(playback) { mutableStateOf(false) }
+    val playerError = playback.playerError ?: playback.player.playerError
+    val missing = playback.error != null && missingPlaylist(playerError)
+    val playerUnreachable = playback.error != null &&
+        (playback.errorDuringOutage || isUnreachablePlaybackError(playerError, serverUnreachable = serverUnreachable))
+    val recoverFromOutageOnce: () -> Unit = {
+        if (!recoveredThisOutage) {
+            recoveredThisOutage = true
+            reloadTimelineData()
+            when {
+                playback.error != null && (playback.errorDuringOutage || playerUnreachable || (missing && apiUnreachable)) ->
+                    playback.recoverFromError()
+                playback.outagePaused && activeGap == null && playback.error == null -> playback.resumeFromOutage()
+                playback.outagePaused -> playback.outagePaused = false
+            }
+        }
+    }
+    val outageActive = confirmedOutage || playback.outagePaused || playback.playerError != null
+    val fullyRecovered = !confirmedOutage && !apiUnreachable && !playback.outagePaused && playback.error == null
+    LaunchedEffect(playback, outageActive, fullyRecovered) {
+        if (outageActive || fullyRecovered) {
+            recoveredThisOutage = false
+        }
+    }
     LaunchedEffect(playback, confirmedOutage, activeGap, playback.playbackState, playback.error) {
         val canPauseBuffering = confirmedOutage && activeGap == null && playback.error == null
         if (canPauseBuffering && playback.playbackState == Player.STATE_BUFFERING) {
             playback.pauseForOutage()
         } else if (!confirmedOutage && playback.outagePaused) {
-            reloadTimelineData()
-            if (activeGap == null && playback.error == null) {
-                playback.resumeFromOutage()
-            } else {
-                playback.outagePaused = false
-            }
+            recoverFromOutageOnce()
+        }
+    }
+    LaunchedEffect(session.api, camera.name, day, windowStart, windowEnd, prefetchFailedCount) {
+        if (prefetchFailedCount in 1 until MAX_PREFETCH_FAILURES) {
+            delay(PREFETCH_RETRY_BACKOFF_MS)
+            prefetchRetryReady = true
         }
     }
     val readSpans = LocalRecordingSpans.current
@@ -439,7 +468,8 @@ private fun TimelinePlayback(
             return@LaunchedEffect
         }
         if (windowEnd >= end && next.isLinear) {
-            prefetchFailedEnd = searchEnd
+            prefetchRetryReady = false
+            prefetchFailedCount++
             if (playback.player.finishedPlaying) stopAtEnd = true
             return@LaunchedEffect
         }
@@ -453,14 +483,9 @@ private fun TimelinePlayback(
             playFrom = next.from
             playTo = next.to
         } else if (!scrubbing && playback.isApproachingEnd(PREFETCH_LEAD_MS, playback.player.currentPosition)) {
-            if (searchEnd > extendedEnd) extendedEnd = searchEnd
             val nextUrl = session.api.vodUrl(camera.name, next.from, next.to)
-            queuedClock = next
+            queuedWindow = QueuedWindow(next, searchEnd)
             playback.appendUrl(nextUrl)
-            if (playback.player.finishedPlaying && playback.player.hasNextMediaItem()) {
-                playback.player.seekToNextMediaItem()
-                playback.player.prepare()
-            }
         }
     }
     LaunchedEffect(session.api, camera.name, day, windowStart, windowEnd, lookup, coverageAttempt) {
@@ -565,7 +590,7 @@ private fun TimelinePlayback(
             }
             else -> {
                 gap = null
-                queuedClock = null
+                queuedWindow = null
                 prefetchTargetEnd = null
                 playFrom = at.longValue
                 playTo = playlistEnd(at.longValue, end)
@@ -594,10 +619,6 @@ private fun TimelinePlayback(
             }
         }
     }
-    val playerError = playback.playerError ?: playback.player.playerError
-    val missing = playback.error != null && missingPlaylist(playerError)
-    val playerUnreachable = playback.error != null &&
-        (playback.errorDuringOutage || isUnreachablePlaybackError(playerError, serverUnreachable = serverUnreachable))
     val videoShowsUnreachable = activeGap == null && (
         playerUnreachable || playback.outagePaused || (missing && (confirmedOutage || coverageUnreachable))
         )
@@ -614,23 +635,13 @@ private fun TimelinePlayback(
             hadSharedOutage = true
         } else if (hadSharedOutage && !outage.dismissed) {
             hadSharedOutage = false
-            reloadTimelineData()
-            when {
-                playback.outagePaused && activeGap == null && playback.error == null -> playback.resumeFromOutage()
-                playback.errorDuringOutage || playerUnreachable -> playback.recoverFromError()
-            }
+            recoverFromOutageOnce()
         }
     }
     ObserveSharedOutage(vm) {
         val sharedCleared = vm.remoteAccess?.unreachable != true && !vm.hasUnreachableCameraLoad
         val needsRecovery = apiUnreachable || playback.outagePaused || playback.errorDuringOutage || playerUnreachable
-        if (sharedCleared && needsRecovery) {
-            reloadTimelineData()
-            when {
-                playback.error != null -> playback.recoverFromError()
-                playback.outagePaused -> playback.resumeFromOutage()
-            }
-        }
+        if (sharedCleared && needsRecovery) recoverFromOutageOnce()
     }
     val missingVideo: (@Composable () -> Unit)? = when {
         activeGap != null -> {
@@ -979,6 +990,8 @@ private fun DayOverview(from: Long, to: Long, at: () -> Long, reviews: List<Revi
     }
 }
 
+private data class QueuedWindow(val clock: TimelineClock, val searchEnd: Long)
+
 private class TimelineColors(
     val motion: Color,
     val tick: Color,
@@ -992,6 +1005,8 @@ private const val HOUR_SECONDS = 3_600L
 private const val FIVE_MINUTES = 300L
 private const val LIVE_RETRY_SECONDS = 120L
 private const val PREFETCH_LEAD_MS = 25_000L
+private const val PREFETCH_RETRY_BACKOFF_MS = 8_000L
+private const val MAX_PREFETCH_FAILURES = 2
 private const val QUARTER_HOUR = 900L
 private const val WINDOW_SECONDS = 7_200.0
 private const val GAP_ICON_ALPHA = 0.72f

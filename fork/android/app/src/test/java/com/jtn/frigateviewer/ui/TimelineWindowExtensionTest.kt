@@ -282,15 +282,8 @@ class TimelineWindowExtensionTest {
         var rootView: View? = null
 
         setupLiveTimeline(
-            clockSeconds,
-            recordedUntil,
-            players,
-            playlistWindows,
-            coverageAfters,
-            eventAfters,
-            motionAfters,
-            tsPaths = tsPaths,
-            onRootView = { rootView = it },
+            clockSeconds, recordedUntil, players, playlistWindows, coverageAfters,
+            eventAfters, motionAfters, tsPaths = tsPaths, onRootView = { rootView = it },
         )
         val player = players.single()
         val playerView = checkNotNull(findPlayerView(checkNotNull(rootView)))
@@ -330,9 +323,17 @@ class TimelineWindowExtensionTest {
         }
         compose.runOnIdle { player.removeListener(listener) }
         assertSeamlessExtension(players, playlistWindows, extendedEnd, statesDuringCrossing, controlsPoppedUp, playerView)
+        assertTimelineClockIn(initialEnd..extendedEnd)
         compose.awaitMain { initialEnd in eventAfters && initialEnd in motionAfters }
         assertEquals("Full-day events loaded only once", 1, eventAfters.count { it < initialEnd })
         assertEquals("Full-day motion loaded only once", 1, motionAfters.count { it < initialEnd })
+    }
+
+    private fun assertTimelineClockIn(range: LongRange) {
+        val state = compose.onNodeWithContentDescription("Timeline").fetchSemanticsNode()
+            .config[SemanticsProperties.StateDescription]
+        val validClocks = range.map { formatClock(it.toDouble()) }
+        assertTrue("Playhead clock must be in $range (was $state)", validClocks.any { it in state })
     }
 
     private fun assertSeamlessExtension(
@@ -350,6 +351,15 @@ class TimelineWindowExtensionTest {
         assertFalse("Crossing old window end must never hit STATE_IDLE: $states", Player.STATE_IDLE in states)
         assertTrue("No buffering hold across prefetched window end", maxBufferingDurationMs(statesDuringCrossing) < 500L)
         assertFalse("Player controls must not pop up across the boundary", controlsPoppedUp || playerView.isControllerFullyVisible)
+        compose.runOnIdle {
+            val player = players.single()
+            assertEquals("Prior window dropped immediately at transition", 1, player.mediaItemCount)
+            assertEquals("Active window is index 0 after drop", 0, player.currentMediaItemIndex)
+            val viewPlayer = checkNotNull(playerView.player)
+            assertFalse("Previous command unavailable after crossing", viewPlayer.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS))
+            assertFalse("Previous absent from availableCommands", viewPlayer.availableCommands.contains(Player.COMMAND_SEEK_TO_PREVIOUS))
+            assertFalse("Next command unavailable on Timeline", viewPlayer.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT))
+        }
     }
 
     @Test

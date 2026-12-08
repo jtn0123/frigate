@@ -44,7 +44,6 @@ private fun StringBuilder.reportBody(
     if (remote.observedOutage != ObservedOutage.NONE) appendLine("Observed outage: ${remote.observedOutage}")
     appendLine("Use another VPN app: ${if (remote.externalVpn) "on" else "off"}")
     val tunnel = remote.tunnel
-    appendLine("Use away from home: ${if (tunnel?.enabled == true) "on" else "off"}")
     appendLine(
         "Tunnel: ${if (tunnel == null) "none imported" else "\"${redact(tunnel.name)}\", turned ${if (tunnel.enabled) "on" else "off"}"}",
     )

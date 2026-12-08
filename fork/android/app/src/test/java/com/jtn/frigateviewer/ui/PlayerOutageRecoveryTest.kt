@@ -2,6 +2,7 @@ package com.jtn.frigateviewer.ui
 
 import android.net.Uri
 import android.os.Looper
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -467,15 +468,18 @@ class PlayerOutageRecoveryTest {
         }
         assertEquals("Still only one route check during prolonged outage", checksBeforeOutage + 1, route.checkedWithTunnel.size)
 
-        // Server returns: Event player recovers within CameraStartup's 10 s cap (not 30+ s) and wakes LiveFeed.
+        // Server returns: Event player recovers within CameraStartup's 10 s cap on the virtual clock (not 20-30 s).
         val vodBefore = vodAttempts.get()
+        val serverBackUptimeMs = SystemClock.uptimeMillis()
         down.set(false)
         route.reach = Reach.DIRECT
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10_500))
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(10_100))
         compose.waitForIdle()
-        compose.awaitMain(what = "Event player recovers within 10 s after long outage") {
+        compose.awaitMain(timeoutMs = 2_000L, what = "Event player recovers within 10 s after long outage") {
             vm.cameraStatus.cachedAt == null && remote.status == TunnelStatus.Home && vodAttempts.get() > vodBefore
         }
+        val elapsedVirtualMs = SystemClock.uptimeMillis() - serverBackUptimeMs
+        assertTrue("Expected virtual recovery time <= 11 s, was $elapsedVirtualMs ms", elapsedVirtualMs <= 11_000L)
         compose.onNodeWithText("Can't reach Frigate").assertDoesNotExist()
         assertEquals(45_000L, compose.runOnIdle { harness.real.currentPosition })
         assertTrue("No extra route checks beyond the single outage check", route.checkedWithTunnel.size <= checksBeforeOutage + 1)
@@ -521,8 +525,12 @@ class PlayerOutageRecoveryTest {
         compose.awaitMain(what = "Timeline reloads lookups and recovers player error when shared outage clears") {
             !vm.hasUnreachableCameraLoad && vodAttempts.get() > vodBefore && motionAttempts.get() > motionBefore
         }
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
         compose.onNodeWithText("Can't reach Frigate").assertDoesNotExist()
         assertEquals(35_000L, compose.runOnIdle { harness.real.currentPosition })
+        assertEquals("Timeline VOD recovery fires once per outage", vodBefore + 1, vodAttempts.get())
+        assertEquals("Timeline motion reload fires once per outage", motionBefore + 1, motionAttempts.get())
     }
 
     private fun momentLateLookupRoute(

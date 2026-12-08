@@ -412,6 +412,21 @@ class RemoteAccessSettingsTest {
     }
 
     @Test
+    fun externalVpnWithBlankServerUrlDoesNotStayChecking() {
+        runBlocking {
+            store.save(ServerSettings(baseUrl = ""))
+            store.saveTunnel(null)
+            store.tunnelPreferences.setExternalVpn(true)
+        }
+        val remote = RemoteAccess(main, store, backend, FakeRoute(Reach.DIRECT), "com.jtn.frigateviewer", handshakeMs = 100)
+            .also { it.start() }
+        remote.foreground()
+        compose.setContent { Column { RemoteAccessSettings(remote, onShowLog = {}) } }
+        compose.awaitMain { remote.externalVpn && remote.status == TunnelStatus.NotSetUp }
+        compose.onNodeWithText("Checking whether Frigate is reachable…").assertDoesNotExist()
+    }
+
+    @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Config(qualifiers = "w411dp-h891dp-xxhdpi")
     fun externalVpnStatusAndRetryAlignWithOtherRowTitles() {
