@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Timeline
 import androidx.compose.material.icons.outlined.VideocamOff
@@ -110,7 +111,7 @@ internal fun MomentScreen(vm: AppViewModel, session: Session, moment: Overlay.Mo
                             Icon(Icons.Outlined.Timeline, contentDescription = null, modifier = Modifier.padding(end = 6.dp))
                             Text(stringResource(R.string.camera_open_timeline))
                         }
-                        MomentVideo(session, camera, moment.at, loader, vm.media, vm.cameraLabel(camera))
+                        MomentVideo(session, camera, moment.at, loader, vm.media, vm.cameraLabel(camera), vm = vm)
                     }
                     else -> EmptyState(Icons.Outlined.VideocamOff, stringResource(R.string.cam_unavailable))
                 }
@@ -158,28 +159,94 @@ internal fun MomentVideo(
     loader: ImageLoader,
     media: MediaFiles? = null,
     cameraLabel: String = camera,
+    vm: AppViewModel? = null,
 ) {
     val end = at + MOMENT_SECONDS
-    var attempt by remember { mutableIntStateOf(0) }
+    var attempt by remember(session, camera, at) { mutableIntStateOf(0) }
     var offset by remember(session, camera, at) { mutableStateOf<Remote<Long?>>(Remote.Loading) }
+    var retryLateUnreachable by remember(session, camera, at) { mutableStateOf(false) }
     val sessionLost = LocalSessionLost.current
     LaunchedEffect(session, camera, at, attempt) {
         offset = Remote.Loading
-        offset = remote { momentOffset(at, end, session.api.recordingSpans(camera, at, end)) }
-        if ((offset as? Remote.Failed)?.failure?.endsSession == true) sessionLost()
+        val loaded = remote { momentOffset(at, end, session.api.recordingSpans(camera, at, end)) }
+        when {
+            (loaded as? Remote.Failed)?.failure?.endsSession == true -> {
+                retryLateUnreachable = false
+                offset = loaded
+                sessionLost()
+            }
+            loaded is Remote.Failed && loaded.failure.isUnreachable && retryLateUnreachable -> {
+                retryLateUnreachable = false
+                attempt++
+            }
+            else -> {
+                retryLateUnreachable = false
+                offset = loaded
+            }
+        }
     }
     val urls = remember(session, camera, at) {
         listOf(session.api.recordingFrameUrl(camera, at.toDouble()), session.api.recordingFrameUrl(camera, at.toDouble(), TILE_HEIGHT))
     }
+    val lookupOutage = rememberSharedOutageControl(vm, session) { attempt++ }
+    val sharedOutage = lookupOutage.active
+    var loadingDuringOutage by remember(session, camera, at) { mutableStateOf(false) }
+    LaunchedEffect(sharedOutage, offset, lookupOutage.dismissed) {
+        if (sharedOutage && offset == Remote.Loading) {
+            loadingDuringOutage = true
+        } else if (!sharedOutage && !lookupOutage.dismissed && loadingDuringOutage) {
+            loadingDuringOutage = false
+            if (offset == Remote.Loading || (offset as? Remote.Failed)?.failure?.isUnreachable == true) {
+                retryLateUnreachable = true
+                attempt++
+            }
+        }
+    }
+    val readyPosition = (offset as? Remote.Ready)?.value
+    if (vm != null && readyPosition == null) {
+        ObserveSharedOutage(vm) {
+            val sharedCleared = vm.remoteAccess?.unreachable != true && !vm.hasUnreachableGridLoad
+            if (sharedCleared) {
+                when {
+                    (offset as? Remote.Failed)?.failure?.isUnreachable == true -> attempt++
+                    offset == Remote.Loading && loadingDuringOutage -> {
+                        loadingDuringOutage = false
+                        retryLateUnreachable = true
+                        attempt++
+                    }
+                    offset == Remote.Loading -> retryLateUnreachable = true
+                }
+            }
+        }
+    }
     Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
         when (val state = offset) {
-            Remote.Loading -> CircularProgressIndicator()
+            Remote.Loading -> if (sharedOutage) {
+                HistoricalPicture(urls, loader)
+                VodError(
+                    uiText(R.string.status_cant_reach),
+                    onRetry = lookupOutage.retry,
+                    modifier = Modifier.fillMaxSize(),
+                    icon = Icons.Outlined.CloudOff,
+                )
+            } else {
+                CircularProgressIndicator()
+            }
             is Remote.Failed -> {
                 HistoricalPicture(urls, loader)
-                RetryLine(
-                    state.text.resolve(),
-                    Modifier.align(Alignment.BottomCenter).background(Palette.Chrome).padding(horizontal = 16.dp),
-                ) { attempt++ }
+                if (state.failure.isUnreachable) {
+                    VodError(
+                        uiText(R.string.status_cant_reach),
+                        onRetry = lookupOutage.retry,
+                        modifier = Modifier.fillMaxSize(),
+                        icon = Icons.Outlined.CloudOff,
+                    )
+                } else {
+                    RetryLine(
+                        state.text.resolve(),
+                        Modifier.align(Alignment.BottomCenter).background(Palette.Chrome).padding(horizontal = 16.dp),
+                    ) { attempt++ }
+                }
             }
             is Remote.Ready -> {
                 val still = @Composable {
@@ -189,17 +256,36 @@ internal fun MomentVideo(
                 if (position == null) {
                     still()
                 } else {
-                    val playback = rememberVodPlayback(session, session.api.vodUrl(camera, at, end), initialPositionMs = position)
-                    if (playback.error != null && !missingPlaylist(playback.player.playerError)) {
+                    val outage = rememberOutageAwareVodPlayback(
+                        vm = vm,
+                        session = session,
+                        url = session.api.vodUrl(camera, at, end),
+                        initialPositionMs = position,
+                    )
+                    val playback = outage.playback
+                    val cause = playback.playerError ?: playback.player.playerError
+                    val unreachable = playback.outagePaused ||
+                        playback.errorDuringOutage || (
+                            playback.error != null &&
+                                isUnreachablePlaybackError(cause, serverUnreachable = playback.isServerUnreachable)
+                            )
+                    if (playback.error != null && !unreachable && !missingPlaylist(cause)) {
                         HistoricalPicture(urls, loader)
                         RetryLine(
                             checkNotNull(playback.error).resolve(),
                             Modifier.align(Alignment.BottomCenter).background(Palette.Chrome).padding(horizontal = 16.dp),
                         ) {
-                            playback.retry()
+                            playback.performRetry()
                         }
                     } else {
                         VodVideo(playback, Modifier.fillMaxSize(), missingVideo = still, media = media, frameCamera = cameraLabel)
+                        if (outage.showInlineUnreachable) {
+                            RetryLine(
+                                stringResource(R.string.status_cant_reach),
+                                Modifier.align(Alignment.BottomCenter).background(Palette.Chrome).padding(horizontal = 16.dp),
+                                onRetry = outage.retryUnreachable,
+                            )
+                        }
                     }
                 }
             }

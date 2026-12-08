@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -360,10 +361,21 @@ private fun RefreshPhoneCopy(vm: AppViewModel, session: Session, clip: ExportInf
 @Composable
 private fun SavedClipPlayer(vm: AppViewModel, session: Session, id: String, copyRevision: Int) {
     var clip by remember(id, session.client) { mutableStateOf<Remote<ExportInfo?>>(Remote.Loading) }
-    var attempt by remember { mutableIntStateOf(0) }
+    var attempt by remember(id, session.client) { mutableIntStateOf(0) }
+    var retryLateUnreachable by remember(id, session.client) { mutableStateOf(false) }
     val lost = LocalSessionLost.current
     val scope = rememberCoroutineScope()
-    LaunchedEffect(id, session.client, attempt) { clip = loadRemote({ lost() }) { session.api.exportInfo(id) } }
+    LaunchedEffect(id, session.client, attempt) {
+        clip = Remote.Loading
+        val loaded = loadRemote({ lost() }) { session.api.exportInfo(id) }
+        if (loaded is Remote.Failed && loaded.failure.isUnreachable && retryLateUnreachable) {
+            retryLateUnreachable = false
+            attempt++
+        } else {
+            retryLateUnreachable = false
+            clip = loaded
+        }
+    }
     val ready = (clip as? Remote.Ready)?.value
     if (ready?.status == ExportStatus.READY) {
         RefreshPhoneCopy(vm, session, ready, copyRevision)
@@ -388,7 +400,7 @@ private fun SavedClipPlayer(vm: AppViewModel, session: Session, id: String, copy
                     },
                 )
             },
-            playback = rememberVodPlayback(session, url, exportMp4 = true),
+            exportMp4 = true,
         ) {
             Text(if (name == ready.name) camera else name)
             when (val download = vm.clips.states[ready.downloadKey]) {
@@ -402,10 +414,45 @@ private fun SavedClipPlayer(vm: AppViewModel, session: Session, id: String, copy
             }
         }
     } else {
+        val lookupOutage = rememberSharedOutageControl(vm, session) { attempt++ }
+        var loadingDuringOutage by remember(id, session.client) { mutableStateOf(false) }
+        LaunchedEffect(lookupOutage.active, clip, lookupOutage.dismissed) {
+            if (lookupOutage.active && clip == Remote.Loading) {
+                loadingDuringOutage = true
+            } else if (!lookupOutage.active && !lookupOutage.dismissed && loadingDuringOutage) {
+                loadingDuringOutage = false
+                if (clip == Remote.Loading || (clip as? Remote.Failed)?.failure?.isUnreachable == true) {
+                    retryLateUnreachable = true
+                    attempt++
+                }
+            }
+        }
+        ObserveSharedOutage(vm) {
+            val sharedCleared = vm.remoteAccess?.unreachable != true && !vm.hasUnreachableGridLoad
+            if (sharedCleared) {
+                when {
+                    (clip as? Remote.Failed)?.failure?.isUnreachable == true -> attempt++
+                    clip == Remote.Loading && loadingDuringOutage -> {
+                        loadingDuringOutage = false
+                        retryLateUnreachable = true
+                        attempt++
+                    }
+                    clip == Remote.Loading -> retryLateUnreachable = true
+                }
+            }
+        }
         Column {
             DetailHeader(stringResource(R.string.saved_clips), onBack = vm.nav::back)
-            RemoteContent(clip, onRetry = { attempt++ }) {
-                EmptyState(Icons.Outlined.VideoLibrary, stringResource(R.string.clips_unavailable))
+            if (lookupOutage.active && clip == Remote.Loading) {
+                EmptyState(
+                    Icons.Outlined.CloudOff,
+                    stringResource(R.string.status_cant_reach),
+                    action = EmptyAction(stringResource(R.string.retry), lookupOutage.retry),
+                )
+            } else {
+                RemoteContent(clip, onRetry = lookupOutage.retry) {
+                    EmptyState(Icons.Outlined.VideoLibrary, stringResource(R.string.clips_unavailable))
+                }
             }
         }
     }

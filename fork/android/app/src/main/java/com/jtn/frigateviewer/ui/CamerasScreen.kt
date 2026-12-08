@@ -17,8 +17,8 @@ import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.VideocamOff
 import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -80,7 +80,7 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
         ) {
             if (cameras.orEmpty().size > 1) {
                 IconButton(onClick = { vm.nav.push(Overlay.LiveGrid()) }) {
-                    Icon(Icons.Outlined.Dashboard, contentDescription = stringResource(R.string.cameras_watch_several))
+                    Icon(Icons.Outlined.LiveTv, contentDescription = stringResource(R.string.cameras_watch_several))
                 }
             }
             IconButton(onClick = vm::toggleGridColumns) {
