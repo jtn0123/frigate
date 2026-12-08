@@ -3,19 +3,25 @@ package com.jtn.frigateviewer.ui
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import com.jtn.frigateviewer.data.MotionBucket
+import com.jtn.frigateviewer.data.ReviewItem
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +33,7 @@ import mockwebserver3.junit4.MockWebServerRule
 import okio.Buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -78,18 +85,49 @@ class TimelineWindowExtensionTest {
         assertEquals(yesterday.end, yesterday.availableEnd(later, la, rolling = false))
     }
 
+    @Test
+    fun nextWindowSearchEndEnforcesMinimumFloorAndMergesTailData() {
+        assertNull("Below minimum floor does not extend", nextWindowSearchEnd(1000, 1000, 1000 + MIN_EXTENSION_SECONDS - 1))
+        assertEquals(
+            1000 + MIN_EXTENSION_SECONDS,
+            nextWindowSearchEnd(1000, 1000, 1000 + MIN_EXTENSION_SECONDS),
+        )
+        assertNull(
+            "Below minimum floor past checkedNoFootageEnd does not re-check",
+            nextWindowSearchEnd(1000, 1000, 1100 + MIN_EXTENSION_SECONDS - 1, checkedNoFootageEnd = 1100),
+        )
+        assertEquals(
+            "Internal 2h window boundary advances normally",
+            2000L,
+            nextWindowSearchEnd(1000, 2000, 2000),
+        )
+        assertNull(
+            "Confirmed empty remainder of day stops",
+            nextWindowSearchEnd(1000, 2000, 2000, checkedNoFootageEnd = 2000),
+        )
+
+        val motion = mergeMotionBuckets(
+            listOf(MotionBucket(100.0, 1.0), MotionBucket(200.0, 2.0)),
+            listOf(MotionBucket(200.0, 5.0), MotionBucket(300.0, 3.0)),
+        )
+        assertEquals(listOf(MotionBucket(100.0, 1.0), MotionBucket(200.0, 5.0), MotionBucket(300.0, 3.0)), motion)
+
+        val oldItem = ReviewItem("r1", "c", 100.0, null, severity = "alert", thumbPath = "")
+        val updatedItem = oldItem.copy(endTime = 120.0)
+        val newItem = ReviewItem("r2", "c", 250.0, 260.0, severity = "alert", thumbPath = "")
+        assertEquals(listOf(updatedItem, newItem), mergeTimelineEvents(listOf(oldItem), listOf(newItem, updatedItem)))
+    }
+
     private fun setupLiveTimeline(
         clockSeconds: AtomicLong,
         recordedUntil: AtomicLong,
         players: MutableList<ExoPlayer>,
         playlistWindows: CopyOnWriteArrayList<FrameWindow>,
         coverageAfters: CopyOnWriteArrayList<Long>,
-        eventLoads: AtomicInteger = AtomicInteger(),
+        eventAfters: CopyOnWriteArrayList<Long> = CopyOnWriteArrayList(),
+        motionAfters: CopyOnWriteArrayList<Long> = CopyOnWriteArrayList(),
+        tailEventsReply: (RecordedRequest) -> MockResponse? = { null },
     ): AppViewModel {
-        val alertStart = windowStart - 120
-        val reviewJson =
-            """[{"id":"e1","camera":"driveway","start_time":$alertStart.0,"end_time":${alertStart + 15}.0,
-                "severity":"alert","thumb_path":"/t.webp","data":{"objects":["person"],"zones":[],"audio":[]}}]"""
         val vm = compose.showApp(
             server.server,
             temp.root,
@@ -103,31 +141,7 @@ class TimelineWindowExtensionTest {
                 }
             },
         ) { request ->
-            val path = request.url.encodedPath
-            when {
-                path == "/api/fork/app/config" -> json("""{"cameras":{"driveway":{"friendly_name":"Driveway"}}}""")
-                path == "/api/driveway/recordings/summary" -> json("""[{"day":"$date"}]""")
-                path == "/api/driveway/recordings/coverage" -> coverageResponse(request, recordedUntil.get(), coverageAfters)
-                path == "/api/review" -> {
-                    if (request.url.queryParameter("cameras") != null) {
-                        eventLoads.incrementAndGet()
-                        json(reviewJson)
-                    } else {
-                        json("[]")
-                    }
-                }
-                path == "/api/review/activity/motion" -> json("""[{"start_time":$windowStart.0,"motion":20,"camera":"driveway"}]""")
-                path.endsWith(".m3u8") -> {
-                    val window = checkNotNull(FrameWindow.fromPlaylist(request.url.toString()))
-                    val files = (window.start until minOf(window.end, recordedUntil.get()) step 10).toList()
-                    if (files.isEmpty()) return@showApp json("{}", 404)
-                    playlistWindows += window
-                    val clips = files.joinToString("\n#EXT-X-DISCONTINUITY\n") { "#EXTINF:10,\n$it.ts" }
-                    MockResponse.Builder().body("#EXTM3U\n#EXT-X-TARGETDURATION:10\n$clips\n#EXT-X-ENDLIST\n").build()
-                }
-                path.endsWith(".ts") -> MockResponse.Builder().body(Buffer().write(segment)).build()
-                else -> null
-            }
+            liveTimelineRoute(request, recordedUntil, playlistWindows, coverageAfters, eventAfters, motionAfters, tailEventsReply)
         }
         compose.runOnIdle { vm.nav.push(Overlay.Timeline("driveway", windowStart, rolling = true)) }
         compose.awaitMain(what = "initial rolling window loaded") {
@@ -136,6 +150,60 @@ class TimelineWindowExtensionTest {
                 players.single().duration == 30_000L
         }
         return vm
+    }
+
+    private fun liveTimelineRoute(
+        request: RecordedRequest,
+        recordedUntil: AtomicLong,
+        playlistWindows: CopyOnWriteArrayList<FrameWindow>,
+        coverageAfters: CopyOnWriteArrayList<Long>,
+        eventAfters: CopyOnWriteArrayList<Long>,
+        motionAfters: CopyOnWriteArrayList<Long>,
+        tailEventsReply: (RecordedRequest) -> MockResponse?,
+    ): MockResponse? {
+        val path = request.url.encodedPath
+        return when {
+            path == "/api/fork/app/config" -> json("""{"cameras":{"driveway":{"friendly_name":"Driveway"}}}""")
+            path == "/api/driveway/recordings/summary" -> json("""[{"day":"$date"}]""")
+            path == "/api/driveway/recordings/coverage" -> coverageResponse(request, recordedUntil.get(), coverageAfters)
+            path == "/api/review" -> reviewRoute(request, eventAfters, tailEventsReply)
+            path == "/api/review/activity/motion" -> {
+                motionAfters += request.url.queryParameter("after")!!.toLong()
+                json("""[{"start_time":$windowStart.0,"motion":20,"camera":"driveway"}]""")
+            }
+            path.endsWith(".m3u8") -> playlistRoute(request, recordedUntil.get(), playlistWindows)
+            path.endsWith(".ts") -> MockResponse.Builder().body(Buffer().write(segment)).build()
+            else -> null
+        }
+    }
+
+    private fun reviewRoute(
+        request: RecordedRequest,
+        eventAfters: CopyOnWriteArrayList<Long>,
+        tailEventsReply: (RecordedRequest) -> MockResponse?,
+    ): MockResponse {
+        if (request.url.queryParameter("cameras") == null) return json("[]")
+        val after = request.url.queryParameter("after")!!.toLong()
+        eventAfters += after
+        if (after >= initialEnd) return tailEventsReply(request) ?: json("[]")
+        val alertStart = windowStart - 120
+        return json(
+            """[{"id":"e1","camera":"driveway","start_time":$alertStart.0,"end_time":${alertStart + 15}.0,
+                "severity":"alert","thumb_path":"/t.webp","data":{"objects":["person"],"zones":[],"audio":[]}}]""",
+        )
+    }
+
+    private fun playlistRoute(
+        request: RecordedRequest,
+        recordedUntil: Long,
+        playlistWindows: CopyOnWriteArrayList<FrameWindow>,
+    ): MockResponse {
+        val window = checkNotNull(FrameWindow.fromPlaylist(request.url.toString()))
+        val files = (window.start until minOf(window.end, recordedUntil) step 10).toList()
+        if (files.isEmpty()) return json("{}", 404)
+        playlistWindows += window
+        val clips = files.joinToString("\n#EXT-X-DISCONTINUITY\n") { "#EXTINF:10,\n$it.ts" }
+        return MockResponse.Builder().body("#EXTM3U\n#EXT-X-TARGETDURATION:10\n$clips\n#EXT-X-ENDLIST\n").build()
     }
 
     private fun coverageResponse(
@@ -154,41 +222,45 @@ class TimelineWindowExtensionTest {
     @Test
     fun timelineExtendsLoadedWindowAndKeepsPlayingWhenNewerFootageExists() {
         val clockSeconds = AtomicLong(openedAt)
-        val extendedEnd = initialEnd + 60 // 60 s of newer recordings exist after initialEnd
+        val extendedEnd = initialEnd + MIN_EXTENSION_SECONDS
         val recordedUntil = AtomicLong(extendedEnd)
         val players = mutableListOf<ExoPlayer>()
         val playlistWindows = CopyOnWriteArrayList<FrameWindow>()
         val coverageAfters = CopyOnWriteArrayList<Long>()
-        val eventLoads = AtomicInteger()
+        val eventAfters = CopyOnWriteArrayList<Long>()
+        val motionAfters = CopyOnWriteArrayList<Long>()
 
-        setupLiveTimeline(clockSeconds, recordedUntil, players, playlistWindows, coverageAfters, eventLoads)
+        setupLiveTimeline(clockSeconds, recordedUntil, players, playlistWindows, coverageAfters, eventAfters, motionAfters)
         val player = players.single()
 
-        // While playback ran, 60 s of real time passed so newer recordings exist up to extendedEnd.
+        // While playback ran, MIN_EXTENSION_SECONDS of real time passed so newer recordings exist up to extendedEnd.
         clockSeconds.set(extendedEnd + LIVE_EDGE_SECONDS)
         compose.runOnIdle { player.seekTo(player.duration - 100) }
 
         // Playback reaches initialEnd, queries coverage for [initialEnd, extendedEnd), and seamlessly continues on the same player.
         compose.awaitMain(what = "Timeline extends window into newer footage") {
             playlistWindows.any { it.start == initialEnd && it.end == extendedEnd } &&
-                player.duration == 60_000L &&
+                player.duration == MIN_EXTENSION_SECONDS * 1000L &&
                 player.playWhenReady
         }
         assertEquals("Reuses the same player with no reload", 1, players.size)
         assertTrue("Requested coverage starting at the old window end", initialEnd in coverageAfters)
         val state = compose.onNodeWithContentDescription("Timeline").fetchSemanticsNode()
             .config[SemanticsProperties.StateDescription]
+        val validExtendedClocks = (initialEnd..extendedEnd).map { formatClock(it.toDouble()) }
         assertTrue(
-            "Playhead stays at or past initialEnd without jumping back (was $state)",
-            state.contains(formatClock(initialEnd.toDouble())) || !state.contains(formatClock(windowStart.toDouble())),
+            "Playhead must be at or past initialEnd without jumping back (was $state)",
+            validExtendedClocks.any { it in state },
         )
-        // Events refreshed in the background for the extended range while keeping Earlier event intact.
-        compose.awaitMain { eventLoads.get() >= 2 }
+        // Tail events and motion fetch only the newly added range [initialEnd, extendedEnd), not the whole day.
+        compose.awaitMain { initialEnd in eventAfters && initialEnd in motionAfters }
+        assertEquals("Full-day events loaded only once", 1, eventAfters.count { it < initialEnd })
+        assertEquals("Full-day motion loaded only once", 1, motionAfters.count { it < initialEnd })
         compose.onNodeWithText("Earlier event").assertExists()
     }
 
     @Test
-    fun timelineStopsAtLiveEdgeWhenNoNewerFootageExists() {
+    fun timelineStopsAtLiveEdgeWhenClockMovesOnWithNoNewerFootage() {
         val clockSeconds = AtomicLong(openedAt)
         val recordedUntil = AtomicLong(initialEnd)
         val players = mutableListOf<ExoPlayer>()
@@ -197,18 +269,88 @@ class TimelineWindowExtensionTest {
 
         setupLiveTimeline(clockSeconds, recordedUntil, players, playlistWindows, coverageAfters)
         val player = players.single()
+        val coverageCallsBeforeEnd = coverageAfters.size
+
+        // Clock moves past the minimum extension floor, but the server has nothing newer after initialEnd.
+        clockSeconds.set(openedAt + MIN_EXTENSION_SECONDS + 30)
+        compose.runOnIdle { player.seekTo(player.duration - 100) }
+        compose.awaitMain(what = "one coverage check confirms nothing newer at live edge") {
+            coverageAfters.size == coverageCallsBeforeEnd + 1 &&
+                initialEnd in coverageAfters &&
+                player.playbackState == Player.STATE_ENDED
+        }
+
+        // Advancing both LocalClock and the Compose clock while stopped must produce zero further queries.
+        for (extraSeconds in listOf(30L, 90L, 180L)) {
+            clockSeconds.addAndGet(extraSeconds)
+            compose.mainClock.advanceTimeBy(2_000)
+            compose.waitForIdle()
+        }
+        assertEquals("Stays on the initial playlist at the live edge", 1, playlistWindows.size)
+        assertEquals("Exactly one coverage check and no polling loop", coverageCallsBeforeEnd + 1, coverageAfters.size)
+        assertEquals(Player.STATE_ENDED, compose.runOnIdle { player.playbackState })
+    }
+
+    @Test
+    fun timelineDoesNotLoopTinyExtensionsNearLiveEdge() {
+        val clockSeconds = AtomicLong(openedAt)
+        val recordedUntil = AtomicLong(initialEnd + 120)
+        val players = mutableListOf<ExoPlayer>()
+        val playlistWindows = CopyOnWriteArrayList<FrameWindow>()
+        val coverageAfters = CopyOnWriteArrayList<Long>()
+
+        setupLiveTimeline(clockSeconds, recordedUntil, players, playlistWindows, coverageAfters)
+        val player = players.single()
         val coverageCallsAtStart = coverageAfters.size
 
-        // Clock is still at openedAt (at the live edge): playing to the end stays in STATE_ENDED with no extra polling.
+        // Only 30 s elapsed (< MIN_EXTENSION_SECONDS): must stop cleanly instead of looping tiny windows.
+        clockSeconds.set(openedAt + 30)
         compose.runOnIdle { player.seekTo(player.duration - 100) }
-        compose.awaitMain(what = "player reaches STATE_ENDED at the live edge") {
+        compose.awaitMain(what = "player reaches STATE_ENDED without extending tiny window") {
             player.playbackState == Player.STATE_ENDED
         }
-        compose.mainClock.advanceTimeBy(1_000)
+        compose.mainClock.advanceTimeBy(2_000)
         compose.waitForIdle()
-        assertEquals("Stays on the initial playlist at the live edge", 1, playlistWindows.size)
-        assertEquals("No extra coverage calls when already at the live edge", coverageCallsAtStart, coverageAfters.size)
+        assertEquals("Does not load a tiny extension playlist", 1, playlistWindows.size)
+        assertEquals("No coverage query below minimum extension size", coverageCallsAtStart, coverageAfters.size)
         assertEquals(Player.STATE_ENDED, compose.runOnIdle { player.playbackState })
+    }
+
+    @Test
+    fun failedTailEventsReloadKeepsExistingMarksAndRetries() {
+        val clockSeconds = AtomicLong(openedAt)
+        val extendedEnd = initialEnd + MIN_EXTENSION_SECONDS
+        val recordedUntil = AtomicLong(extendedEnd)
+        val failTailEvents = AtomicBoolean(true)
+        val players = mutableListOf<ExoPlayer>()
+        val playlistWindows = CopyOnWriteArrayList<FrameWindow>()
+        val coverageAfters = CopyOnWriteArrayList<Long>()
+        val laterEventStart = initialEnd + 25
+        val laterEventJson =
+            """[{"id":"e2","camera":"driveway","start_time":$laterEventStart.0,"end_time":${laterEventStart + 10}.0,
+                "severity":"alert","thumb_path":"/t2.webp","data":{"objects":["person"],"zones":[],"audio":[]}}]"""
+
+        setupLiveTimeline(clockSeconds, recordedUntil, players, playlistWindows, coverageAfters) {
+            if (failTailEvents.get()) json("{}", 500) else json(laterEventJson)
+        }
+        val player = players.single()
+        clockSeconds.set(extendedEnd + LIVE_EDGE_SECONDS)
+        compose.runOnIdle { player.seekTo(player.duration - 100) }
+
+        compose.awaitMain(what = "extension loads and failed tail events exposes retry") {
+            playlistWindows.any { it.start == initialEnd && it.end == extendedEnd } &&
+                compose.onAllNodes(hasText("Could not load events")).fetchSemanticsNodes().isNotEmpty()
+        }
+        // Existing earlier mark is preserved while the failed tail offers Retry.
+        compose.onNodeWithText("Earlier event").assertIsEnabled()
+
+        failTailEvents.set(false)
+        compose.onNode(hasText("Retry") and hasAnySibling(hasText("Could not load events"))).performScrollTo().performClick()
+        compose.awaitMain(what = "retried tail events merge and enable Later event") {
+            compose.onAllNodes(hasText("Could not load events")).fetchSemanticsNodes().isEmpty()
+        }
+        compose.onNodeWithText("Later event").performScrollTo().assertIsEnabled()
+        compose.onNodeWithText("Earlier event").assertIsEnabled()
     }
 
     @Test

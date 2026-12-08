@@ -33,7 +33,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,7 +55,6 @@ import com.jtn.frigateviewer.data.recordingSpans
 import com.jtn.frigateviewer.data.remote
 import com.jtn.frigateviewer.data.thumbnailUrl
 import com.jtn.frigateviewer.data.vodUrl
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 
 @Composable
@@ -164,44 +162,61 @@ internal fun MomentVideo(
     vm: AppViewModel? = null,
 ) {
     val end = at + MOMENT_SECONDS
-    var attempt by remember { mutableIntStateOf(0) }
+    var attempt by remember(session, camera, at) { mutableIntStateOf(0) }
     var offset by remember(session, camera, at) { mutableStateOf<Remote<Long?>>(Remote.Loading) }
+    var retryLateUnreachable by remember(session, camera, at) { mutableStateOf(false) }
     val sessionLost = LocalSessionLost.current
     LaunchedEffect(session, camera, at, attempt) {
         offset = Remote.Loading
-        offset = remote { momentOffset(at, end, session.api.recordingSpans(camera, at, end)) }
-        if ((offset as? Remote.Failed)?.failure?.endsSession == true) sessionLost()
+        val loaded = remote { momentOffset(at, end, session.api.recordingSpans(camera, at, end)) }
+        when {
+            (loaded as? Remote.Failed)?.failure?.endsSession == true -> {
+                retryLateUnreachable = false
+                offset = loaded
+                sessionLost()
+            }
+            loaded is Remote.Failed && loaded.failure.isUnreachable && retryLateUnreachable -> {
+                retryLateUnreachable = false
+                attempt++
+            }
+            else -> {
+                retryLateUnreachable = false
+                offset = loaded
+            }
+        }
     }
     val urls = remember(session, camera, at) {
         listOf(session.api.recordingFrameUrl(camera, at.toDouble()), session.api.recordingFrameUrl(camera, at.toDouble(), TILE_HEIGHT))
     }
-    val sharedOutageRaw = vm != null && (vm.remoteAccess?.unreachable == true || vm.hasUnreachableGridLoad)
-    var dismissedSharedOutage by remember(vm) { mutableStateOf(false) }
-    val sharedOutage = sharedOutageRaw && !dismissedSharedOutage
-    val retryScope = rememberCoroutineScope()
-    val retryLookupOutage: () -> Unit = {
-        if (vm != null && sharedOutageRaw) {
-            dismissedSharedOutage = true
-            retryScope.launch {
-                try {
-                    val jobs = listOfNotNull(
-                        vm.remoteAccess?.takeIf { it.unreachable }?.check(reusePending = true),
-                        if (vm.hasUnreachableCameraLoad) vm.refreshCamerasSilently() else null,
-                        if (vm.hasUnreachableReviewLoad) vm.reviewStore.refresh(session.api) else null,
-                    )
-                    jobs.forEach { it.join() }
-                } finally {
-                    dismissedSharedOutage = false
-                }
+    val lookupOutage = rememberSharedOutageControl(vm, session) { attempt++ }
+    val sharedOutage = lookupOutage.active
+    var loadingDuringOutage by remember(session, camera, at) { mutableStateOf(false) }
+    LaunchedEffect(sharedOutage, offset, lookupOutage.dismissed) {
+        if (sharedOutage && offset == Remote.Loading) {
+            loadingDuringOutage = true
+        } else if (!sharedOutage && !lookupOutage.dismissed && loadingDuringOutage) {
+            loadingDuringOutage = false
+            if (offset == Remote.Loading || (offset as? Remote.Failed)?.failure?.isUnreachable == true) {
+                retryLateUnreachable = true
+                attempt++
             }
         }
-        attempt++
     }
     val readyPosition = (offset as? Remote.Ready)?.value
     if (vm != null && readyPosition == null) {
         ObserveSharedOutage(vm) {
             val sharedCleared = vm.remoteAccess?.unreachable != true && !vm.hasUnreachableGridLoad
-            if (sharedCleared && (offset as? Remote.Failed)?.failure?.isUnreachable == true) attempt++
+            if (sharedCleared) {
+                when {
+                    (offset as? Remote.Failed)?.failure?.isUnreachable == true -> attempt++
+                    offset == Remote.Loading && loadingDuringOutage -> {
+                        loadingDuringOutage = false
+                        retryLateUnreachable = true
+                        attempt++
+                    }
+                    offset == Remote.Loading -> retryLateUnreachable = true
+                }
+            }
         }
     }
     Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
@@ -210,7 +225,7 @@ internal fun MomentVideo(
                 HistoricalPicture(urls, loader)
                 VodError(
                     uiText(R.string.status_cant_reach),
-                    onRetry = retryLookupOutage,
+                    onRetry = lookupOutage.retry,
                     modifier = Modifier.fillMaxSize(),
                     icon = Icons.Outlined.CloudOff,
                 )
@@ -222,7 +237,7 @@ internal fun MomentVideo(
                 if (state.failure.isUnreachable) {
                     VodError(
                         uiText(R.string.status_cant_reach),
-                        onRetry = retryLookupOutage,
+                        onRetry = lookupOutage.retry,
                         modifier = Modifier.fillMaxSize(),
                         icon = Icons.Outlined.CloudOff,
                     )
@@ -249,10 +264,11 @@ internal fun MomentVideo(
                     )
                     val playback = outage.playback
                     val cause = playback.playerError ?: playback.player.playerError
-                    val unreachable = playback.outagePaused || (
-                        playback.error != null &&
-                            isUnreachablePlaybackError(cause, serverUnreachable = playback.isServerUnreachable)
-                        )
+                    val unreachable = playback.outagePaused ||
+                        playback.errorDuringOutage || (
+                            playback.error != null &&
+                                isUnreachablePlaybackError(cause, serverUnreachable = playback.isServerUnreachable)
+                            )
                     if (playback.error != null && !unreachable && !missingPlaylist(cause)) {
                         HistoricalPicture(urls, loader)
                         RetryLine(

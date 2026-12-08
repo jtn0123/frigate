@@ -376,6 +376,23 @@ class PlayerOutageTest {
         compose.awaitText("Can't reach Frigate")
         compose.awaitMain { players.single().playbackState == Player.STATE_IDLE }
         assertEquals("Exactly one automatic route check per outage on EventScreen", checksBeforeOutage + 1, route.checkedWithTunnel.size)
+
+        // Advance past recovery: at most one guarded recovery check runs and no repeat route checks follow.
+        down.set(false)
+        route.reach = Reach.DIRECT
+        advanceReconnect(vm)
+        compose.awaitMain(what = "EventScreen recovers and clears shared outage") {
+            vm.feed.connected &&
+                remote.status == TunnelStatus.Home &&
+                !vm.hasUnreachableGridLoad &&
+                players.single().playbackState == Player.STATE_BUFFERING
+        }
+        compose.onNodeWithText("Can't reach Frigate").assertDoesNotExist()
+        val checksAtRecovery = route.checkedWithTunnel.size
+        assertTrue("At most one guarded recovery check", checksAtRecovery <= checksBeforeOutage + 2)
+        compose.mainClock.advanceTimeBy(10_000)
+        compose.waitForIdle()
+        assertEquals("No extra route checks after EventScreen recovery", checksAtRecovery, route.checkedWithTunnel.size)
     }
 
     @Test
@@ -515,7 +532,7 @@ class PlayerOutageTest {
     }
 }
 
-private class PlayerTestHarness {
+internal class PlayerTestHarness {
     lateinit var real: ExoPlayer
         private set
     val ready: Boolean get() = ::real.isInitialized

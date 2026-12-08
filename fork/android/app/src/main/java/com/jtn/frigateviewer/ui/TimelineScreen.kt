@@ -31,7 +31,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -70,6 +69,7 @@ import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.data.coverageSpans
 import com.jtn.frigateviewer.data.marksCut
+import com.jtn.frigateviewer.data.motionActivity
 import com.jtn.frigateviewer.data.recordedDays
 import com.jtn.frigateviewer.data.recordingSpans
 import com.jtn.frigateviewer.data.timelineEvents
@@ -77,7 +77,6 @@ import com.jtn.frigateviewer.data.vodUrl
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
-import kotlinx.coroutines.launch
 
 internal val LocalRecordingSpans = staticCompositionLocalOf<suspend (FrigateApi, String, Long, Long) -> List<RecordingSpan>> {
     FrigateApi::recordingSpans
@@ -214,94 +213,125 @@ private fun TimelinePlayback(
     val lookup = if (following) windowEnd else windowStart
     val resolvingCoverage = !following && resolvedFor != windowStart && !(clock?.from == windowStart && clock?.isLinear == false)
     val sessionLost = LocalSessionLost.current
-    val range = MotionRange(camera.name, from, end, MOTION_SCALE_SECONDS)
+    val range = MotionRange(camera.name, from, day.end, MOTION_SCALE_SECONDS)
     LaunchedEffect(session.api, range) { vm.motion.load(session.api, range) }
     val motion = vm.motion[range]
-    var shownMotion by remember(session.api, day) { mutableStateOf<List<MotionBucket>>(emptyList()) }
-    LaunchedEffect(motion) {
-        if (motion is Remote.Ready) shownMotion = motion.value
+    var extraMotion by remember(session.api, day) { mutableStateOf<List<MotionBucket>>(emptyList()) }
+    var motionTailUntil by remember(session.api, day) { mutableLongStateOf(day.end) }
+    var motionTailFailure by remember(session.api, day) { mutableStateOf<Failure?>(null) }
+    var motionTailAttempt by remember(day) { mutableIntStateOf(0) }
+    LaunchedEffect(session.api, camera.name, day, end, motionTailAttempt) {
+        if (end <= motionTailUntil) return@LaunchedEffect
+        when (
+            val reply = loadRemote({ sessionLost() }) {
+                session.api.motionActivity(camera.name, motionTailUntil, end, MOTION_SCALE_SECONDS)
+            }
+        ) {
+            is Remote.Ready -> {
+                extraMotion = mergeMotionBuckets(extraMotion, reply.value)
+                motionTailUntil = end
+                motionTailFailure = null
+            }
+            is Remote.Failed -> motionTailFailure = reply.failure
+            Remote.Loading -> Unit
+        }
     }
     var eventAttempt by remember(day) { mutableIntStateOf(0) }
     var events by remember(session.api, day) { mutableStateOf<Remote<List<ReviewItem>>>(Remote.Loading) }
-    LaunchedEffect(session.api, range, eventAttempt) {
-        val loaded = loadRemote({ sessionLost() }) { session.api.timelineEvents(camera.name, from, end) }
-        if (loaded is Remote.Ready || events !is Remote.Ready) {
-            events = loaded
+    LaunchedEffect(session.api, day, eventAttempt) {
+        events = loadRemote({ sessionLost() }) { session.api.timelineEvents(camera.name, from, day.end) }
+    }
+    var extraEvents by remember(session.api, day) { mutableStateOf<List<ReviewItem>>(emptyList()) }
+    var eventsTailUntil by remember(session.api, day) { mutableLongStateOf(day.end) }
+    var eventsTailFailure by remember(session.api, day) { mutableStateOf<Failure?>(null) }
+    var eventsTailAttempt by remember(day) { mutableIntStateOf(0) }
+    LaunchedEffect(session.api, camera.name, day, end, eventsTailAttempt) {
+        if (end <= eventsTailUntil) return@LaunchedEffect
+        when (val reply = loadRemote({ sessionLost() }) { session.api.timelineEvents(camera.name, eventsTailUntil, end) }) {
+            is Remote.Ready -> {
+                extraEvents = mergeTimelineEvents(extraEvents, reply.value)
+                eventsTailUntil = end
+                eventsTailFailure = null
+            }
+            is Remote.Failed -> eventsTailFailure = reply.failure
+            Remote.Loading -> Unit
+        }
+    }
+    val retryMotion: () -> Unit = {
+        if (motion !is Remote.Ready) vm.motion.retry(session.api, range)
+        if (motionTailFailure != null || motionTailUntil < end) {
+            motionTailFailure = null
+            motionTailAttempt++
         }
     }
     val retryEvents: () -> Unit = {
-        events = Remote.Loading
-        eventAttempt++
+        if (events !is Remote.Ready) {
+            events = Remote.Loading
+            eventAttempt++
+        }
+        if (eventsTailFailure != null || eventsTailUntil < end) {
+            eventsTailFailure = null
+            eventsTailAttempt++
+        }
     }
-    val sharedOutageRaw = vm.remoteAccess?.unreachable == true || vm.hasUnreachableGridLoad
-    var dismissedSharedOutage by remember { mutableStateOf(false) }
-    val sharedOutage = sharedOutageRaw && !dismissedSharedOutage
+    val reloadTimelineData: () -> Unit = {
+        if (gap == null && (clock?.from != windowStart || clock?.isLinear == true)) {
+            if (clock?.isLinear == true) clock = null
+            coverageAttempt++
+        }
+        if (summaryIncomplete) onRetrySummary()
+        if (motion !is Remote.Ready || motionTailFailure != null || motionTailUntil < end) retryMotion()
+        if (events !is Remote.Ready || eventsTailFailure != null || eventsTailUntil < end) retryEvents()
+    }
+    val outage = rememberSharedOutageControl(vm, session, onRetryStart = reloadTimelineData)
+    val sharedOutage = outage.active
+    val retryTimelineManual = outage.retry
     val activeGap = gap
     val lookupFailed = activeGap == null && !resolvingCoverage && clock?.isLinear == true
-    val motionFailed = motion as? Remote.Failed
-    val eventsFailed = events as? Remote.Failed
+    val motionFailure = (motion as? Remote.Failed)?.failure ?: motionTailFailure
+    val eventsFailure = (events as? Remote.Failed)?.failure ?: eventsTailFailure
     val lookupFailures = listOf(
         coverageFailure.takeIf { lookupFailed },
         summaryFailure,
-        motionFailed?.failure,
-        eventsFailed?.failure,
+        motionFailure,
+        eventsFailure,
     )
     val timeoutCount = lookupFailures.count { it == Failure.Timeout }
     val unreachableLookups = lookupFailures.count { it?.isUnreachable == true }
     val confirmedTimeout = sharedOutage || vm.feed.outageConfirmed
     val coverageUnreachable = lookupFailed && isConfirmedTimelineUnreachable(coverageFailure, confirmedTimeout, timeoutCount)
     val summaryUnreachable = isConfirmedTimelineUnreachable(summaryFailure, confirmedTimeout, timeoutCount)
-    val motionUnreachable = isConfirmedTimelineUnreachable(motionFailed?.failure, confirmedTimeout, timeoutCount)
-    val eventsUnreachable = isConfirmedTimelineUnreachable(eventsFailed?.failure, confirmedTimeout, timeoutCount)
+    val motionUnreachable = isConfirmedTimelineUnreachable(motionFailure, confirmedTimeout, timeoutCount)
+    val eventsUnreachable = isConfirmedTimelineUnreachable(eventsFailure, confirmedTimeout, timeoutCount)
     val apiUnreachable = coverageUnreachable || summaryUnreachable || motionUnreachable || eventsUnreachable
     val serverUnreachable = apiUnreachable || sharedOutage
     // Stop a buffering player only on a confirmed outage, never on one data endpoint's 502/503/504 while VOD plays.
     val confirmedOutage = sharedOutage || unreachableLookups >= OUTAGE_CONFIRM_TIMEOUTS
-    val reloadTimelineData: () -> Unit = {
-        if (activeGap == null && (clock?.from != windowStart || clock?.isLinear == true)) {
-            if (clock?.isLinear == true) clock = null
-            coverageAttempt++
-        }
-        if (summaryIncomplete) onRetrySummary()
-        if (motion !is Remote.Ready) vm.motion.retry(session.api, range)
-        if (events !is Remote.Ready) retryEvents()
+    val allMotion = remember(motion, extraMotion) {
+        mergeMotionBuckets((motion as? Remote.Ready)?.value.orEmpty(), extraMotion)
     }
-    val retryScope = rememberCoroutineScope()
-    val retryTimelineManual: () -> Unit = {
-        reloadTimelineData()
-        if (sharedOutageRaw) {
-            dismissedSharedOutage = true
-            retryScope.launch {
-                try {
-                    val jobs = listOfNotNull(
-                        vm.remoteAccess?.takeIf { it.unreachable }?.check(reusePending = true),
-                        if (vm.hasUnreachableCameraLoad) vm.refreshCamerasSilently() else null,
-                        if (vm.hasUnreachableReviewLoad) vm.reviewStore.refresh(session.api) else null,
-                    )
-                    jobs.forEach { it.join() }
-                } finally {
-                    dismissedSharedOutage = false
-                }
-            }
-        }
+    val sorted = remember(events, extraEvents) {
+        mergeTimelineEvents((events as? Remote.Ready)?.value.orEmpty(), extraEvents)
     }
-    val sorted = (events as? Remote.Ready)?.value.orEmpty()
     val url = session.api.vodUrl(camera.name, windowStart, windowEnd)
     val displayClock = remember(clock, windowStart, windowEnd) { clockFor(clock, windowStart, windowEnd) }
     val known = displayClock.takeUnless { it.isLinear }
     var checkedNoFootageEnd by remember(day, windowStart) { mutableLongStateOf(0L) }
     var stopAtEnd by remember(day, windowStart) { mutableStateOf(false) }
     var rewindRequested by remember(day, windowStart) { mutableStateOf(false) }
-    val currentSearchEnd = { maxOf(end, day.availableEnd(wallClock() / 1000, zone, rolling, eventEnd)) }
-    val canContinueNow = {
-        val target = currentSearchEnd()
-        windowEnd < target && target > checkedNoFootageEnd
+    val nextSearchEnd = {
+        nextWindowSearchEnd(
+            windowEnd = windowEnd,
+            loadedEnd = end,
+            availableEnd = day.availableEnd(wallClock() / 1000, zone, rolling, eventEnd),
+            checkedNoFootageEnd = checkedNoFootageEnd,
+        )
     }
     val playback = rememberVodPlayback(
         session,
         url,
         timelineCamera = camera.name,
-        continueAtEnd = canContinueNow,
+        continueAtEnd = { nextSearchEnd() != null },
         serverUnreachable = serverUnreachable,
         onDeferredRewind = {
             rewindRequested = true
@@ -312,8 +342,8 @@ private fun TimelinePlayback(
             if (!scrubbing && playFrom == windowStart) {
                 known?.let { at.longValue = it.wallAt(it.totalMs).toLong().coerceAtMost(latest) }
                 if (!stopAtEnd && !advance) {
-                    val target = currentSearchEnd()
-                    if (windowEnd < target && target > checkedNoFootageEnd) {
+                    val target = nextSearchEnd()
+                    if (target != null) {
                         advanceTargetEnd = target
                         advance = true
                     } else {
@@ -480,7 +510,8 @@ private fun TimelinePlayback(
     }
     val playerError = playback.playerError ?: playback.player.playerError
     val missing = playback.error != null && missingPlaylist(playerError)
-    val playerUnreachable = playback.error != null && isUnreachablePlaybackError(playerError, serverUnreachable = serverUnreachable)
+    val playerUnreachable = playback.error != null &&
+        (playback.errorDuringOutage || isUnreachablePlaybackError(playerError, serverUnreachable = serverUnreachable))
     val videoShowsUnreachable = activeGap == null && (
         playerUnreachable || playback.outagePaused || (missing && (confirmedOutage || coverageUnreachable))
         )
@@ -493,10 +524,13 @@ private fun TimelinePlayback(
     val showTimesUnavailable = activeGap == null && clock?.isLinear == true && !videoShowsRetryableError && !coverageUnreachable
     ObserveSharedOutage(vm) {
         val sharedCleared = vm.remoteAccess?.unreachable != true && !vm.hasUnreachableGridLoad
-        val needsRecovery = apiUnreachable || playback.outagePaused || playerUnreachable
+        val needsRecovery = apiUnreachable || playback.outagePaused || playback.errorDuringOutage || playerUnreachable
         if (sharedCleared && needsRecovery) {
             reloadTimelineData()
-            if (playback.error != null || playback.outagePaused) playback.retry()
+            when {
+                playback.error != null -> playback.recoverFromError()
+                playback.outagePaused -> playback.resumeFromOutage()
+            }
         }
     }
     val missingVideo: (@Composable () -> Unit)? = when {
@@ -598,7 +632,7 @@ private fun TimelinePlayback(
             from = from,
             to = end,
             at = position,
-            motion = (motion as? Remote.Ready)?.value ?: shownMotion,
+            motion = allMotion,
             reviews = sorted,
             onScrub = {
                 scrubbing = true
@@ -606,10 +640,10 @@ private fun TimelinePlayback(
             },
             onRelease = play,
         )
-        if (motionFailed != null && !(suppressUnreachableLines && motionFailed.failure.isUnreachable)) {
-            RetryLine(stringResource(R.string.rev_motion_unavailable), RetryGroup) { vm.motion.retry(session.api, range) }
+        if (motionFailure != null && !(suppressUnreachableLines && motionFailure.isUnreachable)) {
+            RetryLine(stringResource(R.string.rev_motion_unavailable), RetryGroup, onRetry = retryMotion)
         }
-        if (eventsFailed != null && !(suppressUnreachableLines && eventsFailed.failure.isUnreachable)) {
+        if (eventsFailure != null && !(suppressUnreachableLines && eventsFailure.isUnreachable)) {
             RetryLine(stringResource(R.string.timeline_events_unavailable), RetryGroup, onRetry = retryEvents)
         }
         if (marksCut(sorted)) {
