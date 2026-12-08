@@ -1,5 +1,8 @@
 package com.jtn.frigateviewer.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.os.Build
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -46,6 +49,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -266,6 +271,8 @@ private const val SETTINGS_RECOVERY_POLL_MS = 15_000L
 @Composable
 private fun AuthHistory(vm: AppViewModel) {
     var open by rememberSaveable { mutableStateOf(false) }
+    val context = LocalContext.current
+    val res = LocalResources.current
     Info(
         Icons.Outlined.Info,
         stringResource(R.string.auth_history),
@@ -273,13 +280,41 @@ private fun AuthHistory(vm: AppViewModel) {
         onClick = { open = true },
     )
     if (open) {
+        val entries = vm.authHistory.entries
         AlertDialog(
             onDismissRequest = { open = false },
             title = { Text(stringResource(R.string.auth_history)) },
             text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    val clock = remember { DateFormat.getTimeInstance() }
-                    vm.authHistory.entries.forEach { Text("${clock.format(Date(it.at))}  ${it.text}", style = MonoSmall) }
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (entries.isEmpty()) {
+                        Text(
+                            stringResource(R.string.auth_history_empty),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Palette.TextSecondary,
+                        )
+                    } else {
+                        val clock = remember { DateFormat.getTimeInstance() }
+                        entries.forEach { Text("${clock.format(Date(it.at))}  ${authEventText(it.text).resolve()}", style = MonoSmall) }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = entries.isNotEmpty(),
+                    onClick = {
+                        val report = authHistoryReport(
+                            entries = entries,
+                            about = listOf(
+                                "App ${BuildConfig.VERSION_NAME} (${BuildConfig.BUILD_TYPE})",
+                                "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), ${Build.MANUFACTURER} ${Build.MODEL}",
+                            ),
+                            resources = res,
+                        )
+                        context.getSystemService(ClipboardManager::class.java)
+                            .setPrimaryClip(ClipData.newPlainText(res.getString(R.string.auth_history_report_title), report))
+                    },
+                ) {
+                    Text(stringResource(R.string.set_log_copy))
                 }
             },
             confirmButton = { TextButton(onClick = { open = false }) { Text(stringResource(R.string.set_done)) } },

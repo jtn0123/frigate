@@ -70,6 +70,8 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.ClippingMediaSource
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.ui.PlayerView
 import com.jtn.frigateviewer.R
@@ -100,7 +102,7 @@ internal class VodPlayback(
     val hidePlaylistTime: Boolean = false,
     private val serverUnreachable: State<Boolean> = mutableStateOf(false),
     private val onRetryAction: (() -> Unit)? = null,
-    private val appendSource: ((String) -> Unit)? = null,
+    private val appendSource: ((String, Long) -> Unit)? = null,
 ) {
     val zoom = ZoomState()
     var error by mutableStateOf<UiText?>(null)
@@ -171,8 +173,8 @@ internal class VodPlayback(
     }
 
     /** Appends [url] to the player's current playlist so playback crosses window ends without stopping. */
-    internal fun appendUrl(url: String) {
-        appendSource?.invoke(url)
+    internal fun appendUrl(url: String, clipStartMs: Long = 0L) {
+        appendSource?.invoke(url, clipStartMs)
     }
 
     internal fun isApproachingEnd(prefetchLeadMs: Long, position: Long): Boolean {
@@ -310,6 +312,7 @@ internal fun rememberVodPlayback(
     url: String,
     timelineCamera: String? = null,
     initialPositionMs: Long = 0,
+    clipStartMs: Long = 0L,
     exportMp4: Boolean = false,
     keepFrame: Boolean = true,
     continueAtEnd: () -> Boolean = { false },
@@ -336,6 +339,23 @@ internal fun rememberVodPlayback(
     val mediaSourceFactory = remember(session.client, exportMp4) {
         val data = OkHttpDataSource.Factory(session.client)
         if (exportMp4) ProgressiveMediaSource.Factory(data) else HlsMediaSource.Factory(data)
+    }
+    val createSource: (String, Long) -> MediaSource = remember(mediaSourceFactory) {
+        { targetUrl, startMs ->
+            val builder = MediaItem.Builder().setUri(targetUrl)
+            if (startMs > 0L) {
+                builder.setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder().setStartPositionMs(startMs).build(),
+                )
+            }
+            val item = builder.build()
+            val source = mediaSourceFactory.createMediaSource(item)
+            if (startMs > 0L) {
+                ClippingMediaSource.Builder(source).setClippingConfiguration(item.clippingConfiguration).build()
+            } else {
+                source
+            }
+        }
     }
     val playback = remember(session.client, playerKey) {
         val builder = ExoPlayer.Builder(context)
@@ -376,19 +396,22 @@ internal fun rememberVodPlayback(
             hidePlaylistTime = timelineCamera != null,
             serverUnreachable = latestUnreachable,
             onRetryAction = { latestRetry?.invoke() },
-            appendSource = { nextUrl ->
-                player.addMediaSource(mediaSourceFactory.createMediaSource(MediaItem.fromUri(nextUrl)))
+            appendSource = { nextUrl, nextClipStartMs ->
+                player.addMediaSource(createSource(nextUrl, nextClipStartMs))
             },
         )
     }
     val player = playback.player
-    LaunchedEffect(player, url) {
+    LaunchedEffect(player, url, clipStartMs) {
         // A prefetched Timeline window already became the active media item seamlessly: keep playing.
-        if (player.currentMediaItem?.localConfiguration?.uri?.toString() == url && player.playerError == null) {
+        val currentItem = player.currentMediaItem
+        val alreadyPlaying = currentItem?.localConfiguration?.uri?.toString() == url &&
+            currentItem.clippingConfiguration.startPositionMs == clipStartMs
+        if (alreadyPlaying && player.playerError == null) {
             return@LaunchedEffect
         }
-        val source = mediaSourceFactory.createMediaSource(MediaItem.fromUri(url))
-        val offset = if (player.currentMediaItem == null) resume.positionMs else 0L
+        val source = createSource(url, clipStartMs)
+        val offset = if (currentItem == null) resume.positionMs else 0L
         playback.resetPositions()
         playback.error = null
         playback.playerError = null
