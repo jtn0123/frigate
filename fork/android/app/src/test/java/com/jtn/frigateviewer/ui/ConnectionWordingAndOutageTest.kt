@@ -255,6 +255,24 @@ class ConnectionWordingAndOutageTest {
         }
     }
 
+    private fun appWithExternalVpn(name: String, initialReach: Reach = Reach.DIRECT): Triple<AppViewModel, RemoteAccess, FakeRoute> {
+        useDefaultNetwork(networkCapabilities(metered = false))
+        val store = testSettingsStore(File(temp.root, name), scope)
+        val url = server.server.url("/").toString()
+        runBlocking {
+            store.save(ServerSettings(baseUrl = url, noLoginConfirmed = setOf(FrigateApi.normalizeBaseUrl(url))))
+            store.tunnelPreferences.setExternalVpn(true)
+        }
+        val route = FakeRoute(initialReach, otherVpn = false)
+        val remote = RemoteAccess(main, store, FakeBackend(), route, "com.jtn.frigateviewer", handshakeMs = 100).also { it.start() }
+        remote.foreground()
+        val vm = AppViewModel(SavedStateHandle(), store, remoteAccess = remote).also { model ->
+            scope.coroutineContext.job.invokeOnCompletion { model.viewModelScope.cancel() }
+        }
+        compose.setContent { FrigateTheme { App(vm) } }
+        return Triple(vm, remote, route)
+    }
+
     @Test
     fun reviewOnly503KeepsCamerasAndSettingsCleanWithZeroRouteChecks() {
         val reviewStatus = AtomicInteger(200)
@@ -272,20 +290,7 @@ class ConnectionWordingAndOutageTest {
                 else -> json("{}")
             }
         }
-        useDefaultNetwork(networkCapabilities(metered = false))
-        val store = testSettingsStore(File(temp.root, "review-only-clean.preferences_pb"), scope)
-        val url = server.server.url("/").toString()
-        runBlocking {
-            store.save(ServerSettings(baseUrl = url, noLoginConfirmed = setOf(FrigateApi.normalizeBaseUrl(url))))
-            store.tunnelPreferences.setExternalVpn(true)
-        }
-        val route = FakeRoute(Reach.DIRECT, otherVpn = false)
-        val remote = RemoteAccess(main, store, FakeBackend(), route, "com.jtn.frigateviewer", handshakeMs = 100).also { it.start() }
-        remote.foreground()
-        val vm = AppViewModel(SavedStateHandle(), store, remoteAccess = remote).also { model ->
-            scope.coroutineContext.job.invokeOnCompletion { model.viewModelScope.cancel() }
-        }
-        compose.setContent { FrigateTheme { App(vm) } }
+        val (vm, remote, route) = appWithExternalVpn("review-only-clean.preferences_pb")
         compose.awaitMain {
             vm.startup.confirmed != null &&
                 vm.reviews is Remote.Ready &&
@@ -320,6 +325,17 @@ class ConnectionWordingAndOutageTest {
         compose.runOnIdle { vm.nav.tab = Tab.REVIEW }
         compose.awaitText("Couldn't update", substring = true)
         compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
+
+        // R7: manual Retry on Review during a Review-only 503 sends at most one silent camera read, not two.
+        val configsBeforeManualRetry = configCalls.get()
+        compose.onNodeWithText("Retry").performClick()
+        compose.awaitMain { !vm.refreshingReviews && !vm.startup.reading && configCalls.get() >= configsBeforeManualRetry + 1 }
+        assertEquals(
+            "Manual Review retry during Review-only 503 must run one camera read, not two",
+            configsBeforeManualRetry + 1,
+            configCalls.get(),
+        )
+        assertEquals(checksBefore, route.checkedWithTunnel.size)
 
         compose.runOnIdle { vm.nav.openCamera("front") }
         compose.awaitText("Couldn't update", substring = true)
@@ -395,6 +411,135 @@ class ConnectionWordingAndOutageTest {
         compose.runOnIdle { vm.nav.tab = Tab.SETTINGS }
         compose.awaitText("Frigate is unreachable. Check your VPN connection.")
         assertEquals(checksBefore + 1, route.checkedWithTunnel.size)
+    }
+
+    @Test
+    fun lateComposedCamerasRecoverAfterFeedReconnectsWithoutSavedGrid() {
+        val offline = AtomicBoolean(true)
+        server.server.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest) = when (request.url.encodedPath) {
+                "/api/fork/app/config" -> if (offline.get()) {
+                    MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build()
+                } else {
+                    json(singleCamera)
+                }
+                "/api/review" -> if (offline.get()) {
+                    MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build()
+                } else {
+                    json("[]")
+                }
+                "/api/front/latest.jpg" -> if (offline.get()) {
+                    MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build()
+                } else {
+                    drivewayResponse()
+                }
+                "/api/stats" -> if (offline.get()) {
+                    MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build()
+                } else {
+                    json("{}")
+                }
+                "/api/version" -> json("0.18.3")
+                "/ws" -> if (offline.get()) {
+                    MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build()
+                } else {
+                    MockResponse.Builder().webSocketUpgrade(activitySocket()).build()
+                }
+                else -> json("{}")
+            }
+        }
+        useDefaultNetwork(networkCapabilities(metered = false))
+        val store = testSettingsStore(File(temp.root, "late-composed-recover.preferences_pb"), scope)
+        val url = server.server.url("/").toString()
+        runBlocking {
+            store.save(ServerSettings(baseUrl = url, noLoginConfirmed = setOf(FrigateApi.normalizeBaseUrl(url))))
+            store.tunnelPreferences.setExternalVpn(true)
+        }
+        val route = FakeRoute(Reach.NOT_DIRECT, otherVpn = false)
+        val remote = RemoteAccess(main, store, FakeBackend(), route, "com.jtn.frigateviewer", handshakeMs = 100).also { it.start() }
+        remote.foreground()
+        val vm = AppViewModel(SavedStateHandle(), store, remoteAccess = remote).also { model ->
+            scope.coroutineContext.job.invokeOnCompletion { model.viewModelScope.cancel() }
+        }
+        compose.setContent { FrigateTheme { App(vm) } }
+        compose.awaitMain { remote.status == TunnelStatus.ExternalUnavailable && vm.cameras is Remote.Failed }
+        compose.awaitText("Can't reach Frigate", substring = true)
+
+        // Move to Health (which has no reconnect observer), then bring the server back and let the feed connect.
+        compose.runOnIdle { vm.nav.push(Overlay.Health) }
+        compose.waitForIdle()
+        offline.set(false)
+        route.reach = Reach.DIRECT
+        repeat(6) {
+            if (vm.feed.connected) return@repeat
+            compose.mainClock.advanceTimeBy(3_000L)
+            compose.waitForIdle()
+        }
+        compose.awaitMain { vm.feed.connected && vm.feed.connectGeneration >= 1 }
+        assertEquals(TunnelStatus.ExternalUnavailable, remote.status)
+
+        // Returning to Cameras composes after the feed already reconnected and recovers immediately.
+        compose.runOnIdle { vm.nav.back() }
+        compose.awaitMain { remote.status == TunnelStatus.Home && vm.cameras is Remote.Ready && vm.cameraStatus.cachedAt == null }
+        compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun api503WhileRouteStaysHomeKeepsRouteCheckToOneAcrossTabsAndEvent() {
+        val now = System.currentTimeMillis() / 1000
+        val alert = """[{"id":"r1","camera":"front","start_time":${now - 30},"end_time":${now - 10},
+            "has_been_reviewed":false,"severity":"alert","thumb_path":"/media/frigate/clips/review/r1.webp",
+            "data":{"objects":["person"],"zones":[],"audio":[]}}]"""
+        val api503 = AtomicBoolean(false)
+        server.server.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest) = when (request.url.encodedPath) {
+                "/api/fork/app/config" -> if (api503.get()) json("{}", 503) else json(singleCamera)
+                "/api/review" -> if (api503.get()) json("{}", 503) else json(alert)
+                "/api/front/latest.jpg" -> drivewayResponse()
+                "/api/version" -> json("0.18.3")
+                "/ws" -> MockResponse.Builder().webSocketUpgrade(activitySocket()).build()
+                else -> json("{}")
+            }
+        }
+        useDefaultNetwork(networkCapabilities(metered = false))
+        val store = testSettingsStore(File(temp.root, "home-guard-503.preferences_pb"), scope)
+        val url = server.server.url("/").toString()
+        runBlocking {
+            store.save(ServerSettings(baseUrl = url, noLoginConfirmed = setOf(FrigateApi.normalizeBaseUrl(url))))
+            store.tunnelPreferences.setExternalVpn(true)
+        }
+        val route = FakeRoute(Reach.DIRECT, otherVpn = false)
+        val remote = RemoteAccess(main, store, FakeBackend(), route, "com.jtn.frigateviewer", handshakeMs = 100).also { it.start() }
+        remote.foreground()
+        val vm = AppViewModel(SavedStateHandle(), store, remoteAccess = remote).also { model ->
+            scope.coroutineContext.job.invokeOnCompletion { model.viewModelScope.cancel() }
+        }
+        compose.setContent { FrigateTheme { App(vm) } }
+        compose.awaitMain {
+            vm.startup.confirmed != null && vm.reviews is Remote.Ready && vm.feed.connected && remote.status == TunnelStatus.Home
+        }
+        compose.runOnIdle { vm.nav.tab = Tab.REVIEW }
+        compose.waitForIdle()
+        val checksBefore = route.checkedWithTunnel.size
+
+        // REST returns 503 while route stays DIRECT (Home) and /ws stays open: exactly one automatic route check runs.
+        api503.set(true)
+        compose.runOnIdle { vm.refreshReviews() }
+        compose.awaitMain { vm.hasUnreachableCameraLoad && route.checkedWithTunnel.size == checksBefore + 1 }
+        assertEquals(TunnelStatus.Home, remote.status)
+
+        // Navigating Review -> Cameras -> Review -> Event while route stays Home must not trigger a second route check.
+        compose.runOnIdle { vm.nav.tab = Tab.CAMERAS }
+        compose.waitForIdle()
+        assertEquals(checksBefore + 1, route.checkedWithTunnel.size)
+
+        compose.runOnIdle { vm.nav.tab = Tab.REVIEW }
+        compose.waitForIdle()
+        assertEquals(checksBefore + 1, route.checkedWithTunnel.size)
+
+        compose.runOnIdle { vm.openEvent(requireNotNull(vm.reviewStore.byId("r1"))) }
+        compose.waitForIdle()
+        assertEquals(checksBefore + 1, route.checkedWithTunnel.size)
+        assertEquals(TunnelStatus.Home, remote.status)
     }
 
     @Test

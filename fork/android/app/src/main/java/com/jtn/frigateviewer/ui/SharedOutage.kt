@@ -4,11 +4,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import com.jtn.frigateviewer.data.Failure
+import com.jtn.frigateviewer.data.Remote
 
 /** Consecutive timeouts or unreachable Timeline lookups needed to confirm an outage on their own. */
 internal const val OUTAGE_CONFIRM_TIMEOUTS = 2
@@ -46,23 +46,26 @@ internal fun ObserveSharedOutage(vm: AppViewModel, onConnectedRecovery: () -> Un
             }
         }
     }
-    var lastConnected by remember(vm) { mutableStateOf(vm.feed.connected) }
+    val lastConnected = remember(vm) { ConnectedState(vm.feed.connected) }
     LaunchedEffect(vm, vm.feed.connected) {
-        val reconnected = vm.feed.connected && !lastConnected
-        lastConnected = vm.feed.connected
-        if (reconnected) {
-            val recovering = vm.cameraStatus.cachedAt != null || vm.remoteAccess?.unreachable == true
-            if (!vm.hasUnreachableCameraLoad || recovering) vm.remoteAccess?.outage?.clear()
-            val recoveryJob = if (recovering) {
-                vm.remoteAccess?.outage?.reportReachable() ?: vm.refreshCamerasSilently()
-            } else {
-                null
+        val reconnected = vm.feed.connected && !lastConnected.value
+        lastConnected.value = vm.feed.connected
+        if (vm.feed.connected) {
+            val recovering = vm.cameraStatus.cachedAt != null || vm.remoteAccess?.unreachable == true || vm.cameras is Remote.Failed
+            if (reconnected && !vm.hasUnreachableCameraLoad) vm.remoteAccess?.outage?.clear()
+            val shouldRecover = recovering && (reconnected || vm.feed.reconnectedSinceOutage)
+            if (shouldRecover || reconnected) {
+                val recoveryJob = if (shouldRecover) {
+                    vm.remoteAccess?.outage?.reportReachable() ?: vm.refreshCamerasSilently()
+                } else {
+                    null
+                }
+                recoveryJob?.join()
+                if (vm.hasUnreachableReviewLoad) {
+                    (vm.reviewStore.fetches.pendingCatchUp ?: vm.session?.api?.let(vm.reviewStore::refreshRecent))?.join()
+                }
+                latestRecovery()
             }
-            recoveryJob?.join()
-            if (vm.hasUnreachableReviewLoad) {
-                (vm.reviewStore.fetches.pendingCatchUp ?: vm.session?.api?.let(vm.reviewStore::refreshRecent))?.join()
-            }
-            latestRecovery()
         }
     }
 }

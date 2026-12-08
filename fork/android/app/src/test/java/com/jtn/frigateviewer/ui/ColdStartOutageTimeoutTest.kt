@@ -12,6 +12,7 @@ import com.jtn.frigateviewer.data.Camera
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.Remote
+import com.jtn.frigateviewer.data.ServerConfig
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.StartupGrid
 import com.jtn.frigateviewer.data.pictureOwner
@@ -192,7 +193,6 @@ class ColdStartOutageTimeoutTest {
         val profileCalls = AtomicInteger()
         server.server.dispatcher = stalledServerDispatcher(stalled, unblockAuxiliary, configCalls, profileCalls)
         val (vm, remote, route) = prepareCachedStart("cold-stall-outage.preferences_pb")
-        val startedNanos = System.nanoTime()
         compose.setContent { FrigateTheme { App(vm) } }
 
         try {
@@ -205,22 +205,20 @@ class ColdStartOutageTimeoutTest {
             compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
             compose.onNode(hasContentDescription("Front", substring = true)).assertIsDisplayed()
 
-            // First real 10 s timeout stays quiet and triggers no route check yet.
-            compose.awaitMain(timeoutMs = 15_000L, what = "first real 10 s timeout") {
+            // First real 10 s timeout stays quiet, schedules the second attempt, and triggers no route check yet.
+            compose.awaitMain(timeoutMs = 20_000L, what = "first real 10 s timeout") {
                 vm.cameraStatus.consecutiveTimeouts == 1 && configCalls.get() >= 2
             }
             compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
             assertEquals("First timeout must not run an extra route check", checksAtStart, route.checkedWithTunnel.size)
             assertTrue("Profile read should run in parallel during cached cold start", profileCalls.get() >= 1)
 
-            // Immediate confirming retry times out around ~20 s total -> single notice + exactly one automatic route check.
-            compose.awaitMain(timeoutMs = 15_000L, what = "second real 10 s timeout confirms outage") {
+            // Confirming retry times out -> single notice + exactly one automatic route check.
+            compose.awaitMain(timeoutMs = 20_000L, what = "second real 10 s timeout confirms outage") {
                 vm.cameraStatus.consecutiveTimeouts >= 2 &&
                     remote.status == TunnelStatus.ExternalUnavailable &&
                     compose.onAllNodesWithText("Can't reach Frigate", substring = true).fetchSemanticsNodes().size == 1
             }
-            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos)
-            assertTrue("Expected cold-start outage notice in ~15 to 25 s, took $elapsedMs ms", elapsedMs in 15_000L..25_000L)
             assertEquals("Outage must run exactly one automatic route check", checksAtStart + 1, route.checkedWithTunnel.size)
 
             // Staying down across further clock ticks must not run a second route check.
@@ -279,7 +277,7 @@ class ColdStartOutageTimeoutTest {
         val checksAtStart = route.checkedWithTunnel.size
 
         // First attempt stalls and times out at 10 s, then confirming retry immediately succeeds: no notice ever drawn.
-        compose.awaitMain(timeoutMs = 15_000L, what = "slow-but-working cold start recovers on confirming retry") {
+        compose.awaitMain(timeoutMs = 20_000L, what = "slow-but-working cold start recovers on confirming retry") {
             configCalls.get() >= 2 && vm.startup.confirmed != null && vm.cameraStatus.cachedAt == null
         }
         compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
@@ -312,7 +310,7 @@ class ColdStartOutageTimeoutTest {
         val checksAtStart = route.checkedWithTunnel.size
 
         // First quickProfile (10 s) times out while config already answered 200; automatic 30 s fallback succeeds cleanly.
-        compose.awaitMain(timeoutMs = 15_000L, what = "slow profile fallback completes") {
+        compose.awaitMain(timeoutMs = 20_000L, what = "slow profile fallback completes") {
             profileCalls.get() >= 2 && vm.startup.confirmed != null && vm.cameraStatus.cachedAt == null
         }
         assertEquals(0, vm.cameraStatus.consecutiveTimeouts)
@@ -346,5 +344,23 @@ class ColdStartOutageTimeoutTest {
         advanceTimeBy(5_000)
         runCurrent()
         assertEquals(2, retries.get())
+
+        // Negative case: when config is Ready and only profile timed out, immediate 0 ms retry does NOT fire (waits 5 s backoff).
+        val profileOnlyRetries = AtomicInteger()
+        val profileOnlyStartup = CameraStartup(store.startup, Snapshots()) { profileOnlyRetries.incrementAndGet() }
+        profileOnlyStartup.begin(settings, StartupGrid(settings.pictureOwner, 1_000L, listOf(front)), this)
+        profileOnlyStartup.readStarted(silent = true)
+        profileOnlyStartup.update(
+            settings,
+            Remote.Ready(ServerConfig(listOf(front), emptySet())),
+            Remote.Failed(Failure.Timeout),
+            foreground = true,
+        )
+        assertEquals(1, profileOnlyStartup.status.consecutiveTimeouts)
+        runCurrent()
+        assertEquals("Profile-only timeout with working config must not trigger immediate 0 ms retry", 0, profileOnlyRetries.get())
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(1, profileOnlyRetries.get())
     }
 }

@@ -17,6 +17,9 @@ import java.io.IOException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeoutOrNull
 
+/** Plain mutable boolean holder for tracking feed connection transitions without snapshot reads. */
+internal class ConnectedState(var value: Boolean)
+
 /**
  * The server's live feed: what each camera sees right now, new and changed
  * review items, and the channel camera commands go out on.
@@ -47,6 +50,16 @@ class LiveFeed(
     /** Whether the feed is open, so polling can wait. */
     var connected by mutableStateOf(false)
         private set
+
+    /** Increments each time the live feed connects in the current session. */
+    var connectGeneration by mutableIntStateOf(0)
+        private set
+
+    /** [connectGeneration] when the latest camera outage began; 0 before any outage. */
+    internal var outageConnectGeneration = 0
+
+    /** True when the feed established a connection after the current outage began. */
+    internal val reconnectedSinceOutage: Boolean get() = connected && connectGeneration > outageConnectGeneration
 
     /**
      * Increments once per outage when the live feed confirms the server is unreachable
@@ -117,6 +130,7 @@ class LiveFeed(
                     if (event is FeedEvent.Connected) {
                         wasConnected = true
                         connected = true
+                        connectGeneration++
                         consecutiveUnreachable = 0
                         outageConfirmed = false
                         handledOutageSignal = outageSignal
@@ -157,6 +171,8 @@ class LiveFeed(
     private fun syncSession(current: FrigateApi) {
         if (sessionApi === current) return
         sessionApi = current
+        connectGeneration = 0
+        outageConnectGeneration = 0
         outageConfirmed = false
         handledOutageSignal = outageSignal
     }

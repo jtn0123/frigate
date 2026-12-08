@@ -158,18 +158,17 @@ private class OutageRecoveryTracker(private val vm: AppViewModel, private val li
     fun reset() {
         hadCameraOutage = false
         hadReviewOutage = false
+        liveFeed.outageConnectGeneration = 0
     }
 
     fun onStateChanged(isCamera: Boolean, succeeded: Boolean) {
-        val cameraUnreachable = vm.cameraStatus.failedResult?.isUnreachable == true && !vm.isUnconfirmedCameraTimeout
-        val reviewUnreachable = vm.reviewStore.fetches.status.failedResult?.isUnreachable == true && !vm.isUnconfirmedReviewTimeout
-        val recoveredFromOutage = succeeded && (
-            (isCamera && hadCameraOutage && !cameraUnreachable) ||
-                (!isCamera && hadReviewOutage && !reviewUnreachable)
-            )
+        val cameraUnreachable = vm.hasUnreachableCameraLoad
+        val reviewUnreachable = vm.hasUnreachableReviewLoad
+        if (cameraUnreachable && !hadCameraOutage) liveFeed.outageConnectGeneration = liveFeed.connectGeneration
+        val recovered = succeeded && (if (isCamera) hadCameraOutage && !cameraUnreachable else hadReviewOutage && !reviewUnreachable)
         hadCameraOutage = cameraUnreachable
         hadReviewOutage = reviewUnreachable
-        if (recoveredFromOutage) {
+        if (recovered) {
             liveFeed.onServerReachable()
             if (isCamera && reviewUnreachable) vm.refreshRecentReviews()
         }
