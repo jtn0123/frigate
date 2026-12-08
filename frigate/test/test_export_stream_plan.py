@@ -200,14 +200,14 @@ class TestStagedChapterLeadIn(ExportPlanDbTestCase):
                 timespec="seconds"
             )
 
-        # the sub file plays 22s (2s lead-in + 20s), so the last main run
-        # starts at 32s rather than the 30s the span bounds would say
+        # the sub file plays 22.001s (2.001s lead-in with 1ms seek safety + 20s),
+        # so the last main run starts at 32.001s rather than 30s
         self.assertEqual(
             chapters,
             [
                 (0, 10000, iso(1000)),
-                (10000, 32000, iso(1008)),
-                (32000, 42000, iso(1030)),
+                (10000, 32001, iso(1007)),
+                (32001, 42001, iso(1030)),
             ],
         )
 
@@ -225,7 +225,7 @@ class TestStagedChapterLeadIn(ExportPlanDbTestCase):
         )
         exporter = self._staged_exporter(ChaptersEnum.review_items)
 
-        self.assertEqual(self._chapters(exporter), [(34000, 38000, "Alert: person")])
+        self.assertEqual(self._chapters(exporter), [(34001, 38001, "Alert: person")])
 
 
 class TestUnstagedAutoRows(ExportPlanDbTestCase):

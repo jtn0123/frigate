@@ -360,6 +360,18 @@ def build_spans(
     return spans
 
 
+def _safe_keyframe_ms(offset_ms: int) -> int:
+    """Shift a nonzero stored keyframe 1 ms early for nginx-vod seek safety.
+
+    Rows recorded before B69 stored rounded keyframe offsets that can sit up
+    to 0.5 ms past the real keyframe. nginx-vod aligns clipFrom and segment
+    cuts forward to the first keyframe at or after the requested offset, so a
+    1 ms early offset lands on the intended keyframe for both rounded and
+    floored rows without changing keyframe 0.
+    """
+    return max(0, offset_ms - 1)
+
+
 def _keyframe_before(keyframes: Any, offset_ms: int) -> int | None:
     """Last stored keyframe offset at or before offset_ms.
 
@@ -370,7 +382,7 @@ def _keyframe_before(keyframes: Any, offset_ms: int) -> int | None:
     if not keyframes:
         return None
 
-    candidates = [k for k in keyframes if k <= offset_ms]
+    candidates = [int(k) for k in keyframes if k <= offset_ms]
     return max(candidates) if candidates else None
 
 
@@ -419,6 +431,7 @@ def plan_clip(
     max_duration_ms = MAX_SEGMENT_DURATION * 1000
 
     clip_from: int | None = None
+    audio_start_ms = 0
     duration = int(row.duration * 1000)
 
     # adjust start offset if start is after the recording start
@@ -437,12 +450,15 @@ def plan_clip(
     if clip_from is not None:
         keyframe_ms = _keyframe_before(row.keyframes, clip_from)
         if keyframe_ms is not None:
-            gained = clip_from - keyframe_ms
-            clip_from = keyframe_ms
+            safe_from = _safe_keyframe_ms(keyframe_ms)
+            gained = clip_from - safe_from
+            clip_from = safe_from
+            audio_start_ms = keyframe_ms
             duration += gained
             logger.debug(
-                "VOD: snapped clipFrom to keyframe at %sms for %s, duration now %sms",
+                "VOD: snapped clipFrom to keyframe at %sms (safe %sms) for %s, duration now %sms",
                 keyframe_ms,
+                safe_from,
                 row.path,
                 duration,
             )
@@ -472,13 +488,13 @@ def plan_clip(
         audio_duration = row.audio_duration
         # Fork (B46): rows saved before B43 lack the duration, so probe it
         # once for the mid-segment starts that can land past the audio
-        if audio_duration is None and clip_from:
+        if audio_duration is None and audio_start_ms:
             audio_duration = backfill_audio_duration(row)
-    if audio_duration is not None and (clip_from or 0) >= int(audio_duration * 1000):
+    if audio_duration is not None and audio_start_ms >= int(audio_duration * 1000):
         logger.debug(
             "VOD: skipping recording %s - no audio after %sms",
             row.path,
-            clip_from or 0,
+            audio_start_ms,
         )
         return ClipPlan(None, 0, True)
 
@@ -500,19 +516,25 @@ def _clip_key_frames(
     """Clip-relative keyframe gaps and first offset for a served range.
 
     nginx-vod validates firstKeyFrameOffset against the clip duration,
-    so offsets are clip-relative. A keyframe exactly on the clip end is
-    excluded (it would declare a zero-length tail), and fewer than two
+    so offsets are clip-relative. Each nonzero stored keyframe is shifted
+    1 ms early so rounded pre-B69 rows never place a segment cut past the
+    real keyframe. A keyframe at or past the clip end is excluded (it
+    would declare a zero-length tail), and fewer than two distinct
     keyframes returns (None, 0): one cut point cannot split anything.
     """
     if not keyframes:
         return None, 0
 
     clip_start = clip_from if clip_from is not None else 0
-    relative = [
-        int(k) - clip_start
-        for k in keyframes
-        if clip_start <= k < clip_start + duration
-    ]
+    clip_end = clip_start + duration
+    relative = sorted(
+        {
+            safe_k - clip_start
+            for k in keyframes
+            if (raw_k := int(k)) < clip_end
+            and (safe_k := _safe_keyframe_ms(raw_k)) >= clip_start
+        }
+    )
 
     if len(relative) < 2:
         return None, 0
