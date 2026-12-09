@@ -1,0 +1,40 @@
+{
+  "results": [
+    {
+      "source": {
+        "path": "/repo/fork/android/gradle/verification-metadata.xml",
+        "type": "lockfile"
+      },
+      "packages": [
+        {
+          "package": {
+            "name": "org.apache.logging.log4j:log4j-core",
+            "version": "2.14.1",
+            "ecosystem": "Maven",
+            "purl": "pkg:maven/org.apache.logging.log4j/log4j-core@2.14.1"
+          },
+          "vulnerabilities": [
+            {
+              "id": "GHSA-3pxv-7cmr-fjr4",
+              "aliases": [
+                "CVE-2026-34480"
+              ]
+            }
+          ],
+          "groups": [
+            {
+              "ids": [
+                "GHSA-3pxv-7cmr-fjr4"
+              ],
+              "aliases": [
+                "CVE-2026-34480",
+                "GHSA-3pxv-7cmr-fjr4"
+              ],
+              "max_severity": "6.9"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

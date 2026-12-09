@@ -167,6 +167,17 @@ class AuditProcessTests(unittest.TestCase):
                 return subprocess.CompletedProcess(
                     argv, 0, stdout=(_FIXTURES / "npm-clean.json").read_text()
                 )
+            if argv[0] == "osv-scanner":
+                scanned.append(argv[argv.index("-L") + 1])
+                self.assertIn("--config", argv)
+                self.assertEqual(
+                    argv[argv.index("--config") + 1], str(_MODULE.OSV_EMPTY_CONFIG)
+                )
+                self.assertIn("--format", argv)
+                self.assertEqual(argv[argv.index("--format") + 1], "json")
+                return subprocess.CompletedProcess(
+                    argv, 0, stdout=(_FIXTURES / "osv-clean.json").read_text()
+                )
             scanned.append(argv[argv.index("-r") + 1])
             return subprocess.CompletedProcess(
                 args=argv, returncode=0, stdout=json.dumps({"dependencies": []})
@@ -183,9 +194,10 @@ class AuditProcessTests(unittest.TestCase):
         self.assertCountEqual(
             scanned,
             [
-                *_MODULE.TARGETS,
-                Path("web/package-lock.json").resolve(),
-                Path("package-lock.json").resolve(),
+                *(str(_MODULE._REPO_ROOT / target) for target in _MODULE.TARGETS),
+                (_MODULE._REPO_ROOT / "web/package-lock.json").resolve(),
+                (_MODULE._REPO_ROOT / "package-lock.json").resolve(),
+                *(str(_MODULE._REPO_ROOT / lock) for lock in _MODULE.ANDROID_LOCKS),
             ],
         )
 
@@ -240,6 +252,7 @@ class NpmAuditTests(unittest.TestCase):
             with (
                 unittest.mock.patch.object(_MODULE, "EXCEPTIONS", path),
                 unittest.mock.patch.dict(_MODULE.TARGETS, {}, clear=True),
+                unittest.mock.patch.object(_MODULE, "ANDROID_LOCKS", ()),
                 unittest.mock.patch.object(sys, "argv", ["lock-audit.py"]),
             ):
                 for reports, policy, expected in [
@@ -262,6 +275,162 @@ class NpmAuditTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(RuntimeError, "npm is required"):
                 _MODULE.npm_findings("web/package-lock.json")
+
+
+class OsvAuditTests(unittest.TestCase):
+    LOCK = "fork/android/gradle/verification-metadata.xml"
+
+    def scan(self, report: str, rc: int, stderr: str = ""):
+        with unittest.mock.patch.object(
+            _MODULE.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess(
+                [], rc, stdout=report, stderr=stderr
+            ),
+        ):
+            return _MODULE.osv_findings(self.LOCK)
+
+    def test_parses_maven_advisories_and_enforces_exceptions(self):
+        rows = self.scan((_FIXTURES / "osv-advisory.json").read_text(), 1)
+        self.assertEqual(
+            rows,
+            [
+                (
+                    "maven:org.apache.logging.log4j:log4j-core",
+                    "2.14.1",
+                    "GHSA-3pxv-7cmr-fjr4",
+                )
+            ],
+        )
+        self.assertIn("no reviewed exception", _MODULE.review(rows, exceptions())[0])
+
+        allowed = exceptions("GHSA-3pxv-7cmr-fjr4")
+        entry = allowed["exceptions"][0]
+        entry["package"] = "maven:org.apache.logging.log4j:log4j-core"
+        self.assertEqual(_MODULE.review(rows, allowed), [])
+
+        clean = self.scan((_FIXTURES / "osv-clean.json").read_text(), 0)
+        self.assertEqual(clean, [])
+        self.assertIn("no longer reported", _MODULE.review(clean, allowed)[0])
+
+    def test_error_responses_cannot_pass_as_clean(self):
+        clean = (_FIXTURES / "osv-clean.json").read_text()
+        advisory = (_FIXTURES / "osv-advisory.json").read_text()
+        for report, rc in [
+            ("", 0),
+            ("", 127),
+            ("not json", 0),
+            ('{"results": "not-a-list"}', 0),
+            (clean, 1),
+            (clean, 127),
+            (advisory, 0),
+        ]:
+            with (
+                self.subTest(report=report[:30], rc=rc),
+                self.assertRaisesRegex(RuntimeError, "verification-metadata.xml"),
+            ):
+                self.scan(report, rc, stderr="scanner error")
+
+    def test_missing_osv_scanner_fails_clearly(self):
+        with unittest.mock.patch.object(
+            _MODULE.subprocess, "run", side_effect=FileNotFoundError
+        ):
+            with self.assertRaisesRegex(RuntimeError, "osv-scanner is required"):
+                _MODULE.osv_findings(self.LOCK)
+
+    def test_passes_explicit_empty_config_to_block_directory_ignores(self):
+        self.assertTrue(_MODULE.OSV_EMPTY_CONFIG.is_file())
+        self.assertNotIn("IgnoredVulns", _MODULE.OSV_EMPTY_CONFIG.read_text())
+        with unittest.mock.patch.object(
+            _MODULE.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess(
+                [], 0, stdout=(_FIXTURES / "osv-clean.json").read_text(), stderr=""
+            ),
+        ) as run_mock:
+            self.assertEqual(_MODULE.osv_findings(self.LOCK), [])
+        argv = run_mock.call_args.args[0]
+        self.assertIn("--config", argv)
+        self.assertEqual(
+            argv[argv.index("--config") + 1], str(_MODULE.OSV_EMPTY_CONFIG)
+        )
+        self.assertEqual(
+            argv[argv.index("-L") + 1], str(_MODULE._REPO_ROOT / self.LOCK)
+        )
+
+    def test_json_mode_ignores_npm_and_maven_exceptions(self):
+        policy = {
+            "exceptions": [
+                {
+                    "id": "GHSA-qxc2-j82w-r537",
+                    "package": "npm:@faker-js/faker",
+                    "reviewed": "2026-12-08",
+                    "reason": "dev-only",
+                },
+                {
+                    "id": "GHSA-3pxv-7cmr-fjr4",
+                    "package": "maven:org.apache.logging.log4j:log4j-core",
+                    "reviewed": "2026-12-08",
+                    "reason": "build-time transitive only",
+                },
+            ]
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            exc_path = Path(directory) / "exceptions.json"
+            exc_path.write_text(json.dumps(policy))
+            report_path = Path(directory) / "report.json"
+            report_path.write_text(json.dumps({"dependencies": []}))
+            with (
+                unittest.mock.patch.object(_MODULE, "EXCEPTIONS", exc_path),
+                unittest.mock.patch.object(
+                    sys, "argv", ["lock-audit.py", "--json", str(report_path)]
+                ),
+            ):
+                self.assertEqual(_MODULE.main(), 0)
+
+    def test_android_only_mode_reviews_maven_exceptions_without_python_or_npm(self):
+        clean = subprocess.CompletedProcess(
+            [], 0, (_FIXTURES / "osv-clean.json").read_text()
+        )
+        affected = subprocess.CompletedProcess(
+            [], 1, (_FIXTURES / "osv-advisory.json").read_text()
+        )
+        maven_entry = {
+            "id": "GHSA-3pxv-7cmr-fjr4",
+            "package": "maven:org.apache.logging.log4j:log4j-core",
+            "reviewed": "2026-12-08",
+            "reason": "build-time transitive only",
+        }
+        npm_entry = {
+            "id": "GHSA-qxc2-j82w-r537",
+            "package": "npm:@faker-js/faker",
+            "reviewed": "2026-12-08",
+            "reason": "dev-only",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "exceptions.json"
+            with (
+                unittest.mock.patch.object(_MODULE, "EXCEPTIONS", path),
+                unittest.mock.patch.object(
+                    sys, "argv", ["lock-audit.py", "--android-only"]
+                ),
+            ):
+                for report, policy, expected in [
+                    (clean, {"exceptions": [npm_entry]}, 0),
+                    (affected, {"exceptions": [npm_entry]}, 1),
+                    (affected, {"exceptions": [npm_entry, maven_entry]}, 0),
+                    (clean, {"exceptions": [npm_entry, maven_entry]}, 1),
+                ]:
+                    path.write_text(json.dumps(policy))
+                    with (
+                        self.subTest(expected=expected, policy=policy),
+                        unittest.mock.patch.object(
+                            _MODULE.subprocess, "run", return_value=report
+                        ) as run_mock,
+                    ):
+                        self.assertEqual(_MODULE.main(), expected)
+                        self.assertEqual(run_mock.call_count, 1)
+                        self.assertEqual(run_mock.call_args.args[0][0], "osv-scanner")
 
 
 if __name__ == "__main__":

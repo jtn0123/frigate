@@ -1,0 +1,2 @@
+# Empty OSV-Scanner config so directory osv-scanner.toml files cannot
+# bypass the dated exceptions policy in fork/audit-exceptions.json (F33).
