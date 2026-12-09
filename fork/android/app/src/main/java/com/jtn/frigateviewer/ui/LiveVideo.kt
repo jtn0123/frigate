@@ -141,7 +141,7 @@ fun LiveVideo(
 
 @OptIn(UnstableApi::class)
 @Composable
-private fun LiveVideoPlayer(
+internal fun LiveVideoPlayer(
     session: Session,
     stream: String,
     muted: Boolean,
@@ -188,7 +188,11 @@ private fun LiveVideoPlayer(
     // Stop immediately on ON_STOP before composition tears the player down.
     DisposableEffect(lifecycle, player) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) player.stop()
+            if (event == Lifecycle.Event.ON_STOP) {
+                player.stop()
+                player.setAudioAttributes(VideoAudio, false)
+                player.setHandleAudioBecomingNoisy(false)
+            }
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
@@ -208,13 +212,15 @@ private fun LiveVideoPlayer(
         if (retry.pendingRetry || state.fallback) player.stop()
     }
 
-    LaunchedEffect(player, muted, silenced) {
-        val audible = !muted && !silenced
-        player.volume = if (audible) 1f else 0f
-        player.setAudioAttributes(VideoAudio, audible)
-        player.setHandleAudioBecomingNoisy(audible)
-        // Given up the sound, so playing on cannot take it back.
-        if (silenced) player.play()
+    LaunchedEffect(player, lifecycle, muted, silenced) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val audible = !muted && !silenced
+            player.volume = if (audible) 1f else 0f
+            player.setAudioAttributes(VideoAudio, audible)
+            player.setHandleAudioBecomingNoisy(audible)
+            // Given up the sound, so playing on cannot take it back.
+            if (silenced) player.play()
+        }
     }
 
     var stalled by remember(player) { mutableStateOf(false) }

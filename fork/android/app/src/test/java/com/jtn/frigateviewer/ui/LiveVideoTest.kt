@@ -2,6 +2,7 @@ package com.jtn.frigateviewer.ui
 
 import android.content.Context
 import android.media.AudioManager
+import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
@@ -24,10 +25,12 @@ import androidx.test.core.app.ApplicationProvider
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.waitOnMain
+import java.time.Duration
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.RecordedRequest
 import mockwebserver3.junit4.MockWebServerRule
+import okhttp3.WebSocketListener
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -107,16 +110,13 @@ class LiveVideoTest {
     }
 
     @Test
-    fun composedWhileStoppedDoesNotCreatePlayerOrTakeAudioFocusUntilStarted() {
+    fun composedWhileStoppedDoesNotCreatePlayerUntilStarted() {
         serverRule.server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = MockResponse.Builder().code(404).build()
         }
         val session =
             Session(ServerSettings(baseUrl = serverRule.server.url("/").toString()), onTokenRenewed = {})
         owner.registry.currentState = Lifecycle.State.CREATED
-        val audio = shadowOf(
-            ApplicationProvider.getApplicationContext<Context>().getSystemService(Context.AUDIO_SERVICE) as AudioManager,
-        )
         compose.mainClock.autoAdvance = false
         compose.setContent {
             CompositionLocalProvider(
@@ -128,7 +128,6 @@ class LiveVideoTest {
         compose.runOnIdle {
             assertEquals("No player while CREATED", 0, players.size)
             assertEquals("No server requests while CREATED", 0, serverRule.server.requestCount)
-            assertNull("No audio focus while CREATED", audio.lastAudioFocusRequest)
         }
 
         compose.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
@@ -140,12 +139,69 @@ class LiveVideoTest {
     }
 
     @Test
+    fun unmutedLiveVideoPlayerTakesAudioFocusOnlyWhileStartedAndAbandonsOnStop() {
+        serverRule.server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = MockResponse.Builder().code(404).build()
+        }
+        val session =
+            Session(ServerSettings(baseUrl = serverRule.server.url("/").toString()), onTokenRenewed = {})
+        owner.registry.currentState = Lifecycle.State.CREATED
+        val audio = shadowOf(
+            ApplicationProvider.getApplicationContext<Context>().getSystemService(Context.AUDIO_SERVICE) as AudioManager,
+        )
+        val retry = LiveRetry()
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            CompositionLocalProvider(
+                LocalLifecycleOwner provides owner,
+                LocalPlayerFactory provides { builder -> builder.build().also(players::add) },
+            ) {
+                // Compose LiveVideoPlayer directly so a player exists while CREATED, exercising its own lifecycle gate.
+                LiveVideoPlayer(
+                    session = session,
+                    stream = "driveway",
+                    muted = false,
+                    silenced = false,
+                    onSilenced = {},
+                    route = 0,
+                    covered = false,
+                    retry = retry,
+                    lifecycle = owner.lifecycle,
+                )
+            }
+        }
+        compose.mainClock.advanceTimeByFrame()
+        compose.runOnIdle {
+            val player = players.single()
+            player.awaitPlaybackThread()
+            assertNull("No audio focus while CREATED even with an existing player", audio.lastAudioFocusRequest)
+        }
+
+        compose.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
+        compose.mainClock.advanceTimeByFrame()
+        compose.runOnIdle {
+            players.single().awaitPlaybackThread()
+            assertTrue("Unmuted playback takes audio focus once STARTED", audio.lastAudioFocusRequest != null)
+        }
+
+        compose.runOnIdle { owner.registry.currentState = Lifecycle.State.CREATED }
+        compose.mainClock.advanceTimeByFrame()
+        compose.runOnIdle {
+            players.single().awaitPlaybackThread()
+            assertTrue("Stopping abandons audio focus", audio.lastAbandonedAudioFocusRequest != null)
+        }
+    }
+
+    @Test
     fun composedBehindALockedLockGateDoesNotStartVideoUntilUnlocked() {
         serverRule.server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = MockResponse.Builder().code(404).build()
         }
         val session =
             Session(ServerSettings(baseUrl = serverRule.server.url("/").toString()), onTokenRenewed = {})
+        val audio = shadowOf(
+            ApplicationProvider.getApplicationContext<Context>().getSystemService(Context.AUDIO_SERVICE) as AudioManager,
+        )
         var locked by mutableStateOf(true)
         compose.mainClock.autoAdvance = false
         compose.setContent {
@@ -164,12 +220,19 @@ class LiveVideoTest {
         compose.runOnIdle { locked = false }
         compose.mainClock.advanceTimeByFrame()
         compose.mainClock.advanceTimeByFrame()
-        assertEquals("Player starts on unlock", 1, compose.runOnIdle { players.size })
+        compose.runOnIdle {
+            assertEquals("Player starts on unlock", 1, players.size)
+            players.single().awaitPlaybackThread()
+            assertTrue("Unlocked unmuted stream takes audio focus", audio.lastAudioFocusRequest != null)
+        }
 
         compose.runOnIdle { locked = true }
         compose.mainClock.advanceTimeByFrame()
         compose.mainClock.advanceTimeByFrame()
-        assertTrue("Player released when locked again", compose.runOnIdle { players.single().isReleased })
+        compose.runOnIdle {
+            assertTrue("Player released when locked again", players.single().isReleased)
+            assertTrue("Locking abandons audio focus", audio.lastAbandonedAudioFocusRequest != null)
+        }
     }
 
     @Test
@@ -231,23 +294,41 @@ class LiveVideoTest {
     @Test
     fun catchUpLoopRunsOnlyWhileStartedAndShowingVideo() {
         serverRule.server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse = MockResponse.Builder().code(404).build()
+            override fun dispatch(request: RecordedRequest): MockResponse = if (request.url.encodedPath == "/live/mse/api/ws") {
+                MockResponse.Builder().webSocketUpgrade(object : WebSocketListener() {}).build()
+            } else {
+                MockResponse.Builder().code(404).build()
+            }
         }
         val session =
             Session(ServerSettings(baseUrl = serverRule.server.url("/").toString()), onTokenRenewed = {})
         var wrapped: CatchUpProbePlayer? = null
+        val retry = LiveRetry()
         compose.mainClock.autoAdvance = false
         compose.setContent {
             CompositionLocalProvider(
                 LocalLifecycleOwner provides owner,
                 LocalPlayerFactory provides { builder -> CatchUpProbePlayer(builder.build()).also { wrapped = it } },
-            ) { LiveVideo(session, "driveway", "driveway", muted = true) }
+            ) {
+                // Compose LiveVideoPlayer directly so it stays composed across ON_STOP, directly exercising repeatOnLifecycle.
+                LiveVideoPlayer(
+                    session = session,
+                    stream = "driveway",
+                    muted = true,
+                    silenced = false,
+                    onSilenced = {},
+                    route = 0,
+                    covered = false,
+                    retry = retry,
+                    lifecycle = owner.lifecycle,
+                )
+            }
         }
         compose.mainClock.advanceTimeByFrame()
         val player = requireNotNull(wrapped)
 
         // Still CONNECTING (showing snapshot, not video): catch-up loop must not run.
-        compose.mainClock.advanceTimeBy(5_000)
+        advanceAllClocks(5_000)
         assertEquals("No catch-up polling before video shows", 0, compose.runOnIdle { player.bufferedReads })
 
         // Video renders and plays with a 4 s backlog: catch-up speeds up to 1.5x.
@@ -255,19 +336,37 @@ class LiveVideoTest {
             player.lagMs = 4_000L
             player.markPlaying()
         }
-        compose.mainClock.advanceTimeBy(1_500)
+        compose.waitForIdle()
+        advanceAllClocks(1_500)
+        compose.waitForIdle()
         compose.runOnIdle {
             assertTrue("Catch-up polled while playing", player.bufferedReads > 0)
             assertEquals(1.5f, player.playbackParameters.speed, 0.01f)
         }
 
-        // Stopped: catch-up loop stops running.
+        // Stopped while still composed: repeatOnLifecycle(STARTED) stops the catch-up loop.
         compose.runOnIdle {
             owner.registry.currentState = Lifecycle.State.CREATED
             player.bufferedReads = 0
         }
-        compose.mainClock.advanceTimeBy(5_000)
+        advanceAllClocks(5_000)
         assertEquals("No catch-up polling while stopped", 0, compose.runOnIdle { player.bufferedReads })
+
+        // Resumed again: repeatOnLifecycle(STARTED) resumes the catch-up loop.
+        compose.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
+        advanceAllClocks(1_500)
+        assertTrue("Catch-up resumes when started again", compose.runOnIdle { player.bufferedReads > 0 })
+    }
+
+    /** Advances both Compose's test clock and Android's main looper (used by repeatOnLifecycle). */
+    private fun advanceAllClocks(ms: Long) {
+        compose.mainClock.advanceTimeBy(ms)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
+    }
+
+    /** Waits until the player's playback thread has handled audio focus changes sent to it so far. */
+    private fun ExoPlayer.awaitPlaybackThread() {
+        createMessage { _, _ -> }.send().blockUntilDelivered(5_000)
     }
 
     /** Wraps [ExoPlayer] to observe catch-up buffer reads and drive first-frame playback in tests. */
