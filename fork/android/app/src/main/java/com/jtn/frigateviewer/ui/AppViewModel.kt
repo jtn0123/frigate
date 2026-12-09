@@ -149,9 +149,7 @@ class AppViewModel(
     private var sessionJob = SupervisorJob(viewModelScope.coroutineContext.job)
 
     /** Runs work in the current session's [sessionJob], read again at each launch. */
-    internal val sessionScope = object : CoroutineScope {
-        override val coroutineContext: CoroutineContext get() = viewModelScope.coroutineContext + sessionJob
-    }
+    internal val sessionScope = sessionCoroutineScope(viewModelScope) { sessionJob }
 
     internal val historicalEvents = HistoricalEvents(sessionScope, ::sessionLost)
     val restoringEvents get() = historicalEvents.loading
@@ -627,23 +625,22 @@ class AppViewModel(
     }
 
     /** The server's live feed; [App] follows it while the app is on screen. */
-    val feed = LiveFeed(
-        api = { session?.api },
-        onReview = reviewStore::upsert,
-        onCommands = { controls.commands = it },
-        onReconnect = ::refreshRecentReviews,
+    val feed = sessionLiveFeed(
         onSessionLost = { sessionLost(null) },
         verifyClosure = { session?.let { checks.start(it, AuthResource.FEED, "4401").await() } == true },
         onRefused = { refusedResource = AuthResource.FEED },
     )
-
     internal val outageCollector: SessionOutageCollector = wireOutageSignals(feed)
 
     /** Fetches the whole review list, as pull to refresh and Retry do. */
-    fun refreshReviews() = session?.api?.let(reviewStore::refresh).let {}
+    fun refreshReviews() {
+        session?.api?.let(reviewStore::refresh)
+    }
 
     /** Catches up with reviews changed lately, after a reconnect or while the live feed is down. */
-    fun refreshRecentReviews() = session?.api?.let(reviewStore::refreshRecent).let {}
+    fun refreshRecentReviews() {
+        session?.api?.let(reviewStore::refreshRecent)
+    }
 
     fun hasLiveVideo(camera: Camera): Boolean = liveStreams?.contains(camera.primaryStream) ?: true
 

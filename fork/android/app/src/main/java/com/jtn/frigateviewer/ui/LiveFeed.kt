@@ -89,6 +89,7 @@ class LiveFeed(
 
     private var consecutiveUnreachable = 0
     private var handledOutageSignal = 0
+    private var connectionCount = 0
     private var sessionApi: FrigateApi? = null
     private var inAttempt = false
     private var wokeDuringAttempt = false
@@ -140,10 +141,11 @@ class LiveFeed(
                         wasConnected = true
                         connected = true
                         connectGeneration++
+                        connectionCount++
                         consecutiveUnreachable = 0
                         outageConfirmed = false
                         confirmedOutageState.value = 0
-                        connectionState.value = FeedConnection(connected = true, generation = connectGeneration)
+                        connectionState.value = FeedConnection(connected = true, generation = connectionCount)
                         handledOutageSignal = outageSignal
                         wokeDuringAttempt = false
                         retryWake.tryReceive()
@@ -167,7 +169,7 @@ class LiveFeed(
                 inAttempt = false
                 activity = emptyMap()
                 connected = false
-                connectionState.value = FeedConnection(connected = false, generation = connectGeneration)
+                connectionState.value = FeedConnection(connected = false, generation = connectionCount)
                 onCommands(null)
             }
             recordDisconnect(wasConnected, failedUnreachable)
@@ -187,7 +189,7 @@ class LiveFeed(
         outageConnectGeneration = 0
         outageConfirmed = false
         confirmedOutageState.value = 0
-        connectionState.value = FeedConnection(connected = false, generation = 0)
+        connectionState.value = FeedConnection(connected = false, generation = connectionCount)
         handledOutageSignal = outageSignal
     }
 

@@ -5,6 +5,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -33,6 +34,8 @@ class SessionOutageCollectorTest {
         var cameraRefreshGate: CompletableDeferred<Unit>? = null
         var reviewRefreshGate: CompletableDeferred<Unit>? = null
         var onRouteUnreachableFinish: () -> Unit = {}
+        var onClearRouteOutage: () -> Unit = {}
+        var onCameraRefresh: () -> Unit = {}
 
         override fun reportUnreachable(): Job? {
             routeUnreachableCalls++
@@ -47,10 +50,12 @@ class SessionOutageCollectorTest {
 
         override fun clearRouteOutage() {
             clearCalls++
+            onClearRouteOutage()
         }
 
         override fun refreshCamerasSilently(): Job? {
             cameraRefreshCalls++
+            onCameraRefresh()
             return cameraRefreshGate
         }
 
@@ -271,5 +276,98 @@ class SessionOutageCollectorTest {
         launch { collector.confirmOutage() }.join()
         assertEquals(0, target.routeUnreachableCalls)
         assertEquals(0, target.cameraRefreshCalls)
+    }
+
+    @Test
+    fun resetWhileConnectedIgnoresOldSessionConnectionAndCatchesNewSessionFirstConnect() = runTest {
+        val outage = MutableStateFlow(0)
+        val connection = MutableStateFlow(FeedConnection(connected = true, generation = 1))
+        val target = FakeTarget().apply { recovering = true }
+        val collector = SessionOutageCollector(outage, connection, { false }, target)
+
+        // Session replaced in place while old feed's StateFlow still holds connected = true, generation = 1.
+        collector.onSessionStarted(foreground = true, scope = this)
+        runCurrent()
+        assertEquals("Old session's connected state must not count as a reconnect", 0, target.clearCalls)
+        assertEquals("Old session's connected state must not trigger route checks", 0, target.routeReachableCalls)
+        assertEquals("Old session's connected state must not trigger camera reads", 0, target.cameraRefreshCalls)
+        assertEquals(0, collector.recoveryGeneration)
+
+        // New session's first connect uses a higher monotonic generation (even if false in between was conflated).
+        connection.value = FeedConnection(connected = true, generation = 2)
+        runCurrent()
+        assertEquals(1, target.cameraRefreshCalls)
+        assertEquals(1, collector.recoveryGeneration)
+        collector.stop()
+    }
+
+    @Test
+    fun failedPostReconnectRecoveryRetriesWhileConnectedAndStopsOnSuccessOrDisconnect() = runTest {
+        val outage = MutableStateFlow(0)
+        val connection = MutableStateFlow(FeedConnection(connected = false, generation = 1))
+        val target = FakeTarget().apply {
+            recovering = true
+            allowRouteChecks = false
+            cameraRefreshGate = CompletableDeferred<Unit>().apply { complete(Unit) }
+        }
+        val collector = SessionOutageCollector(outage, connection, { true }, target)
+        collector.start(this)
+        runCurrent()
+
+        // First post-reconnect read fails (recovering stays true while feed stays connected).
+        connection.value = FeedConnection(connected = true, generation = 2)
+        runCurrent()
+        assertEquals(1, target.cameraRefreshCalls)
+        assertEquals(1, collector.recoveryGeneration)
+
+        // First bounded retry after RECOVERY_RETRY_MIN_MS also fails, second succeeds.
+        advanceTimeBy(SessionOutageCollector.RECOVERY_RETRY_MIN_MS)
+        runCurrent()
+        assertEquals(2, target.cameraRefreshCalls)
+        assertEquals(2, collector.recoveryGeneration)
+
+        target.onCameraRefresh = { target.recovering = false }
+        advanceTimeBy(SessionOutageCollector.RECOVERY_RETRY_MIN_MS * 2)
+        runCurrent()
+        assertEquals(3, target.cameraRefreshCalls)
+        assertEquals(3, collector.recoveryGeneration)
+
+        // Once recovered, no more retries fire.
+        advanceTimeBy(SessionOutageCollector.RECOVERY_RETRY_MAX_MS * 2)
+        runCurrent()
+        assertEquals(3, target.cameraRefreshCalls)
+
+        // Disconnecting during a pending retry cancels it cleanly.
+        target.onCameraRefresh = {}
+        target.recovering = true
+        connection.value = FeedConnection(connected = false, generation = 2)
+        runCurrent()
+        connection.value = FeedConnection(connected = true, generation = 3)
+        runCurrent()
+        assertEquals(4, target.cameraRefreshCalls)
+
+        connection.value = FeedConnection(connected = false, generation = 3)
+        runCurrent()
+        advanceTimeBy(SessionOutageCollector.RECOVERY_RETRY_MAX_MS * 2)
+        runCurrent()
+        assertEquals("Disconnect must cancel pending recovery retry", 4, target.cameraRefreshCalls)
+        collector.stop()
+    }
+
+    @Test
+    fun synchronousStopDuringInitialCollectionCancelsCollector() = runTest {
+        val outage = MutableStateFlow(0)
+        val connection = MutableStateFlow(FeedConnection(connected = true, generation = 1))
+        val target = FakeTarget()
+        val collector = SessionOutageCollector(outage, connection, { false }, target)
+        target.onClearRouteOutage = { collector.stop() }
+
+        collector.start(this)
+        runCurrent()
+        assertEquals(1, target.clearCalls)
+
+        outage.value = 1
+        runCurrent()
+        assertEquals("Collector stopped during initial collection must ignore later outages", 0, target.cameraRefreshCalls)
     }
 }

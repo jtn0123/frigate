@@ -124,6 +124,10 @@ class RefreshStatus(private val clock: () -> Long = System::currentTimeMillis) {
 
 internal suspend fun FrigateApi.quickConfig() = config(quickRead = true)
 
+internal fun sessionCoroutineScope(parent: CoroutineScope, job: () -> Job): CoroutineScope = object : CoroutineScope {
+    override val coroutineContext: kotlin.coroutines.CoroutineContext get() = parent.coroutineContext + job()
+}
+
 internal fun AppViewModel.resumeCameraRead(): Job? =
     refreshCameras(null, silent = (startup.confirmed != null || cameraStatus.cachedAt != null) && !cameraStatus.refreshing)
 
@@ -137,6 +141,20 @@ internal val AppViewModel.outageRecoveryGeneration: Int
     get() = outageCollector.recoveryGeneration
 
 internal fun AppViewModel.confirmOutage(): Job = sessionScope.launch { outageCollector.confirmOutage() }
+
+internal fun AppViewModel.sessionLiveFeed(
+    onSessionLost: () -> Unit,
+    verifyClosure: suspend () -> Boolean,
+    onRefused: () -> Unit,
+): LiveFeed = LiveFeed(
+    api = { session?.api },
+    onReview = reviewStore::upsert,
+    onCommands = { controls.commands = it },
+    onReconnect = ::refreshRecentReviews,
+    onSessionLost = onSessionLost,
+    verifyClosure = verifyClosure,
+    onRefused = onRefused,
+)
 
 internal fun AppViewModel.wireOutageSignals(liveFeed: LiveFeed): SessionOutageCollector {
     startup.status.outageSignal = { liveFeed.confirmedOutageSignal }
@@ -223,13 +241,15 @@ internal class SessionOutageCollector(
         private set
 
     private var job: Job? = null
+    private var recoveryRetryJob: Job? = null
     private var handledSignal = 0
     private var lastConnected = false
     private var lastConnectGeneration = 0
 
     fun start(scope: CoroutineScope) {
         if (job?.isActive == true) return
-        job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        // Started lazily after assigning [job] so a synchronous stop() inside collection cancels it.
+        val created = scope.launch(start = CoroutineStart.LAZY) {
             launch(start = CoroutineStart.UNDISPATCHED) {
                 confirmedOutageFlow.collect { signal ->
                     if (signal != 0 && signal != handledSignal) {
@@ -239,12 +259,16 @@ internal class SessionOutageCollector(
                 }
             }
             launch(start = CoroutineStart.UNDISPATCHED) {
-                connectionFlow.collect(::onConnection)
+                connectionFlow.collect { connection -> onConnection(this, connection) }
             }
         }
+        job = created
+        created.start()
     }
 
     fun stop() {
+        recoveryRetryJob?.cancel()
+        recoveryRetryJob = null
         job?.cancel()
         job = null
     }
@@ -265,8 +289,9 @@ internal class SessionOutageCollector(
     fun reset() {
         stop()
         handledSignal = confirmedOutageFlow.value
-        lastConnected = false
-        lastConnectGeneration = 0
+        val current = connectionFlow.value
+        lastConnected = current.connected
+        lastConnectGeneration = current.generation
     }
 
     suspend fun confirmOutage() {
@@ -286,7 +311,9 @@ internal class SessionOutageCollector(
         }
     }
 
-    private suspend fun onConnection(connection: FeedConnection) {
+    private suspend fun onConnection(scope: CoroutineScope, connection: FeedConnection) {
+        recoveryRetryJob?.cancel()
+        recoveryRetryJob = null
         if (!connection.connected) {
             lastConnected = false
             return
@@ -301,12 +328,36 @@ internal class SessionOutageCollector(
         recoveryJob?.join()
         recoveryGeneration++
         if (target.reviewLoadUnreachable) target.refreshReviewsOnRecovery()?.join()
+        if (shouldRecover && connectionFlow.value.connected && target.recovering) {
+            launchRecoveryRetries(scope)
+        }
+    }
+
+    private fun launchRecoveryRetries(scope: CoroutineScope) {
+        recoveryRetryJob = scope.launch {
+            var waitMs = RECOVERY_RETRY_MIN_MS
+            repeat(MAX_RECOVERY_RETRIES) {
+                delay(waitMs)
+                if (!connectionFlow.value.connected || !target.recovering) return@launch
+                val retryJob = startRecoveryRead()
+                retryJob?.join()
+                if (retryJob != null || !target.recovering) recoveryGeneration++
+                if (target.reviewLoadUnreachable) target.refreshReviewsOnRecovery()?.join()
+                waitMs = (waitMs * 2).coerceAtMost(RECOVERY_RETRY_MAX_MS)
+            }
+        }
     }
 
     private fun startRecoveryRead(): Job? = when {
         target.allowRouteChecks -> target.reportReachable() ?: target.refreshCamerasSilently()
         !target.cameraBusy -> target.refreshCamerasSilently()
         else -> null
+    }
+
+    internal companion object {
+        const val RECOVERY_RETRY_MIN_MS = 5_000L
+        const val RECOVERY_RETRY_MAX_MS = 15_000L
+        const val MAX_RECOVERY_RETRIES = 3
     }
 }
 

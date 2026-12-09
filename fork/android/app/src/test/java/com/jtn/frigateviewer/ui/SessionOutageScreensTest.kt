@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.ui
 
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.lifecycle.SavedStateHandle
@@ -179,5 +180,114 @@ class SessionOutageScreensTest {
             }
             assertFalse(vm.hasUnreachableCameraLoad)
         }
+    }
+
+    @Test
+    fun appViewModelForegroundToggleControlsOutageCollector() {
+        val down = AtomicBoolean(false)
+        val socket = AtomicReference<WebSocket?>(null)
+        val wsAttempts = AtomicInteger()
+        val configCalls = AtomicInteger()
+        server.server.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest) = when (request.url.encodedPath) {
+                "/api/fork/app/config" -> {
+                    configCalls.incrementAndGet()
+                    if (down.get()) json("{}", 503) else json(twoCameras)
+                }
+                "/api/review" -> json("[]")
+                "/api/version" -> json("0.18.3")
+                "/ws" -> {
+                    wsAttempts.incrementAndGet()
+                    if (down.get()) json("{}", 503) else MockResponse.Builder().webSocketUpgrade(openSocket(socket)).build()
+                }
+                else -> json("{}")
+            }
+        }
+        val (vm, _, _) = headlessViewModel("vm-foreground-wiring.preferences_pb", withRemote = false)
+        compose.setContent { LaunchedEffect(vm.session?.client) { if (vm.session != null) vm.feed.follow() } }
+        compose.awaitMain { vm.startup.confirmed != null && vm.feed.connected }
+
+        // Backgrounding AppViewModel must stop the collector so a confirmed feed outage does not read cameras.
+        compose.runOnIdle {
+            vm.foreground(true)
+            vm.foreground(false)
+        }
+        val callsBefore = configCalls.get()
+        down.set(true)
+        compose.confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
+        compose.waitForIdle()
+        assertEquals("Backgrounded AppViewModel must not confirm outages", callsBefore, configCalls.get())
+        assertFalse(vm.hasUnreachableCameraLoad)
+
+        // Returning to foreground starts the collector again and confirms the pending outage once.
+        compose.runOnIdle { vm.foreground(true) }
+        compose.awaitMain(what = "foregrounded AppViewModel confirms pending feed outage") {
+            configCalls.get() == callsBefore + 1 && vm.hasUnreachableCameraLoad
+        }
+    }
+
+    @Test
+    fun signingOutDuringConfirmedOutageResetsCollectorViaStartupOnEnd() {
+        val down = AtomicBoolean(false)
+        val socket = AtomicReference<WebSocket?>(null)
+        val wsAttempts = AtomicInteger()
+        server.server.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest) = when (request.url.encodedPath) {
+                "/api/fork/app/config" -> if (down.get()) json("{}", 503) else json(twoCameras)
+                "/api/review" -> json("[]")
+                "/api/version" -> json("0.18.3")
+                "/api/logout" -> json("{}")
+                "/ws" -> {
+                    wsAttempts.incrementAndGet()
+                    if (down.get()) json("{}", 503) else MockResponse.Builder().webSocketUpgrade(openSocket(socket)).build()
+                }
+                else -> json("{}")
+            }
+        }
+        val (vm, remote, route) = headlessViewModel("vm-signout-reset.preferences_pb")
+        val activeRemote = requireNotNull(remote)
+        val activeRoute = requireNotNull(route)
+        compose.setContent { LaunchedEffect(vm.session?.client) { if (vm.session != null) vm.feed.follow() } }
+        compose.awaitMain { vm.startup.confirmed != null && activeRemote.status == TunnelStatus.Home && vm.feed.connected }
+
+        // Confirm an outage while backgrounded so handledSignal stays 0 until sign-out runs startup.onEnd.
+        down.set(true)
+        compose.confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
+        assertEquals(1, vm.feed.confirmedOutageSignal)
+
+        val checksBeforeSignOut = activeRoute.checkedWithTunnel.size
+        down.set(false)
+        compose.runOnIdle { vm.logout() }
+        compose.awaitMain(what = "sign-out completes and resets collector via startup.onEnd") { vm.session == null }
+
+        // Starting the collector right after sign-out must not replay the old session's signal 1.
+        compose.runOnIdle { vm.outageCollector.start(vm.viewModelScope) }
+        compose.waitForIdle()
+        assertEquals(
+            "startup.onEnd must call collector.reset() so old confirmed signal does not trigger a route check",
+            checksBeforeSignOut,
+            activeRoute.checkedWithTunnel.size,
+        )
+        compose.runOnIdle { vm.outageCollector.stop() }
+    }
+
+    private fun headlessViewModel(
+        fileName: String,
+        withRemote: Boolean = true,
+    ): Triple<AppViewModel, RemoteAccess?, FakeRoute?> {
+        useDefaultNetwork(networkCapabilities(metered = false))
+        val store = testSettingsStore(File(temp.root, fileName), scope)
+        runBlocking {
+            store.save(ServerSettings(baseUrl = server.server.url("/").toString()))
+            if (withRemote) store.tunnelPreferences.setExternalVpn(true)
+        }
+        val route = if (withRemote) FakeRoute(Reach.DIRECT) else null
+        val remote = route?.let {
+            RemoteAccess(scope, store, FakeBackend(), it, "test.viewer").apply { foreground() }
+        }
+        val vm = AppViewModel(SavedStateHandle(), store, remoteAccess = remote).also { model ->
+            scope.coroutineContext.job.invokeOnCompletion { model.viewModelScope.cancel() }
+        }
+        return Triple(vm, remote, route)
     }
 }
