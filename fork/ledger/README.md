@@ -12,16 +12,17 @@ requests never edit the same lines (I35). To update a row that is still in
 `FORK.md`'s table, edit it there. Write a literal pipe inside a cell as `\|`.
 For changes that affect existing setups, add a matching [`fork/compat/<ID>.md`](../compat/README.md).
 
-`RESERVED.md` lists open audit IDs reserved so unrelated work does not reuse
-them (I174). Check `FORK.md`, `fork/ledger/`, and `RESERVED.md` before picking
-a new ID. When implementing a reserved audit item, remove its line from
-`RESERVED.md` in the same commit that adds `fork/ledger/<ID>.md`;
-`ledger.py --check` rejects any ID that appears in both `RESERVED.md` and the
-ledger, as well as malformed rows in `RESERVED.md`.
+`reserved/<ID>.md` holds one file per open audit ID (a single summary line) so
+unrelated work does not reuse it and parallel pull requests never conflict when
+closing neighboring items (I174). Check `FORK.md`, `fork/ledger/`, and
+`fork/ledger/reserved/` before picking a new ID. When implementing a reserved
+audit item, delete `fork/ledger/reserved/<ID>.md` in the same commit that adds
+`fork/ledger/<ID>.md`; `ledger.py --check` rejects any ID that appears in both
+`reserved/` and the ledger, as well as malformed reservation files.
 
 ```bash
 make ledger                              # the whole ledger, sorted by ID
-python3 fork/scripts/ledger.py --check   # validate the row files and RESERVED.md
+python3 fork/scripts/ledger.py --check   # validate the row files and reserved/
 ```
 
 `fork/scripts/test_ledger.py` runs the same validation in `make check` and CI.

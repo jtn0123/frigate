@@ -19,17 +19,6 @@ FORK_MD = "\n".join(
     ]
 )
 ROW = "| C30 | web: share | `Share.tsx` | the dialog stays open | |\n"
-RESERVED_MD = "\n".join(
-    [
-        "# Reserved audit IDs",
-        "",
-        ledger.RESERVED_HEADER,
-        ledger.RESERVED_DIVIDER,
-        "| C31 | pending audit item |",
-        "| E99 | another audit item |",
-        "",
-    ]
-)
 
 
 class TestSplitRow(unittest.TestCase):
@@ -92,96 +81,75 @@ class TestReadRowFiles(unittest.TestCase):
     def test_a_missing_directory_is_no_rows(self):
         self.assertEqual(ledger.read_row_files(Path("/nonexistent/ledger")), {})
 
-    def test_excludes_readme_and_reserved_files(self):
+    def test_excludes_readme_and_reserved_directory(self):
         rows = ledger.read_row_files()
         self.assertNotIn("README.md", rows)
-        self.assertNotIn("RESERVED.md", rows)
+        self.assertNotIn("reserved", rows)
 
 
 class TestReservedIds(unittest.TestCase):
-    def test_parses_valid_reserved_table(self):
-        reserved, problems = ledger.parse_reserved(RESERVED_MD)
-        self.assertEqual(problems, [])
+    def test_accepts_valid_reservation_file(self):
         self.assertEqual(
-            reserved,
-            {"C31": "pending audit item", "E99": "another audit item"},
+            ledger.check_reserved_file(
+                "C31.md", "pending audit item\n", {"A1"}, {"C30"}
+            ),
+            [],
         )
 
-    def test_accepts_empty_reserved_table(self):
-        text = f"# Reserved\n\n{ledger.RESERVED_HEADER}\n{ledger.RESERVED_DIVIDER}\n"
-        reserved, problems = ledger.parse_reserved(text)
-        self.assertEqual(problems, [])
-        self.assertEqual(reserved, {})
+    def test_rejects_bad_names_and_leading_zeros(self):
+        for name in ("notes.md", "C31.txt", "C031.md", "bad-id.md"):
+            with self.subTest(name=name):
+                problems = ledger.check_reserved_file(name, "summary\n", set(), set())
+                self.assertEqual(len(problems), 1)
+                self.assertIn("name it <ID>.md", problems[0])
 
-    def test_rejects_missing_header(self):
-        reserved, problems = ledger.parse_reserved("# Reserved\n\n| C31 | note |\n")
-        self.assertEqual(reserved, {})
-        self.assertTrue(any("missing table header" in p for p in problems))
-
-    def test_rejects_missing_or_invalid_divider(self):
-        _, problems = ledger.parse_reserved(f"{ledger.RESERVED_HEADER}\n")
-        self.assertTrue(any("missing table divider" in p for p in problems))
-
-        _, problems = ledger.parse_reserved(
-            f"{ledger.RESERVED_HEADER}\n| C31 | not a divider |\n"
-        )
-        self.assertTrue(any("expected divider row" in p for p in problems))
-
-    def test_rejects_malformed_rows_and_duplicates(self):
-        text = "\n".join(
-            [
-                ledger.RESERVED_HEADER,
-                ledger.RESERVED_DIVIDER,
-                "not a table row",
-                "| C31 | a | extra |",
-                "| bad-id | invalid id |",
-                "| C32 | |",
-                "| C31 | first |",
-                "| C31 | duplicate |",
-            ]
-        )
-        reserved, problems = ledger.parse_reserved(text)
-        self.assertEqual(reserved, {"C31": "first"})
-        self.assertTrue(any("starts and ends with |" in p for p in problems))
-        self.assertTrue(any("expected 2 cells, found 3" in p for p in problems))
-        self.assertTrue(any("'bad-id' is not a valid ledger ID" in p for p in problems))
-        self.assertTrue(any("C32 is missing a summary" in p for p in problems))
-        self.assertTrue(any("duplicate reserved ID C31" in p for p in problems))
+    def test_rejects_empty_or_multiline_reservation_files(self):
+        for body in ("", "   \n", "first line\nsecond line\n"):
+            with self.subTest(body=body):
+                problems = ledger.check_reserved_file("C31.md", body, set(), set())
+                self.assertEqual(len(problems), 1)
+                self.assertIn("expected exactly one summary line", problems[0])
 
     def test_rejects_collision_with_row_file(self):
-        reserved_text = (
-            f"{ledger.RESERVED_HEADER}\n{ledger.RESERVED_DIVIDER}\n"
-            "| C30 | pending web share item |\n"
+        problems = ledger.check(
+            FORK_MD, {"C30.md": ROW}, {}, {"C30.md": "pending web share item\n"}
         )
-        problems = ledger.check(FORK_MD, {"C30.md": ROW}, {}, reserved_text)
         self.assertEqual(len(problems), 1)
         self.assertIn("fork/ledger/C30.md", problems[0])
-        self.assertIn("RESERVED.md", problems[0])
+        self.assertIn("fork/ledger/reserved/C30.md", problems[0])
 
     def test_rejects_collision_with_fork_md_table(self):
-        reserved_text = (
-            f"{ledger.RESERVED_HEADER}\n{ledger.RESERVED_DIVIDER}\n"
-            "| B2 | already in FORK.md |\n"
-        )
-        problems = ledger.check(FORK_MD, {}, {}, reserved_text)
+        problems = ledger.check(FORK_MD, {}, {}, {"B2.md": "already in FORK.md\n"})
         self.assertEqual(len(problems), 1)
         self.assertIn("B2 is already defined in FORK.md", problems[0])
 
+    def test_rejects_missing_reserved_directory(self):
+        problems = ledger.check(FORK_MD, {"C30.md": ROW}, {}, None)
+        self.assertEqual(problems, ["fork/ledger/reserved: directory is missing"])
+
     def test_accepts_disjoint_reserved_ids(self):
-        problems = ledger.check(FORK_MD, {"C30.md": ROW}, {}, RESERVED_MD)
+        problems = ledger.check(
+            FORK_MD,
+            {"C30.md": ROW},
+            {},
+            {"C31.md": "pending audit item\n", "E99.md": "another audit item\n"},
+        )
         self.assertEqual(problems, [])
 
 
 class TestRepository(unittest.TestCase):
     def test_checks_compatibility_notes_against_both_ledger_locations(self):
         problems = ledger.check(
-            FORK_MD, {"C30.md": ROW}, {"B2.md": "- Old row", "C30.md": "- New row"}
+            FORK_MD,
+            {"C30.md": ROW},
+            {"B2.md": "- Old row", "C30.md": "- New row"},
+            {},
         )
         self.assertEqual(problems, [])
 
     def test_reports_orphan_and_blank_compatibility_notes(self):
         problems = ledger.check(
-            FORK_MD, {}, {"B2.md": " \n", "B3.md": "- No ledger row"}
+            FORK_MD, {}, {"B2.md": " \n", "B3.md": "- No ledger row"}, {}
         )
         self.assertEqual(
             problems,
@@ -192,12 +160,12 @@ class TestRepository(unittest.TestCase):
         )
 
     def test_the_repository_row_files_are_valid(self):
-        self.assertTrue(ledger.RESERVED_FILE.is_file())
+        self.assertTrue(ledger.RESERVED_DIR.is_dir())
         problems = ledger.check(
             ledger.LEDGER.read_text(encoding="utf-8"),
             ledger.read_row_files(),
             ledger.read_row_files(ledger.COMPAT_DIR),
-            ledger.RESERVED_FILE.read_text(encoding="utf-8"),
+            ledger.read_row_files(ledger.RESERVED_DIR),
         )
         self.assertEqual(problems, [])
 
