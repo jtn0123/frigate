@@ -10,6 +10,8 @@ import android.view.WindowManager
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import com.jtn.frigateviewer.AppContainer
@@ -23,6 +25,9 @@ import com.jtn.frigateviewer.ui.testSettingsStore
 import com.jtn.frigateviewer.waitOnMain
 import java.io.File
 import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -306,6 +311,115 @@ class WidgetSetupTest {
 
             scenario.onActivity { requireNotNull(pendingUnlock)(true, null) }
             awaitText("Yard")
+        }
+    }
+
+    @Test
+    fun reloadAfterSignInReloadsWhenUnlockedAndWaitsForUnlockWhenLocked() {
+        setUp { it.copy(appLock = true) }
+        serverRule.server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = MockResponse.Builder().code(401).build()
+        }
+        place(17)
+
+        ActivityScenario.launch<WidgetSetupActivity>(intent(17)).use { scenario ->
+            awaitText("Frigate is locked")
+            scenario.onActivity { requireNotNull(pendingUnlock)(true, null) }
+            awaitText("Not signed in")
+
+            // Signing in from the app while unlocked reloads the camera list immediately.
+            serverRule.server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
+                    "/api/fork/app/config" -> json("""{"cameras": {"yard": {"friendly_name": "Yard"}}}""")
+                    "/api/profile" -> json("""{"allowed_cameras":["yard"]}""")
+                    else -> json("{}")
+                }
+            }
+            lateinit var vm: WidgetSetupViewModel
+            scenario.onActivity {
+                vm = ViewModelProvider(it)[WidgetSetupViewModel::class.java]
+                vm.reloadAfterSignIn()
+            }
+            awaitText("Yard")
+
+            // Returning while locked defers the reload until unlocked.
+            serverRule.server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
+                    "/api/fork/app/config" -> json("""{"cameras": {"porch": {"friendly_name": "Porch"}}}""")
+                    "/api/profile" -> json("""{"allowed_cameras":["porch"]}""")
+                    else -> json("{}")
+                }
+            }
+            val requestsBefore = serverRule.server.requestCount
+            scenario.onActivity {
+                vm.lock.lock()
+                vm.reloadAfterSignIn()
+            }
+            awaitText("Frigate is locked")
+            assertEquals("No reload while locked", requestsBefore, serverRule.server.requestCount)
+
+            scenario.onActivity { requireNotNull(pendingUnlock)(true, null) }
+            awaitText("Porch")
+        }
+    }
+
+    @Test
+    fun startingANewLoadCancelsThePreviousInFlightLoad() {
+        setUp()
+        val firstStarted = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        val configCalls = AtomicInteger(0)
+        serverRule.server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
+                "/api/profile" -> json("""{"allowed_cameras":["stale","fresh"]}""")
+                "/api/fork/app/config" -> if (configCalls.incrementAndGet() == 1) {
+                    firstStarted.countDown()
+                    check(releaseFirst.await(10, TimeUnit.SECONDS))
+                    json("""{"cameras": {"stale": {"friendly_name": "Stale camera"}}}""")
+                } else {
+                    json("""{"cameras": {"fresh": {"friendly_name": "Fresh camera"}}}""")
+                }
+                else -> json("{}")
+            }
+        }
+        place(18)
+
+        ActivityScenario.launch<WidgetSetupActivity>(intent(18)).use { scenario ->
+            try {
+                waitOnMain("first load started") { firstStarted.count == 0L }
+                scenario.onActivity { ViewModelProvider(it)[WidgetSetupViewModel::class.java].load() }
+                awaitText("Fresh camera")
+            } finally {
+                releaseFirst.countDown()
+            }
+            runMainLooper(100)
+            awaitText("Fresh camera")
+            assertEquals(0, compose.onAllNodes(hasText("Stale camera")).fetchSemanticsNodes().size)
+        }
+    }
+
+    @Test
+    fun aConfigurationChangeDoesNotStartTheBackgroundGraceTimer() {
+        setUp { it.copy(appLock = true) }
+        place(19)
+
+        ActivityScenario.launch<WidgetSetupActivity>(intent(19)).use { scenario ->
+            awaitText("Frigate is locked")
+            scenario.onActivity { requireNotNull(pendingUnlock)(true, null) }
+            awaitText("Yard")
+
+            // Advance past the 30 s grace window between old onStop (changing configurations) and new onStart.
+            scenario.onActivity { activity ->
+                activity.lifecycle.addObserver(
+                    LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_DESTROY) ShadowSystemClock.advanceBy(Duration.ofSeconds(31))
+                    },
+                )
+            }
+            scenario.recreate()
+
+            awaitText("Yard")
+            assertEquals("Configuration change must not record background time", 1, unlockAsked)
         }
     }
 
