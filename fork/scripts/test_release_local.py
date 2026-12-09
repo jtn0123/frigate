@@ -524,11 +524,52 @@ class TestSupplyChain(unittest.TestCase):
                         ["cosign", "sign", "--yes", "--key", key, PIN],
                     )
                     run.return_value.returncode = 1
+                    run.return_value.stderr = ""
                     with self.assertRaisesRegex(ReleaseError, "failed to sign"):
                         release_local.sign(PIN)
                 else:
                     run.assert_not_called()
                     self.assertIn("unsigned", out.getvalue())
+
+    def test_cosign_failure_surfaces_stderr_without_leaking_secrets(self):
+        cases = (
+            ("Error: unauthorized", "", "Error: unauthorized", None),
+            (
+                "Error: wrong password supersecret-pass",
+                "supersecret-pass",
+                "Error: wrong password <redacted>",
+                "supersecret-pass",
+            ),
+            (
+                "-----BEGIN ENCRYPTED COSIGN PRIVATE KEY-----\nsecret",
+                "",
+                "Cosign failed to sign the pushed image",
+                "PRIVATE KEY",
+            ),
+        )
+        for stderr, password, expected, forbidden in cases:
+            with (
+                self.subTest(stderr=stderr),
+                patch.dict(
+                    os.environ,
+                    {
+                        "FORK_COSIGN_KEY": "/keys/cosign.key",
+                        "COSIGN_PASSWORD": password,
+                    },
+                ),
+                patch.object(release_local.shutil, "which", return_value="cosign"),
+                patch.object(
+                    release_local.subprocess,
+                    "run",
+                    return_value=MagicMock(returncode=1, stderr=stderr),
+                ),
+            ):
+                with self.assertRaises(ReleaseError) as raised:
+                    release_local.sign(PIN)
+                message = str(raised.exception)
+                self.assertIn(expected, message)
+                if forbidden:
+                    self.assertNotIn(forbidden, message)
 
     def test_rebuild_refreshes_one_digest_and_preserves_existing_notes(self):
         with (
@@ -697,10 +738,68 @@ class TestMain(unittest.TestCase):
         self.assertEqual(self.called(), ["require_checked_main", "preflight"])
         self.assertIn("release-local: not signed in", self.output.getvalue())
 
-    def test_a_failed_build_publishes_nothing(self):
-        self.steps.build.side_effect = subprocess.CalledProcessError(1, "bake")
+    def test_a_failed_build_publishes_nothing_and_names_its_run_directory(self):
+        self.steps.build.side_effect = subprocess.CalledProcessError(
+            1, ["dependency_images.py"], stderr="bake error on stage deps\n"
+        )
         self.assertEqual(self.main(a_plan()), 1)
         self.assertNotIn("publish", self.called())
+        run_dir = self.steps.build.call_args.args[2]
+        output = self.output.getvalue()
+        self.assertIn(f"; logs: {run_dir}", output)
+        self.assertIn("bake error on stage deps", output)
+
+    def test_non_build_failures_show_stderr_or_stdout_without_build_logs_path(self):
+        cases = (
+            (
+                "publish",
+                subprocess.CalledProcessError(
+                    1,
+                    ["gh", "release", "create"],
+                    output="",
+                    stderr="HTTP 422: tag exists\n",
+                ),
+                "HTTP 422: tag exists",
+            ),
+            (
+                "checkout",
+                subprocess.CalledProcessError(
+                    2,
+                    ["make", "version"],
+                    output="make: No rule to make target\n",
+                    stderr="",
+                ),
+                "make: No rule to make target",
+            ),
+        )
+        for step, error, expected in cases:
+            with self.subTest(step=step):
+                self.steps.reset_mock()
+                self.steps.publish.side_effect = None
+                self.steps.checkout.side_effect = None
+                getattr(self.steps, step).side_effect = error
+                self.assertEqual(self.main(a_plan()), 1)
+                output = self.output.getvalue()
+                self.assertIn(expected, output)
+                self.assertNotIn("logs:", output)
+
+    def test_git_rev_parse_failure_is_caught_and_reports_stderr(self):
+        error = subprocess.CalledProcessError(
+            128,
+            ["git", "rev-parse", "--show-toplevel"],
+            stderr="fatal: not a git repository\n",
+        )
+        out = io.StringIO()
+        with (
+            patch.object(release_local, "run", side_effect=error),
+            redirect_stdout(out),
+            redirect_stderr(out),
+        ):
+            self.assertEqual(release_local.main([]), 1)
+        text = out.getvalue()
+        self.assertIn("release-local:", text)
+        self.assertIn("fatal: not a git repository", text)
+        self.assertNotIn("logs:", text)
 
     def test_rebuilding_dependencies_is_passed_to_the_build(self):
         self.main(a_plan(), "--rebuild-dependencies")

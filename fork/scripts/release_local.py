@@ -449,6 +449,28 @@ def pushed_image(release: Plan, output: Path) -> str:
     return f"{release.image}@{digest}"
 
 
+def _decode_output(stream: str | bytes | None) -> str:
+    """Return stripped text from a subprocess stdout/stderr field, if present."""
+    if isinstance(stream, bytes):
+        return stream.decode(errors="replace").strip()
+    if isinstance(stream, str):
+        return stream.strip()
+    return ""
+
+
+def _safe_cosign_stderr(stderr: str | bytes | None, key: str) -> str:
+    """Return cosign stderr on failure with any secret material removed."""
+    text = _decode_output(stderr)
+    if not text or "PRIVATE KEY" in text:
+        return ""
+    password = os.environ.get("COSIGN_PASSWORD", "")
+    if password:
+        text = text.replace(password, "<redacted>")
+    if "PRIVATE KEY" in key or "://" in key:
+        text = text.replace(key, "<cosign-key>")
+    return text
+
+
 def sign(image: str) -> None:
     """Sign the immutable image reference when owner signing is configured."""
     key = os.environ.get("FORK_COSIGN_KEY")
@@ -459,9 +481,13 @@ def sign(image: str) -> None:
     result = subprocess.run(
         [cosign, "sign", "--yes", "--key", key, image],
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
     )
     if result.returncode:
+        detail = _safe_cosign_stderr(result.stderr, key)
+        if detail:
+            raise ReleaseError(f"Cosign failed to sign the pushed image:\n{detail}")
         raise ReleaseError("Cosign failed to sign the pushed image")
 
 
@@ -544,22 +570,23 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     emulator = EMULATORS[args.emulator]
-    repo_root = Path(run(["git", "rev-parse", "--show-toplevel"]))
-    common = Path(
-        run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"])
-    )
-    worktree = Path(
-        os.environ.get(
-            "FORK_RELEASE_WORKTREE", common.parent.parent / "frigate-wt" / "release"
-        )
-    )
     home = Path(
         os.environ.get("FORK_RELEASE_HOME", Path.home() / ".cache" / "frigate-release")
     )
     docker_config = (
         Path(os.environ.get("DOCKER_CONFIG", Path.home() / ".docker")) / "config.json"
     )
+    failed_build_dir: Path | None = None
     try:
+        repo_root = Path(run(["git", "rev-parse", "--show-toplevel"]))
+        common = Path(
+            run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"])
+        )
+        worktree = Path(
+            os.environ.get(
+                "FORK_RELEASE_WORKTREE", common.parent.parent / "frigate-wt" / "release"
+            )
+        )
         run(
             ["git", "fetch", "-q", "--tags", "origin", "main", "next", "dev"],
             cwd=repo_root,
@@ -590,7 +617,9 @@ def main(argv: list[str] | None = None) -> int:
             stamp = time.strftime("%Y%m%d-%H%M%S")
             output = home / "builds" / f"{stamp}-{sha[:9]}"
             output.mkdir(parents=True)
+            failed_build_dir = output
             build(release, worktree, output, args.rebuild_dependencies, emulator)
+            failed_build_dir = None
         finally:
             release_lock(DOCKER_LOCK)
         image = pushed_image(release, output)
@@ -601,7 +630,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"release-local: {error}", file=sys.stderr)
         return 1
     except subprocess.CalledProcessError as error:
-        print(f"release-local: {error}; logs: {home / 'builds'}", file=sys.stderr)
+        headline = f"release-local: {error}"
+        if failed_build_dir is not None:
+            headline += f"; logs: {failed_build_dir}"
+        detail = _decode_output(error.stderr) or _decode_output(error.stdout)
+        if detail:
+            print(f"{headline}\n{detail}", file=sys.stderr)
+        else:
+            print(headline, file=sys.stderr)
         return 1
     print(f"Published {release.image}:main ({release.version})", flush=True)
     return 0
