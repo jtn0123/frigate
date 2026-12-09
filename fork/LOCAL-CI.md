@@ -230,6 +230,9 @@ passed the same non-root runtime check.
   Colima keeps 20 GiB; a cold build peaked at about 7 GiB in use. The release
   takes the Docker lock that local CI's Docker gates hold, so the two never
   build at once.
+- No host mounts (`mounts: null`). Builds stream over the Docker socket, so the
+  VM does not mount `~` or any other host folder. `null` (not `[]`) is required
+  so Lima clears the default `~` mount inherited from `base:`.
 
 The VM only builds. Frigate stalls at startup when it runs there under
 Rosetta, whichever emulator built the image, so check images in Colima or on
@@ -244,6 +247,11 @@ which runs Lima under a home of its own:
 LIMA_HOME=/Volumes/2TB/lima-rosetta limactl start --name frigate-release fork/release-vm/frigate-release.yaml
 docker context create lima-frigate-release --docker "host=unix:///Volumes/2TB/lima-rosetta/frigate-release/sock/docker.sock"
 ```
+
+Template changes such as `mounts: null` do not apply to a VM that was already
+created: an existing `frigate-release` VM must be recreated to pick them up,
+and recreating it resets its local BuildKit cache (so the next release starts
+with a cold dependency build).
 
 Before a release, start it with
 `LIMA_HOME=/Volumes/2TB/lima-rosetta limactl start frigate-release`, and stop
