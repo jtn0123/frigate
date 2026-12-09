@@ -464,20 +464,25 @@ class ConnectionWordingAndOutageTest {
         compose.awaitMain { remote.status == TunnelStatus.ExternalUnavailable && vm.cameras is Remote.Failed }
         compose.awaitText("Can't reach Frigate", substring = true)
 
-        // Move to Health (which has no reconnect observer), then bring the server back and let the feed connect.
+        // Move to Health, then bring the server back and let the feed connect: the session collector recovers right away.
         compose.runOnIdle { vm.nav.push(Overlay.Health) }
         compose.waitForIdle()
         offline.set(false)
         route.reach = Reach.DIRECT
         repeat(6) {
-            if (vm.feed.connected) return@repeat
+            if (vm.feed.connected && remote.status == TunnelStatus.Home) return@repeat
             compose.mainClock.advanceTimeBy(3_000L)
             compose.waitForIdle()
         }
-        compose.awaitMain { vm.feed.connected && vm.feed.connectGeneration >= 1 }
-        assertEquals(TunnelStatus.ExternalUnavailable, remote.status)
+        compose.awaitMain {
+            vm.feed.connected &&
+                vm.feed.connectGeneration >= 1 &&
+                remote.status == TunnelStatus.Home &&
+                vm.cameras is Remote.Ready &&
+                vm.cameraStatus.cachedAt == null
+        }
 
-        // Returning to Cameras composes after the feed already reconnected and recovers immediately.
+        // Returning to Cameras shows the already-recovered list with no stale outage banner.
         compose.runOnIdle { vm.nav.back() }
         compose.awaitMain { remote.status == TunnelStatus.Home && vm.cameras is Remote.Ready && vm.cameraStatus.cachedAt == null }
         compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()

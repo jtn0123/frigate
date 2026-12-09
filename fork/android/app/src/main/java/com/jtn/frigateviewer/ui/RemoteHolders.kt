@@ -18,6 +18,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 
 /** The last successful read and whether a failed update is showing cached data. */
@@ -128,7 +129,16 @@ internal fun AppViewModel.resumeCameraRead(): Job? =
 
 internal fun AppViewModel.refreshCamerasSilently(): Job? = refreshCameras(null, silent = true)
 
-internal fun AppViewModel.wireOutageSignals(liveFeed: LiveFeed) {
+/** Settings keeps its status quiet without triggering automatic route probes while open. */
+internal val AppViewModel.allowAutomaticRouteChecks: Boolean
+    get() = !(nav.overlays.isEmpty() && nav.tab == Tab.SETTINGS)
+
+internal val AppViewModel.outageRecoveryGeneration: Int
+    get() = outageCollector.recoveryGeneration
+
+internal fun AppViewModel.confirmOutage(): Job = sessionScope.launch { outageCollector.confirmOutage() }
+
+internal fun AppViewModel.wireOutageSignals(liveFeed: LiveFeed): SessionOutageCollector {
     startup.status.outageSignal = { liveFeed.confirmedOutageSignal }
     reviewStore.fetches.status.outageSignal = { liveFeed.confirmedOutageSignal }
     val tracker = OutageRecoveryTracker(this, liveFeed)
@@ -141,14 +151,163 @@ internal fun AppViewModel.wireOutageSignals(liveFeed: LiveFeed) {
     }
     reviewStore.fetches.onUnreachableFailure = confirmFromReview
     reviewStore.calendar.history.onUnreachableFailure = confirmFromReview
+    val collector = SessionOutageCollector(liveFeed, appOutageTarget())
     startup.onEnd = {
+        collector.reset()
         tracker.reset()
         remoteAccess?.outage?.reportObserved(ObservedOutage.NONE)
     }
-    val remote = remoteAccess ?: return
-    val networkGen = { remote.networkGeneration }
-    startup.status.networkGeneration = networkGen
-    reviewStore.fetches.status.networkGeneration = networkGen
+    remoteAccess?.let { remote ->
+        val networkGen = { remote.networkGeneration }
+        startup.status.networkGeneration = networkGen
+        reviewStore.fetches.status.networkGeneration = networkGen
+    }
+    return collector
+}
+
+/** Hooks a [SessionOutageCollector] uses to inspect and drive session-wide outage recovery. */
+internal interface SessionOutageTarget {
+    val serverUnreachable: Boolean
+    val cameraLoadUnreachable: Boolean
+    val reviewLoadUnreachable: Boolean
+    val unconfirmedCameraTimeout: Boolean
+    val cameraBusy: Boolean
+    val recovering: Boolean
+    val allowRouteChecks: Boolean
+    fun reportUnreachable(): Job?
+    fun reportReachable(): Job?
+    fun clearRouteOutage()
+    fun refreshCamerasSilently(): Job?
+    fun refreshReviewsOnRecovery(): Job?
+}
+
+private fun AppViewModel.appOutageTarget(): SessionOutageTarget = object : SessionOutageTarget {
+    override val serverUnreachable: Boolean
+        get() = remoteAccess?.unreachable == true || hasUnreachableCameraLoad
+    override val cameraLoadUnreachable: Boolean get() = hasUnreachableCameraLoad
+    override val reviewLoadUnreachable: Boolean get() = hasUnreachableReviewLoad
+    override val unconfirmedCameraTimeout: Boolean get() = isUnconfirmedCameraTimeout
+    override val cameraBusy: Boolean get() = cameraStatus.refreshing || startup.reading
+    override val recovering: Boolean
+        get() = cameraStatus.cachedAt != null || remoteAccess?.unreachable == true || cameras is Remote.Failed
+    override val allowRouteChecks: Boolean get() = allowAutomaticRouteChecks
+    override fun reportUnreachable(): Job? = remoteAccess?.outage?.reportUnreachable()
+    override fun reportReachable(): Job? = remoteAccess?.outage?.reportReachable()
+    override fun clearRouteOutage() {
+        remoteAccess?.outage?.clear()
+    }
+    override fun refreshCamerasSilently(): Job? = this@appOutageTarget.refreshCamerasSilently()
+    override fun refreshReviewsOnRecovery(): Job? =
+        reviewStore.fetches.pendingCatchUp ?: session?.api?.let(reviewStore::refreshRecent)
+}
+
+/**
+ * Runs feed outage confirmation and reconnect recovery once per foreground session instead of
+ * repeating those reactions in each screen.
+ */
+internal class SessionOutageCollector(
+    private val confirmedOutageFlow: StateFlow<Int>,
+    private val connectionFlow: StateFlow<FeedConnection>,
+    private val reconnectedSinceOutage: () -> Boolean,
+    private val target: SessionOutageTarget,
+) {
+    constructor(feed: LiveFeed, target: SessionOutageTarget) : this(
+        confirmedOutageFlow = feed.confirmedOutageFlow,
+        connectionFlow = feed.connectionFlow,
+        reconnectedSinceOutage = { feed.reconnectedSinceOutage },
+        target = target,
+    )
+
+    /** Increments after each feed reconnect finishes session recovery so screens can resume local playback or lookups. */
+    var recoveryGeneration by mutableIntStateOf(0)
+        private set
+
+    private var job: Job? = null
+    private var handledSignal = 0
+    private var lastConnected = false
+    private var lastConnectGeneration = 0
+
+    fun start(scope: CoroutineScope) {
+        if (job?.isActive == true) return
+        job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            launch(start = CoroutineStart.UNDISPATCHED) {
+                confirmedOutageFlow.collect { signal ->
+                    if (signal != 0 && signal != handledSignal) {
+                        handledSignal = signal
+                        confirmOutage()
+                    }
+                }
+            }
+            launch(start = CoroutineStart.UNDISPATCHED) {
+                connectionFlow.collect(::onConnection)
+            }
+        }
+    }
+
+    fun stop() {
+        job?.cancel()
+        job = null
+    }
+
+    fun setForeground(active: Boolean, hasSession: Boolean, scope: CoroutineScope) {
+        if (active && hasSession) {
+            start(scope)
+        } else if (!active) {
+            stop()
+        }
+    }
+
+    fun onSessionStarted(foreground: Boolean, scope: CoroutineScope) {
+        reset()
+        if (foreground) start(scope)
+    }
+
+    fun reset() {
+        stop()
+        handledSignal = confirmedOutageFlow.value
+        lastConnected = false
+        lastConnectGeneration = 0
+    }
+
+    suspend fun confirmOutage() {
+        if (target.serverUnreachable || target.cameraBusy) return
+        val routeCheck = if (target.allowRouteChecks && !target.unconfirmedCameraTimeout) {
+            target.reportUnreachable()
+        } else {
+            null
+        }
+        if (routeCheck == null) {
+            target.refreshCamerasSilently()
+        } else {
+            routeCheck.join()
+            if (!target.serverUnreachable && !target.cameraBusy) {
+                target.refreshCamerasSilently()
+            }
+        }
+    }
+
+    private suspend fun onConnection(connection: FeedConnection) {
+        if (!connection.connected) {
+            lastConnected = false
+            return
+        }
+        val reconnected = !lastConnected || connection.generation != lastConnectGeneration
+        lastConnected = true
+        lastConnectGeneration = connection.generation
+        if (reconnected && !target.cameraLoadUnreachable) target.clearRouteOutage()
+        val shouldRecover = target.recovering && (reconnected || reconnectedSinceOutage())
+        if (!shouldRecover && !reconnected) return
+        val recoveryJob = if (shouldRecover) startRecoveryRead() else null
+        recoveryJob?.join()
+        recoveryGeneration++
+        if (target.reviewLoadUnreachable) target.refreshReviewsOnRecovery()?.join()
+    }
+
+    private fun startRecoveryRead(): Job? = when {
+        target.allowRouteChecks -> target.reportReachable() ?: target.refreshCamerasSilently()
+        !target.cameraBusy -> target.refreshCamerasSilently()
+        else -> null
+    }
 }
 
 private class OutageRecoveryTracker(private val vm: AppViewModel, private val liveFeed: LiveFeed) {
@@ -165,7 +324,7 @@ private class OutageRecoveryTracker(private val vm: AppViewModel, private val li
         val cameraUnreachable = vm.hasUnreachableCameraLoad
         val reviewUnreachable = vm.hasUnreachableReviewLoad
         if (cameraUnreachable && !hadCameraOutage) liveFeed.outageConnectGeneration = liveFeed.connectGeneration
-        val recovered = succeeded && (if (isCamera) hadCameraOutage && !cameraUnreachable else hadReviewOutage && !reviewUnreachable)
+        val recovered = succeeded && hasRecovered(isCamera, cameraUnreachable, reviewUnreachable)
         hadCameraOutage = cameraUnreachable
         hadReviewOutage = reviewUnreachable
         if (recovered) {
@@ -174,6 +333,9 @@ private class OutageRecoveryTracker(private val vm: AppViewModel, private val li
         }
         vm.remoteAccess?.let { vm.syncObservedOutage(it, succeeded = isCamera && succeeded) }
     }
+
+    private fun hasRecovered(isCamera: Boolean, cameraUnreachable: Boolean, reviewUnreachable: Boolean): Boolean =
+        if (isCamera) hadCameraOutage && !cameraUnreachable else hadReviewOutage && !reviewUnreachable
 }
 
 internal fun AppViewModel.syncObservedOutage(remote: RemoteAccess, succeeded: Boolean = false) {

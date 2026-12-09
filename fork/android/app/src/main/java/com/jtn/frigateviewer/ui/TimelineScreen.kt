@@ -664,7 +664,7 @@ private fun TimelinePlayback(
             recoverFromOutageOnce()
         }
     }
-    ObserveSharedOutage(vm) {
+    OnOutageRecovered(vm) {
         val sharedCleared = vm.remoteAccess?.unreachable != true && !vm.hasUnreachableCameraLoad
         val needsRecovery = apiUnreachable || playback.outagePaused || playback.errorDuringOutage || playerUnreachable
         if (sharedCleared && needsRecovery) recoverFromOutageOnce()

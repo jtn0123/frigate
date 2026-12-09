@@ -149,7 +149,7 @@ class AppViewModel(
     private var sessionJob = SupervisorJob(viewModelScope.coroutineContext.job)
 
     /** Runs work in the current session's [sessionJob], read again at each launch. */
-    private val sessionScope = object : CoroutineScope {
+    internal val sessionScope = object : CoroutineScope {
         override val coroutineContext: CoroutineContext get() = viewModelScope.coroutineContext + sessionJob
     }
 
@@ -306,6 +306,7 @@ class AppViewModel(
             retryJob?.cancel()
             startup.cancelRetry()
         }
+        outageCollector.setForeground(active, session != null, sessionScope)
         checks.scheduleKeepAlive(foreground)
     }
 
@@ -634,17 +635,15 @@ class AppViewModel(
         onSessionLost = { sessionLost(null) },
         verifyClosure = { session?.let { checks.start(it, AuthResource.FEED, "4401").await() } == true },
         onRefused = { refusedResource = AuthResource.FEED },
-    ).also(::wireOutageSignals)
+    )
+
+    internal val outageCollector: SessionOutageCollector = wireOutageSignals(feed)
 
     /** Fetches the whole review list, as pull to refresh and Retry do. */
-    fun refreshReviews() {
-        session?.api?.let(reviewStore::refresh)
-    }
+    fun refreshReviews() = session?.api?.let(reviewStore::refresh).let {}
 
     /** Catches up with reviews changed lately, after a reconnect or while the live feed is down. */
-    fun refreshRecentReviews() {
-        session?.api?.let(reviewStore::refreshRecent)
-    }
+    fun refreshRecentReviews() = session?.api?.let(reviewStore::refreshRecent).let {}
 
     fun hasLiveVideo(camera: Camera): Boolean = liveStreams?.contains(camera.primaryStream) ?: true
 
@@ -715,6 +714,7 @@ class AppViewModel(
         authEvent("SIGNED_IN")
         historicalEvents.clear()
         startup.begin(settings, cached, ownScope)
+        outageCollector.onSessionStarted(foreground, ownScope)
         reviewStore.reset(settings.reviewSeverity)
         resumeCameraReviews()
         profiles.reset()

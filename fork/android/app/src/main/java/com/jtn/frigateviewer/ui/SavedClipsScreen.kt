@@ -426,7 +426,7 @@ private fun SavedClipPlayer(vm: AppViewModel, session: Session, id: String, copy
                 }
             }
         }
-        ObserveSharedOutage(vm) {
+        OnOutageRecovered(vm) {
             val sharedCleared = vm.remoteAccess?.unreachable != true && !vm.hasUnreachableGridLoad
             if (sharedCleared) {
                 when {

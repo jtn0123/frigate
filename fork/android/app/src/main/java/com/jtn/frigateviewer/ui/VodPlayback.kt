@@ -569,7 +569,7 @@ internal class PlayerOutageState(
 )
 
 /**
- * Wires a non-Timeline VOD player to the app's shared confirmed-outage signal ([ObserveSharedOutage]),
+ * Wires a non-Timeline VOD player to the session's shared outage recovery ([OnOutageRecovered]),
  * stopping the buffering spinner and dimming the frame on a confirmed outage and resuming from the
  * saved position on automatic recovery or Retry.
  */
@@ -618,7 +618,7 @@ internal fun rememberOutageAwareVodPlayback(
         }
     }
     if (vm != null) {
-        ObserveSharedOutage(vm) {
+        OnOutageRecovered(vm) {
             val sharedCleared = vm.remoteAccess?.unreachable != true && !vm.hasUnreachableGridLoad
             if (sharedCleared) {
                 when {
