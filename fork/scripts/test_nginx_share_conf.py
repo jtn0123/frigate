@@ -125,7 +125,15 @@ class TestNginxShareConf(unittest.TestCase):
             self.assertEqual(levels, [("/dev/stdout", "crit")], name)
 
     def test_error_log_is_unchanged_outside_the_share_locations(self):
-        rest = self.conf.replace(self.public, "").replace(self.authed, "")
+        wizard = block(
+            self.conf,
+            "location ~ ^/api/(?:onvif/probe|ffprobe(?:/snapshot)?|go2rtc/streams/[^/]+|config/set)/?$ {",
+        )
+        rest = (
+            self.conf.replace(self.public, "")
+            .replace(self.authed, "")
+            .replace(wizard, "")
+        )
         self.assertEqual(
             re.findall(r"^\s*error_log (\S+) (\w+);", rest, re.MULTILINE),
             [("/dev/stdout", "warn")],

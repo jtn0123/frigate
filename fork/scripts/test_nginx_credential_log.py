@@ -372,6 +372,8 @@ class TestNginxCredentialLogConf(unittest.TestCase):
             "/api/x?password=",
             "/api/x?username=admin&passport=1",
             "/api/x?tokens=3&secretary=1",
+            "/api/x?private=1&api=2&key=3",
+            "/api/config/set?cameras.front.detect.enabled=true",
             "/vod/front_door/start/1764800000/end/1764803600/index.m3u8",
             "/clips/front_door-1764800000.123456-abc123.jpg",
             "/api/events?limit=10&before=1764800000",
@@ -408,6 +410,134 @@ class TestNginxCredentialLogConf(unittest.TestCase):
         self.assertIsNotNone(self.chain.regex.search("/x?u=rtsp://a:b@h"))
         self.assertIsNone(self.chain.regex.search("/x?u=rtsp://<redacted>@h"))
         self.assertIsNone(self.chain.regex.search("/x?password=<redacted>&a=1"))
+
+    def test_passwords_with_at_sign_after_path_or_secret_params(self):
+        # E57: inner userinfo lookahead must stop at every outer delimiter and
+        # secret key name so an "@" inside a path/query password never splits it.
+        cases = [
+            (
+                "GET",
+                "/api/ffprobe?paths=rtsp://192.168.1.10:554/user=admin"
+                f"_password=ab@{LEAK_MARKER}_channel=1",
+                "/api/ffprobe?paths=rtsp://192.168.1.10:554/user=admin"
+                "_password=<redacted>",
+            ),
+            (
+                "GET",
+                "/api/ffprobe?paths=rtsp:%2F%2F192.168.1.10:554%2Fuser%3Dadmin"
+                f"_password%3Dab%40{LEAK_MARKER}_channel%3D1&detailed=true",
+                "/api/ffprobe?paths=rtsp:%2F%2F192.168.1.10:554%2Fuser%3Dadmin"
+                "_password%3D<redacted>&detailed=true",
+            ),
+            (
+                "PUT",
+                "/api/go2rtc/streams/cam?src=rtsp://192.168.1.10:554/live"
+                f"?token=ab@{LEAK_MARKER}",
+                "/api/go2rtc/streams/cam?src=rtsp://192.168.1.10:554/live"
+                "?token=<redacted>",
+            ),
+            (
+                "PUT",
+                "/api/go2rtc/streams/cam?src=rtsp:%2F%2F192.168.1.10:554%2Flive"
+                f"%3Ftoken%3Dab%40{LEAK_MARKER}",
+                "/api/go2rtc/streams/cam?src=rtsp:%2F%2F192.168.1.10:554%2Flive"
+                "%3Ftoken%3D<redacted>",
+            ),
+            (
+                "PUT",
+                "/api/go2rtc/streams/cam?src=http://192.168.1.10:80/flv"
+                f"?secret=ab@{LEAK_MARKER}",
+                "/api/go2rtc/streams/cam?src=http://192.168.1.10:80/flv"
+                "?secret=<redacted>",
+            ),
+            (
+                "PUT",
+                "/api/go2rtc/streams/cam?src=http:%2F%2F192.168.1.10:80%2Fflv"
+                f"%3Fapi_key%3Dab%40{LEAK_MARKER}",
+                "/api/go2rtc/streams/cam?src=http:%2F%2F192.168.1.10:80%2Fflv"
+                "%3Fapi_key%3D<redacted>",
+            ),
+            (
+                "PUT",
+                "/api/go2rtc/streams/cam?src=homekit://192.168.1.10:51827"
+                f"?client_private=ab@{LEAK_MARKER}",
+                "/api/go2rtc/streams/cam?src=homekit://192.168.1.10:51827"
+                "?client_private=<redacted>",
+            ),
+        ]
+        for method, uri, expected in cases:
+            with self.subTest(uri=uri):
+                self.assert_masked(method, uri, expected)
+
+    def test_userinfo_password_with_literal_or_encoded_at_sign(self):
+        self.assert_masked(
+            "GET",
+            f"/api/ffprobe?paths=rtsp://admin:ab@{LEAK_MARKER}@192.168.1.10:554/live",
+            "/api/ffprobe?paths=rtsp://<redacted>@192.168.1.10:554/live",
+        )
+        self.assert_masked(
+            "GET",
+            f"/api/ffprobe?paths=rtsp%3A%2F%2Fadmin%3Aab%40{LEAK_MARKER}"
+            "%40192.168.1.10%3A554%2Flive&detailed=true",
+            "/api/ffprobe?paths=rtsp%3A%2F%2F<redacted>"
+            "%40192.168.1.10%3A554%2Flive&detailed=true",
+        )
+
+    def test_api_key_client_private_and_dotted_config_set_parameters(self):
+        for name in ("api_key", "apikey", "client_private"):
+            self.assert_masked(
+                "GET",
+                f"/api/x?{name}={LEAK_MARKER}&a=1",
+                f"/api/x?{name}=<redacted>&a=1",
+            )
+            self.assert_masked(
+                "PUT",
+                f"/api/go2rtc/streams/cam?src=http:%2F%2Fhost%2Flive%3F{name}%3D"
+                f"{LEAK_MARKER}",
+                f"/api/go2rtc/streams/cam?src=http:%2F%2Fhost%2Flive%3F{name}%3D"
+                "<redacted>",
+            )
+        self.assert_masked(
+            "PUT",
+            f"/api/config/set?cameras.front.onvif.password={LEAK_MARKER}&a=1",
+            "/api/config/set?cameras.front.onvif.password=<redacted>&a=1",
+        )
+        self.assert_masked(
+            "PUT",
+            f"/api/config/set?cameras%2Efront%2Eonvif%2Epassword={LEAK_MARKER}&a=1",
+            "/api/config/set?cameras%2Efront%2Eonvif%2Epassword=<redacted>&a=1",
+        )
+
+    def test_credential_routes_lower_error_log_and_disable_proxy_cache(self):
+        api_block = block(self.conf, "location /api/ {")
+        match = re.search(r"location ~ (\^/api/\(\?:onvif/probe[^\s]+) \{", api_block)
+        self.assertIsNotNone(match)
+        assert match is not None
+        pattern = re.compile(match.group(1))
+        for uri in (
+            "/api/onvif/probe",
+            "/api/ffprobe",
+            "/api/ffprobe/snapshot",
+            "/api/go2rtc/streams/wizard_1_1764800000000",
+            "/api/config/set",
+        ):
+            self.assertIsNotNone(pattern.search(uri), uri)
+        for uri in (
+            "/api/go2rtc/streams",
+            "/api/go2rtc/streams/front_door/bitrate",
+            "/api/config",
+            "/api/events",
+            f"/api/fork/share/{SHARE_ID}",
+        ):
+            self.assertIsNone(pattern.search(uri), uri)
+
+        loc = block(api_block, f"location ~ {match.group(1)} {{")
+        self.assertIn("error_log /dev/stdout crit;", loc)
+        self.assertIn("proxy_cache off;", loc)
+        self.assertIn("include auth_request.conf;", loc)
+        self.assertIn("rewrite ^/api(/.*)$ $1 break;", loc)
+        self.assertIn("proxy_pass http://frigate_api;", loc)
+        self.assertIn("include proxy.conf;", loc)
 
 
 if __name__ == "__main__":
