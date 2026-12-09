@@ -55,6 +55,30 @@ def docker(
     )
 
 
+def check_nginx_vod_keyframes(image: str) -> None:
+    """Verify B69 keyframe alignment against the compiled nginx-vod (D102)."""
+    print("Checking nginx-vod keyframe alignment", flush=True)
+    result = docker(
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "--entrypoint",
+        "python3",
+        image,
+        "-u",
+        "-m",
+        "unittest",
+        "-v",
+        "frigate.test.fork_nginx_vod_keyframes",
+        check=False,
+    )
+    if result.returncode != 0:
+        output = (result.stdout + result.stderr).decode(errors="replace")
+        raise RuntimeError(f"nginx-vod keyframe check failed:\n{output}")
+    print("nginx-vod keyframe alignment passed", flush=True)
+
+
 def check_rejects_root_owned_cache(image: str) -> None:
     """A default (root-owned) tmpfs cache stops startup with the mount to use."""
     name = "frigate-rootless-cache-check-" + uuid.uuid4().hex[:12]
@@ -337,5 +361,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image")
     image = parser.parse_args().image
+    check_nginx_vod_keyframes(image)
     check_rejects_root_owned_cache(image)
     run(image)
