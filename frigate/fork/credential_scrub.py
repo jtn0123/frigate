@@ -1,13 +1,26 @@
-"""Helpers for keeping camera credentials out of server logs (E56)."""
+"""Log-only helpers for keeping camera credentials out of server logs (E56).
+
+Keep clean_camera_user_pass untouched for API responses and masked-credential
+save round-trips; call scrub_log_text at log sites where percent-encoded URLs
+or path/dotted credential forms can appear.
+"""
 
 import re
 from collections.abc import Callable
 from typing import Any
 
-from frigate.const import _CREDENTIAL_QUERY_KEYS
+# No overlapping "[a-z_]*_" prefix: "_" is already a delimiter, so every
+# expression stays strictly linear in input length.
+_LOG_CREDENTIAL_KEYS = (
+    r"(?:user(?:name)?|usr|login|pass(?:word|wd)?|pwd"
+    r"|token|secret|client_private|(?:x-)?api[_-]?key)"
+)
+_LOG_CREDENTIAL_FIELDS = (
+    r"(?:pass(?:word|wd)?|pwd|token|secret|client_private|(?:x-)?api[_-]?key)"
+)
 
 # Scheme separator with at least one percent-encoded character (literal "://"
-# is already handled by _mask_url_userinfo in frigate.util.builtin).
+# is handled by clean_camera_user_pass).
 _ENCODED_SCHEME_SEP = re.compile(
     r"(?i)(?:%3A(?:/|%2F)(?:/|%2F)|:(?:/%2F|%2F(?:/|%2F)))"
 )
@@ -15,14 +28,16 @@ _ENCODED_URL_END = re.compile(r"""(?i)[\s&"'<>)\]}]|(?::|%3A)(?:/|%2F)(?:/|%2F)"
 _ENC_USERINFO_DELIM = re.compile(r"(?i)[\s/?#:\[\]&]|%2F|%3F|%23|%3A|%5B|%5D")
 _ENC_AUTHORITY_END = re.compile(r"(?i)[\s/?#&]|%2F|%3F|%23")
 _ANY_CREDENTIAL_KEY = re.compile(
-    rf"(?i)(?:[?&_/.]|%3F|%26|%2F|%2E|%5F){_CREDENTIAL_QUERY_KEYS}(?:=|%3D)"
+    rf"(?i)(?:(?:[?&_/]|%3F|%26|%2F|%5F)|(?:[?&]|%3F|%26)(?:[a-z0-9_.-]|%2E)*(?:\.|%2E))"
+    rf"{_LOG_CREDENTIAL_KEYS}(?:=|%3D)"
 )
 _ENCODED_CREDENTIAL_QUERY_PARAM = re.compile(
-    rf"""(?i)((?:[?&_/.]|%3F|%26|%2F|%2E|%5F){_CREDENTIAL_QUERY_KEYS}%3D)[^&\s"'<>)\]]*"""
+    rf"""(?i)((?:(?:[?&_/]|%3F|%26|%2F|%5F)|(?:[?&]|%3F|%26)(?:[a-z0-9_.-]|%2E)*(?:\.|%2E)){_LOG_CREDENTIAL_KEYS}%3D)[^&\s"'<>)\]]*"""
 )
 _PATH_OR_DOTTED_CREDENTIAL_PARAM = re.compile(
-    r"""(?i)([_/.](?:pass(?:word|wd)?|pwd|(?:[a-z_]*_)?token|(?:[a-z_]*_)?secret|client_private|api_?key)=)[^&\s"'<>)\]]*"""
+    rf"""(?i)((?:[_/]|(?:^|[\s?&])[a-z0-9_.-]*\.){_LOG_CREDENTIAL_FIELDS}=)[^&\s"'<>)\]]*"""
 )
+_HYPHEN_API_KEY_PARAM = re.compile(r"""(?i)([?&](?:x-)?api-key=)[^&\s"'<>)\]]*""")
 
 
 def _rfind_at(line: str, lower: str, start: int, end: int) -> tuple[int, int] | None:
@@ -76,7 +91,7 @@ def _mask_encoded_url_userinfo(line: str) -> str:
             pos = userinfo_start
             continue
 
-        at_start, at_end = at
+        at_start, _at_end = at
         userinfo = line[userinfo_start:at_start]
         scheme = match.group(0)
         parts.append(line[copied:start])
@@ -93,19 +108,28 @@ def _mask_encoded_url_userinfo(line: str) -> str:
 
 
 def scrub_encoded_credentials(line: str) -> str:
-    """Mask percent-encoded URL credentials and path/dotted secret parameters."""
+    """Mask percent-encoded URL credentials and log-only path/dotted secrets."""
     if "%" in line:
         line = _mask_encoded_url_userinfo(line)
         line = _ENCODED_CREDENTIAL_QUERY_PARAM.sub(r"\1*", line)
     if "=" in line:
+        line = _HYPHEN_API_KEY_PARAM.sub(r"\1*", line)
         line = _PATH_OR_DOTTED_CREDENTIAL_PARAM.sub(r"\1*", line)
     return line
 
 
+def scrub_log_text(line: str) -> str:
+    """Mask raw and percent-encoded camera credentials for server log lines."""
+    from frigate.util.builtin import clean_camera_user_pass
+
+    return scrub_encoded_credentials(clean_camera_user_pass(line))
+
+
 def scrub_onvif_probe_result(
-    result: dict[str, Any], scrub: Callable[[str], str]
+    result: dict[str, Any], scrub: Callable[[str], str] | None = None
 ) -> dict[str, Any]:
     """Return a shallow copy of an ONVIF probe result with candidate URIs masked."""
+    mask = scrub or scrub_log_text
     sanitized = dict(result)
     for key in ("rtsp_candidates", "rtsp_tested"):
         entries = sanitized.get(key)
@@ -113,7 +137,7 @@ def scrub_onvif_probe_result(
             sanitized[key] = [
                 {
                     **entry,
-                    "uri": scrub(entry["uri"])
+                    "uri": mask(entry["uri"])
                     if isinstance(entry.get("uri"), str)
                     else entry.get("uri"),
                 }

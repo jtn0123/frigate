@@ -30,7 +30,7 @@ from frigate.api.defs.tags import Tags
 from frigate.api.fork_config_scope import visible_config_names
 from frigate.api.stream_diagnostics import router as stream_diagnostics_router
 from frigate.config import FrigateConfig
-from frigate.fork.credential_scrub import scrub_onvif_probe_result
+from frigate.fork.credential_scrub import scrub_log_text, scrub_onvif_probe_result
 from frigate.util.builtin import clean_camera_user_pass, get_record_segment_time
 from frigate.util.camera_cleanup import cleanup_camera_db, cleanup_camera_files
 from frigate.util.camera_discovery import get_reolink_main_stream, query_reolink
@@ -204,9 +204,7 @@ def go2rtc_add_stream(request: Request, stream_name: str, src: str = ""):
             logger.error(
                 "Failed to add go2rtc stream %s: %s",
                 repr(stream_name).replace("\r", "_").replace("\n", "_"),
-                repr(clean_camera_user_pass(r.text))
-                .replace("\r", "_")
-                .replace("\n", "_"),
+                repr(scrub_log_text(r.text)).replace("\r", "_").replace("\n", "_"),
             )
             return JSONResponse(
                 content={"success": False, "message": "Failed to add stream"},
@@ -217,9 +215,10 @@ def go2rtc_add_stream(request: Request, stream_name: str, src: str = ""):
         )
     except requests.RequestException as e:
         logger.error(
-            "Error communicating with go2rtc for stream %s: %s",
+            "Error communicating with go2rtc for stream %s (%s): %s",
             repr(stream_name).replace("\r", "_").replace("\n", "_"),
             type(e).__name__,
+            scrub_log_text(str(e)).replace("\r", "_").replace("\n", "_"),
         )
         return JSONResponse(
             content=(
@@ -502,7 +501,7 @@ def ffprobe_snapshot(request: Request, url: str = "", timeout: int = 10):
             status_code=408,
         )
     else:
-        logger.error("ffmpeg failed: %s", clean_camera_user_pass(str(error)))
+        logger.error("ffmpeg failed: %s", scrub_log_text(str(error)))
         return JSONResponse(
             content={"success": False, "message": "Failed to capture snapshot"},
             status_code=500,
@@ -1088,7 +1087,7 @@ async def onvif_probe(
                             logger.debug(
                                 "GetStreamUri returned for token %s: %s",
                                 token,
-                                clean_camera_user_pass(str(uri)),
+                                scrub_log_text(str(uri)),
                             )
                             # If credentials were provided, do NOT add the unauthenticated URI.
                             try:
@@ -1133,7 +1132,7 @@ async def onvif_probe(
                                 logger.debug(
                                     "Skipping stream URI for token %s due to processing error: %s",
                                     token,
-                                    clean_camera_user_pass(str(e)),
+                                    scrub_log_text(str(e)),
                                 )
                                 continue
                     except Exception:
@@ -1201,7 +1200,7 @@ async def onvif_probe(
                     except Exception as e:
                         logger.debug(
                             "Unable to probe stream: %s",
-                            clean_camera_user_pass(str(e)),
+                            scrub_log_text(str(e)),
                         )
                         tested_candidates.append(
                             {
@@ -1216,10 +1215,11 @@ async def onvif_probe(
         if test:
             result["rtsp_tested"] = tested_candidates
 
-        logger.debug(
-            "ONVIF probe successful: %s",
-            scrub_onvif_probe_result(result, clean_camera_user_pass),
-        )
+        if logger.isEnabledFor(logging.DEBUG):
+            logger.debug(
+                "ONVIF probe successful: %s",
+                scrub_onvif_probe_result(result, scrub_log_text),
+            )
         return JSONResponse(content=result, headers={"Cache-Control": "no-store"})
 
     except ONVIFError as e:
@@ -1227,7 +1227,7 @@ async def onvif_probe(
             "ONVIF error probing %s:%s: %s",
             repr(host).replace("\r", "_").replace("\n", "_"),
             repr(port).replace("\r", "_").replace("\n", "_"),
-            repr(clean_camera_user_pass(str(e))).replace("\r", "_").replace("\n", "_"),
+            repr(scrub_log_text(str(e))).replace("\r", "_").replace("\n", "_"),
         )
         return JSONResponse(
             content={"success": False, "message": "ONVIF error"},
@@ -1238,7 +1238,7 @@ async def onvif_probe(
             "Connection error probing %s:%s: %s",
             repr(host).replace("\r", "_").replace("\n", "_"),
             repr(port).replace("\r", "_").replace("\n", "_"),
-            repr(clean_camera_user_pass(str(e))).replace("\r", "_").replace("\n", "_"),
+            repr(scrub_log_text(str(e))).replace("\r", "_").replace("\n", "_"),
         )
         return JSONResponse(
             content={"success": False, "message": "Connection error"},
@@ -1249,7 +1249,7 @@ async def onvif_probe(
             "Error probing ONVIF device at %s:%s, %s",
             repr(host).replace("\r", "_").replace("\n", "_"),
             repr(port).replace("\r", "_").replace("\n", "_"),
-            repr(clean_camera_user_pass(str(e))).replace("\r", "_").replace("\n", "_"),
+            repr(scrub_log_text(str(e))).replace("\r", "_").replace("\n", "_"),
         )
         return JSONResponse(
             content={"success": False, "message": "Probe failed"},

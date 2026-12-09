@@ -9,6 +9,7 @@ from onvif import ONVIFError
 
 from frigate.api import camera as camera_api
 from frigate.config import FrigateConfig
+from frigate.fork.credential_scrub import scrub_log_text
 from frigate.models import Event, Recordings, ReviewSegment
 from frigate.test.http_api.base_http_test import AuthTestClient, BaseTestHttp
 from frigate.util.builtin import clean_camera_user_pass
@@ -102,7 +103,9 @@ class TestCameraLogRedaction(BaseTestHttp):
         self.assertNotIn(LEAK_MARKER, response.text)
         self.assertNotIn(LEAK_MARKER, "\n".join(logs.output))
 
-    def test_go2rtc_add_stream_request_exception_logs_no_url_or_traceback(self) -> None:
+    def test_go2rtc_add_stream_request_exception_logs_scrubbed_reason_without_traceback(
+        self,
+    ) -> None:
         # requests.put with params percent-encodes src inside the exception text.
         encoded_error = requests.ConnectionError(
             "HTTPConnectionPool(host='127.0.0.1', port=1984): Max retries exceeded "
@@ -130,9 +133,11 @@ class TestCameraLogRedaction(BaseTestHttp):
             response.json(),
             {"success": False, "message": "Error communicating with go2rtc"},
         )
-        self.assertNotIn(LEAK_MARKER, "\n".join(logs.output))
+        joined = "\n".join(logs.output)
+        self.assertNotIn(LEAK_MARKER, joined)
         self.assertTrue(all(record.exc_info is None for record in logs.records))
-        self.assertIn("ConnectionError", "\n".join(logs.output))
+        self.assertIn("ConnectionError", joined)
+        self.assertIn("Max retries exceeded", joined)
 
     def test_onvif_probe_masks_credentials_in_debug_logs_and_disables_cache(
         self,
@@ -214,10 +219,11 @@ class TestCameraLogRedaction(BaseTestHttp):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.headers.get("cache-control"), "no-store")
 
+    @patch.dict("frigate.util.env._CONTAINER_ENV", {"FRIGATE_CAM_PW": LEAK_MARKER})
+    @patch.dict("frigate.util.env.FRIGATE_ENV_VARS", {"FRIGATE_CAM_PW": LEAK_MARKER})
     def test_startup_resolution_probe_failure_scrubs_resolved_input_path(self) -> None:
         config_data = {
             "mqtt": {"host": "mqtt"},
-            "environment_vars": {"FRIGATE_CAM_PW": LEAK_MARKER},
             "cameras": {
                 "back": {
                     "ffmpeg": {
@@ -244,12 +250,20 @@ class TestCameraLogRedaction(BaseTestHttp):
         self.assertNotIn(LEAK_MARKER, joined)
         self.assertIn("rtsp://*:*@10.0.0.1:554/video", joined)
 
-    def test_clean_camera_user_pass_masks_percent_encoded_urls(self) -> None:
+    def test_scrub_log_text_masks_percent_encoded_without_changing_clean_camera_user_pass(
+        self,
+    ) -> None:
         encoded = (
             "http://127.0.0.1:1984/api/streams?name=cam"
             f"&src=rtsp%3A%2F%2Fadmin%3A{LEAK_MARKER}%4010.0.0.1%3A554%2Fs"
             f"&alt=http%3A%2F%2F10.0.0.1%2Fflv%3Fpassword%3D{LEAK_MARKER}"
         )
-        cleaned = clean_camera_user_pass(encoded)
+        cleaned = scrub_log_text(encoded)
         self.assertNotIn(LEAK_MARKER, cleaned)
-        self.assertEqual(clean_camera_user_pass(cleaned), cleaned)
+        self.assertEqual(scrub_log_text(cleaned), cleaned)
+
+        path_style = (
+            "rtsp://10.0.0.1:554/user=admin_password=abc_channel=1_stream=0.sdp"
+        )
+        self.assertEqual(clean_camera_user_pass(path_style), path_style)
+        self.assertNotIn("abc", scrub_log_text(path_style))
