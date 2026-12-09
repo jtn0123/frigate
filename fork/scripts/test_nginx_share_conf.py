@@ -127,12 +127,17 @@ class TestNginxShareConf(unittest.TestCase):
     def test_error_log_is_unchanged_outside_the_share_locations(self):
         wizard = block(
             self.conf,
-            "location ~ ^/api/(?:onvif/probe|ffprobe(?:/snapshot)?|go2rtc/streams/[^/]+|config/set)/?$ {",
+            "location ~ ^/api/(?:onvif/probe|ffprobe(?:/snapshot)?|config/set)/?$ {",
+        )
+        go2rtc = block(
+            self.conf,
+            "location ~ ^/api/go2rtc/streams/[^/]+/?$ {",
         )
         rest = (
             self.conf.replace(self.public, "")
             .replace(self.authed, "")
             .replace(wizard, "")
+            .replace(go2rtc, "")
         )
         self.assertEqual(
             re.findall(r"^\s*error_log (\S+) (\w+);", rest, re.MULTILINE),

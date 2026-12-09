@@ -36,6 +36,8 @@ PASSWORDS = (
     "Wiz4rd-apikey",
     "Wiz4rd-priv",
     "Wiz4rd-dotted",
+    "Wiz4rd-slash",
+    "Wiz4rd-xkey",
 )
 
 
@@ -162,6 +164,8 @@ http {{
             apikey,
             priv,
             dotted,
+            slash,
+            xkey,
         ) = PASSWORDS
         return [
             (
@@ -236,6 +240,17 @@ http {{
                 "PUT",
                 f"/api/config/set?cameras.front.onvif.password={dotted}",
             ),
+            (
+                "GET",
+                f"/api/ffprobe?paths=rtsp://admin:{slash}/token=zz@10.0.0.1/live"
+                "&detailed=true",
+            ),
+            (
+                "GET",
+                f"/api/x?api-key={xkey}1&x-api-key={xkey}2",
+            ),
+            ("GET", "/assets/index.pass=1.js"),
+            ("GET", "/api/export/1/?name=my.pass=word"),
         ]
 
     def request_lines(self) -> list[str]:
@@ -249,7 +264,7 @@ http {{
         log = self.access_log.read_text()
         for password in PASSWORDS:
             self.assertNotIn(password, log)
-        self.assertEqual(log.count("<redacted>"), 19)
+        self.assertEqual(log.count("<redacted>"), 22)
 
     def test_camera_wizard_requests_are_masked(self) -> None:
         self.assertEqual(
@@ -283,13 +298,15 @@ http {{
                 "_password%3D<redacted>&detailed=true HTTP/1.1",
                 "PUT /api/go2rtc/streams/garden?src=nest:%3Fclient_id%3Dabc"
                 "%26client_secret%3D<redacted> HTTP/1.1",
-                "GET /api/ffprobe?paths=rtsp://192.168.1.10:554/user=admin"
-                "_password=<redacted> HTTP/1.1",
-                "PUT /api/go2rtc/streams/cam?src=rtsp://192.168.1.10:554/live"
-                "?token=<redacted> HTTP/1.1",
+                "GET /api/ffprobe?paths=rtsp://<redacted> HTTP/1.1",
+                "PUT /api/go2rtc/streams/cam?src=rtsp://<redacted> HTTP/1.1",
                 "GET /api/x?api_key=<redacted>&apikey=<redacted>"
                 "&client_private=<redacted> HTTP/1.1",
                 "PUT /api/config/set?cameras.front.onvif.password=<redacted> HTTP/1.1",
+                "GET /api/ffprobe?paths=rtsp://<redacted>&detailed=true HTTP/1.1",
+                "GET /api/x?api-key=<redacted>&x-api-key=<redacted> HTTP/1.1",
+                "GET /assets/index.pass=1.js HTTP/1.1",
+                "GET /api/export/1/?name=my.pass=word HTTP/1.1",
             ],
         )
 
