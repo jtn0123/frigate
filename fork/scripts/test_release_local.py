@@ -22,6 +22,7 @@ PIN = IMAGE + "@sha256:" + "a" * 64
 QEMU = release_local.EMULATORS["qemu"]
 ROSETTA = release_local.EMULATORS["rosetta"]
 VM = ["docker", "--context", "lima-frigate-release"]
+COLIMA = ["docker", "--context", "colima"]
 # What glibc's loader prints under QEMU 10.2.3 or Rosetta.
 CURRENT = "  x86-64-v3 (supported, searched)\n  x86-64-v2 (supported, searched)"
 
@@ -278,9 +279,10 @@ class TestPreflightAndBuilder(unittest.TestCase):
     def test_docker_must_be_running(self):
         with patch.object(
             release_local.subprocess, "run", return_value=MagicMock(returncode=1)
-        ):
+        ) as run:
             with self.assertRaisesRegex(ReleaseError, "colima start"):
                 release_local.preflight(Path("/nonexistent/config.json"), QEMU)
+        self.assertEqual(run.call_args.args[0], COLIMA + ["info"])
 
     def test_a_stopped_release_vm_says_how_to_start_it_or_use_qemu(self):
         with patch.object(
@@ -327,7 +329,7 @@ class TestPreflightAndBuilder(unittest.TestCase):
             config = (Path(directory) / "buildkitd.toml").read_text()
         self.assertIn("max-parallelism = 2", config)
         create = run.call_args_list[0].args[0]
-        self.assertEqual(create[:3], ["docker", "buildx", "create"])
+        self.assertEqual(create[:5], COLIMA + ["buildx", "create"])
         self.assertIn("docker-container", create)
 
     def test_a_builder_without_amd64_says_how_to_register_it(self):
@@ -335,8 +337,11 @@ class TestPreflightAndBuilder(unittest.TestCase):
             self.docker(),
             patch.object(release_local, "run", return_value="Platforms: linux/arm64"),
         ):
-            with self.assertRaisesRegex(ReleaseError, "tonistiigi/binfmt"):
+            with self.assertRaises(ReleaseError) as raised:
                 release_local.ensure_builder(Path("/unused"), QEMU)
+        message = str(raised.exception)
+        self.assertIn("tonistiigi/binfmt", message)
+        self.assertIn("docker --context colima run --privileged --rm", message)
 
     def test_a_builder_started_before_the_emulator_is_restarted_once(self):
         with (
@@ -353,8 +358,8 @@ class TestPreflightAndBuilder(unittest.TestCase):
         ):
             release_local.ensure_builder(Path("/unused"), QEMU)
         commands = [call.args[0] for call in run.call_args_list]
-        self.assertEqual(commands[1], ["docker", "buildx", "stop", "frigate-release"])
-        self.assertEqual(commands[2][:3], ["docker", "buildx", "inspect"])
+        self.assertEqual(commands[1], COLIMA + ["buildx", "stop", "frigate-release"])
+        self.assertEqual(commands[2][:5], COLIMA + ["buildx", "inspect"])
 
     def test_an_emulator_without_avx2_is_refused_before_the_long_build(self):
         # What glibc's loader prints under QEMU 7.0.0, which crashes gcc.
@@ -365,10 +370,12 @@ class TestPreflightAndBuilder(unittest.TestCase):
                 release_local, "run", return_value="Platforms: linux/arm64, linux/amd64"
             ),
         ):
-            with self.assertRaisesRegex(ReleaseError, "qemu-v10.2.3@sha256:"):
+            with self.assertRaises(ReleaseError) as raised:
                 release_local.ensure_builder(Path("/unused"), QEMU)
+        self.assertIn("qemu-v10.2.3@sha256:", str(raised.exception))
+        self.assertIn("docker --context colima run", str(raised.exception))
         probe = docker.call_args.args[0]
-        self.assertEqual(probe[:3], ["docker", "buildx", "build"])
+        self.assertEqual(probe[:5], COLIMA + ["buildx", "build"])
         self.assertEqual(probe[probe.index("--builder") + 1], "frigate-release")
         self.assertEqual(probe[probe.index("--platform") + 1], "linux/amd64")
         self.assertIn("--no-cache", probe)
@@ -427,17 +434,11 @@ class TestSteps(unittest.TestCase):
             ],
         )
 
-    def test_build_pushes_amd64_only_and_always_releases_the_lock(self):
+    def test_build_pushes_amd64_only_and_propagates_errors(self):
         failure = subprocess.CalledProcessError(1, "bake")
-        with (
-            patch.object(release_local, "take") as take,
-            patch.object(release_local, "release_lock") as rmdir,
-            patch.object(release_local.subprocess, "run", side_effect=failure) as run,
-        ):
+        with patch.object(release_local.subprocess, "run", side_effect=failure) as run:
             with self.assertRaises(subprocess.CalledProcessError):
                 release_local.build(a_plan(), Path("/src"), Path("/out"), False, QEMU)
-        take.assert_called_once_with(release_local.DOCKER_LOCK, "release build")
-        rmdir.assert_called_once_with(release_local.DOCKER_LOCK)
         command = run.call_args.args[0]
         self.assertIn("--attest", command)
         self.assertNotIn("--rocm-tags", command)
@@ -447,12 +448,13 @@ class TestSteps(unittest.TestCase):
         )
         self.assertEqual(command[command.index("--builder") + 1], "frigate-release")
 
-    def test_the_release_vm_build_targets_its_context_and_builder(self):
-        environment = {"DOCKER_HOST": "unix:///elsewhere", "DOCKER_CONTEXT": "colima"}
+    def test_both_emulators_pin_their_docker_context_and_drop_docker_host(self):
+        environment = {
+            "DOCKER_HOST": "unix:///elsewhere",
+            "DOCKER_CONTEXT": "other-context",
+        }
         with (
             patch.dict(os.environ, environment),
-            patch.object(release_local, "take"),
-            patch.object(release_local, "release_lock"),
             patch.object(release_local.subprocess, "run") as run,
         ):
             release_local.build(a_plan(), Path("/src"), Path("/out"), False, ROSETTA)
@@ -468,7 +470,7 @@ class TestSteps(unittest.TestCase):
         self.assertEqual(env["DOCKER_CONTEXT"], "lima-frigate-release")
         self.assertNotIn("DOCKER_HOST", env)
         self.assertEqual(qemu_env["DOCKER_CONTEXT"], "colima")
-        self.assertEqual(qemu_env["DOCKER_HOST"], "unix:///elsewhere")
+        self.assertNotIn("DOCKER_HOST", qemu_env)
 
     def test_publish_writes_the_notes_and_creates_the_latest_release(self):
         with (
@@ -564,9 +566,11 @@ class TestMain(unittest.TestCase):
         for name in (
             "require_checked_main",
             "preflight",
-            "ensure_builder",
             "checkout",
+            "take",
+            "ensure_builder",
             "build",
+            "release_lock",
             "pushed_image",
             "sign",
             "publish",
@@ -630,15 +634,40 @@ class TestMain(unittest.TestCase):
             [
                 "require_checked_main",
                 "preflight",
-                "ensure_builder",
                 "checkout",
+                "take",
+                "ensure_builder",
                 "build",
+                "release_lock",
                 "pushed_image",
                 "sign",
                 "publish",
             ],
         )
         self.assertEqual(self.steps.checkout.call_args.args[2], SHA)
+        self.steps.take.assert_called_once_with(
+            release_local.DOCKER_LOCK, "release build"
+        )
+        self.steps.release_lock.assert_called_once_with(release_local.DOCKER_LOCK)
+
+    def test_docker_lock_is_released_when_ensure_builder_or_build_fails(self):
+        for step, error in (
+            ("ensure_builder", ReleaseError("bad emulator")),
+            ("build", subprocess.CalledProcessError(1, "bake")),
+        ):
+            with self.subTest(step=step):
+                self.steps.reset_mock()
+                self.steps.ensure_builder.side_effect = None
+                self.steps.build.side_effect = None
+                getattr(self.steps, step).side_effect = error
+                self.assertEqual(self.main(a_plan()), 1)
+                self.steps.take.assert_called_once_with(
+                    release_local.DOCKER_LOCK, "release build"
+                )
+                self.steps.release_lock.assert_called_once_with(
+                    release_local.DOCKER_LOCK
+                )
+                self.assertNotIn("publish", self.called())
 
     def test_a_released_commit_is_rebuilt_but_not_released_again(self):
         self.assertEqual(self.main(a_plan(released=True)), 0)
