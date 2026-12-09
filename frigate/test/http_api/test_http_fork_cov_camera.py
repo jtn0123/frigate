@@ -185,7 +185,7 @@ class TestGo2rtcStreams(_CameraHttpTestCase):
             ):
                 unreachable = client.put("/go2rtc/streams/x")
         assert rejected.status_code == 422
-        assert rejected.json()["message"] == "Failed to add stream: bad"
+        assert rejected.json()["message"] == "Failed to add stream"
         assert unreachable.status_code == 500
 
     def test_delete_stream(self):

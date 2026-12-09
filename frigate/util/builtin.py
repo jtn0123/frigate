@@ -31,6 +31,7 @@ from frigate.const import (
     STREAM_TYPE_SUB,
 )
 from frigate.fork.config_persistence import config_file_lock, write_config_file
+from frigate.fork.credential_scrub import scrub_encoded_credentials
 
 if TYPE_CHECKING:
     from frigate.config import CameraConfig
@@ -129,7 +130,8 @@ def clean_camera_user_pass(line: str) -> str:
     """Mask URL userinfo and credential query parameters in line."""
 
     line = _mask_url_userinfo(line)
-    return re.sub(REGEX_CREDENTIAL_QUERY_PARAM, r"\1*", line)
+    line = re.sub(REGEX_CREDENTIAL_QUERY_PARAM, r"\1*", line)
+    return scrub_encoded_credentials(line)
 
 
 def scope_stats_for_non_admin(

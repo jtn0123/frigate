@@ -30,6 +30,7 @@ from frigate.api.defs.tags import Tags
 from frigate.api.fork_config_scope import visible_config_names
 from frigate.api.stream_diagnostics import router as stream_diagnostics_router
 from frigate.config import FrigateConfig
+from frigate.fork.credential_scrub import scrub_onvif_probe_result
 from frigate.util.builtin import clean_camera_user_pass, get_record_segment_time
 from frigate.util.camera_cleanup import cleanup_camera_db, cleanup_camera_files
 from frigate.util.camera_discovery import get_reolink_main_stream, query_reolink
@@ -203,19 +204,23 @@ def go2rtc_add_stream(request: Request, stream_name: str, src: str = ""):
             logger.error(
                 "Failed to add go2rtc stream %s: %s",
                 repr(stream_name).replace("\r", "_").replace("\n", "_"),
-                repr(r.text).replace("\r", "_").replace("\n", "_"),
+                repr(clean_camera_user_pass(r.text))
+                .replace("\r", "_")
+                .replace("\n", "_"),
             )
             return JSONResponse(
-                content=(
-                    {"success": False, "message": f"Failed to add stream: {r.text}"}
-                ),
+                content={"success": False, "message": "Failed to add stream"},
                 status_code=r.status_code,
             )
         return JSONResponse(
             content={"success": True, "message": "Stream added successfully"}
         )
     except requests.RequestException as e:
-        logger.exception(f"Error communicating with go2rtc: {e}")
+        logger.error(
+            "Error communicating with go2rtc for stream %s: %s",
+            repr(stream_name).replace("\r", "_").replace("\n", "_"),
+            type(e).__name__,
+        )
         return JSONResponse(
             content=(
                 {
@@ -425,7 +430,7 @@ def ffprobe(request: Request, paths: str = "", detailed: bool = False):
 
         output.append(result)
 
-    return JSONResponse(content=output)
+    return JSONResponse(content=output, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/keyframe_analysis", dependencies=[Depends(require_role(["admin"]))])
@@ -497,7 +502,7 @@ def ffprobe_snapshot(request: Request, url: str = "", timeout: int = 10):
             status_code=408,
         )
     else:
-        logger.error(f"ffmpeg failed: {error}")
+        logger.error("ffmpeg failed: %s", clean_camera_user_pass(str(error)))
         return JSONResponse(
             content={"success": False, "message": "Failed to capture snapshot"},
             status_code=500,
@@ -1081,7 +1086,9 @@ async def onvif_probe(
                         )
                         if uri:
                             logger.debug(
-                                f"GetStreamUri returned for token {token}: {uri}"
+                                "GetStreamUri returned for token %s: %s",
+                                token,
+                                clean_camera_user_pass(str(uri)),
                             )
                             # If credentials were provided, do NOT add the unauthenticated URI.
                             try:
@@ -1124,7 +1131,9 @@ async def onvif_probe(
                                     )
                             except Exception as e:
                                 logger.debug(
-                                    f"Skipping stream URI for token {token} due to processing error: {e}"
+                                    "Skipping stream URI for token %s due to processing error: %s",
+                                    token,
+                                    clean_camera_user_pass(str(e)),
                                 )
                                 continue
                     except Exception:
@@ -1190,7 +1199,10 @@ async def onvif_probe(
                             }
                         )
                     except Exception as e:
-                        logger.debug(f"Unable to probe stream: {e}")
+                        logger.debug(
+                            "Unable to probe stream: %s",
+                            clean_camera_user_pass(str(e)),
+                        )
                         tested_candidates.append(
                             {
                                 "uri": test_uri,
@@ -1204,15 +1216,18 @@ async def onvif_probe(
         if test:
             result["rtsp_tested"] = tested_candidates
 
-        logger.debug(f"ONVIF probe successful: {result}")
-        return JSONResponse(content=result)
+        logger.debug(
+            "ONVIF probe successful: %s",
+            scrub_onvif_probe_result(result, clean_camera_user_pass),
+        )
+        return JSONResponse(content=result, headers={"Cache-Control": "no-store"})
 
     except ONVIFError as e:
         logger.warning(
             "ONVIF error probing %s:%s: %s",
             repr(host).replace("\r", "_").replace("\n", "_"),
             repr(port).replace("\r", "_").replace("\n", "_"),
-            repr(e).replace("\r", "_").replace("\n", "_"),
+            repr(clean_camera_user_pass(str(e))).replace("\r", "_").replace("\n", "_"),
         )
         return JSONResponse(
             content={"success": False, "message": "ONVIF error"},
@@ -1223,7 +1238,7 @@ async def onvif_probe(
             "Connection error probing %s:%s: %s",
             repr(host).replace("\r", "_").replace("\n", "_"),
             repr(port).replace("\r", "_").replace("\n", "_"),
-            repr(e).replace("\r", "_").replace("\n", "_"),
+            repr(clean_camera_user_pass(str(e))).replace("\r", "_").replace("\n", "_"),
         )
         return JSONResponse(
             content={"success": False, "message": "Connection error"},
@@ -1234,7 +1249,7 @@ async def onvif_probe(
             "Error probing ONVIF device at %s:%s, %s",
             repr(host).replace("\r", "_").replace("\n", "_"),
             repr(port).replace("\r", "_").replace("\n", "_"),
-            repr(e).replace("\r", "_").replace("\n", "_"),
+            repr(clean_camera_user_pass(str(e))).replace("\r", "_").replace("\n", "_"),
         )
         return JSONResponse(
             content={"success": False, "message": "Probe failed"},

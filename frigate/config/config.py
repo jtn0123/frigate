@@ -24,6 +24,7 @@ from frigate.detectors.detector_config import DEFAULT_SCENE
 from frigate.detectors.device import DeviceParseError, DeviceSpec, parse_device
 from frigate.plus import PlusApi
 from frigate.util.builtin import (
+    clean_camera_user_pass,
     deep_merge,
     get_ffmpeg_arg_list,
 )
@@ -1217,7 +1218,8 @@ class FrigateConfig(FrigateBaseModel):
                         )
                     except Exception:
                         logger.warning(
-                            f"Error detecting stream parameters automatically for {input.path} Applying default values."
+                            "Error detecting stream parameters automatically for %s. Applying default values",
+                            clean_camera_user_pass(input.path),
                         )
                         stream_info = {"width": 0, "height": 0, "fourcc": None}
 
