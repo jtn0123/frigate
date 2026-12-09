@@ -267,21 +267,24 @@ class TestCiChanges(unittest.TestCase):
                 )
 
     def test_files_checked_by_script_tests_run_the_light_python_job(self):
-        # D99: test_ledger.py, test_build_scripts.py, test_fork_workflows.py
-        # and test_download_security.py inspect these paths, so edits must
-        # select the python job (without triggering backend Docker builds) and
-        # run gate_scripts in make check-fast.
+        # D99: test_ledger.py, test_build_scripts.py, test_fork_workflows.py,
+        # test_download_security.py and test_android_scripts.py inspect these
+        # paths, so edits must select the python job (without triggering
+        # backend Docker builds) and run gate_scripts in make check-fast.
         gate = check_pattern("scripts_gates")
         cases = (
-            ("fork/compat/I10.md", False, False),
-            ("fork/LOCAL-CI.md", False, False),
-            ("fork/release-vm/frigate-release.yaml", True, False),
-            (".github/workflows/fork-build.yml", True, False),
-            (".github/workflows/fork-android.yml", True, True),
-            (".github/actions/fork-custom/action.yml", True, False),
-            (".devcontainer/post_create.sh", True, False),
+            ("fork/compat/I10.md", False, False, False),
+            ("fork/LOCAL-CI.md", False, False, False),
+            ("fork/release-vm/frigate-release.yaml", True, False, False),
+            (".github/workflows/fork-build.yml", True, False, False),
+            (".github/workflows/fork-android.yml", True, True, False),
+            (".github/actions/fork-custom/action.yml", True, False, False),
+            (".devcontainer/post_create.sh", True, False, False),
+            ("fork/android/gradle/libs.versions.toml", False, True, True),
+            ("fork/android/settings.gradle.kts", False, True, False),
+            ("fork/android/scripts/outdated.sh", False, True, False),
         )
-        for path, coverage, android in cases:
+        for path, coverage, android, android_device in cases:
             with self.subTest(path=path):
                 self.assertEqual(
                     jobs_for(path),
@@ -291,6 +294,7 @@ class TestCiChanges(unittest.TestCase):
                         backend=False,
                         coverage=coverage,
                         android=android,
+                        android_device=android_device,
                     ),
                 )
                 self.assertTrue(matches(path, gate))
