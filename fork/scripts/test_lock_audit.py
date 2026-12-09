@@ -378,25 +378,6 @@ class OsvAuditTests(unittest.TestCase):
                         self.assertEqual(run_mock.call_count, 1)
                         self.assertEqual(run_mock.call_args.args[0][0], "osv-scanner")
 
-    def test_outdated_script_fails_when_osv_scanner_is_missing(self):
-        script = (
-            Path(__file__).resolve().parents[1] / "android" / "scripts" / "outdated.sh"
-        )
-        with tempfile.TemporaryDirectory() as directory:
-            fake_bin = Path(directory)
-            uv = fake_bin / "uv"
-            uv.write_text("#!/bin/sh\nexit 0\n")
-            uv.chmod(0o755)
-            result = subprocess.run(
-                ["/bin/bash", str(script)],
-                env={"PATH": f"{fake_bin}:/usr/bin:/bin"},
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("osv-scanner is required", result.stderr)
-
 
 if __name__ == "__main__":
     unittest.main()

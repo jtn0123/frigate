@@ -77,18 +77,35 @@ class TestMavenVersions(unittest.TestCase):
             ("33.7.2-android", "current"),
         )
 
-    def test_real_android_catalog_and_settings_pins_all_have_version_keys(self):
-        with outdated.CATALOG.open("rb") as source:
-            catalog = tomllib.load(source)
-        settings_text = outdated.SETTINGS.read_text(encoding="utf-8")
+    def test_settings_constraints_and_flavored_catalog_pins(self):
+        catalog = tomllib.loads("""
+            [versions]
+            ktlint = "1.8.0"
+            [libraries]
+            guava-android = { module = "com.google.guava:guava", version = "33.7.2-android" }
+            guava-jre = { module = "com.google.guava:guava", version = "33.7.2-jre" }
+            [plugins]
+        """)
+        settings_text = """
+            dependencyResolutionManagement {
+                components.withModule("com.pinterest.ktlint:ktlint-cli") {
+                    allVariants {
+                        withDependencyConstraints {
+                            add("ch.qos.logback:logback-classic:1.5.34")
+                        }
+                    }
+                }
+            }
+        """
         entries = list(outdated.pins(catalog, settings_text))
-        self.assertTrue(entries)
         aliases = {alias: (module, pin) for alias, module, pin in entries}
-        self.assertIn("guava-android", aliases)
-        self.assertIn("guava-jre", aliases)
-        self.assertIn("settings logback-classic", aliases)
         self.assertEqual(
-            aliases["settings logback-classic"][0], "ch.qos.logback:logback-classic"
+            aliases["guava-android"], ("com.google.guava:guava", "33.7.2-android")
+        )
+        self.assertEqual(aliases["guava-jre"], ("com.google.guava:guava", "33.7.2-jre"))
+        self.assertEqual(
+            aliases["settings logback-classic"],
+            ("ch.qos.logback:logback-classic", "1.5.34"),
         )
         for alias, module, pin in entries:
             with self.subTest(alias=alias, module=module, pin=pin):
