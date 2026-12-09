@@ -10,23 +10,47 @@ ROOT = Path(__file__).resolve().parents[2]
 # The image-build scripts that download artifacts. Each download must be
 # checked against a pinned sha256 digest before anything installs or runs it.
 VERIFIED_SCRIPTS = (
+    "docker/main/build_intel_media_driver.sh",
+    "docker/main/build_nginx.sh",
+    "docker/main/build_pysqlite3.sh",
+    "docker/main/build_sqlite_vec.sh",
     "docker/main/install_deps.sh",
     "docker/main/install_s6_overlay.sh",
     "docker/main/install_tempio.sh",
     "docker/main/install_hailort.sh",
     "docker/main/install_memryx.sh",
 )
-# Downloads deliberately left unpinned. The Intel apt signing key is a trust
-# anchor that apt then uses to verify every package from that repository, and
-# Intel rotates it in place at a fixed URL, so a digest pin would only turn a
-# key rotation into a broken build (upstream leaves it unpinned too).
-UNPINNED = {"https://repositories.intel.com/gpu/intel-graphics.key"}
+# Named, reasoned exceptions for unverified network installs in docker/main/*.sh.
+# Every curl, wget, download_https and git clone must be verified (no exceptions).
+# Keyed by (repo-relative script path, stripped command line).
+UNPINNED_EXCEPTIONS: dict[tuple[str, str], str] = {
+    (
+        "docker/main/install_memryx.sh",
+        "pip3 install --only-binary=:all: -r /opt/mx_accl_frigate/freeze",
+    ): (
+        "Runs in the deps stage against /opt/mx_accl_frigate/freeze from the "
+        "SHA-256-verified MemryX v2.1.0 zip; hash-pinning requires a fork-maintained "
+        "multi-arch lockfile for MemryX's loose ~= ranges that conflict with the "
+        "runtime lock."
+    ),
+}
 DOCKERFILES = ("docker/main/Dockerfile", "docker/rocm/Dockerfile")
 DIGEST = re.compile(r"[0-9a-f]{64}")
+COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 CHECK = re.compile(r'^echo "(?P<digest>\S+)  (?P<path>\S+)" \| sha256sum -c -$')
 # a curl or wget invocation, as opposed to the package names in apt-get install
 DOWNLOAD_COMMAND = re.compile(r"(?:^RUN|&&|;|\||\()\s*(?:curl|wget)\s")
+RAW_SHELL_DOWNLOAD = re.compile(r"(?:^|[;&|(]\s*)(?:curl|wget)\s")
+GIT_CLONE = re.compile(r"(?:^|[;&|(]\s*)git\s+clone\b")
+GIT_CHECKOUT = re.compile(r'^git\s+checkout\s+"?(?P<ref>[^"\s]+)"?$')
+PIP_REQUIREMENTS_INSTALL = re.compile(r"^pip3?\s+install\b.*\s-r\s")
 LOOKUP = re.compile(r"^\$\{(?P<map>[a-z0-9_]+)\[\$\{(?P<key>[A-Za-z_]+)\}\]\}$")
+VAR_REF = re.compile(r"^\$\{(?P<name>[A-Z0-9_]+)\}$")
+
+
+def string_vars(text: str) -> dict[str, str]:
+    """Parse simple double-quoted variable assignments in a shell script."""
+    return dict(re.findall(r'^\s*([A-Z0-9_]+)="([^"$`\\]*)"$', text, re.MULTILINE))
 
 
 def joined_lines(path: str) -> list[str]:
@@ -60,35 +84,114 @@ def download_target(command: str) -> str | None:
 
 class TestBuildDownloadsArePinned(unittest.TestCase):
     def test_every_download_is_followed_by_its_digest_check(self):
-        unpinned: set[str] = set()
-        for path in VERIFIED_SCRIPTS:
+        all_scripts = sorted(
+            path.relative_to(ROOT).as_posix()
+            for path in (ROOT / "docker/main").glob("*.sh")
+        )
+        self.assertTrue(set(VERIFIED_SCRIPTS) <= set(all_scripts))
+        used_exceptions: set[tuple[str, str]] = set()
+        for key, reason in UNPINNED_EXCEPTIONS.items():
+            self.assertTrue(reason.strip(), f"Exception {key} needs a reason")
+
+        for path in all_scripts:
             text = (ROOT / path).read_text()
             maps = checksum_maps(text)
-            lines = [line for line in joined_lines(path) if line]
+            variables = string_vars(text)
+            lines = [
+                line for line in joined_lines(path) if line and not line.startswith("#")
+            ]
             downloads = 0
             for index, line in enumerate(lines):
+                if (path, line) in UNPINNED_EXCEPTIONS:
+                    used_exceptions.add((path, line))
+                    continue
+
+                if RAW_SHELL_DOWNLOAD.search(line):
+                    # Only the download_https() helper body may call curl directly.
+                    self.assertEqual(
+                        line,
+                        "curl --proto '=https' --proto-redir '=https' -fsSL \"$@\"",
+                        f"{path}: unverified raw download: {line}",
+                    )
+                    continue
+
+                if GIT_CLONE.search(line):
+                    with self.subTest(path=path, clone=line):
+                        checkout_ref = None
+                        for follow in lines[index + 1 : index + 5]:
+                            match = GIT_CHECKOUT.match(follow)
+                            if match is not None:
+                                checkout_ref = match["ref"]
+                                break
+                        self.assertIsNotNone(
+                            checkout_ref,
+                            f"{path}: git clone must be followed by a commit-pinned git checkout",
+                        )
+                        var = VAR_REF.match(checkout_ref or "")
+                        resolved = (
+                            variables.get(var["name"], "")
+                            if var is not None
+                            else checkout_ref
+                        )
+                        self.assertRegex(
+                            resolved or "",
+                            f"^{COMMIT_SHA.pattern}$",
+                            f"{path}: git checkout must pin a 40-hex commit SHA, got {checkout_ref!r}",
+                        )
+                    continue
+
+                if PIP_REQUIREMENTS_INSTALL.match(line):
+                    with self.subTest(path=path, pip=line):
+                        self.assertIn(
+                            "--require-hashes",
+                            line,
+                            f"{path}: pip -r install must use --require-hashes or be an explicit exception",
+                        )
+                    continue
+
                 if not line.startswith("download_https "):
                     continue
                 downloads += 1
-                if any(url in line.split() for url in UNPINNED):
-                    unpinned.add(next(url for url in UNPINNED if url in line))
-                    continue
                 with self.subTest(path=path, download=line):
+                    self.assertLess(
+                        index + 1,
+                        len(lines),
+                        "download must be followed by a sha256sum check",
+                    )
                     check = CHECK.match(lines[index + 1])
                     self.assertIsNotNone(check, "the next line must verify it")
                     digest = check["digest"]
                     lookup = LOOKUP.match(digest)
-                    if lookup is None:
-                        self.assertRegex(digest, f"^{DIGEST.pattern}$")
-                    else:
+                    var = VAR_REF.match(digest)
+                    if lookup is not None:
                         self.assertIn(lookup["map"], maps)
+                    elif var is not None:
+                        self.assertIn(var["name"], variables)
+                        self.assertRegex(variables[var["name"]], f"^{DIGEST.pattern}$")
+                    else:
+                        self.assertRegex(digest, f"^{DIGEST.pattern}$")
                     target = download_target(line)
                     if target is not None:
                         self.assertEqual(check["path"], target)
-            with self.subTest(path=path):
-                self.assertGreater(downloads, 0, "no downloads found")
-        # a stale exception must be removed, not left to excuse a new download
-        self.assertEqual(unpinned, UNPINNED)
+            if path in VERIFIED_SCRIPTS:
+                with self.subTest(path=path):
+                    self.assertGreater(downloads, 0, "no downloads found")
+
+        # A stale exception must be removed, not left to excuse a future change.
+        self.assertEqual(used_exceptions, set(UNPINNED_EXCEPTIONS))
+
+    def test_intel_graphics_key_digest_matches_across_scripts(self):
+        deps = string_vars((ROOT / "docker/main/install_deps.sh").read_text())
+        media = string_vars(
+            (ROOT / "docker/main/build_intel_media_driver.sh").read_text()
+        )
+        self.assertRegex(
+            deps.get("INTEL_GRAPHICS_GPG_SHA256", ""), f"^{DIGEST.pattern}$"
+        )
+        self.assertEqual(
+            deps["INTEL_GRAPHICS_GPG_SHA256"],
+            media.get("INTEL_GRAPHICS_GPG_SHA256"),
+        )
 
     def test_checksum_maps_hold_only_sha256_digests(self):
         for path in VERIFIED_SCRIPTS:

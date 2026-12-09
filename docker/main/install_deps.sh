@@ -114,7 +114,14 @@ if [[ "${TARGETARCH}" == "amd64" ]]; then
     apt-get install -y dpkg
 
     # use intel apt repo for libmfx1 (legacy QSV, pre-Gen12)
-    download_https --output - https://repositories.intel.com/gpu/intel-graphics.key | gpg --yes --dearmor --output /usr/share/keyrings/intel-graphics.gpg
+    # SHA-256 of Intel's apt signing key (GPG primary fingerprints
+    # E0258B57D9C442D5DB1855C271740E4DE392BFE3 and
+    # 4E9EFCDEF82800256C1E7C64B02DB9BD8C321DCB); update if Intel rotates it.
+    INTEL_GRAPHICS_GPG_SHA256="2a75e2fc92645f63d39190100969e3b6fe2417b8c9ff0f0bc91951e6d8198888"
+    download_https --output /tmp/intel-graphics.key https://repositories.intel.com/gpu/intel-graphics.key
+    echo "${INTEL_GRAPHICS_GPG_SHA256}  /tmp/intel-graphics.key" | sha256sum -c -
+    gpg --yes --dearmor --output /usr/share/keyrings/intel-graphics.gpg /tmp/intel-graphics.key
+    rm -f /tmp/intel-graphics.key
     echo "deb [arch=amd64 signed-by=/usr/share/keyrings/intel-graphics.gpg] https://repositories.intel.com/gpu/ubuntu jammy client" | tee /etc/apt/sources.list.d/intel-gpu-jammy.list
     apt-get -qq update
 
