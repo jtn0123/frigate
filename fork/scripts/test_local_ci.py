@@ -847,5 +847,104 @@ exit 1
         self.assertIn("usage", result.stderr)
 
 
+class TestInstallWeb(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.worktree = self.root / "wt"
+        self.web = self.worktree / "web"
+        (self.web / "patches").mkdir(parents=True)
+        (self.web / "package-lock.json").write_text('{"lockfileVersion": 3}\n')
+        (self.web / "package.json").write_text(
+            json.dumps({"scripts": {"postinstall": "patch-package"}})
+        )
+        (self.web / "patches" / "pkg+1.0.0.patch").write_text("diff a\n")
+        self.log = self.root / "ci.log"
+        runner = object.__new__(local_ci.Runner)
+        runner.worktree = self.worktree
+        runner.home = self.root / "home"
+        runner.repo_root = self.root / "repo"
+        self.runner = runner
+
+    def test_installs_with_ignore_scripts_then_postinstall_and_caches(self):
+        calls: list[tuple[list[str], Path | None]] = []
+
+        def fake_logged(cmd, _log, cwd=None, **_kwargs):
+            calls.append((list(cmd), cwd))
+            return 0
+
+        with patch.object(self.runner, "logged", side_effect=fake_logged):
+            self.assertEqual(self.runner.install_web(self.log), 0)
+            self.assertEqual(
+                calls,
+                [
+                    (
+                        ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
+                        self.web,
+                    ),
+                    (["npm", "run", "-s", "postinstall"], self.web),
+                ],
+            )
+            calls.clear()
+            # Unchanged inputs reuse the existing node_modules stamp.
+            self.assertEqual(self.runner.install_web(self.log), 0)
+            self.assertEqual(calls, [])
+
+    def test_patch_and_postinstall_changes_invalidate_install_stamp(self):
+        with patch.object(self.runner, "logged", return_value=0) as logged:
+            self.assertEqual(self.runner.install_web(self.log), 0)
+            self.assertEqual(logged.call_count, 2)
+
+            # Edit patch contents
+            patch_file = self.web / "patches" / "pkg+1.0.0.patch"
+            patch_file.write_text("diff b\n")
+            self.assertEqual(self.runner.install_web(self.log), 0)
+            self.assertEqual(logged.call_count, 4)
+
+            # Rename patch file with identical contents
+            renamed = self.web / "patches" / "pkg+1.0.1.patch"
+            patch_file.rename(renamed)
+            self.assertEqual(self.runner.install_web(self.log), 0)
+            self.assertEqual(logged.call_count, 6)
+
+            # Delete patch file
+            renamed.unlink()
+            self.assertEqual(self.runner.install_web(self.log), 0)
+            self.assertEqual(logged.call_count, 8)
+
+            # Change postinstall script in package.json
+            (self.web / "package.json").write_text(
+                json.dumps(
+                    {"scripts": {"postinstall": "patch-package --error-on-fail"}}
+                )
+            )
+            self.assertEqual(self.runner.install_web(self.log), 0)
+            self.assertEqual(logged.call_count, 10)
+
+    def test_npm_ci_failure_skips_postinstall_and_stamp(self):
+        with patch.object(self.runner, "logged", return_value=1) as logged:
+            self.assertEqual(self.runner.install_web(self.log), 1)
+            self.assertEqual(logged.call_count, 1)
+            self.assertEqual(
+                logged.call_args.args[0],
+                ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
+            )
+        self.assertFalse((self.web / "node_modules" / ".local-ci-lock").exists())
+
+    def test_postinstall_failure_does_not_write_stamp(self):
+        with patch.object(self.runner, "logged", side_effect=[0, 2]) as logged:
+            self.assertEqual(self.runner.install_web(self.log), 2)
+            self.assertEqual(logged.call_count, 2)
+        self.assertFalse((self.web / "node_modules" / ".local-ci-lock").exists())
+
+    def test_wt_script_compares_patches_before_cloning_node_modules(self):
+        wt = (SCRIPTS / "wt.sh").read_text()
+        self.assertIn('diff -rq "$main/web/patches" "$dir/web/patches"', wt)
+        self.assertIn("&& patches_match", wt)
+        self.assertIn("npm ci --ignore-scripts --no-audit --no-fund", wt)
+        self.assertIn("npm run -s postinstall", wt)
+
+
 if __name__ == "__main__":
     unittest.main()
