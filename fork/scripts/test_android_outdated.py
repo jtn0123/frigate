@@ -45,6 +45,76 @@ class TestMavenVersions(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unsupported pinned"):
             outdated.newest(["1.0"], "latest")
 
+    def test_guava_flavor_suffixes_compare_only_same_flavor(self):
+        versions = [
+            "23.0",
+            "33.7.2-android",
+            "33.7.2-jre",
+            "33.8.0-rc1-android",
+            "33.8.0-android",
+            "33.9.0-jre",
+        ]
+        self.assertEqual(
+            outdated.newest(versions, "33.7.2-android"),
+            ("33.8.0-android", "update"),
+        )
+        self.assertEqual(
+            outdated.newest(versions, "33.7.2-jre"),
+            ("33.9.0-jre", "update"),
+        )
+        self.assertEqual(
+            outdated.newest(versions, "33.8.0-rc1-android"),
+            ("33.8.0-android", "update"),
+        )
+        # Unflavored pins ignore flavored publications.
+        self.assertEqual(
+            outdated.newest(versions, "23.0"),
+            ("23.0", "current"),
+        )
+        # Stable flavored pin skips flavored prereleases.
+        self.assertEqual(
+            outdated.newest(["33.7.2-android", "33.8.0-rc1-android"], "33.7.2-android"),
+            ("33.7.2-android", "current"),
+        )
+
+    def test_real_android_catalog_and_settings_pins_all_have_version_keys(self):
+        with outdated.CATALOG.open("rb") as source:
+            catalog = tomllib.load(source)
+        settings_text = outdated.SETTINGS.read_text(encoding="utf-8")
+        entries = list(outdated.pins(catalog, settings_text))
+        self.assertTrue(entries)
+        aliases = {alias: (module, pin) for alias, module, pin in entries}
+        self.assertIn("guava-android", aliases)
+        self.assertIn("guava-jre", aliases)
+        self.assertIn("settings logback-classic", aliases)
+        self.assertEqual(
+            aliases["settings logback-classic"][0], "ch.qos.logback:logback-classic"
+        )
+        for alias, module, pin in entries:
+            with self.subTest(alias=alias, module=module, pin=pin):
+                self.assertIsNotNone(outdated.version_key(pin))
+
+    def test_main_caches_publications_across_flavors_of_same_module(self):
+        entries = [
+            ("guava-android", "com.google.guava:guava", "33.7.2-android"),
+            ("guava-jre", "com.google.guava:guava", "33.7.2-jre"),
+        ]
+        output = io.StringIO()
+        with (
+            patch("pathlib.Path.open", mock_open(read_data=b"")),
+            patch.object(outdated, "pins", return_value=entries),
+            patch.object(
+                outdated,
+                "publications",
+                return_value={"33.7.2-android", "33.7.2-jre"},
+            ) as fetch,
+            redirect_stdout(output),
+            redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(outdated.main(), 0)
+        self.assertEqual(fetch.call_count, 1)
+        self.assertIn("0 updates, 2 current, 0 ahead, 0 unknown", output.getvalue())
+
     def test_catalog_coordinates(self):
         catalog = tomllib.loads("""
             [versions]
