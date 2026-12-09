@@ -1,6 +1,7 @@
 package com.jtn.frigateviewer.tunnel
 
 import com.jtn.frigateviewer.data.certificateFingerprint
+import com.jtn.frigateviewer.data.frigateJson
 import com.jtn.frigateviewer.nextRequest
 import java.net.InetAddress
 import java.net.Socket
@@ -10,6 +11,9 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.SocketEffect
@@ -112,6 +116,32 @@ class OriginProbeTest {
             }
             assertEquals(Reach.NOT_DIRECT, probe(url, way).reach)
             assertEquals(3, server.requestCount)
+        }
+    }
+
+    @Test
+    fun plainHttpRecognizesServerUnauthenticatedVersionContractReply() = runBlocking {
+        val fixture = requireNotNull(javaClass.getResource("/contract/version_unauthenticated.json")) {
+            "/contract/version_unauthenticated.json"
+        }
+        val reply = frigateJson.parseToJsonElement(fixture.readText()).jsonObject
+        val status = reply.getValue("status").jsonPrimitive.int
+        val contentType = reply.getValue("content_type").jsonPrimitive.content
+        val body = reply.getValue("body").jsonPrimitive.content
+
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(status)
+                    .addHeader("Content-Type", contentType)
+                    .body(body)
+                    .build(),
+            )
+            val result = probe(server.url("/").toString(), way)
+            assertEquals(Reach.DIRECT, result.reach)
+            assertEquals(OriginAnswer.SIGN_IN, result.answer)
+            assertEquals("/api/version", server.nextRequest().url.encodedPath)
         }
     }
 

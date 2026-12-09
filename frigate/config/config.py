@@ -22,6 +22,7 @@ from frigate.const import REGEX_JSON
 from frigate.detectors import ModelConfig
 from frigate.detectors.detector_config import DEFAULT_SCENE
 from frigate.detectors.device import DeviceParseError, DeviceSpec, parse_device
+from frigate.fork.credential_scrub import scrub_log_text
 from frigate.plus import PlusApi
 from frigate.util.builtin import (
     deep_merge,
@@ -1217,7 +1218,8 @@ class FrigateConfig(FrigateBaseModel):
                         )
                     except Exception:
                         logger.warning(
-                            f"Error detecting stream parameters automatically for {input.path} Applying default values."
+                            "Error detecting stream parameters automatically for %s. Applying default values",
+                            scrub_log_text(input.path),
                         )
                         stream_info = {"width": 0, "height": 0, "fourcc": None}
 
