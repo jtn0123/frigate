@@ -60,7 +60,7 @@ are local and the original B grade remains the grade of the audited `next` revis
 | C3 | Save All moved to a tested module; focused failure, ordering, and restart cases pass. |
 | I3 | API request/response definitions and two fork routers added to strict mypy checking; the wider ignored packages remain. |
 | G17 | Palette and inbox bodies load on demand; eager gzip measured 385,183 bytes locally versus the prior 413,092-byte CI reading. CI uses another Node version and must confirm the lowered budget. |
-| G16 | An indexed-term migration and query were tested, then removed: the synthetic 50,000-row audio-plus-zone median rose from the prior 86.96 ms to 121.43 ms. The [trial artifact](../fork/benchmarks/results/review-summary-index-trial-20260923.json) preserves timings and query plans. No slower production query was kept. The optimization remains open. |
+| G16 | An indexed-term migration and query were tested, then removed: the synthetic 50,000-row audio-plus-zone median rose from the prior 86.96 ms to 121.43 ms. The [trial artifact](../benchmarks/results/review-summary-index-trial-20260923.json) preserves timings and query plans. No slower production query was kept. The optimization remains open. |
 | B2 | Corrected the review-summary schema and typed six common routes. Other JSON routes remain untyped. |
 | C21 | Cross-tab inbox storage reconciliation and a regression test added; batching every message and thumbnail fallback remain open. |
 | D50 | Runtime viewport skips replaced with project tags; a tablet smoke project added. |

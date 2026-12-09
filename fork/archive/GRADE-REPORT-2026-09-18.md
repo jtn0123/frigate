@@ -92,7 +92,7 @@ to G15 moved about 75 lines out into new fork modules), 38 frontend files over 8
 - ~~A5~~ ✓ done 2026-09-11. Generated `api.gen.ts`, `useApi`/`apiGet` for config/review/events/stats
 
 #### A6 — Split `CameraWatchdog.run` before it grows again `[fork]`
-- **2026-09-21:** Implemented locally in `section/engineering-followups-20260921`, pending PR validation. See `fork/ledger/A6.md` and [validation record](FOLLOWUPS-20260921.md).
+- **2026-09-21:** Implemented locally in `section/engineering-followups-20260921`, pending PR validation. See `fork/ledger/A6.md` and [validation record](../FOLLOWUPS-20260921.md).
 
 - **Where:** `frigate/video/ffmpeg.py:366-672` (307 lines, up from about 230 upstream; B5 added the expiry branch at `:385-391`)
 - **What's wrong:** One loop interleaves config updates, the hwaccel reset, enable and record transitions, the segment drain, backoff, detect liveness and stall checks, record staleness (SV3) and the outage tick (SV6). It is the largest fork-touched function and the worst rebase-conflict surface in the backend.
@@ -162,7 +162,7 @@ not enforced.
 - **Grade lift:** B+ → B+ (hygiene)
 
 #### B9 — Give the fork's own routes response models `[fork]`
-- **2026-09-21:** Implemented locally in `section/engineering-followups-20260921`, pending PR validation. See `fork/ledger/B9.md` and [validation record](FOLLOWUPS-20260921.md).
+- **2026-09-21:** Implemented locally in `section/engineering-followups-20260921`, pending PR validation. See `fork/ledger/B9.md` and [validation record](../FOLLOWUPS-20260921.md).
 
 - **Where:** `frigate/api/fork_updates.py:31` (bare `JSONResponse`), `review_audio.py:87`, `stream_diagnostics.py:162`. Done since 09-17: all four JSON routes of `fork_share.py` (`defs/response/fork_share_response.py`)
 - **What's wrong:** Three of the fork's routes still return raw dicts, so they are untyped in `docs/static/frigate-api.yaml` and in the generated client types that A5 introduced.
@@ -434,7 +434,7 @@ today's dismissals again live only in GitHub (E19), and CSP is report-only
 - **Grade lift:** B+ → A− (with E18)
 
 #### E18 — Harden the `ffprobe` path argument `[fork, upstreamable]`
-- **2026-09-21:** Implemented locally in `section/engineering-followups-20260921`, pending PR validation. See `fork/ledger/E18.md` and [validation record](FOLLOWUPS-20260921.md).
+- **2026-09-21:** Implemented locally in `section/engineering-followups-20260921`, pending PR validation. See `fork/ledger/E18.md` and [validation record](../FOLLOWUPS-20260921.md).
 
 - **Where:** `frigate/util/services.py:1023` (`ffprobe_stream` passes the user-supplied path as a bare positional argument)
 - **What's wrong:** A path starting with `-` is parsed as an ffprobe option on the admin-only route. The other half of this item, validating the share token in the browser before requesting, shipped on 2026-09-18 (`lib/fork/share-path.ts:22-26`, called at `ShareClipPage.tsx:35`, tested).
@@ -557,7 +557,7 @@ on every poll and there is zero ETag/304 handling in `frigate/api/`.
 - **Grade lift:** B− → B− (repeat-visit latency, server CPU)
 
 #### G11 — HTTP caching for summary endpoints `[upstream]`
-- **2026-09-21:** Measurement completed locally; caching remains open. See [benchmark and invalidation decision](benchmarks/REVIEW-SUMMARY.md). Synthetic test-container results do not replace live traffic measurement.
+- **2026-09-21:** Measurement completed locally; caching remains open. See [benchmark and invalidation decision](../benchmarks/REVIEW-SUMMARY.md). Synthetic test-container results do not replace live traffic measurement.
 
 - **Where:** `frigate/api/review.py:201` (`review_summary`), `frigate/api/record.py:62,123`; zero `ETag`/`304` handling in `frigate/api/`
 - **What's wrong:** Summaries are recomputed and re-sent on every poll and focus even when nothing changed.
@@ -600,7 +600,7 @@ this report against drift, and H3 remains open. H4 and H5 were implemented local
 - ~~H7~~ ✓ done 2026-09-17. "Fork workflow" section in `AGENTS.md` (worktrees, `next`, `make promote`, ledger IDs, gates); `CONTRIBUTING.md` points at it and `make check`
 
 #### H8 — Reconcile the plans and the base version `[fork]`
-- **2026-09-21:** Implemented locally in `section/engineering-followups-20260921`, pending PR validation. See `fork/ledger/H8.md` and [validation record](FOLLOWUPS-20260921.md).
+- **2026-09-21:** Implemented locally in `section/engineering-followups-20260921`, pending PR validation. See `fork/ledger/H8.md` and [validation record](../FOLLOWUPS-20260921.md).
 
 - **Where:** `fork/PLAN.md:13` (says I12, means I13), `:88` ("In progress on `polish2`", which `:14` says is gone), `:95` (4b unticked); `fork/PLAN2.md:9,482` (status dated 09-11, PR #29 "in review", "Dependencies: Not started"); `FORK.md:10-13` ("rebased onto `upstream/dev`", "One report item = one commit"); rc2 base in `fork/demo/Dockerfile:2,4`, `fork/demo/README.md:20`, `fork/README.md:29` while `Makefile:64`, `fork/Dockerfile.test:4` and `fork-checks.yml` use 0.18.0. Fixed since 09-17: `FORK.md:42`, `fork/SONAR-CI.md:12`, the sync workflow's base
 - **What's wrong:** Statements that contradict the ledger, and the demo runs on a different base than the tests. The base is hard-coded in five places.
@@ -623,7 +623,7 @@ this report against drift, and H3 remains open. H4 and H5 were implemented local
 - **Grade lift:** C+ → B−
 
 #### H5 — Deploy and rollback runbook for the fork image `[fork]`
-- **2026-09-21:** Implemented locally in `section/engineering-followups-20260921`, pending PR validation. See `fork/ledger/H5.md` and [validation record](FOLLOWUPS-20260921.md).
+- **2026-09-21:** Implemented locally in `section/engineering-followups-20260921`, pending PR validation. See `fork/ledger/H5.md` and [validation record](../FOLLOWUPS-20260921.md).
 
 - **Where:** `fork/README.md` (build and test only); the image name appears only in `FORK.md:28`
 - **What's wrong:** Nothing tells the owner how to switch a Frigate stack to `ghcr.io/jtn0123/frigate:<tag>` and back, which tag to pin, or what to check after. The server now runs this image.
@@ -632,7 +632,7 @@ this report against drift, and H3 remains open. H4 and H5 were implemented local
 - **Grade lift:** C+ → C+ (operational clarity)
 
 #### H4 — Architecture page `[upstream]`, backlog
-- **2026-09-21:** Implemented locally in `section/engineering-followups-20260921`, pending PR validation. See `fork/ledger/H4.md` and [validation record](FOLLOWUPS-20260921.md).
+- **2026-09-21:** Implemented locally in `section/engineering-followups-20260921`, pending PR validation. See `fork/ledger/H4.md` and [validation record](../FOLLOWUPS-20260921.md).
 
 - **Where:** `docs/docs/development/` (only the two contributing pages)
 - **What's wrong:** Process topology, frame lifecycle and ZMQ topics are undocumented.
@@ -698,7 +698,7 @@ The owner explicitly authorized setup and completed GitHub Mobile verification. 
 - **Grade lift:** B → B
 
 #### I31 — Pre-commit should cover what CI checks `[fork]`
-- **2026-09-21:** Implemented locally in `section/engineering-followups-20260921`, pending PR validation. See `fork/ledger/I31.md` and [validation record](FOLLOWUPS-20260921.md).
+- **2026-09-21:** Implemented locally in `section/engineering-followups-20260921`, pending PR validation. See `fork/ledger/I31.md` and [validation record](../FOLLOWUPS-20260921.md).
 
 - **Where:** `.pre-commit-config.yaml` (ruff `files:` pattern skips `fork/scripts`, `fork/audio_trial`, `fork/monitoring`; no actionlint or shellcheck hook, although I12 and I14 were exactly those findings)
 - **What's wrong:** Failures in the fork's own Python and workflows show up only in CI, 9 minutes later.

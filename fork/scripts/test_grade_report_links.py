@@ -108,6 +108,44 @@ def find_disallowed_links(rel_path: str, text: str) -> list[str]:
     return violations
 
 
+def find_broken_archive_links(
+    archive_file: Path, text: str, root: Path = ROOT
+) -> list[str]:
+    """Return violations for relative markdown links in an archived file that do not resolve.
+
+    Args:
+        archive_file: Path to the markdown file inside fork/archive/.
+        text: Decoded UTF-8 contents of archive_file.
+        root: Repository root directory.
+
+    Returns:
+        A list of human-readable violation strings, empty when every relative
+        link resolves inside the repository.
+    """
+    violations: list[str] = []
+    resolved_root = root.resolve()
+    rel_file = (
+        archive_file.resolve().relative_to(resolved_root).as_posix()
+        if archive_file.resolve().is_relative_to(resolved_root)
+        else archive_file.as_posix()
+    )
+
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        for target in _MD_LINK_RE.findall(line):
+            if target.startswith(("http://", "https://", "mailto:", "#")):
+                continue
+            clean = target.split("#", 1)[0].split("?", 1)[0]
+            if not clean:
+                continue
+            resolved = (archive_file.parent / clean).resolve()
+            if not resolved.is_relative_to(resolved_root) or not resolved.exists():
+                violations.append(
+                    f"{rel_file}:{lineno}: broken relative link ({target})"
+                )
+
+    return violations
+
+
 def tracked_files(root: Path = ROOT) -> list[str]:
     """Return all git-tracked relative POSIX paths under root."""
     out = subprocess.check_output(["git", "ls-files", "-z"], cwd=root)
@@ -172,6 +210,21 @@ class TestGradeReportLinksUnit(unittest.TestCase):
             )
         )
 
+    def test_detects_broken_archive_relative_links(self):
+        sample = ARCHIVE_DIR / "GRADE-REPORT-2026-09-18.md"
+        self.assertEqual(
+            find_broken_archive_links(
+                sample,
+                "See [follow-ups](../FOLLOWUPS-20260921.md) and [web](https://example.com) and [sec](#top).\n",
+            ),
+            [],
+        )
+        broken = find_broken_archive_links(
+            sample,
+            "See [missing](FOLLOWUPS-20260921.md) and [outside](../../../etc/passwd).\n",
+        )
+        self.assertEqual(len(broken), 2)
+
 
 class TestRepositoryGradeReportLinks(unittest.TestCase):
     def test_old_report_paths_are_retired(self):
@@ -190,6 +243,16 @@ class TestRepositoryGradeReportLinks(unittest.TestCase):
                 self.assertIn("Archived on 2026-12-08", head)
                 self.assertIn("fork/ledger/reserved/", head)
                 self.assertIn("fork/ledger/", head)
+
+    def test_archive_relative_links_resolve(self):
+        archived = sorted(ARCHIVE_DIR.glob("*.md"))
+        self.assertTrue(archived)
+        violations: list[str] = []
+        for path in archived:
+            violations.extend(
+                find_broken_archive_links(path, path.read_text(encoding="utf-8"))
+            )
+        self.assertEqual(violations, [])
 
     def test_no_tracked_file_outside_archive_links_to_claude_or_old_reports(self):
         violations: list[str] = []
