@@ -536,6 +536,7 @@ internal fun rememberVodPlayback(
                     when (playbackState) {
                         Player.STATE_READY -> playback.rearmEnded()
                         Player.STATE_ENDED -> playback.resumingEndedFromBackground = false
+                        Player.STATE_BUFFERING, Player.STATE_IDLE -> Unit
                     }
                 } else if (playbackState != Player.STATE_ENDED) {
                     playback.endedNotified = false
