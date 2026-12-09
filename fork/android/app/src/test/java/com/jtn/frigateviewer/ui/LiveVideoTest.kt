@@ -1,8 +1,13 @@
 package com.jtn.frigateviewer.ui
 
+import android.content.Context
+import android.media.AudioManager
+import androidx.annotation.OptIn
+import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -12,7 +17,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.test.core.app.ApplicationProvider
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.waitOnMain
@@ -21,10 +29,13 @@ import mockwebserver3.MockResponse
 import mockwebserver3.RecordedRequest
 import mockwebserver3.junit4.MockWebServerRule
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 
 /** Live video reconnects after a failure only while the app is on screen. */
 @RunWith(RobolectricTestRunner::class)
@@ -93,6 +104,209 @@ class LiveVideoTest {
         compose.mainClock.advanceTimeByFrame()
         compose.mainClock.advanceTimeByFrame()
         assertEquals(2, compose.runOnIdle { players.size })
+    }
+
+    @Test
+    fun composedWhileStoppedDoesNotCreatePlayerOrTakeAudioFocusUntilStarted() {
+        serverRule.server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = MockResponse.Builder().code(404).build()
+        }
+        val session =
+            Session(ServerSettings(baseUrl = serverRule.server.url("/").toString()), onTokenRenewed = {})
+        owner.registry.currentState = Lifecycle.State.CREATED
+        val audio = shadowOf(
+            ApplicationProvider.getApplicationContext<Context>().getSystemService(Context.AUDIO_SERVICE) as AudioManager,
+        )
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            CompositionLocalProvider(
+                LocalLifecycleOwner provides owner,
+                LocalPlayerFactory provides { builder -> builder.build().also(players::add) },
+            ) { LiveVideo(session, "driveway", "driveway", muted = false) }
+        }
+        compose.mainClock.advanceTimeBy(LiveRetry.RETRY_DELAY_MS * 2)
+        compose.runOnIdle {
+            assertEquals("No player while CREATED", 0, players.size)
+            assertEquals("No server requests while CREATED", 0, serverRule.server.requestCount)
+            assertNull("No audio focus while CREATED", audio.lastAudioFocusRequest)
+        }
+
+        compose.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
+        compose.mainClock.advanceTimeByFrame()
+        compose.runOnIdle {
+            assertEquals("Player starts once STARTED", 1, players.size)
+            assertTrue(players.single().playWhenReady)
+        }
+    }
+
+    @Test
+    fun composedBehindALockedLockGateDoesNotStartVideoUntilUnlocked() {
+        serverRule.server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = MockResponse.Builder().code(404).build()
+        }
+        val session =
+            Session(ServerSettings(baseUrl = serverRule.server.url("/").toString()), onTokenRenewed = {})
+        var locked by mutableStateOf(true)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            CompositionLocalProvider(
+                LocalLifecycleOwner provides owner,
+                LocalPlayerFactory provides { builder -> builder.build().also(players::add) },
+            ) {
+                LockGate(isLocked = { locked }, lock = { Text("Locked") }) {
+                    LiveVideo(session, "driveway", "driveway", muted = false)
+                }
+            }
+        }
+        compose.mainClock.advanceTimeBy(LiveRetry.RETRY_DELAY_MS * 2)
+        assertEquals("No player behind lock screen", 0, compose.runOnIdle { players.size })
+
+        compose.runOnIdle { locked = false }
+        compose.mainClock.advanceTimeByFrame()
+        compose.mainClock.advanceTimeByFrame()
+        assertEquals("Player starts on unlock", 1, compose.runOnIdle { players.size })
+
+        compose.runOnIdle { locked = true }
+        compose.mainClock.advanceTimeByFrame()
+        compose.mainClock.advanceTimeByFrame()
+        assertTrue("Player released when locked again", compose.runOnIdle { players.single().isReleased })
+    }
+
+    @Test
+    fun routeChangeWhileStoppedOrCoveredDefersReconnectUntilVisible() {
+        serverRule.server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = MockResponse.Builder().code(404).build()
+        }
+        val session =
+            Session(ServerSettings(baseUrl = serverRule.server.url("/").toString()), onTokenRenewed = {})
+        owner.registry.currentState = Lifecycle.State.CREATED
+        var route by mutableIntStateOf(0)
+        var covered by mutableStateOf(false)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            CompositionLocalProvider(
+                LocalLifecycleOwner provides owner,
+                LocalPlayerFactory provides { builder -> builder.build().also(players::add) },
+            ) { LiveVideo(session, "driveway", "driveway", muted = true, route = route, covered = covered) }
+        }
+        compose.mainClock.advanceTimeByFrame()
+
+        // Route changes while stopped before first start must not build a player.
+        compose.runOnIdle { route = 1 }
+        compose.mainClock.advanceTimeByFrame()
+        assertEquals(0, compose.runOnIdle { players.size })
+
+        // First start builds exactly one player on the latest route.
+        compose.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
+        compose.mainClock.advanceTimeByFrame()
+        compose.mainClock.advanceTimeByFrame()
+        assertEquals(1, compose.runOnIdle { players.size })
+
+        // Route change while stopped after starting builds no player until resumed, then exactly one.
+        compose.runOnIdle { owner.registry.currentState = Lifecycle.State.CREATED }
+        compose.mainClock.advanceTimeByFrame()
+        compose.runOnIdle { route = 2 }
+        compose.mainClock.advanceTimeByFrame()
+        assertEquals(1, compose.runOnIdle { players.size })
+
+        compose.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
+        compose.mainClock.advanceTimeByFrame()
+        compose.mainClock.advanceTimeByFrame()
+        assertEquals(2, compose.runOnIdle { players.size })
+
+        // Route change while covered defers reconnect until uncovered.
+        compose.runOnIdle { covered = true }
+        compose.mainClock.advanceTimeByFrame()
+        compose.runOnIdle { route = 3 }
+        compose.mainClock.advanceTimeByFrame()
+        assertEquals("Deferred while covered", 2, compose.runOnIdle { players.size })
+
+        compose.runOnIdle { covered = false }
+        compose.mainClock.advanceTimeByFrame()
+        compose.mainClock.advanceTimeByFrame()
+        assertEquals("Reconnects once uncovered", 3, compose.runOnIdle { players.size })
+    }
+
+    @OptIn(UnstableApi::class)
+    @Test
+    fun catchUpLoopRunsOnlyWhileStartedAndShowingVideo() {
+        serverRule.server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = MockResponse.Builder().code(404).build()
+        }
+        val session =
+            Session(ServerSettings(baseUrl = serverRule.server.url("/").toString()), onTokenRenewed = {})
+        var wrapped: CatchUpProbePlayer? = null
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            CompositionLocalProvider(
+                LocalLifecycleOwner provides owner,
+                LocalPlayerFactory provides { builder -> CatchUpProbePlayer(builder.build()).also { wrapped = it } },
+            ) { LiveVideo(session, "driveway", "driveway", muted = true) }
+        }
+        compose.mainClock.advanceTimeByFrame()
+        val player = requireNotNull(wrapped)
+
+        // Still CONNECTING (showing snapshot, not video): catch-up loop must not run.
+        compose.mainClock.advanceTimeBy(5_000)
+        assertEquals("No catch-up polling before video shows", 0, compose.runOnIdle { player.bufferedReads })
+
+        // Video renders and plays with a 4 s backlog: catch-up speeds up to 1.5x.
+        compose.runOnIdle {
+            player.lagMs = 4_000L
+            player.markPlaying()
+        }
+        compose.mainClock.advanceTimeBy(1_500)
+        compose.runOnIdle {
+            assertTrue("Catch-up polled while playing", player.bufferedReads > 0)
+            assertEquals(1.5f, player.playbackParameters.speed, 0.01f)
+        }
+
+        // Stopped: catch-up loop stops running.
+        compose.runOnIdle {
+            owner.registry.currentState = Lifecycle.State.CREATED
+            player.bufferedReads = 0
+        }
+        compose.mainClock.advanceTimeBy(5_000)
+        assertEquals("No catch-up polling while stopped", 0, compose.runOnIdle { player.bufferedReads })
+    }
+
+    /** Wraps [ExoPlayer] to observe catch-up buffer reads and drive first-frame playback in tests. */
+    @OptIn(UnstableApi::class)
+    private class CatchUpProbePlayer(private val base: ExoPlayer) : ExoPlayer by base {
+        private val listeners = mutableListOf<Player.Listener>()
+        private var playing = false
+        var lagMs = 0L
+        var bufferedReads = 0
+
+        override fun addListener(listener: Player.Listener) {
+            listeners += listener
+            base.addListener(listener)
+        }
+
+        override fun removeListener(listener: Player.Listener) {
+            listeners -= listener
+            base.removeListener(listener)
+        }
+
+        override fun getPlaybackState(): Int = if (playing) Player.STATE_READY else base.playbackState
+
+        override fun isPlaying(): Boolean = playing || base.isPlaying
+
+        override fun getCurrentPosition(): Long = 1_000L
+
+        override fun getBufferedPosition(): Long {
+            bufferedReads++
+            return 1_000L + lagMs
+        }
+
+        fun markPlaying() {
+            playing = true
+            listeners.toList().forEach {
+                it.onPlaybackStateChanged(Player.STATE_READY)
+                it.onIsPlayingChanged(true)
+                it.onRenderedFirstFrame()
+            }
+        }
     }
 
     /** Runs the main looper, without moving the screen's clock, until the first player has failed. */
