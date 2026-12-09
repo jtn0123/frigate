@@ -240,7 +240,7 @@ class TestCiChanges(unittest.TestCase):
     def test_a_file_sonar_reads_runs_the_coverage_suites(self):
         # Neither web nor backend, but Sonar analyzes it, and Sonar needs both
         # coverage reports from the same revision.
-        for path in ("docs/src/pages/index.js", ".github/workflows/fork-android.yml"):
+        for path in ("docs/src/pages/index.js", ".github/workflows/ci.yml"):
             with self.subTest(path=path):
                 self.assertEqual(
                     jobs_for(path),
@@ -249,9 +249,37 @@ class TestCiChanges(unittest.TestCase):
                         python=False,
                         backend=False,
                         coverage=True,
-                        android=path.endswith("fork-android.yml"),
                     ),
                 )
+
+    def test_files_checked_by_script_tests_run_the_light_python_job(self):
+        # D99: test_ledger.py, test_build_scripts.py, test_fork_workflows.py
+        # and test_download_security.py inspect these paths, so edits must
+        # select the python job (without triggering backend Docker builds) and
+        # run gate_scripts in make check-fast.
+        gate = check_pattern("scripts_gates")
+        cases = (
+            ("fork/compat/I10.md", False, False),
+            ("fork/LOCAL-CI.md", False, False),
+            ("fork/release-vm/frigate-release.yaml", True, False),
+            (".github/workflows/fork-build.yml", True, False),
+            (".github/workflows/fork-android.yml", True, True),
+            (".github/actions/fork-custom/action.yml", True, False),
+            (".devcontainer/post_create.sh", True, False),
+        )
+        for path, coverage, android in cases:
+            with self.subTest(path=path):
+                self.assertEqual(
+                    jobs_for(path),
+                    outputs(
+                        web=False,
+                        python=True,
+                        backend=False,
+                        coverage=coverage,
+                        android=android,
+                    ),
+                )
+                self.assertTrue(matches(path, gate))
 
     def test_the_coverage_floor_runs_everything(self):
         # sonar-coverage-check.py holds both reports to this file.
@@ -318,13 +346,28 @@ class TestCiChanges(unittest.TestCase):
                 self.assertTrue(matches(path, gate))
 
     def test_fast_mode_runs_the_scripts_tests_for_shell_scripts_and_ledgers(self):
-        # I67: test_ci_changes.py tests the shell gates and test_ledger.py the
-        # rows, so changing either alone must still run the scripts tests
+        # I67, D99: gate_scripts validates shell gates, ledger/compat rows,
+        # build scripts, workflows, release VM docs, and lock/coverage configs.
         gate = check_pattern("scripts_gates")
         for path in (
             "fork/scripts/ci-changes.sh",
             "fork/scripts/ledger.py",
             "fork/ledger/B10.md",
+            "FORK.md",
+            "fork/compat/I10.md",
+            "fork/release-vm/frigate-release.yaml",
+            "fork/LOCAL-CI.md",
+            "docker/main/build_nginx.sh",
+            "docker/rocm/Dockerfile",
+            ".github/workflows/fork-build.yml",
+            ".github/actions/fork-web-setup/action.yml",
+            ".devcontainer/post_create.sh",
+            "fork/runtime-base.env",
+            "fork/audit-exceptions.json",
+            "fork/coverage-floor.json",
+            "fork/sonar-token.env",
+            "fork/requirements-dev.lock",
+            "fork/audio_trial/requirements.txt",
         ):
             with self.subTest(path=path):
                 self.assertTrue(matches(path, gate))

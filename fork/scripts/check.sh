@@ -115,9 +115,11 @@ py_files='^(frigate|migrations|docker|fork/(scripts|audio_trial|monitoring|bench
 # The same paths CI lints and tests (I17): one list, in fork/scripts/targets.sh.
 read -r -a py_lint_targets < <(fork/scripts/targets.sh py-lint)
 py_gates='^fork/scripts/[^/]+\.py$|^(frigate|migrations|docker|fork/(audio_trial|monitoring|benchmarks))/|^[^/]+\.py$|^(Makefile|pyproject\.toml)$|^fork/(Dockerfile\.test|runtime-base\.env|requirements-dev\.lock|requirements-runtime-[a-z0-9]+\.lock|scripts/(targets|py-checks)\.sh|scripts/dev-lock-check\.py)$|^docs/static/frigate-api\.yaml$|^fork/android/app/src/test/resources/contract/'
-# The scripts tests (gate_scripts) cover the shell gates (test_ci_changes.py)
-# and the ledger rows (test_ledger.py) as well as the Python scripts.
-scripts_gates='^fork/(scripts|ledger)/'
+# The scripts tests (gate_scripts) cover the shell gates (test_ci_changes.py),
+# ledger and compat notes (test_ledger.py), build scripts and release VM docs
+# (test_build_scripts.py, test_download_security.py, test_image_build.py),
+# workflows (test_fork_workflows.py), and lock/coverage configs (D99).
+scripts_gates='^fork/(scripts|ledger|compat|release-vm|audio_trial)/|^fork/(LOCAL-CI\.md|runtime-base\.env|audit-exceptions\.json|coverage-floor\.json|sonar-token\.env|requirements-.*\.lock)$|^FORK\.md$|^docker/|^\.github/workflows/fork-.*\.yml$|^\.github/actions/fork-|^\.devcontainer/post_create\.sh$'
 e2e_args=()
 
 # ---- gates: gate_<name> runs one check; its output goes to the gate's log ----
@@ -348,7 +350,7 @@ if [[ "$mode" == fast ]]; then
   if touches "$scripts_gates"; then
     host+=(scripts)
   else
-    skip scripts "no fork/scripts or fork/ledger changes"
+    skip scripts "no script or checked-config changes"
   fi
   if touches '^web/e2e/'; then
     e2e_args=(--only-changed="$base")
