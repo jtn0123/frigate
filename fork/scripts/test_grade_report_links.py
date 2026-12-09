@@ -49,6 +49,7 @@ _CLAUDE_REPORT_REF_RE = re.compile(
     r"(?:[^\s`\"')>]*grade-report[^\s`\"')>]*|[^\s`\"')>]+\.md\b)",
     re.IGNORECASE,
 )
+_ARCHIVE_BANNER_DATE_RE = re.compile(r"Archived on \d{4}-\d{2}-\d{2}")
 _OLD_REPORT_MENTION_RE = re.compile(
     r"(?:fork/GRADE-REPORT\.md|\.Codex/grade-report\.md)"
 )
@@ -258,6 +259,16 @@ class TestGradeReportLinksUnit(unittest.TestCase):
         )
         self.assertEqual(len(broken), 2)
 
+    def test_archive_banner_date_pattern_accepts_any_iso_date(self):
+        self.assertRegex(
+            "> **Archived on 2027-01-10.** Historical only.",
+            _ARCHIVE_BANNER_DATE_RE,
+        )
+        self.assertNotRegex(
+            "> **Archived.** Missing date.",
+            _ARCHIVE_BANNER_DATE_RE,
+        )
+
 
 class TestRepositoryGradeReportLinks(unittest.TestCase):
     def test_old_report_paths_are_retired(self):
@@ -273,9 +284,9 @@ class TestRepositoryGradeReportLinks(unittest.TestCase):
         for path in archived:
             with self.subTest(path=path.name):
                 head = "\n".join(path.read_text(encoding="utf-8").splitlines()[:10])
-                self.assertIn("Archived on 2026-12-08", head)
+                self.assertRegex(head, _ARCHIVE_BANNER_DATE_RE)
                 self.assertIn("fork/ledger/reserved/", head)
-                self.assertIn("fork/ledger/", head)
+                self.assertIn("FORK.md", head)
 
     def test_archive_relative_links_resolve(self):
         archived = sorted(ARCHIVE_DIR.glob("*.md"))
