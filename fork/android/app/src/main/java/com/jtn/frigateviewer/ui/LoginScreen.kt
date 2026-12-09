@@ -26,7 +26,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -228,7 +227,7 @@ internal fun unconfirmedNoLoginUrl(url: String, user: String, confirmed: Set<Str
 /** Asks before connecting to Frigate's unauthenticated port with a blank username. */
 @Composable
 internal fun NoLoginDialog(onConnect: () -> Unit, onCancel: () -> Unit) {
-    AlertDialog(
+    LockAwareAlertDialog(
         onDismissRequest = onCancel,
         title = { Text(stringResource(R.string.set_login_no_login_title)) },
         text = { Text(stringResource(R.string.set_login_no_login_detail)) },
@@ -240,7 +239,7 @@ internal fun NoLoginDialog(onConnect: () -> Unit, onCancel: () -> Unit) {
 /** Asks before a password goes over plain HTTP to a private or shared address. */
 @Composable
 internal fun HttpLoginDialog(pending: PendingHttpLogin, onAllow: () -> Unit, onCancel: () -> Unit) {
-    AlertDialog(
+    LockAwareAlertDialog(
         onDismissRequest = onCancel,
         title = { Text(stringResource(R.string.login_http_title)) },
         text = {
@@ -257,7 +256,7 @@ internal fun HttpLoginDialog(pending: PendingHttpLogin, onAllow: () -> Unit, onC
 /** Asks the user to trust a self-signed certificate before any password is sent. */
 @Composable
 internal fun CertificateDialog(pending: PendingCertificate, onTrust: () -> Unit, onCancel: () -> Unit) {
-    AlertDialog(
+    LockAwareAlertDialog(
         onDismissRequest = onCancel,
         title = { Text(stringResource(if (pending.changed) R.string.set_cert_changed else R.string.set_cert_trust_title)) },
         text = {

@@ -22,7 +22,6 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.Remove
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -135,7 +134,7 @@ fun CameraControls(vm: AppViewModel, camera: Camera) {
     }
 
     confirming?.let { switch ->
-        AlertDialog(
+        LockAwareAlertDialog(
             onDismissRequest = { confirming = null },
             title = { Text(stringResource(R.string.cam_turn_off_title, stringResource(switch.title).lowercase(), camera.label)) },
             text = { Text(stringResource(R.string.cam_turn_off_detail)) },

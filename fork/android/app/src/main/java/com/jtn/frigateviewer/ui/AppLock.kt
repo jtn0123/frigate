@@ -24,6 +24,12 @@ class AppLock(private val graceMs: Long = GRACE_MS, private val clock: () -> Lon
         leftAt = null
     }
 
+    /** Locks immediately, as when Require unlock is turned on while a screen is open. */
+    fun lock() {
+        locked = true
+        leftAt = null
+    }
+
     fun onBackground() {
         leftAt = clock()
     }

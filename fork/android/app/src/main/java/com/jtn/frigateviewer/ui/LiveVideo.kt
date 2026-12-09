@@ -26,6 +26,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
@@ -76,24 +78,95 @@ fun LiveVideo(
     minimumSnapshotMs: Long = LocalSnapshotIntervals.current.detail,
     onState: (LiveState) -> Unit = {},
 ) {
-    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val lifecycleState by lifecycle.currentStateAsState()
+    val started = lifecycleState.isAtLeast(Lifecycle.State.STARTED)
     val retry = remember(stream) { LiveRetry() }
-    // The open stream, or the one that gave up, was on the old way to the server.
-    var streamRoute by remember(stream) { mutableIntStateOf(route) }
-    LaunchedEffect(route) {
-        if (route != streamRoute) {
-            streamRoute = route
-            retry.resumed()
-        }
-    }
     val state = retry.state
-    val newPlayer = LocalPlayerFactory.current
-    val sessionLost by rememberUpdatedState(LocalSessionLost.current)
     // Another app took the sound, or headphones came out: silent until the mute is next changed.
     var silenced by remember(stream) { mutableStateOf(false) }
     LaunchedEffect(muted) { silenced = false }
 
     LaunchedEffect(state) { onState(state) }
+
+    // Close the stream while the app is in the background or locked so it stops
+    // using data and battery, and reconnect on return so the picture is live again
+    // rather than resuming from where it stopped.
+    DisposableEffect(lifecycle, retry) {
+        var stopped = false
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> stopped = true
+                Lifecycle.Event.ON_START -> if (stopped) {
+                    stopped = false
+                    retry.resumed()
+                }
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+
+    Box(modifier, contentAlignment = Alignment.Center) {
+        // The same player keeps its last rendered frame during a refill.
+        if (!state.showsVideo) {
+            FittedLiveFrame(
+                api = session.api,
+                camera = camera,
+                intervalMs = maxOf(minimumSnapshotMs, if (state.fallback) FAILED_SNAPSHOT_MS else CONNECTING_SNAPSHOT_MS),
+                modifier = Modifier.fillMaxSize(),
+                active = !covered,
+                showSpinner = state != LiveState.CONNECTING,
+            )
+        }
+        if (started) {
+            LiveVideoPlayer(
+                session = session,
+                stream = stream,
+                muted = muted,
+                silenced = silenced,
+                onSilenced = { silenced = true },
+                route = route,
+                covered = covered,
+                retry = retry,
+                lifecycle = lifecycle,
+            )
+        }
+        if (state == LiveState.CONNECTING) {
+            CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp, color = Color.White)
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+internal fun LiveVideoPlayer(
+    session: Session,
+    stream: String,
+    muted: Boolean,
+    silenced: Boolean,
+    onSilenced: () -> Unit,
+    route: Int,
+    covered: Boolean,
+    retry: LiveRetry,
+    lifecycle: Lifecycle,
+) {
+    val context = LocalContext.current
+    val state = retry.state
+    val newPlayer = LocalPlayerFactory.current
+    val sessionLost by rememberUpdatedState(LocalSessionLost.current)
+    val latestOnSilenced by rememberUpdatedState(onSilenced)
+
+    // The open stream, or the one that gave up, was on the old way to the server.
+    // A route change while covered waits until uncovered; leaving and returning builds a fresh player anyway.
+    var streamRoute by remember(stream, retry.playerGeneration) { mutableIntStateOf(route) }
+    LaunchedEffect(route, covered) {
+        if (route != streamRoute && !covered) {
+            streamRoute = route
+            retry.resumed()
+        }
+    }
 
     val player = remember(stream, retry.playerGeneration) {
         val extractors = ExtractorsFactory { arrayOf(FragmentedMp4Extractor(SubtitleParser.Factory.UNSUPPORTED, 0)) }
@@ -112,7 +185,18 @@ fun LiveVideo(
         }
     }
 
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    // Stop immediately on ON_STOP before composition tears the player down.
+    DisposableEffect(lifecycle, player) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                player.stop()
+                player.setAudioAttributes(VideoAudio, false)
+                player.setHandleAudioBecomingNoisy(false)
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
 
     // Give the network a moment before reconnecting rather than failing again at once.
     // Not in the background, where the new player would play unseen: returning starts one.
@@ -128,13 +212,15 @@ fun LiveVideo(
         if (retry.pendingRetry || state.fallback) player.stop()
     }
 
-    LaunchedEffect(player, muted, silenced) {
-        val audible = !muted && !silenced
-        player.volume = if (audible) 1f else 0f
-        player.setAudioAttributes(VideoAudio, audible)
-        player.setHandleAudioBecomingNoisy(audible)
-        // Given up the sound, so playing on cannot take it back.
-        if (silenced) player.play()
+    LaunchedEffect(player, lifecycle, muted, silenced) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            val audible = !muted && !silenced
+            player.volume = if (audible) 1f else 0f
+            player.setAudioAttributes(VideoAudio, audible)
+            player.setHandleAudioBecomingNoisy(audible)
+            // Given up the sound, so playing on cannot take it back.
+            if (silenced) player.play()
+        }
     }
 
     var stalled by remember(player) { mutableStateOf(false) }
@@ -184,7 +270,7 @@ fun LiveVideo(
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                if (!playWhenReady && reason in SOUND_TAKEN) silenced = true
+                if (!playWhenReady && reason in SOUND_TAKEN) latestOnSilenced()
             }
         }
         player.addListener(listener)
@@ -195,79 +281,43 @@ fun LiveVideo(
         }
     }
 
-    // Close the stream while the app is in the background so it stops using
-    // data and battery, and reconnect on return so the picture is live again
-    // rather than resuming from where it stopped.
-    val currentPlayer by rememberUpdatedState(player)
-    DisposableEffect(lifecycle, retry) {
-        var stopped = false
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_STOP -> {
-                    stopped = true
-                    currentPlayer.stop()
-                }
-                Lifecycle.Event.ON_START -> if (stopped) {
-                    stopped = false
-                    retry.resumed()
-                }
-                else -> Unit
-            }
-        }
-        lifecycle.addObserver(observer)
-        onDispose { lifecycle.removeObserver(observer) }
-    }
-
     // Data arrives in real time, so any backlog is latency. Play slightly
     // fast until the buffer drains rather than drifting further behind.
-    LaunchedEffect(player) {
-        while (true) {
-            delay(1_000)
-            val behind = player.bufferedPosition - player.currentPosition
-            val speed = when {
-                behind > 3_000 -> 1.5f
-                behind > 1_200 -> 1.15f
-                else -> 1f
+    LaunchedEffect(player, lifecycle, state.showsVideo) {
+        if (!state.showsVideo) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(1_000)
+                val behind = player.bufferedPosition - player.currentPosition
+                val speed = when {
+                    behind > 3_000 -> 1.5f
+                    behind > 1_200 -> 1.15f
+                    else -> 1f
+                }
+                if (player.playbackParameters.speed != speed) player.playbackParameters = PlaybackParameters(speed)
             }
-            if (player.playbackParameters.speed != speed) player.playbackParameters = PlaybackParameters(speed)
         }
     }
 
-    Box(modifier, contentAlignment = Alignment.Center) {
-        // The same player keeps its last rendered frame during a refill.
-        if (!state.showsVideo) {
-            FittedLiveFrame(
-                api = session.api,
-                camera = camera,
-                intervalMs = maxOf(minimumSnapshotMs, if (state.fallback) FAILED_SNAPSHOT_MS else CONNECTING_SNAPSHOT_MS),
-                modifier = Modifier.fillMaxSize(),
-                active = !covered,
-                showSpinner = state != LiveState.CONNECTING,
-            )
-        }
-        // One surface for the player's whole life, hidden until the first frame
-        // renders so the snapshot shows through instead of a black rectangle.
-        val playing = state == LiveState.PLAYING
-        val moving = rememberIsPlaying(player)
-        key(player) {
-            var surface by remember { mutableStateOf<TextureView?>(null) }
-            AndroidView(
-                factory = { ctx -> TextureView(ctx).also { surface = it } },
-                update = { view ->
-                    view.alpha = if (state.showsVideo) 1f else 0f
-                    // Not while it reconnects, stalls, has given up or is covered.
-                    view.keepScreenOn = playing && moving && !covered
-                },
-                modifier = Modifier.fillMaxSize(),
-            )
-            DisposableEffect(surface, covered) {
-                val shown = surface?.takeUnless { covered }
-                shown?.let(player::setVideoTextureView)
-                onDispose { shown?.let(player::clearVideoTextureView) }
-            }
-        }
-        if (state == LiveState.CONNECTING) {
-            CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp, color = Color.White)
+    // One surface for the player's whole life, hidden until the first frame
+    // renders so the snapshot shows through instead of a black rectangle.
+    val playing = state == LiveState.PLAYING
+    val moving = rememberIsPlaying(player)
+    key(player) {
+        var surface by remember { mutableStateOf<TextureView?>(null) }
+        AndroidView(
+            factory = { ctx -> TextureView(ctx).also { surface = it } },
+            update = { view ->
+                view.alpha = if (state.showsVideo) 1f else 0f
+                // Not while it reconnects, stalls, has given up or is covered.
+                view.keepScreenOn = playing && moving && !covered
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+        DisposableEffect(surface, covered) {
+            val shown = surface?.takeUnless { covered }
+            shown?.let(player::setVideoTextureView)
+            onDispose { shown?.let(player::clearVideoTextureView) }
         }
     }
 }

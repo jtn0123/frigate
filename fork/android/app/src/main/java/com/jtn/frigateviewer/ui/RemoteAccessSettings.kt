@@ -25,7 +25,6 @@ import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.VpnKey
 import androidx.compose.material.icons.outlined.VpnLock
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -165,7 +164,7 @@ fun RemoteAccessSettings(remote: RemoteAccess, onShowLog: () -> Unit) {
     problem?.let { ImportProblem(it) }
 
     if (managing) {
-        AlertDialog(
+        LockAwareAlertDialog(
             onDismissRequest = { managing = false },
             title = { Text(stringResource(R.string.set_wg_tunnel_file)) },
             text = { Text(stringResource(R.string.set_wg_manage_detail)) },
@@ -188,7 +187,7 @@ fun RemoteAccessSettings(remote: RemoteAccess, onShowLog: () -> Unit) {
     }
 
     if (confirmRemove) {
-        AlertDialog(
+        LockAwareAlertDialog(
             onDismissRequest = { confirmRemove = false },
             title = { Text(stringResource(R.string.set_wg_remove_confirm)) },
             text = { Text(stringResource(R.string.set_wg_remove_detail)) },

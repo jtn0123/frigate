@@ -28,7 +28,6 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.SmartDisplay
 import androidx.compose.material.icons.outlined.VideoLibrary
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -168,7 +167,7 @@ internal fun SavedClipsScreen(vm: AppViewModel, session: Session, playingId: Str
     }
     val target = list.rows.find { it.id == confirmId }
     if (target != null) {
-        AlertDialog(
+        LockAwareAlertDialog(
             onDismissRequest = { confirmId = null },
             title = { Text(stringResource(R.string.clips_confirm_delete)) },
             text = { Text(stringResource(R.string.clips_delete_detail, target.displayTitle(vm.cameraLabel(target.camera)).resolve())) },

@@ -26,7 +26,6 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import com.jtn.frigateviewer.R
@@ -73,7 +72,7 @@ private object PeekPosition : PopupPositionProvider {
 @Composable
 internal fun ReviewPeekPopup(session: Session, id: String, held: Boolean, dismiss: () -> Unit) {
     // A non-focusable window lets the original row keep receiving the finger's release.
-    Popup(PeekPosition, onDismissRequest = dismiss, properties = PopupProperties(focusable = !held)) {
+    LockAwarePopup(PeekPosition, onDismissRequest = dismiss, properties = PopupProperties(focusable = !held)) {
         var startPlayer by remember(id) { mutableStateOf(false) }
         LaunchedEffect(id) {
             delay(300L)

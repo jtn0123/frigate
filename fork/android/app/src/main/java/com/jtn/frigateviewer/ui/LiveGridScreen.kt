@@ -24,7 +24,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.VideocamOff
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -262,7 +261,7 @@ private val MAIN_WORDS = setOf("main", "mainstream", "high", "highres", "hi", "h
 @Composable
 private fun CameraPicker(all: List<Camera>, current: List<String>, onDismiss: () -> Unit, onDone: (List<String>) -> Unit) {
     var selected by rememberSaveable { mutableStateOf(current) }
-    AlertDialog(
+    LockAwareAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.cam_live_choose_up_to, MAX_LIVE)) },
         text = {

@@ -30,7 +30,6 @@ import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Verified
 import androidx.compose.material.icons.outlined.VideoLibrary
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -75,7 +74,7 @@ internal fun confirmedSessionExit(changesServer: Boolean, onExit: () -> Unit): E
     var confirmSignOut by rememberSaveable(changesServer) { mutableStateOf(false) }
     val signOut = stringResource(if (changesServer) R.string.set_change_server else R.string.set_sign_out)
     if (confirmSignOut) {
-        AlertDialog(
+        LockAwareAlertDialog(
             onDismissRequest = { confirmSignOut = false },
             title = {
                 Text(stringResource(if (changesServer) R.string.set_change_server_confirm else R.string.set_sign_out_confirm))
@@ -207,7 +206,7 @@ fun SettingsScreen(vm: AppViewModel, session: Session) {
     }
 
     if (showCertificate) {
-        AlertDialog(
+        LockAwareAlertDialog(
             onDismissRequest = { showCertificate = false },
             icon = { Icon(Icons.Outlined.Verified, contentDescription = null) },
             title = { Text(stringResource(R.string.set_trusted_certificate)) },
@@ -281,7 +280,7 @@ private fun AuthHistory(vm: AppViewModel) {
     )
     if (open) {
         val entries = vm.authHistory.entries
-        AlertDialog(
+        LockAwareAlertDialog(
             onDismissRequest = { open = false },
             title = { Text(stringResource(R.string.auth_history)) },
             text = {

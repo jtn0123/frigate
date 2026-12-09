@@ -4,7 +4,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Clear
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
@@ -19,6 +18,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.ui.LockAwareAlertDialog
 
 @Composable
 internal fun ObjectFilter(camera: String, objects: Set<String>, dismiss: () -> Unit, save: (Set<String>) -> Unit) {
@@ -28,7 +28,7 @@ internal fun ObjectFilter(camera: String, objects: Set<String>, dismiss: () -> U
         keyboard?.hide()
         save(text.split(',').map(String::trim).filter(String::isNotEmpty).toSet())
     }
-    AlertDialog(
+    LockAwareAlertDialog(
         onDismissRequest = dismiss,
         title = { Text(stringResource(R.string.alert_filter_title, camera)) },
         text = {
