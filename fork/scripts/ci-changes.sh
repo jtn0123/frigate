@@ -60,11 +60,15 @@ web_re="${shared}|^web/|^docs/static/frigate-api\.yaml$|^fork/(type-ratchet|bund
 # Everything fork/Dockerfile.test and fork/Dockerfile.rootless-test build from,
 # and every source .coveragerc measures. The fork/scripts tests run in the
 # image under coverage too, so a script change needs this suite for Sonar.
-backend_re="${shared}|^fork/(audio_trial|monitoring|benchmarks)/|^(frigate|migrations|docker|testing-scripts)/|^[^/]+\.py$|^(pyproject\.toml|Makefile|\.dockerignore)$|^fork/(Dockerfile\.(test|rootless-test)|runtime-base\.env|requirements-dev\.lock|requirements-runtime-[a-z0-9]+\.lock)$|^fork/scripts/[^/]+\.py$|^docs/static/frigate-api\.yaml$|^\.github/workflows/fork-(build|concurrency)-benchmark\.yml$"
-# The light job also checks the ledger: test_ledger.py validates the row files
-# against FORK.md's table, so a row or a FORK.md edit needs it, and only it (I69).
-# Its locks gate audits the web and root npm locks, so a lock change needs it (F29).
-py_re="${backend_re}|^fork/ledger/|^FORK\.md$|^fork/mypy\.ini$|^(web/)?package-lock\.json$"
+backend_re="${shared}|^fork/(audio_trial|monitoring|benchmarks)/|^(frigate|migrations|docker|testing-scripts)/|^[^/]+\.py$|^(pyproject\.toml|Makefile|\.dockerignore)$|^fork/(Dockerfile\.(test|rootless-test)|runtime-base\.env|requirements-dev\.lock|requirements-runtime-[a-z0-9]+\.lock)$|^fork/scripts/[^/]+\.py$|^docs/static/frigate-api\.yaml$|^\.github/workflows/fork-(build|concurrency)-benchmark\.yml$|^fork/android/app/src/test/resources/contract/"
+# The light job also runs fork/scripts/test_*.py: test_ledger.py validates the
+# ledger rows, FORK.md and fork/compat/, test_build_scripts.py checks the
+# release VM and LOCAL-CI.md, test_fork_workflows.py checks fork workflows and
+# actions, test_download_security.py checks .devcontainer/post_create.sh,
+# test_android_scripts.py checks the Android catalog/settings/outdated.sh, and
+# the locks gate audits the web/root npm locks and Android verification
+# metadata (I69, F29, D99, F33).
+py_re="${backend_re}|^fork/(ledger|compat|release-vm)/|^fork/LOCAL-CI\.md$|^FORK\.md$|^fork/mypy\.ini$|^(web/)?package-lock\.json$|^fork/android/(gradle/(verification-metadata\.xml|libs\.versions\.toml)|settings\.gradle\.kts|scripts/outdated\.sh)$|^\.github/workflows/fork-.*\.yml$|^\.github/actions/fork-|^\.devcontainer/post_create\.sh$"
 # Sonar reads every file except its exclusions (fork/android/**, images) and
 # has no Markdown analyzer, so a change made only of those gives the scan, and
 # the coverage it needs, nothing to judge (I69).

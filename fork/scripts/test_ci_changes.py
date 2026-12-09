@@ -212,6 +212,20 @@ class TestCiChanges(unittest.TestCase):
             outputs(web=True, python=True, backend=False, coverage=True),
         )
 
+    def test_android_verification_metadata_runs_the_lock_audit(self):
+        # F33: the locks gate audits fork/android/gradle/verification-metadata.xml
+        # with osv-scanner, alongside the Android gate.
+        self.assertEqual(
+            jobs_for("fork/android/gradle/verification-metadata.xml"),
+            outputs(
+                web=False,
+                python=True,
+                backend=False,
+                coverage=False,
+                android=True,
+            ),
+        )
+
     def test_a_ledger_row_runs_only_the_light_python_job(self):
         # I69: test_ledger.py runs in Python - Lint with the whole checkout;
         # the backend image adds nothing a row can break.
@@ -240,7 +254,7 @@ class TestCiChanges(unittest.TestCase):
     def test_a_file_sonar_reads_runs_the_coverage_suites(self):
         # Neither web nor backend, but Sonar analyzes it, and Sonar needs both
         # coverage reports from the same revision.
-        for path in ("docs/src/pages/index.js", ".github/workflows/fork-android.yml"):
+        for path in ("docs/src/pages/index.js", ".github/workflows/ci.yml"):
             with self.subTest(path=path):
                 self.assertEqual(
                     jobs_for(path),
@@ -249,9 +263,41 @@ class TestCiChanges(unittest.TestCase):
                         python=False,
                         backend=False,
                         coverage=True,
-                        android=path.endswith("fork-android.yml"),
                     ),
                 )
+
+    def test_files_checked_by_script_tests_run_the_light_python_job(self):
+        # D99: test_ledger.py, test_build_scripts.py, test_fork_workflows.py,
+        # test_download_security.py and test_android_scripts.py inspect these
+        # paths, so edits must select the python job (without triggering
+        # backend Docker builds) and run gate_scripts in make check-fast.
+        gate = check_pattern("scripts_gates")
+        cases = (
+            ("fork/compat/I10.md", False, False, False),
+            ("fork/LOCAL-CI.md", False, False, False),
+            ("fork/release-vm/frigate-release.yaml", True, False, False),
+            (".github/workflows/fork-build.yml", True, False, False),
+            (".github/workflows/fork-android.yml", True, True, False),
+            (".github/actions/fork-custom/action.yml", True, False, False),
+            (".devcontainer/post_create.sh", True, False, False),
+            ("fork/android/gradle/libs.versions.toml", False, True, True),
+            ("fork/android/settings.gradle.kts", False, True, False),
+            ("fork/android/scripts/outdated.sh", False, True, False),
+        )
+        for path, coverage, android, android_device in cases:
+            with self.subTest(path=path):
+                self.assertEqual(
+                    jobs_for(path),
+                    outputs(
+                        web=False,
+                        python=True,
+                        backend=False,
+                        coverage=coverage,
+                        android=android,
+                        android_device=android_device,
+                    ),
+                )
+                self.assertTrue(matches(path, gate))
 
     def test_the_coverage_floor_runs_everything(self):
         # sonar-coverage-check.py holds both reports to this file.
@@ -318,17 +364,62 @@ class TestCiChanges(unittest.TestCase):
                 self.assertTrue(matches(path, gate))
 
     def test_fast_mode_runs_the_scripts_tests_for_shell_scripts_and_ledgers(self):
-        # I67: test_ci_changes.py tests the shell gates and test_ledger.py the
-        # rows, so changing either alone must still run the scripts tests
+        # I67, D99: gate_scripts validates shell gates, ledger/compat rows,
+        # build scripts, workflows, release VM docs, and lock/coverage configs.
         gate = check_pattern("scripts_gates")
         for path in (
             "fork/scripts/ci-changes.sh",
             "fork/scripts/ledger.py",
             "fork/ledger/B10.md",
+            "FORK.md",
+            "fork/compat/I10.md",
+            "fork/release-vm/frigate-release.yaml",
+            "fork/LOCAL-CI.md",
+            "docker/main/build_nginx.sh",
+            "docker/rocm/Dockerfile",
+            ".github/workflows/fork-build.yml",
+            ".github/actions/fork-web-setup/action.yml",
+            ".devcontainer/post_create.sh",
+            "fork/runtime-base.env",
+            "fork/audit-exceptions.json",
+            "fork/coverage-floor.json",
+            "fork/sonar-token.env",
+            "fork/requirements-dev.lock",
+            "fork/audio_trial/requirements.txt",
         ):
             with self.subTest(path=path):
                 self.assertTrue(matches(path, gate))
         self.assertFalse(matches("fork/README.md", gate))
+
+    def test_android_contract_files_run_the_backend_and_android_suites(self):
+        # I184: Dockerfile.test copies fork/android/app/src/test/resources/contract/
+        # for test_http_fork_viewer_contract.py, so contract edits must run the
+        # server suite as well as Android, in CI and in make check-fast.
+        gate = check_pattern("py_gates")
+        for path in (
+            "fork/android/app/src/test/resources/contract/requests.json",
+            "fork/android/app/src/test/resources/contract/replies/review.json",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(
+                    jobs_for(path),
+                    outputs(
+                        web=False,
+                        python=True,
+                        backend=True,
+                        coverage=True,
+                        android=True,
+                    ),
+                )
+                self.assertTrue(matches(path, gate))
+        other = "fork/android/app/src/test/resources/other.json"
+        self.assertFalse(matches(other, gate))
+        self.assertEqual(
+            jobs_for(other),
+            outputs(
+                web=False, python=False, backend=False, coverage=False, android=True
+            ),
+        )
 
     def test_web_sources_run_the_web_suites_only(self):
         self.assertEqual(

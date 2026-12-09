@@ -5,7 +5,7 @@
 #   fork/scripts/wt.sh <name>    # make wt NAME=<name>
 #
 # node_modules is an APFS clone of the main clone's copy when both lockfiles
-# match (copy-on-write, so it takes almost no disk); otherwise npm ci.
+# and web/patches match (copy-on-write, so it takes almost no disk); otherwise npm ci.
 # Ports come from 4190-4299 (PLAN.md hands out 4185-4188 by hand) and are
 # written to web/.e2e-port, which `make e2e` and `make check` read.
 set -euo pipefail
@@ -39,15 +39,25 @@ if ! port="$(python3 "$script_dir/e2e-port.py" --worktree "$dir")"; then
 fi
 echo "e2e port  $port (web/.e2e-port)"
 
+patches_match() {
+  if [[ -d "$main/web/patches" && -d "$dir/web/patches" ]]; then
+    diff -rq "$main/web/patches" "$dir/web/patches" >/dev/null 2>&1
+  else
+    [[ ! -e "$main/web/patches" && ! -e "$dir/web/patches" ]]
+  fi
+}
+
 start=$SECONDS
-if [[ -d "$main/web/node_modules" ]] && cmp -s "$main/web/package-lock.json" "$dir/web/package-lock.json" \
+if [[ -d "$main/web/node_modules" ]] \
+  && cmp -s "$main/web/package-lock.json" "$dir/web/package-lock.json" \
+  && patches_match \
   && cp -cR "$main/web/node_modules" "$dir/web/node_modules" 2>/dev/null; then
   echo "deps      cloned from $main/web/node_modules in $((SECONDS - start))s"
 else
   rm -rf "$dir/web/node_modules"
   # Same install as CI (.github/actions/fork-web-setup): no dependency
   # lifecycle scripts, then the app's own patch-package postinstall.
-  (cd "$dir/web" && npm ci --ignore-scripts --no-audit --no-fund && npm run -s postinstall)
+  (cd "$dir/web" && npm ci --ignore-scripts --no-audit --no-fund && npm run -s --if-present postinstall)
   echo "deps      npm ci in $((SECONDS - start))s"
 fi
 

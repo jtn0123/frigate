@@ -437,6 +437,47 @@ def needs_run(statuses: list[dict[str, object]], now: float) -> bool:
     return True
 
 
+def web_install_digest(web_dir: Path) -> str:
+    """Hash everything that determines web/node_modules contents.
+
+    Covers the lockfile, the package.json postinstall command, and every file
+    under web/patches/ (relative path and content) so patch edits, renames,
+    additions, and deletions all invalidate the cached install.
+    """
+    digest = hashlib.sha256(b"web-install-ignore-scripts-v1\0")
+
+    def feed(label: str, data: bytes) -> None:
+        digest.update(label.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(str(len(data)).encode("ascii"))
+        digest.update(b"\0")
+        digest.update(data)
+        digest.update(b"\0")
+
+    feed("package-lock.json", (web_dir / "package-lock.json").read_bytes())
+
+    package_json = web_dir / "package.json"
+    postinstall = ""
+    if package_json.is_file():
+        data = json.loads(package_json.read_text(encoding="utf-8"))
+        scripts = data.get("scripts")
+        if isinstance(scripts, dict) and isinstance(scripts.get("postinstall"), str):
+            postinstall = scripts["postinstall"]
+    feed("postinstall", postinstall.encode("utf-8"))
+
+    patches_dir = web_dir / "patches"
+    if patches_dir.is_dir():
+        patch_files = sorted(
+            (path for path in patches_dir.rglob("*") if path.is_file()),
+            key=lambda path: path.relative_to(patches_dir).as_posix(),
+        )
+        for path in patch_files:
+            rel = path.relative_to(patches_dir).as_posix()
+            feed(f"patches/{rel}", path.read_bytes())
+
+    return digest.hexdigest()
+
+
 class Runner:
     """Runs targets in the CI worktree and posts their statuses."""
 
@@ -617,16 +658,29 @@ class Runner:
         return True
 
     def install_web(self, log: Path) -> int:
-        """Runs npm ci when web/package-lock.json changed since the last install."""
-        lock = self.worktree / "web" / "package-lock.json"
-        digest = hashlib.sha256(lock.read_bytes()).hexdigest()
-        stamp = self.worktree / "web" / "node_modules" / ".local-ci-lock"
+        """Installs web deps without dependency lifecycle scripts when inputs changed."""
+        web_dir = self.worktree / "web"
+        try:
+            digest = web_install_digest(web_dir)
+        except (OSError, ValueError) as err:
+            with log.open("a") as out:
+                out.write(f"install_web: failed to hash web install inputs: {err}\n")
+            return 1
+        stamp = web_dir / "node_modules" / ".local-ci-lock"
         if stamp.exists() and stamp.read_text().strip() == digest:
             return 0
         rc = self.logged(
-            ["npm", "ci", "--no-audit", "--no-fund"], log, cwd=self.worktree / "web"
+            ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
+            log,
+            cwd=web_dir,
+        )
+        if rc != 0:
+            return rc
+        rc = self.logged(
+            ["npm", "run", "-s", "--if-present", "postinstall"], log, cwd=web_dir
         )
         if rc == 0:
+            stamp.parent.mkdir(parents=True, exist_ok=True)
             stamp.write_text(digest)
         return rc
 

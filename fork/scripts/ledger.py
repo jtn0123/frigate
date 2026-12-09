@@ -18,12 +18,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent.parent
 LEDGER = ROOT / "FORK.md"
 ROW_DIR = ROOT / "fork" / "ledger"
+RESERVED_DIR = ROW_DIR / "reserved"
 COMPAT_DIR = ROOT / "fork" / "compat"
 HEADER = "| ID | Area | Files | Why | Upstream PR |"
 DIVIDER = "|----|------|-------|-----|-------------|"
 COLUMNS = 5
 
-_ID = re.compile(r"^([A-Z]+)(\d+)$")
+_ID = re.compile(r"^([A-Z]+)([1-9]\d*)$")
 # FORK.md's older rows are not uniform (one has no closing pipe, two carry a
 # note after the ID), so its table is read by the ID that opens the first
 # cell. The strict checks are for the row files.
@@ -113,18 +114,61 @@ def sort_key(row_id: str) -> tuple[str, int]:
     return match.group(1), int(match.group(2))
 
 
-def check(
-    ledger_text: str, row_files: dict[str, str], compat_files: dict[str, str]
+def check_reserved_file(
+    name: str, text: str, taken: set[str], row_ids: set[str]
 ) -> list[str]:
-    """Validate ledger rows and their optional compatibility notes.
+    """Return what is wrong with one reservation file under fork/ledger/reserved.
+
+    Args:
+        name: File name, such as "A11.md"
+        text: The file's contents (one summary line)
+        taken: IDs that FORK.md's table already defines
+        row_ids: IDs that fork/ledger/<ID>.md row files define
+
+    Returns:
+        One message per problem
+    """
+    stem = name.removesuffix(".md")
+    if not name.endswith(".md") or not _ID.match(stem):
+        return [f"fork/ledger/reserved/{name}: name it <ID>.md, such as B10.md"]
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    problems = []
+    if len(lines) != 1:
+        problems.append(
+            f"fork/ledger/reserved/{name}: expected exactly one summary line, "
+            f"found {len(lines)}"
+        )
+    if stem in row_ids:
+        problems.append(
+            f"fork/ledger/{stem}.md: {stem} is still reserved at "
+            f"fork/ledger/reserved/{name}; delete it in the same commit when "
+            "closing that item"
+        )
+    elif stem in taken:
+        problems.append(
+            f"fork/ledger/reserved/{name}: {stem} is already defined in FORK.md; "
+            "delete this reservation file"
+        )
+    return problems
+
+
+def check(
+    ledger_text: str,
+    row_files: dict[str, str],
+    compat_files: dict[str, str],
+    reserved_files: dict[str, str] | None = None,
+) -> list[str]:
+    """Validate ledger rows, optional compatibility notes, and reserved IDs.
 
     Args:
         ledger_text: Contents of FORK.md
         row_files: File name to contents, for everything in fork/ledger
         compat_files: File name to contents, for notes in fork/compat
+        reserved_files: File name to contents under fork/ledger/reserved, or
+            None if the directory is missing
 
     Returns:
-        One message per problem, in file name order
+        One message per problem
     """
     taken = table_ids(ledger_text)
     problems = []
@@ -138,6 +182,16 @@ def check(
             )
         if not body.strip():
             problems.append(f"fork/compat/{name}: compatibility note is empty")
+    if reserved_files is None:
+        problems.append("fork/ledger/reserved: directory is missing")
+    else:
+        row_ids = {
+            name.removesuffix(".md") for name in row_files if name.endswith(".md")
+        }
+        for name in sorted(reserved_files):
+            problems.extend(
+                check_reserved_file(name, reserved_files[name], taken, row_ids)
+            )
     return problems
 
 
@@ -179,12 +233,16 @@ def main(argv: list[str]) -> int:
     row_files = read_row_files()
     if argv == ["--check"]:
         compat_files = read_row_files(COMPAT_DIR)
-        problems = check(ledger_text, row_files, compat_files)
+        reserved_files = read_row_files(RESERVED_DIR) if RESERVED_DIR.is_dir() else None
+        problems = check(ledger_text, row_files, compat_files, reserved_files)
         for problem in problems:
             print(problem)
         if not problems:
+            reserved_count = len(reserved_files) if reserved_files is not None else 0
             print(
-                f"{len(row_files)} ledger row file(s) and {len(compat_files)} compatibility note(s) are valid"
+                f"{len(row_files)} ledger row file(s), "
+                f"{len(compat_files)} compatibility note(s) and "
+                f"{reserved_count} reserved ID(s) are valid"
             )
         return 1 if problems else 0
     if argv:
