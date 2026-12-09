@@ -449,6 +449,9 @@ def pushed_image(release: Plan, output: Path) -> str:
     return f"{release.image}@{digest}"
 
 
+MAX_ERROR_OUTPUT = 4000
+
+
 def _decode_output(stream: str | bytes | None) -> str:
     """Return stripped text from a subprocess stdout/stderr field, if present."""
     if isinstance(stream, bytes):
@@ -458,17 +461,24 @@ def _decode_output(stream: str | bytes | None) -> str:
     return ""
 
 
+def _tail_output(text: str, limit: int = MAX_ERROR_OUTPUT) -> str:
+    """Keep the tail of captured command output so large failures stay readable."""
+    if len(text) <= limit:
+        return text
+    return "... (truncated)\n" + text[-limit:]
+
+
 def _safe_cosign_stderr(stderr: str | bytes | None, key: str) -> str:
     """Return cosign stderr on failure with any secret material removed."""
     text = _decode_output(stderr)
     if not text or "PRIVATE KEY" in text:
         return ""
     password = os.environ.get("COSIGN_PASSWORD", "")
-    if password:
+    if len(password) >= 4:
         text = text.replace(password, "<redacted>")
     if "PRIVATE KEY" in key or "://" in key:
         text = text.replace(key, "<cosign-key>")
-    return text
+    return _tail_output(text)
 
 
 def sign(image: str) -> None:
@@ -635,7 +645,7 @@ def main(argv: list[str] | None = None) -> int:
             headline += f"; logs: {failed_build_dir}"
         detail = _decode_output(error.stderr) or _decode_output(error.stdout)
         if detail:
-            print(f"{headline}\n{detail}", file=sys.stderr)
+            print(f"{headline}\n{_tail_output(detail)}", file=sys.stderr)
         else:
             print(headline, file=sys.stderr)
         return 1

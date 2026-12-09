@@ -534,6 +534,7 @@ class TestSupplyChain(unittest.TestCase):
     def test_cosign_failure_surfaces_stderr_without_leaking_secrets(self):
         cases = (
             ("Error: unauthorized", "", "Error: unauthorized", None),
+            ("Error: unauthorized", "a", "Error: unauthorized", "<redacted>"),
             (
                 "Error: wrong password supersecret-pass",
                 "supersecret-pass",
@@ -782,6 +783,18 @@ class TestMain(unittest.TestCase):
                 output = self.output.getvalue()
                 self.assertIn(expected, output)
                 self.assertNotIn("logs:", output)
+
+    def test_long_command_failure_output_is_capped_to_tail(self):
+        prefix = "EARLY-MARKER-" + ("x" * (release_local.MAX_ERROR_OUTPUT + 500))
+        tail = "FINAL-REAL-ERROR"
+        self.steps.publish.side_effect = subprocess.CalledProcessError(
+            1, ["gh", "api"], output=f"{prefix}\n{tail}\n", stderr=""
+        )
+        self.assertEqual(self.main(a_plan()), 1)
+        output = self.output.getvalue()
+        self.assertIn("... (truncated)", output)
+        self.assertIn(tail, output)
+        self.assertNotIn("EARLY-MARKER-", output)
 
     def test_git_rev_parse_failure_is_caught_and_reports_stderr(self):
         error = subprocess.CalledProcessError(
