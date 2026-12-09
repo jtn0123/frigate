@@ -64,36 +64,6 @@ class TimelineReviewOutageTest {
     @After
     fun tearDown() = scope.cancel()
 
-    private fun reviewJson(id: String, start: Long) =
-        """{"id":"$id","camera":"driveway","start_time":$start,"end_time":${start + 15},
-            "has_been_reviewed":false,"severity":"alert","thumb_path":"/media/frigate/clips/review/$id.webp",
-            "data":{"objects":["person"],"zones":[],"audio":[]}}"""
-
-    private fun openSocket(socketRef: AtomicReference<WebSocket?>) = object : WebSocketListener() {
-        override fun onOpen(webSocket: WebSocket, response: Response) {
-            socketRef.set(webSocket)
-        }
-
-        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-            webSocket.close(code, null)
-        }
-    }
-
-    private fun confirmFeedOutage(
-        vm: AppViewModel,
-        socket: AtomicReference<WebSocket?>,
-        wsAttempts: AtomicInteger,
-        expectedSignal: Int,
-    ) {
-        val beforeDrop = wsAttempts.get()
-        socket.get()?.close(1001, "paused")
-        compose.awaitMain { !vm.feed.connected }
-        compose.mainClock.advanceTimeBy(2_500)
-        compose.awaitMain { wsAttempts.get() >= beforeDrop + 1 }
-        compose.mainClock.advanceTimeBy(4_500)
-        compose.awaitMain { vm.feed.outageSignal >= expectedSignal }
-    }
-
     @Test
     fun reviewNoticeAppearsPromptlyOnSharedOutageAndRecoversAutomatically() {
         val now = System.currentTimeMillis() / 1000
@@ -118,7 +88,7 @@ class TimelineReviewOutageTest {
 
         // Server goes down while user stays on Review (no 60 s poll wait and no manual refresh).
         down.set(true)
-        confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
+        compose.confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
         compose.awaitText("Can't reach Frigate")
         compose.onAllNodesWithText("Can't reach Frigate").assertCountEquals(1)
         compose.onAllNodesWithText("Retry").assertCountEquals(1)
@@ -175,7 +145,7 @@ class TimelineReviewOutageTest {
         // If only /ws fails while HTTP still answers 200 OK, the confirming config read runs and clears without a false alarm.
         val configsBeforeDrop = configCalls.get()
         wsDown.set(true)
-        confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
+        compose.confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
         compose.awaitMain(what = "silent confirming config read finishes") {
             configCalls.get() > configsBeforeDrop && !vm.startup.reading && vm.cameraStatus.cachedAt == null
         }
@@ -187,13 +157,6 @@ class TimelineReviewOutageTest {
         compose.awaitText("Couldn't update", substring = true)
         compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
         compose.onAllNodesWithText("Retry").assertCountEquals(1)
-    }
-
-    private fun coverageJson(now: Long): String {
-        val from = now - 7000
-        val to = now - 5000
-        return """{"spans":[{"start_time":$from,"end_time":$to,"streams":["main"]}],"codecs_compatible":true,""" +
-            """"timelines":{"auto":[{"start_time":$from,"end_time":$to,"duration":2000000}],"main":[],"sub":[]}}"""
     }
 
     private fun showTimelineApp(
@@ -253,7 +216,7 @@ class TimelineReviewOutageTest {
 
         // Server goes down: shared outage confirmation fires on the virtual clock without waiting for VOD to time out.
         down.set(true)
-        confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
+        compose.confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
         compose.awaitText("Can't reach Frigate")
         compose.onAllNodesWithText("Can't reach Frigate").assertCountEquals(1)
         compose.onAllNodesWithText("Retry").assertCountEquals(1)

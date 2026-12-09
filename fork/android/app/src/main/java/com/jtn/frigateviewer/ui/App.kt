@@ -172,6 +172,10 @@ private fun SignedIn(vm: AppViewModel, session: Session) {
             }
         }
     }
+    val reportCameraOutage = vm.hasUnreachableCameraLoad && vm.allowAutomaticRouteChecks
+    LaunchedEffect(vm, reportCameraOutage) {
+        if (reportCameraOutage) vm.remoteAccess?.outage?.reportUnreachable()
+    }
 
     val snackbar = remember { SnackbarHostState() }
     val res = LocalResources.current

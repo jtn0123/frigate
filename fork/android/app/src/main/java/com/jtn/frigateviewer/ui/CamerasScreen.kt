@@ -97,31 +97,6 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
             vm.snapshots.reloadAll()
         }
         val serverUnreachable = vm.remoteAccess?.unreachable == true || vm.hasUnreachableCameraLoad
-        val unconfirmedTimeout = vm.isUnconfirmedCameraTimeout
-        val confirmOutage: () -> Unit = {
-            val needsConfirm = !serverUnreachable && (vm.cameraStatus.cachedAt == null || vm.isUnconfirmedCameraTimeout)
-            if (needsConfirm && !vm.cameraStatus.refreshing && !vm.startup.reading) {
-                if (unconfirmedTimeout || vm.remoteAccess?.outage?.reportUnreachable() == null) {
-                    vm.refreshCamerasSilently()
-                }
-            }
-        }
-        LaunchedEffect(vm.feed.outageSignal) {
-            if (vm.feed.consumeOutageSignal()) confirmOutage()
-        }
-        val lastConnected = remember(vm) { ConnectedState(vm.feed.connected) }
-        LaunchedEffect(vm, vm.feed.connected) {
-            val reconnected = vm.feed.connected && !lastConnected.value
-            lastConnected.value = vm.feed.connected
-            if (vm.feed.connected) {
-                val recovering = vm.cameraStatus.cachedAt != null || vm.remoteAccess?.unreachable == true || vm.cameras is Remote.Failed
-                if (reconnected && !vm.hasUnreachableCameraLoad) vm.remoteAccess?.outage?.clear()
-                val shouldRecover = recovering && (reconnected || vm.feed.reconnectedSinceOutage)
-                if (shouldRecover && vm.remoteAccess?.outage?.reportReachable() == null) {
-                    vm.refreshCamerasSilently()
-                }
-            }
-        }
         TabSheet(scrollable = vm.cameras == rejected && vm.remoteAccess?.unreachable == true) {
             if (showCameraRemoteHelp(vm, onRetry = retryAll)) return@TabSheet
             RemoteContent(vm.cameras, onRetry = retryAll, placeholder = { CameraGridSkeleton(columns) }) { list ->
@@ -160,7 +135,7 @@ fun CamerasScreen(vm: AppViewModel, session: Session) {
                             LaunchedEffect(picturesUnreachable) {
                                 if (picturesUnreachable) {
                                     hadUnreachablePictures = true
-                                    confirmOutage()
+                                    vm.confirmOutage()
                                 } else if (hadUnreachablePictures) {
                                     hadUnreachablePictures = false
                                     if (!vm.hasUnreachableCameraLoad) {

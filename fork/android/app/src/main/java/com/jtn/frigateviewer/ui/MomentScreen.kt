@@ -204,7 +204,7 @@ internal fun MomentVideo(
     }
     val readyPosition = (offset as? Remote.Ready)?.value
     if (vm != null && readyPosition == null) {
-        ObserveSharedOutage(vm) {
+        OnOutageRecovered(vm) {
             val sharedCleared = vm.remoteAccess?.unreachable != true && !vm.hasUnreachableGridLoad
             if (sharedCleared) {
                 when {

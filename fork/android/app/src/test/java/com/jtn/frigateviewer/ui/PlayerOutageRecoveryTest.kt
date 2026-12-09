@@ -80,35 +80,6 @@ class PlayerOutageRecoveryTest {
     @After
     fun tearDown() = scope.cancel()
 
-    private fun reviewJson() =
-        """[{"id":"e1","camera":"driveway","start_time":${fixedNow - 300},"end_time":${fixedNow - 154},
-            "has_been_reviewed":false,"severity":"alert","thumb_path":"/media/frigate/clips/review/e1.webp",
-            "data":{"objects":["person"],"zones":[],"audio":[]}}]"""
-
-    private fun openSocket(socketRef: AtomicReference<WebSocket?>) = object : WebSocketListener() {
-        override fun onOpen(webSocket: WebSocket, response: Response) {
-            socketRef.set(webSocket)
-        }
-
-        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-            webSocket.close(code, null)
-        }
-    }
-
-    private fun confirmFeedOutage(
-        vm: AppViewModel,
-        socket: AtomicReference<WebSocket?>,
-        wsAttempts: AtomicInteger,
-    ) {
-        val beforeDrop = wsAttempts.get()
-        socket.get()?.close(1001, "paused")
-        compose.awaitMain { !vm.feed.connected }
-        compose.mainClock.advanceTimeBy(2_500)
-        compose.awaitMain { wsAttempts.get() >= beforeDrop + 1 }
-        compose.mainClock.advanceTimeBy(4_500)
-        compose.awaitMain { vm.feed.outageSignal >= 1 }
-    }
-
     private fun advanceReconnect(vm: AppViewModel) {
         repeat(6) {
             if (vm.feed.connected && vm.cameraStatus.cachedAt == null) return
@@ -168,7 +139,14 @@ class PlayerOutageRecoveryTest {
         vodAttempts: AtomicInteger,
     ): MockResponse? = when {
         request.url.encodedPath == "/api/fork/app/config" -> if (down.get()) json("{}", 502) else json(singleCamera)
-        request.url.encodedPath == "/api/review" -> if (down.get()) json("{}", 502) else json(reviewJson())
+        request.url.encodedPath == "/api/review" -> if (down.get()) {
+            json(
+                "{}",
+                502,
+            )
+        } else {
+            json("[${reviewJson("e1", fixedNow - 300, duration = 146L)}]")
+        }
         request.url.encodedPath.startsWith("/vod/") -> {
             vodAttempts.incrementAndGet()
             if (down.get()) json("{}", 502) else MockResponse.Builder().onResponseStart(SocketEffect.Stall).build()
@@ -208,7 +186,7 @@ class PlayerOutageRecoveryTest {
             harness.positionMs = 0L
             harness.notifyError(http502Error())
         }
-        confirmFeedOutage(vm, socket, wsAttempts)
+        compose.confirmFeedOutage(vm, socket, wsAttempts)
         compose.awaitText("Can't reach Frigate")
 
         // Frigate returns: latched outage error recovers automatically at 50 s without tapping Retry.
@@ -251,7 +229,7 @@ class PlayerOutageRecoveryTest {
             harness.state = Player.STATE_IDLE
             harness.notifyError(http502Error())
         }
-        confirmFeedOutage(vm, socket, wsAttempts)
+        compose.confirmFeedOutage(vm, socket, wsAttempts)
         compose.awaitText("Can't reach Frigate")
 
         // Server returns: clears notice and prepares at 40 s while staying paused (playWhenReady == false).
@@ -289,7 +267,7 @@ class PlayerOutageRecoveryTest {
             compose.awaitMain { firstStarted.count == 0L }
 
             down.set(true)
-            confirmFeedOutage(vm, socket, wsAttempts)
+            compose.confirmFeedOutage(vm, socket, wsAttempts)
             compose.awaitText("Can't reach Frigate")
             down.set(false)
             advanceReconnect(vm)
@@ -323,7 +301,7 @@ class PlayerOutageRecoveryTest {
             compose.awaitMain { firstStarted.count == 0L }
 
             down.set(true)
-            confirmFeedOutage(vm, socket, wsAttempts)
+            compose.confirmFeedOutage(vm, socket, wsAttempts)
             compose.awaitText("Can't reach Frigate")
             down.set(false)
             advanceReconnect(vm)
@@ -363,7 +341,14 @@ class PlayerOutageRecoveryTest {
                     configCalls.incrementAndGet()
                     if (down.get()) json("{}", 503) else json(singleCamera)
                 }
-                request.url.encodedPath == "/api/review" -> if (down.get()) json("{}", 503) else json(reviewJson())
+                request.url.encodedPath == "/api/review" -> if (down.get()) {
+                    json(
+                        "{}",
+                        503,
+                    )
+                } else {
+                    json("[${reviewJson("e1", fixedNow - 300, duration = 146L)}]")
+                }
                 request.url.encodedPath == "/api/version" -> json("0.18.3")
                 request.url.encodedPath.startsWith("/vod/") -> {
                     vodAttempts.incrementAndGet()
@@ -450,7 +435,7 @@ class PlayerOutageRecoveryTest {
         val checksBeforeOutage = route.checkedWithTunnel.size
         down.set(true)
         route.reach = Reach.NOT_DIRECT
-        confirmFeedOutage(vm, socket, wsAttempts)
+        compose.confirmFeedOutage(vm, socket, wsAttempts)
         compose.awaitMain {
             remote.status == TunnelStatus.ExternalUnavailable &&
                 vm.cameraStatus.cachedAt != null &&

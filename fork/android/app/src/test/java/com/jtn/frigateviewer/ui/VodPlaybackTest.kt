@@ -470,6 +470,201 @@ class VodPlaybackTest {
         }
     }
 
+    @Test
+    fun positionLoopPausesInTheBackgroundAndResumesInForeground() {
+        val url = serverRule.server.url("/vod/loop/index.m3u8").toString()
+        val session = Session(ServerSettings(baseUrl = serverRule.server.url("/").toString()), onTokenRenewed = {})
+        val positions = mutableListOf<Long>()
+        var fakePosition = 1_000L
+        compose.setContent {
+            CompositionLocalProvider(
+                LocalLifecycleOwner provides owner,
+                LocalPlayerFactory provides { builder ->
+                    val real = builder.build()
+                    object : ExoPlayer by real {
+                        override fun getPlaybackState() = Player.STATE_READY
+                        override fun getPlayWhenReady() = true
+                        override fun getCurrentPosition() = fakePosition
+                    }.also(players::add)
+                },
+            ) {
+                rememberVodPlayback(session, url, onPosition = { positions += it })
+            }
+        }
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(600)
+        compose.waitForIdle()
+        assertTrue("Position loop ticks while STARTED: $positions", positions.size >= 2)
+
+        background()
+        val countBeforeBackground = positions.size
+        fakePosition = 5_000L
+        compose.mainClock.advanceTimeBy(2_000)
+        compose.waitForIdle()
+        assertEquals("Position loop must pause while stopped in background", countBeforeBackground, positions.size)
+
+        foreground()
+        compose.mainClock.advanceTimeBy(600)
+        compose.waitForIdle()
+        assertTrue("Position loop resumes on STARTED", positions.size > countBeforeBackground)
+        assertEquals(5_000L, positions.last())
+    }
+
+    @Test
+    fun endedCallbackFiresOncePerEndedTransitionAcrossRealisticBackgroundRoundTripAndRewind() {
+        val url = serverRule.server.url("/vod/ended/index.m3u8").toString()
+        val session = Session(ServerSettings(baseUrl = serverRule.server.url("/").toString()), onTokenRenewed = {})
+        var endedCount = 0
+        lateinit var harness: FakeEndedPlayer
+        compose.setContent {
+            CompositionLocalProvider(
+                LocalLifecycleOwner provides owner,
+                LocalPlayerFactory provides { builder ->
+                    FakeEndedPlayer(builder.build()).also {
+                        harness = it
+                        players.add(it.player)
+                    }.player
+                },
+            ) {
+                rememberVodPlayback(session, url, onEnded = { endedCount++ })
+            }
+        }
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(300)
+        compose.waitForIdle()
+        assertEquals(0, endedCount)
+
+        // Reaching STATE_ENDED fires onEnded exactly once across multiple 250 ms ticks.
+        compose.runOnIdle { harness.transitionTo(Player.STATE_ENDED) }
+        compose.mainClock.advanceTimeBy(1_500)
+        compose.waitForIdle()
+        assertEquals("onEnded must fire once per ended transition", 1, endedCount)
+
+        // Realistic background round trip: ON_STOP stops player to IDLE, ON_START seeks/prepares
+        // through BUFFERING (with at least one 250 ms tick during BUFFERING) and settles back at ENDED.
+        background()
+        assertEquals(Player.STATE_IDLE, harness.state)
+        assertFalse(harness.playWhenReady)
+
+        foreground()
+        assertEquals(Player.STATE_BUFFERING, harness.state)
+        assertTrue(harness.playWhenReady)
+        compose.mainClock.advanceTimeBy(400)
+        compose.waitForIdle()
+        compose.runOnIdle { harness.transitionTo(Player.STATE_ENDED) }
+        compose.mainClock.advanceTimeBy(600)
+        compose.waitForIdle()
+        assertEquals("Returning on an already-ended clip must not re-fire onEnded", 1, endedCount)
+
+        // Rewinding back to READY and ending again fires onEnded a second time.
+        compose.runOnIdle { harness.transitionTo(Player.STATE_READY) }
+        compose.mainClock.advanceTimeBy(300)
+        compose.waitForIdle()
+        compose.runOnIdle { harness.transitionTo(Player.STATE_ENDED) }
+        compose.mainClock.advanceTimeBy(600)
+        compose.waitForIdle()
+        assertEquals("Reaching the end again after rewind fires onEnded once more", 2, endedCount)
+    }
+
+    @Test
+    fun seekLandingOnEndedWithoutPassingThroughReadyRearmsEndedCallback() {
+        val url = serverRule.server.url("/vod/seek-end/index.m3u8").toString()
+        val session = Session(ServerSettings(baseUrl = serverRule.server.url("/").toString()), onTokenRenewed = {})
+        var endedCount = 0
+        lateinit var harness: FakeEndedPlayer
+        compose.setContent {
+            CompositionLocalProvider(
+                LocalLifecycleOwner provides owner,
+                LocalPlayerFactory provides { builder ->
+                    FakeEndedPlayer(builder.build()).also {
+                        harness = it
+                        players.add(it.player)
+                    }.player
+                },
+            ) {
+                rememberVodPlayback(session, url, onEnded = { endedCount++ })
+            }
+        }
+        compose.waitForIdle()
+
+        compose.runOnIdle { harness.transitionTo(Player.STATE_ENDED) }
+        compose.mainClock.advanceTimeBy(300)
+        compose.waitForIdle()
+        assertEquals(1, endedCount)
+
+        // User seek from ENDED goes ENDED -> BUFFERING -> ENDED synchronously (never passing through READY).
+        compose.runOnIdle {
+            harness.notifySeek(30_000L)
+            harness.transitionTo(Player.STATE_BUFFERING)
+            harness.transitionTo(Player.STATE_ENDED)
+        }
+        compose.mainClock.advanceTimeBy(600)
+        compose.waitForIdle()
+        assertEquals("Seek landing at end without READY must re-arm onEnded once", 2, endedCount)
+    }
+
+    private class FakeEndedPlayer(private val real: ExoPlayer) {
+        private val listeners = mutableListOf<Player.Listener>()
+        var state: Int = Player.STATE_READY
+            private set
+        var playWhenReady: Boolean = true
+            private set
+
+        val player: ExoPlayer = object : ExoPlayer by real {
+            override fun addListener(listener: Player.Listener) {
+                listeners += listener
+                real.addListener(listener)
+            }
+
+            override fun removeListener(listener: Player.Listener) {
+                listeners -= listener
+                real.removeListener(listener)
+            }
+
+            override fun getPlaybackState(): Int = this@FakeEndedPlayer.state
+
+            override fun getPlayWhenReady(): Boolean = this@FakeEndedPlayer.playWhenReady
+
+            override fun hasNextMediaItem() = false
+
+            override fun setPlayWhenReady(playWhenReady: Boolean) {
+                val changed = this@FakeEndedPlayer.playWhenReady != playWhenReady
+                this@FakeEndedPlayer.playWhenReady = playWhenReady
+                if (changed) {
+                    listeners.toList().forEach {
+                        it.onPlayWhenReadyChanged(playWhenReady, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+                    }
+                }
+            }
+
+            override fun play() {
+                setPlayWhenReady(true)
+            }
+
+            override fun stop() {
+                transitionTo(Player.STATE_IDLE)
+            }
+
+            override fun prepare() {
+                transitionTo(Player.STATE_BUFFERING)
+            }
+
+            override fun seekTo(positionMs: Long) {
+                notifySeek(positionMs)
+            }
+        }
+
+        fun transitionTo(nextState: Int) {
+            state = nextState
+            listeners.toList().forEach { it.onPlaybackStateChanged(nextState) }
+        }
+
+        fun notifySeek(positionMs: Long) {
+            val info = Player.PositionInfo(null, 0, null, null, 0, positionMs, positionMs, -1, -1)
+            listeners.toList().forEach { it.onPositionDiscontinuity(info, info, Player.DISCONTINUITY_REASON_SEEK) }
+        }
+    }
+
     private fun findPlayerView(root: View): PlayerView? = when (root) {
         is PlayerView -> root
         is ViewGroup -> (0 until root.childCount).firstNotNullOfOrNull { findPlayerView(root.getChildAt(it)) }

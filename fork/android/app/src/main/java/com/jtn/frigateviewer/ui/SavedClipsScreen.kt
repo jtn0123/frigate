@@ -113,8 +113,11 @@ internal fun SavedClipsScreen(vm: AppViewModel, session: Session, playingId: Str
             }
         }
     }
-    LaunchedEffect(api, list, scroll) {
-        snapshotFlow { list.wantsOlder && scroll.nearEnd() }.collect { wanted -> if (wanted) launch { list.loadOlder(api) } }
+    LaunchedEffect(api, list, scroll, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            snapshotFlow { list.wantsOlder && scroll.nearEnd(list.rows.size) }
+                .collect { wanted -> if (wanted) launch { list.loadOlder(api) } }
+        }
     }
     Column(Modifier.fillMaxSize().background(Palette.Chrome)) {
         DetailHeader(stringResource(R.string.saved_clips), onBack = vm.nav::back) {
@@ -218,15 +221,16 @@ internal fun LoadingLine(text: String, modifier: Modifier = Modifier) {
 }
 
 /** The last rows are showing, so the next page is wanted before the list runs out. */
-private fun LazyListState.nearEnd(): Boolean {
+private fun LazyListState.nearEnd(rowCount: Int): Boolean {
     val info = layoutInfo
-    val last = info.visibleItemsInfo.lastOrNull()?.index ?: return false
-    return last >= info.totalItemsCount - LOAD_AHEAD_ROWS
+    val last = info.visibleItemsInfo.lastOrNull()
+    return isNearSavedClipsEnd(
+        totalItemsCount = info.totalItemsCount,
+        lastVisibleIndex = last?.index,
+        lastVisibleKey = last?.key,
+        rowCount = rowCount,
+    )
 }
-
-/** How many rows from the end of the list the next page is read. */
-private const val LOAD_AHEAD_ROWS = 5
-private const val OLDER_KEY = "older"
 
 internal fun Failure.deleteMessage() = when (this) {
     Failure.Forbidden, is Failure.Refused -> uiText(R.string.clips_delete_forbidden)
@@ -426,7 +430,7 @@ private fun SavedClipPlayer(vm: AppViewModel, session: Session, id: String, copy
                 }
             }
         }
-        ObserveSharedOutage(vm) {
+        OnOutageRecovered(vm) {
             val sharedCleared = vm.remoteAccess?.unreachable != true && !vm.hasUnreachableGridLoad
             if (sharedCleared) {
                 when {

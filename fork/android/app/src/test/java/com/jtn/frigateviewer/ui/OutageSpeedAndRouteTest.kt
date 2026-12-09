@@ -113,7 +113,7 @@ class OutageSpeedAndRouteTest {
         val latch = CountDownLatch(1)
         holdConfirm.set(latch)
         down.set(true)
-        confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
+        compose.confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
         try {
             assertTrue("Confirmation config read should start", confirmReached.await(5, TimeUnit.SECONDS))
             compose.runOnIdle {
@@ -186,7 +186,11 @@ class OutageSpeedAndRouteTest {
                 else -> json("{}")
             }
         }
-        val (vm, remote, route) = appWithRemote("single-timeout.preferences_pb", externalVpn = true)
+        val (vm, remote, route) = compose.appWithRemote(
+            server.server.url("/").toString(),
+            File(temp.root, "single-timeout.preferences_pb"),
+            scope,
+        )
         compose.awaitMain { vm.startup.confirmed != null && remote.status == TunnelStatus.Home }
         compose.awaitMain { vm.feed.connected }
         compose.onNodeWithText("PERSON +1", useUnmergedTree = true).assertIsDisplayed()
@@ -247,7 +251,11 @@ class OutageSpeedAndRouteTest {
                 else -> json("{}")
             }
         }
-        val (vm, remote, route) = appWithRemote("stale-timeout-ping.preferences_pb", externalVpn = true)
+        val (vm, remote, route) = compose.appWithRemote(
+            server.server.url("/").toString(),
+            File(temp.root, "stale-timeout-ping.preferences_pb"),
+            scope,
+        )
         compose.awaitMain { vm.startup.confirmed != null && remote.status == TunnelStatus.Home }
         compose.awaitMain { vm.feed.connected }
         val checksBefore = route.checkedWithTunnel.size
@@ -259,7 +267,7 @@ class OutageSpeedAndRouteTest {
         holdConfirm.set(latch)
         wsDown.set(true)
         route.reach = Reach.NOT_DIRECT
-        confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
+        compose.confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
         try {
             assertTrue("Fresh confirming silent read should start", confirmReached.get().await(5, TimeUnit.SECONDS))
             compose.waitForIdle()
@@ -283,7 +291,7 @@ class OutageSpeedAndRouteTest {
         recordStartupTimeout(vm)
         wsDown.set(true)
         configDown.set(true)
-        confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 2)
+        compose.confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 2)
         compose.awaitMain { remote.status == TunnelStatus.ExternalUnavailable }
         compose.awaitText("Can't reach Frigate", substring = true)
         compose.onNodeWithText("Check your VPN connection.").assertIsDisplayed()
@@ -374,7 +382,11 @@ class OutageSpeedAndRouteTest {
                 else -> json("{}")
             }
         }
-        val (vm, remote, route) = appWithRemote("vpn-auto.preferences_pb", externalVpn = true)
+        val (vm, remote, route) = compose.appWithRemote(
+            server.server.url("/").toString(),
+            File(temp.root, "vpn-auto.preferences_pb"),
+            scope,
+        )
         compose.awaitMain { vm.startup.confirmed != null && remote.status == TunnelStatus.Home }
         compose.awaitMain { vm.feed.connected }
         val checksBeforeOutage = route.checkedWithTunnel.size
@@ -439,7 +451,12 @@ class OutageSpeedAndRouteTest {
                 else -> json("{}")
             }
         }
-        val (vm, remote, route) = appWithRemote("picture-disarm.preferences_pb", externalVpn = true, snapshots = Snapshots(clock = { now }))
+        val (vm, remote, route) = compose.appWithRemote(
+            server.server.url("/").toString(),
+            File(temp.root, "picture-disarm.preferences_pb"),
+            scope,
+            RemoteAppOptions(externalVpn = true, snapshots = Snapshots(clock = { now })),
+        )
         compose.awaitMain { vm.startup.confirmed != null && remote.status == TunnelStatus.Home }
         compose.awaitMain { vm.snapshots["front"].frame != null }
         val checksBefore = route.checkedWithTunnel.size
@@ -491,7 +508,12 @@ class OutageSpeedAndRouteTest {
                 else -> json("{}")
             }
         }
-        val (vm, remote, route) = appWithRemote("no-vpn-toggle.preferences_pb", externalVpn = false, initialReach = Reach.NOT_DIRECT)
+        val (vm, remote, route) = compose.appWithRemote(
+            server.server.url("/").toString(),
+            File(temp.root, "no-vpn-toggle.preferences_pb"),
+            scope,
+            RemoteAppOptions(externalVpn = false, initialReach = Reach.NOT_DIRECT),
+        )
         compose.awaitMain { vm.startup.confirmed != null && remote.status == TunnelStatus.NotSetUp }
 
         // 503 means the phone reached home and Frigate itself is down: hide Open WiFiman and VPN hint.
@@ -593,7 +615,11 @@ class OutageSpeedAndRouteTest {
                 else -> json("{}")
             }
         }
-        val (vm, remote, route) = appWithRemote("airplane-layout.preferences_pb", externalVpn = true)
+        val (vm, remote, route) = compose.appWithRemote(
+            server.server.url("/").toString(),
+            File(temp.root, "airplane-layout.preferences_pb"),
+            scope,
+        )
         compose.awaitMain { vm.startup.confirmed != null && remote.status == TunnelStatus.Home }
 
         // Server-down (HTTP 503 on a working route, no WiFiman): icon + text + inline Retry.
@@ -638,49 +664,12 @@ class OutageSpeedAndRouteTest {
         return vm
     }
 
-    private fun confirmFeedOutage(
-        vm: AppViewModel,
-        socket: AtomicReference<WebSocket?>,
-        wsAttempts: AtomicInteger,
-        expectedSignal: Int,
-    ) {
-        val beforeDrop = wsAttempts.get()
-        socket.get()?.close(1001, "server down")
-        compose.awaitMain { !vm.feed.connected }
-        compose.mainClock.advanceTimeBy(2_500)
-        compose.awaitMain { wsAttempts.get() >= beforeDrop + 1 }
-        compose.mainClock.advanceTimeBy(4_500)
-        compose.awaitMain { vm.feed.outageSignal >= expectedSignal }
-    }
-
     private fun recordStartupTimeout(vm: AppViewModel) {
         compose.runOnIdle {
             runBlocking {
                 vm.startup.update(vm.savedSettings, Remote.Failed(Failure.Timeout), null, foreground = true)
             }
         }
-    }
-
-    private fun appWithRemote(
-        fileName: String,
-        externalVpn: Boolean,
-        initialReach: Reach = Reach.DIRECT,
-        snapshots: Snapshots = Snapshots(),
-    ): Triple<AppViewModel, RemoteAccess, FakeRoute> {
-        useDefaultNetwork(networkCapabilities(metered = false))
-        val store = testSettingsStore(File(temp.root, fileName), scope)
-        runBlocking {
-            store.save(ServerSettings(baseUrl = server.server.url("/").toString()))
-            if (externalVpn) store.tunnelPreferences.setExternalVpn(true)
-        }
-        val route = FakeRoute(initialReach)
-        val remote = RemoteAccess(scope, store, FakeBackend(), route, "test.viewer")
-        remote.foreground()
-        val vm = AppViewModel(SavedStateHandle(), store, remoteAccess = remote, snapshots = snapshots).also { model ->
-            scope.coroutineContext.job.invokeOnCompletion { model.viewModelScope.cancel() }
-        }
-        compose.setContent { FrigateTheme { App(vm) } }
-        return Triple(vm, remote, route)
     }
 
     private fun activitySocket(
@@ -698,8 +687,6 @@ class OutageSpeedAndRouteTest {
             webSocket.close(code, null)
         }
     }
-
-    private fun drivewayResponse(): MockResponse = MockResponse.Builder().body(Buffer().write(ScreenshotTest.driveway)).build()
 
     private fun noticeBounds(): Pair<Rect, Rect> {
         compose.awaitText("Can't reach Frigate")

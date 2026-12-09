@@ -577,6 +577,51 @@ class TimelineWindowExtensionTest {
         compose.awaitMain { vm.nav.overlays.lastOrNull() is Overlay.LiveGrid }
     }
 
+    @Test
+    fun tappingPlayAtEndedLiveEdgeRearmsEndedAndContinuesIntoNewFootage() {
+        val clockSeconds = AtomicLong(openedAt)
+        val recordedUntil = AtomicLong(initialEnd)
+        val players = mutableListOf<ExoPlayer>()
+        val playlistWindows = CopyOnWriteArrayList<FrameWindow>()
+        val coverageAfters = CopyOnWriteArrayList<Long>()
+        var rootView: View? = null
+
+        setupLiveTimeline(
+            clockSeconds,
+            recordedUntil,
+            players,
+            playlistWindows,
+            coverageAfters,
+            onRootView = { rootView = it },
+        )
+        val player = players.single()
+        val viewPlayer = checkNotNull(checkNotNull(findPlayerView(checkNotNull(rootView))).player)
+
+        // Reach the live edge while no newer footage exists yet: onEnded fires once and sets stopAtEnd = true.
+        compose.runOnIdle { player.seekTo(player.duration - 100L) }
+        compose.awaitMain(what = "window reaches STATE_ENDED at live edge") {
+            player.playbackState == Player.STATE_ENDED && player.playWhenReady
+        }
+        compose.mainClock.advanceTimeBy(600)
+        compose.waitForIdle()
+        assertFalse("No extension requested before newer footage exists", initialEnd in coverageAfters)
+
+        // Newer footage becomes available so continueAtEnd is true, then Media3's Play button calls
+        // seekToDefaultPosition() + play() on the ForwardingPlayer while playWhenReady is already true.
+        val extendedEnd = initialEnd + MIN_EXTENSION_SECONDS
+        recordedUntil.set(extendedEnd)
+        clockSeconds.set(extendedEnd + LIVE_EDGE_SECONDS)
+        compose.runOnIdle {
+            viewPlayer.seekToDefaultPosition()
+            viewPlayer.play()
+        }
+        compose.awaitMain(what = "tapping Play at ended live edge continues into newer footage") {
+            initialEnd in coverageAfters &&
+                playlistWindows.any { it.start == initialEnd && it.end == extendedEnd } &&
+                player.duration == MIN_EXTENSION_SECONDS * 1000L
+        }
+    }
+
     private fun findPlayerView(root: View): PlayerView? = when (root) {
         is PlayerView -> root
         is ViewGroup -> (0 until root.childCount).firstNotNullOfOrNull { findPlayerView(root.getChildAt(it)) }

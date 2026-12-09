@@ -51,6 +51,13 @@ class SavedClipListTest {
     @Volatile private var holdOlder: CountDownLatch? = null
     private val olderAsked = CountDownLatch(1)
 
+    /** Holds a single export lookup by ID until counted down; [holdSingleEntered] signals arrival. */
+    @Volatile private var holdSingleId: String? = null
+
+    @Volatile private var holdSingle: CountDownLatch? = null
+
+    @Volatile private var holdSingleEntered: CountDownLatch? = null
+
     /** Each export read by ID, by its ID; one not here is not on the server. */
     private val single = ConcurrentHashMap<String, String>()
     private val jobs = ConcurrentHashMap<String, String>()
@@ -72,7 +79,14 @@ class SavedClipListTest {
                 val path = request.url.encodedPath
                 return when {
                     path == "/api/exports" -> page(request)
-                    path.startsWith("/api/exports/") -> single[path.substringAfterLast('/')]?.let { json(it) } ?: json("{}", 404)
+                    path.startsWith("/api/exports/") -> {
+                        val id = path.substringAfterLast('/')
+                        if (id == holdSingleId) {
+                            holdSingleEntered?.countDown()
+                            holdSingle?.await(WAIT_MS, TimeUnit.MILLISECONDS)
+                        }
+                        single[id]?.let { json(it) } ?: json("{}", 404)
+                    }
                     path.startsWith("/api/jobs/export/") -> jobs[path.substringAfterLast('/')]?.let { json(it) } ?: json("{}", 404)
                     else -> json("{}", 404)
                 }
@@ -328,6 +342,98 @@ class SavedClipListTest {
         list.reset()
         assertEquals(Remote.Loading, list.pages)
         assertTrue(list.rows.isEmpty())
+    }
+
+    @Test
+    fun returningWithAShortPageClearsAStaleOlderFailure() = runTest {
+        pageFails = true
+        list.load(api, replace = true)
+        list.loadOlder(api)
+        assertTrue(list.older is Remote.Failed)
+
+        exports = exports.take(3)
+        list.load(api, replace = false)
+        assertEquals(listOf(idOf(0), idOf(1), idOf(2)), ids)
+        assertFalse(list.wantsOlder)
+        assertEquals("A non-replace load that ends paging clears stale older failure", null, list.older)
+    }
+
+    @Test
+    fun returningAfterManyDeletionsAdvancesCursorSoNextPageStillLoads() = runTest {
+        exports = (0 until 250).map { row(it) }
+        list.load(api, replace = true)
+        assertEquals((0 until SAVED_CLIP_PAGE).map(::idOf), ids)
+        assertTrue(list.wantsOlder)
+
+        // Deletions elsewhere push page 1 past the entire old first page (past old cursor at index 99).
+        exports = exports.drop(110)
+        list.load(api, replace = false)
+        assertEquals((110 until 210).map(::idOf), ids)
+        assertTrue(list.wantsOlder)
+
+        // Next page starts after the new page-1 cursor (index 209), loading 210..249 instead of stopping early.
+        list.loadOlder(api)
+        assertEquals((110 until 250).map(::idOf), ids)
+        assertFalse(list.wantsOlder)
+    }
+
+    @Test
+    fun overlappingPollAndAddStartedMergeQueuedWithoutOverwritingNewStarts() = runTest {
+        list.load(api, replace = true)
+        jobs["q1"] = """{"status": "queued"}"""
+        jobs["q2"] = """{"status": "queued"}"""
+        list.addStarted(api, setOf("q1"))
+        assertTrue(list.pending)
+
+        // Hold poll's lookup of q1 while a new export q2 is started and added concurrently.
+        val entered = CountDownLatch(1).also { holdSingleEntered = it }
+        val release = CountDownLatch(1).also { holdSingle = it }
+        holdSingleId = "q1"
+        val polling = launch { list.poll(api) }
+        yield()
+        assertTrue("Poll started checking q1", entered.await(WAIT_MS, TimeUnit.MILLISECONDS))
+
+        list.addStarted(api, setOf("q2"))
+        assertTrue(list.pending)
+
+        // q1 now finishes (no longer queued) and poll completes: q2 must still be queued and followed.
+        single["q1"] = """{"id": "q1", "name": "Q1", "camera": "porch", "date": ${START - 86_400}.0, "in_progress": false,
+            "video_path": "/media/frigate/exports/q1.mp4"}"""
+        jobs.remove("q1")
+        holdSingleId = null
+        release.countDown()
+        polling.join()
+
+        assertTrue("q1 was merged in", "q1" in ids)
+        assertTrue("q2 must remain queued after older poll completes", list.pending)
+
+        // Checking an already-listed clip must not clear unrelated queued IDs either.
+        list.addStarted(api, setOf(idOf(0)))
+        assertTrue("Unrelated addStarted with empty missing must keep q2 queued", list.pending)
+
+        asked.clear()
+        list.poll(api)
+        assertEquals(listOf("/api/exports/q2", "/api/jobs/export/q2"), asked)
+    }
+
+    @Test
+    fun isNearSavedClipsEndGuardsStaleLayoutAndStaleFooter() {
+        assertFalse(isNearSavedClipsEnd(totalItemsCount = 0, lastVisibleIndex = null, lastVisibleKey = null, rowCount = 0))
+        // Stale layout: second page arrived (200 rows) while LazyColumn still has 101 items (100 rows + loading footer).
+        assertFalse(
+            isNearSavedClipsEnd(totalItemsCount = 101, lastVisibleIndex = 99, lastVisibleKey = "old99", rowCount = 200),
+        )
+        // Stale layout with 1-row page where totalItemsCount happens to match rowCount because the footer item is still laid out.
+        assertFalse(
+            isNearSavedClipsEnd(totalItemsCount = 101, lastVisibleIndex = 100, lastVisibleKey = "older", rowCount = 101),
+        )
+        // Caught-up layout without footer: near end triggers, earlier rows do not.
+        assertFalse(
+            isNearSavedClipsEnd(totalItemsCount = 100, lastVisibleIndex = 94, lastVisibleKey = "old94", rowCount = 100),
+        )
+        assertTrue(
+            isNearSavedClipsEnd(totalItemsCount = 100, lastVisibleIndex = 95, lastVisibleKey = "old95", rowCount = 100),
+        )
     }
 
     private companion object {

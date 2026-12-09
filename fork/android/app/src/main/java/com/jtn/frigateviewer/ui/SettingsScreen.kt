@@ -38,7 +38,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -98,7 +97,7 @@ fun SettingsScreen(vm: AppViewModel, session: Session) {
     val settings by session.settingsFlow.collectAsState()
     var showCertificate by rememberSaveable { mutableStateOf(false) }
     val signOut = LocalSessionExit.current ?: confirmedSessionExit(settings.username.isEmpty(), vm::logout)
-    ObserveSettingsOutage(vm, session)
+    PollSettingsOutageRecovery(vm, session)
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(title = stringResource(R.string.set_title), subtitle = null)
         TabSheet {
@@ -222,30 +221,12 @@ fun SettingsScreen(vm: AppViewModel, session: Session) {
 }
 
 /**
- * Keeps Settings' observed outage status current while Settings stays open, using silent camera
- * reads instead of adding automatic route checks.
+ * Polls silently every 15 s while Settings stays open during an outage so the status clears even
+ * while the live feed is in a longer reconnect backoff. Feed outage confirmation and reconnect
+ * recovery are handled by the shared session collector.
  */
 @Composable
-private fun ObserveSettingsOutage(vm: AppViewModel, session: Session) {
-    var handledSignal by remember(vm) { mutableIntStateOf(0) }
-    LaunchedEffect(vm, vm.feed.confirmedOutageSignal) {
-        val signal = vm.feed.confirmedOutageSignal
-        if (signal != 0 && signal != handledSignal) {
-            handledSignal = signal
-            val serverUnreachable = vm.remoteAccess?.unreachable == true || vm.hasUnreachableGridLoad
-            if (!serverUnreachable && !vm.cameraStatus.refreshing && !vm.startup.reading) {
-                vm.refreshCamerasSilently()
-            }
-        }
-    }
-    LaunchedEffect(vm, vm.feed.connected) {
-        if (vm.feed.connected) {
-            val recovering = vm.cameraStatus.cachedAt != null || vm.remoteAccess?.status == TunnelStatus.ExternalUnavailable
-            if (recovering && !vm.cameraStatus.refreshing && !vm.startup.reading) {
-                vm.refreshCamerasSilently()
-            }
-        }
-    }
+private fun PollSettingsOutageRecovery(vm: AppViewModel, session: Session) {
     val remote = vm.remoteAccess
     val showingOutage = remote != null && remote.hasNetwork && (
         remote.status == TunnelStatus.ExternalUnavailable ||

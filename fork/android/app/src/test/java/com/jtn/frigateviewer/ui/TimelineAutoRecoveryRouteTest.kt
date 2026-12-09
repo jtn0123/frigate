@@ -64,64 +64,13 @@ class TimelineAutoRecoveryRouteTest {
     @After
     fun tearDown() = scope.cancel()
 
-    private fun coverageJson(): String {
-        val from = now - 7000
-        val to = now - 5000
-        return """{"spans":[{"start_time":$from,"end_time":$to,"streams":["main"]}],"codecs_compatible":true,""" +
-            """"timelines":{"auto":[{"start_time":$from,"end_time":$to,"duration":2000000}],"main":[],"sub":[]}}"""
-    }
-
-    private fun openSocket(socketRef: AtomicReference<WebSocket?>) = object : WebSocketListener() {
-        override fun onOpen(webSocket: WebSocket, response: Response) {
-            socketRef.set(webSocket)
-        }
-
-        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-            webSocket.close(code, null)
-        }
-    }
-
-    private fun confirmFeedOutage(
-        vm: AppViewModel,
-        socket: AtomicReference<WebSocket?>,
-        wsAttempts: AtomicInteger,
-        expectedSignal: Int,
-    ) {
-        val beforeDrop = wsAttempts.get()
-        socket.get()?.close(1001, "paused")
-        compose.awaitMain { !vm.feed.connected }
-        compose.mainClock.advanceTimeBy(2_500)
-        compose.awaitMain { wsAttempts.get() >= beforeDrop + 1 }
-        compose.mainClock.advanceTimeBy(4_500)
-        compose.awaitMain { vm.feed.outageSignal >= expectedSignal }
-    }
-
-    private fun appWithRemote(
-        fileName: String,
-        players: MutableList<ExoPlayer>,
-    ): Triple<AppViewModel, RemoteAccess, FakeRoute> {
-        useDefaultNetwork(networkCapabilities(metered = false))
-        val store = testSettingsStore(File(temp.root, fileName), scope)
-        runBlocking {
-            store.save(ServerSettings(baseUrl = server.server.url("/").toString()))
-            store.tunnelPreferences.setExternalVpn(true)
-        }
-        val route = FakeRoute(Reach.DIRECT)
-        val remote = RemoteAccess(scope, store, FakeBackend(), route, "test.viewer")
-        remote.foreground()
-        val vm = AppViewModel(SavedStateHandle(), store, remoteAccess = remote).also { model ->
-            scope.coroutineContext.job.invokeOnCompletion { model.viewModelScope.cancel() }
-        }
-        compose.setContent {
+    private fun timelineAppWithRemote(fileName: String, players: MutableList<ExoPlayer>) =
+        compose.appWithRemote(server.server.url("/").toString(), File(temp.root, fileName), scope) { model ->
             CompositionLocalProvider(
                 LocalPlayerFactory provides { it.build().also(players::add) },
                 LocalClock provides { now * 1000 },
-            ) {
-                FrigateTheme { Phone(false) { App(vm) } }
-            }
+            ) { FrigateTheme { Phone(false) { App(model) } } }
         }
-        return Triple(vm, remote, route)
-    }
 
     private fun timelineRoute(
         request: mockwebserver3.RecordedRequest,
@@ -132,7 +81,7 @@ class TimelineAutoRecoveryRouteTest {
     ): MockResponse? = when {
         request.url.encodedPath == "/api/fork/app/config" -> if (down.get()) json("{}", 503) else json(singleCamera)
         request.url.encodedPath == "/api/driveway/recordings/summary" -> json("""[{"day":"$day"}]""")
-        request.url.encodedPath.startsWith("/api/driveway/recordings") -> json(coverageJson())
+        request.url.encodedPath.startsWith("/api/driveway/recordings") -> json(coverageJson(now))
         request.url.encodedPath == "/api/review" -> json("[]")
         request.url.encodedPath == "/api/review/activity/motion" -> json("[]")
         request.url.encodedPath.startsWith("/vod/") -> {
@@ -171,7 +120,7 @@ class TimelineAutoRecoveryRouteTest {
         compose.awaitMain { players.size == 1 && players.single().playbackState == Player.STATE_BUFFERING }
 
         down.set(true)
-        confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
+        compose.confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
         compose.awaitText("Can't reach Frigate")
         compose.awaitMain { players.single().playbackState == Player.STATE_IDLE }
 
@@ -209,7 +158,7 @@ class TimelineAutoRecoveryRouteTest {
             when {
                 request.url.encodedPath == "/api/fork/app/config" -> json(singleCamera)
                 request.url.encodedPath == "/api/driveway/recordings/summary" -> json("""[{"day":"$day"}]""")
-                request.url.encodedPath.startsWith("/api/driveway/recordings") -> json(coverageJson())
+                request.url.encodedPath.startsWith("/api/driveway/recordings") -> json(coverageJson(now))
                 request.url.encodedPath == "/api/review" -> json("[]")
                 request.url.encodedPath == "/api/review/activity/motion" -> json("{}", 504)
                 request.url.encodedPath.startsWith("/vod/") ->
@@ -239,7 +188,7 @@ class TimelineAutoRecoveryRouteTest {
             override fun dispatch(request: mockwebserver3.RecordedRequest) = when {
                 request.url.encodedPath == "/api/fork/app/config" -> if (apiDown.get()) json("{}", 503) else json(singleCamera)
                 request.url.encodedPath == "/api/driveway/recordings/summary" -> json("""[{"day":"$day"}]""")
-                request.url.encodedPath.startsWith("/api/driveway/recordings") -> json(coverageJson())
+                request.url.encodedPath.startsWith("/api/driveway/recordings") -> json(coverageJson(now))
                 request.url.encodedPath == "/api/review" -> json("[]")
                 request.url.encodedPath == "/api/review/activity/motion" -> json("[]")
                 request.url.encodedPath == "/api/version" -> json("0.18.3")
@@ -254,7 +203,7 @@ class TimelineAutoRecoveryRouteTest {
                 else -> json("{}")
             }
         }
-        val (vm, remote, route) = appWithRemote("timeline-route-guard.preferences_pb", players)
+        val (vm, remote, route) = timelineAppWithRemote("timeline-route-guard.preferences_pb", players)
         compose.awaitMain { vm.startup.confirmed != null && remote.status == TunnelStatus.Home && vm.feed.connected }
         compose.runOnIdle { vm.nav.tab = Tab.REVIEW }
         val checksBeforeOutage = route.checkedWithTunnel.size
@@ -263,7 +212,7 @@ class TimelineAutoRecoveryRouteTest {
         wsDown.set(true)
         apiDown.set(true)
         route.reach = Reach.NOT_DIRECT
-        confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
+        compose.confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
         compose.awaitMain { remote.status == TunnelStatus.ExternalUnavailable }
         assertEquals(checksBeforeOutage + 1, route.checkedWithTunnel.size)
 
@@ -303,8 +252,8 @@ class TimelineAutoRecoveryRouteTest {
         val vodBefore = vodAttempts.get()
         apiDown.set(false)
         route.reach = Reach.DIRECT
-        compose.runOnIdle { remote.check() }
-        compose.awaitMain { remote.status == TunnelStatus.Home }
+        val check = compose.runOnIdle { remote.check() }
+        compose.awaitMain { !check.isActive && remote.status == TunnelStatus.Home }
         val checksAfterHome = route.checkedWithTunnel.size
         compose.awaitMain(what = "Timeline auto-restarts when shared state clears") { vodAttempts.get() > vodBefore }
         compose.onNodeWithText("Can't reach Frigate").assertDoesNotExist()
@@ -335,7 +284,7 @@ class TimelineAutoRecoveryRouteTest {
         compose.awaitText("Last 24 hours · All caught up")
 
         down.set(true)
-        confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
+        compose.confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
         compose.awaitText("Can't reach Frigate")
         compose.onAllNodesWithText("Can't reach Frigate", substring = true).assertCountEquals(1)
         compose.onNodeWithText("Last 24 hours").assertIsDisplayed()

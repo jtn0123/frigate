@@ -15,10 +15,12 @@ import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.failureOf
 import java.io.IOException
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** Plain mutable boolean holder for tracking feed connection transitions without snapshot reads. */
-internal class ConnectedState(var value: Boolean)
+/** Snapshot of the live feed's connection state and generation for session-scoped collectors. */
+internal data class FeedConnection(val connected: Boolean, val generation: Int)
 
 /**
  * The server's live feed: what each camera sees right now, new and changed
@@ -79,8 +81,15 @@ class LiveFeed(
     /** True when [signal] was recorded during the currently confirmed outage. */
     internal fun matchesConfirmedOutage(signal: Int): Boolean = outageConfirmed && signal == outageSignal
 
+    private val confirmedOutageState = MutableStateFlow(0)
+    internal val confirmedOutageFlow: StateFlow<Int> get() = confirmedOutageState
+
+    private val connectionState = MutableStateFlow(FeedConnection(connected = false, generation = 0))
+    internal val connectionFlow: StateFlow<FeedConnection> get() = connectionState
+
     private var consecutiveUnreachable = 0
     private var handledOutageSignal = 0
+    private var connectionCount = 0
     private var sessionApi: FrigateApi? = null
     private var inAttempt = false
     private var wokeDuringAttempt = false
@@ -94,6 +103,7 @@ class LiveFeed(
         if (connected) return
         consecutiveUnreachable = 0
         outageConfirmed = false
+        confirmedOutageState.value = 0
         if (inAttempt) {
             wokeDuringAttempt = true
         } else {
@@ -131,8 +141,11 @@ class LiveFeed(
                         wasConnected = true
                         connected = true
                         connectGeneration++
+                        connectionCount++
                         consecutiveUnreachable = 0
                         outageConfirmed = false
+                        confirmedOutageState.value = 0
+                        connectionState.value = FeedConnection(connected = true, generation = connectionCount)
                         handledOutageSignal = outageSignal
                         wokeDuringAttempt = false
                         retryWake.tryReceive()
@@ -156,6 +169,7 @@ class LiveFeed(
                 inAttempt = false
                 activity = emptyMap()
                 connected = false
+                connectionState.value = FeedConnection(connected = false, generation = connectionCount)
                 onCommands(null)
             }
             recordDisconnect(wasConnected, failedUnreachable)
@@ -174,6 +188,8 @@ class LiveFeed(
         connectGeneration = 0
         outageConnectGeneration = 0
         outageConfirmed = false
+        confirmedOutageState.value = 0
+        connectionState.value = FeedConnection(connected = false, generation = connectionCount)
         handledOutageSignal = outageSignal
     }
 
@@ -187,6 +203,7 @@ class LiveFeed(
         if (confirmed && !outageConfirmed) {
             outageConfirmed = true
             outageSignal++
+            confirmedOutageState.value = outageSignal
         }
     }
 
@@ -220,7 +237,7 @@ class LiveFeed(
         activity = activity + (camera to change(activity[camera] ?: CameraActivity()))
     }
 
-    private companion object {
+    internal companion object {
         const val RETRY_MIN_MS = 2_000L
         const val RETRY_MAX_MS = 60_000L
         const val OUTAGE_FAILURES = 2

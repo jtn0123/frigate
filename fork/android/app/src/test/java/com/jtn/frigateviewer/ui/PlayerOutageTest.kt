@@ -80,36 +80,6 @@ class PlayerOutageTest {
     @After
     fun tearDown() = scope.cancel()
 
-    private fun reviewJson(id: String = "e1", start: Long = fixedNow - 300) =
-        """[{"id":"$id","camera":"driveway","start_time":$start,"end_time":${start + 146},
-            "has_been_reviewed":false,"severity":"alert","thumb_path":"/media/frigate/clips/review/$id.webp",
-            "data":{"objects":["person"],"zones":[],"audio":[]}}]"""
-
-    private fun openSocket(socketRef: AtomicReference<WebSocket?>) = object : WebSocketListener() {
-        override fun onOpen(webSocket: WebSocket, response: Response) {
-            socketRef.set(webSocket)
-        }
-
-        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-            webSocket.close(code, null)
-        }
-    }
-
-    private fun confirmFeedOutage(
-        vm: AppViewModel,
-        socket: AtomicReference<WebSocket?>,
-        wsAttempts: AtomicInteger,
-        expectedSignal: Int,
-    ) {
-        val beforeDrop = wsAttempts.get()
-        socket.get()?.close(1001, "paused")
-        compose.awaitMain { !vm.feed.connected }
-        compose.mainClock.advanceTimeBy(2_500)
-        compose.awaitMain { wsAttempts.get() >= beforeDrop + 1 }
-        compose.mainClock.advanceTimeBy(4_500)
-        compose.awaitMain { vm.feed.outageSignal >= expectedSignal }
-    }
-
     private fun findPlayerView(root: View): PlayerView? = when (root) {
         is PlayerView -> root
         is ViewGroup -> (0 until root.childCount).firstNotNullOfOrNull { findPlayerView(root.getChildAt(it)) }
@@ -144,7 +114,14 @@ class PlayerOutageTest {
         vodAttempts: AtomicInteger,
     ): MockResponse? = when {
         request.url.encodedPath == "/api/fork/app/config" -> if (down.get()) json("{}", 503) else json(singleCamera)
-        request.url.encodedPath == "/api/review" -> if (down.get()) json("{}", 503) else json(reviewJson())
+        request.url.encodedPath == "/api/review" -> if (down.get()) {
+            json(
+                "{}",
+                503,
+            )
+        } else {
+            json("[${reviewJson("e1", fixedNow - 300, duration = 146L)}]")
+        }
         request.url.encodedPath.startsWith("/vod/") -> {
             vodAttempts.incrementAndGet()
             MockResponse.Builder().onResponseStart(SocketEffect.Stall).build()
@@ -198,7 +175,7 @@ class PlayerOutageTest {
 
         // Server goes down: shared outage confirmation stops the spinner promptly without waiting 80 s for ExoPlayer.
         down.set(true)
-        confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
+        compose.confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
         compose.awaitText("Can't reach Frigate")
         compose.onAllNodesWithText("Can't reach Frigate").assertCountEquals(1)
         compose.onAllNodesWithText("Retry").assertCountEquals(1)
@@ -247,7 +224,7 @@ class PlayerOutageTest {
         compose.waitForIdle()
 
         down.set(true)
-        confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
+        compose.confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
         compose.awaitText("Can't reach Frigate")
         compose.onAllNodesWithText("Can't reach Frigate").assertCountEquals(1)
         compose.onAllNodesWithText("Retry").assertCountEquals(1)
@@ -293,7 +270,7 @@ class PlayerOutageTest {
         ) { request ->
             when {
                 request.url.encodedPath == "/api/fork/app/config" -> json(singleCamera)
-                request.url.encodedPath == "/api/review" -> json(reviewJson())
+                request.url.encodedPath == "/api/review" -> json("[${reviewJson("e1", fixedNow - 300, duration = 146L)}]")
                 request.url.encodedPath.startsWith("/vod/") ->
                     MockResponse.Builder().onResponseStart(SocketEffect.Stall).build()
                 request.url.encodedPath == "/ws" -> {
@@ -342,7 +319,14 @@ class PlayerOutageTest {
         server.server.dispatcher = object : mockwebserver3.Dispatcher() {
             override fun dispatch(request: mockwebserver3.RecordedRequest) = when {
                 request.url.encodedPath == "/api/fork/app/config" -> if (down.get()) json("{}", 503) else json(singleCamera)
-                request.url.encodedPath == "/api/review" -> if (down.get()) json("{}", 503) else json(reviewJson())
+                request.url.encodedPath == "/api/review" -> if (down.get()) {
+                    json(
+                        "{}",
+                        503,
+                    )
+                } else {
+                    json("[${reviewJson("e1", fixedNow - 300, duration = 146L)}]")
+                }
                 request.url.encodedPath == "/api/version" -> json("0.18.3")
                 request.url.encodedPath.startsWith("/vod/") ->
                     MockResponse.Builder().onResponseStart(SocketEffect.Stall).build()
@@ -371,7 +355,7 @@ class PlayerOutageTest {
         val checksBeforeOutage = route.checkedWithTunnel.size
         down.set(true)
         route.reach = Reach.NOT_DIRECT
-        confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
+        compose.confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
         compose.awaitMain { remote.status == TunnelStatus.ExternalUnavailable }
         compose.awaitText("Can't reach Frigate")
         compose.awaitMain { players.single().playbackState == Player.STATE_IDLE }
@@ -427,7 +411,7 @@ class PlayerOutageTest {
         playThenBuffer(harness, 28_000L)
 
         down.set(true)
-        confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
+        compose.confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
         compose.awaitText("Can't reach Frigate")
         compose.onAllNodesWithText("Can't reach Frigate").assertCountEquals(1)
         compose.onAllNodesWithText("Retry").assertCountEquals(1)
@@ -485,7 +469,7 @@ class PlayerOutageTest {
         compose.awaitMain { players.size == 1 && players.single().playbackState == Player.STATE_BUFFERING }
 
         down.set(true)
-        confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
+        compose.confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
         compose.awaitText("Can't reach Frigate")
         compose.onAllNodesWithText("Can't reach Frigate").assertCountEquals(1)
         compose.onAllNodesWithText("Retry").assertCountEquals(1)

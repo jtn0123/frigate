@@ -126,7 +126,11 @@ class SettingsVpnReviewFixTest {
                 else -> json("{}")
             }
         }
-        val (vm, remote, route) = appWithRemote("settings-slow-poll.preferences_pb", externalVpn = true)
+        val (vm, remote, route) = compose.appWithRemote(
+            server.server.url("/").toString(),
+            File(temp.root, "settings-slow-poll.preferences_pb"),
+            scope,
+        )
         compose.awaitMain { vm.startup.confirmed != null && remote.status == TunnelStatus.Home && vm.feed.connected }
         val checksBeforeOutage = route.checkedWithTunnel.size
 
@@ -135,7 +139,7 @@ class SettingsVpnReviewFixTest {
         compose.runOnIdle { vm.nav.tab = Tab.REVIEW }
         offline.set(true)
         route.reach = Reach.NOT_DIRECT
-        confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
+        compose.confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
         compose.awaitMain { remote.status == TunnelStatus.ExternalUnavailable }
         val after8s = wsAttempts.get()
         compose.mainClock.advanceTimeBy(8_500)
@@ -193,7 +197,11 @@ class SettingsVpnReviewFixTest {
                 else -> json("{}")
             }
         }
-        val (vm, remote, route) = appWithRemote("guard-after-503.preferences_pb", externalVpn = true)
+        val (vm, remote, route) = compose.appWithRemote(
+            server.server.url("/").toString(),
+            File(temp.root, "guard-after-503.preferences_pb"),
+            scope,
+        )
         compose.awaitMain { vm.startup.confirmed != null && remote.status == TunnelStatus.Home && vm.feed.connected }
         val checksBefore = route.checkedWithTunnel.size
 
@@ -217,7 +225,7 @@ class SettingsVpnReviewFixTest {
         // Outage B starts on Settings (no route check while on Settings), then user opens Cameras -> gets its one automatic route check.
         mode.set("offline")
         route.reach = Reach.NOT_DIRECT
-        confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
+        compose.confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
         compose.awaitText("Frigate is unreachable. Check your VPN connection.")
         assertEquals(checksBefore + 1, route.checkedWithTunnel.size)
 
@@ -504,51 +512,5 @@ class SettingsVpnReviewFixTest {
         }
         pump()
         assertTrue("Expected at least $expected, got ${counter.get()}", counter.get() >= expected)
-    }
-
-    private fun openSocket(socketRef: AtomicReference<WebSocket?>) = object : WebSocketListener() {
-        override fun onOpen(webSocket: WebSocket, response: Response) {
-            socketRef.set(webSocket)
-        }
-
-        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-            webSocket.close(code, null)
-        }
-    }
-
-    private fun confirmFeedOutage(
-        vm: AppViewModel,
-        socket: AtomicReference<WebSocket?>,
-        wsAttempts: AtomicInteger,
-        expectedSignal: Int,
-    ) {
-        val beforeDrop = wsAttempts.get()
-        socket.get()?.close(1001, "paused")
-        compose.awaitMain { !vm.feed.connected }
-        compose.mainClock.advanceTimeBy(2_500)
-        compose.awaitMain { wsAttempts.get() >= beforeDrop + 1 }
-        compose.mainClock.advanceTimeBy(4_500)
-        compose.awaitMain { vm.feed.outageSignal >= expectedSignal }
-    }
-
-    private fun appWithRemote(
-        fileName: String,
-        externalVpn: Boolean,
-        initialReach: Reach = Reach.DIRECT,
-    ): Triple<AppViewModel, RemoteAccess, FakeRoute> {
-        useDefaultNetwork(networkCapabilities(metered = false))
-        val store = testSettingsStore(File(temp.root, fileName), scope)
-        runBlocking {
-            store.save(ServerSettings(baseUrl = server.server.url("/").toString()))
-            if (externalVpn) store.tunnelPreferences.setExternalVpn(true)
-        }
-        val route = FakeRoute(initialReach)
-        val remote = RemoteAccess(scope, store, FakeBackend(), route, "test.viewer")
-        remote.foreground()
-        val vm = AppViewModel(SavedStateHandle(), store, remoteAccess = remote).also { model ->
-            scope.coroutineContext.job.invokeOnCompletion { model.viewModelScope.cancel() }
-        }
-        compose.setContent { FrigateTheme { App(vm) } }
-        return Triple(vm, remote, route)
     }
 }

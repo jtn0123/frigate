@@ -96,7 +96,6 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
         val inOutage = vm.hasUnreachableCameraLoad || vm.remoteAccess?.unreachable == true
         if (inOutage && !vm.cameraStatus.refreshing && !vm.startup.reading) vm.refreshCamerasSilently()
     }
-    ObserveSharedOutage(vm)
     val sharedOutage = vm.remoteAccess?.unreachable == true || vm.hasUnreachableCameraLoad
     val unconfirmedListTimeout = source.status.isUnconfirmedTimeout(vm.feed) && !sharedOutage
     val listNotice = store.listNotice(serverUnreachable = sharedOutage)

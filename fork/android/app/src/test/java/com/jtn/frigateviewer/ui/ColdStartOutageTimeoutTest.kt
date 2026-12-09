@@ -100,18 +100,6 @@ class ColdStartOutageTimeoutTest {
 
     private fun stall() = MockResponse.Builder().onResponseStart(SocketEffect.Stall).build()
 
-    private fun drivewayResponse() = MockResponse.Builder().body(Buffer().write(ScreenshotTest.driveway)).build()
-
-    private fun openSocket(): WebSocketListener = object : WebSocketListener() {
-        override fun onOpen(webSocket: WebSocket, response: Response) {
-            activeSocket.set(webSocket)
-        }
-
-        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-            webSocket.close(code, null)
-        }
-    }
-
     private fun prepareCachedStart(name: String, externalVpn: Boolean = true): Triple<AppViewModel, RemoteAccess, FakeRoute> {
         useDefaultNetwork(networkCapabilities(metered = false))
         val store = testSettingsStore(File(temp.root, name), scope)
@@ -179,7 +167,7 @@ class ColdStartOutageTimeoutTest {
                 if (stalled.get()) {
                     MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build()
                 } else {
-                    MockResponse.Builder().webSocketUpgrade(openSocket()).build()
+                    MockResponse.Builder().webSocketUpgrade(openSocket(activeSocket)).build()
                 }
             }
             else -> json("{}")
@@ -299,7 +287,7 @@ class ColdStartOutageTimeoutTest {
                 "/api/review" -> json("[]")
                 "/api/front/latest.jpg" -> drivewayResponse()
                 "/api/version" -> json("0.18.3")
-                "/ws" -> MockResponse.Builder().webSocketUpgrade(openSocket()).build()
+                "/ws" -> MockResponse.Builder().webSocketUpgrade(openSocket(activeSocket)).build()
                 else -> json("{}")
             }
         }
@@ -332,7 +320,7 @@ class ColdStartOutageTimeoutTest {
                 "/api/review" -> json("[]")
                 "/api/front/latest.jpg" -> drivewayResponse()
                 "/api/version" -> json("0.18.3")
-                "/ws" -> MockResponse.Builder().webSocketUpgrade(openSocket()).build()
+                "/ws" -> MockResponse.Builder().webSocketUpgrade(openSocket(activeSocket)).build()
                 else -> json("{}")
             }
         }
