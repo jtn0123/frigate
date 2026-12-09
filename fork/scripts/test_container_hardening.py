@@ -21,7 +21,8 @@ VERIFIED_SCRIPTS = (
     "docker/main/install_memryx.sh",
 )
 # Named, reasoned exceptions for unverified network installs in docker/main/*.sh.
-# Every curl, wget, download_https and git clone must be verified (no exceptions).
+# Every shell-level curl, wget, download_https, git clone, pip install with
+# -r/URL, and inline Python urllib/requests fetch must be verified or listed.
 # Keyed by (repo-relative script path, stripped command line).
 UNPINNED_EXCEPTIONS: dict[tuple[str, str], str] = {
     (
@@ -34,16 +35,32 @@ UNPINNED_EXCEPTIONS: dict[tuple[str, str], str] = {
         "runtime lock."
     ),
 }
+INTEL_KEY_FINGERPRINTS = {
+    "E0258B57D9C442D5DB1855C271740E4DE392BFE3",
+    "4E9EFCDEF82800256C1E7C64B02DB9BD8C321DCB",
+}
 DOCKERFILES = ("docker/main/Dockerfile", "docker/rocm/Dockerfile")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
+GPG_FPR = re.compile(r"[0-9A-F]{40}")
 CHECK = re.compile(r'^echo "(?P<digest>\S+)  (?P<path>\S+)" \| sha256sum -c -$')
+GPG_CHECK = re.compile(r"^gpg --show-keys --with-colons (?P<path>\S+) \| awk -F: '$")
 # a curl or wget invocation, as opposed to the package names in apt-get install
 DOWNLOAD_COMMAND = re.compile(r"(?:^RUN|&&|;|\||\()\s*(?:curl|wget)\s")
-RAW_SHELL_DOWNLOAD = re.compile(r"(?:^|[;&|(]\s*)(?:curl|wget)\s")
-GIT_CLONE = re.compile(r"(?:^|[;&|(]\s*)git\s+clone\b")
+SHELL_COMPOUND = re.compile(r"[;&|`]|(?:\$\()")
+APT_INSTALL_ONLY = re.compile(
+    r"^apt-get\s+(?:-[A-Za-z0-9-]+\s+)*(?:install|build-dep)\b"
+)
+CURL_OR_WGET = re.compile(r"\b(?:curl|wget)\b")
+DOWNLOAD_HELPER_WORD = re.compile(r"\bdownload_https\b")
+DOWNLOAD_HELPER_BODY = "curl --proto '=https' --proto-redir '=https' -fsSL \"$@\""
+GIT_CLONE = re.compile(r"\bgit\s+clone\b")
 GIT_CHECKOUT = re.compile(r'^git\s+checkout\s+"?(?P<ref>[^"\s]+)"?$')
-PIP_REQUIREMENTS_INSTALL = re.compile(r"^pip3?\s+install\b.*\s-r\s")
+PIP_INSTALL = re.compile(r"\b(?:pip3?|python3?\s+-m\s+pip)\s+install\b")
+PIP_REMOTE_OR_REQ = re.compile(r"(?:\s(?:-r|--requirement)(?:\s|=)|https?://|git\+)")
+PYTHON_FETCH = re.compile(
+    r"\b(?:urllib\.request|urllib2|http\.client|requests\.(?:get|post|request|Session))\b"
+)
 LOOKUP = re.compile(r"^\$\{(?P<map>[a-z0-9_]+)\[\$\{(?P<key>[A-Za-z_]+)\}\]\}$")
 VAR_REF = re.compile(r"^\$\{(?P<name>[A-Z0-9_]+)\}$")
 
@@ -53,10 +70,173 @@ def string_vars(text: str) -> dict[str, str]:
     return dict(re.findall(r'^\s*([A-Z0-9_]+)="([^"$`\\]*)"$', text, re.MULTILINE))
 
 
+def joined_text_lines(text: str) -> list[str]:
+    """Split script text with continuation lines joined and stripped."""
+    return [line.strip() for line in text.replace("\\\n", " ").splitlines()]
+
+
 def joined_lines(path: str) -> list[str]:
     """Read a script or Dockerfile with continuation lines joined and stripped."""
-    text = (ROOT / path).read_text().replace("\\\n", " ")
-    return [line.strip() for line in text.splitlines()]
+    return joined_text_lines((ROOT / path).read_text())
+
+
+def _is_pure_apt_install(line: str) -> bool:
+    """True when line is a plain apt-get install/build-dep package list."""
+    code = line.split(" #", 1)[0]
+    return (
+        APT_INSTALL_ONLY.match(code) is not None
+        and SHELL_COMPOUND.search(code) is None
+        and "://" not in code
+    )
+
+
+def _extract_gpg_fingerprints(
+    lines: list[str], start: int
+) -> tuple[str, set[str]] | None:
+    """Parse a gpg --show-keys --with-colons ... | awk block starting at start."""
+    match = GPG_CHECK.match(lines[start])
+    if match is None:
+        return None
+    body_lines: list[str] = []
+    for follow in lines[start + 1 :]:
+        if follow == "'":
+            body = "\n".join(body_lines)
+            if (
+                '$1 == "pub"' in body
+                and '$1 == "sub"' in body
+                and '$1 == "fpr"' in body
+            ):
+                return match["path"], set(GPG_FPR.findall(body))
+            return None
+        body_lines.append(follow)
+    return None
+
+
+def check_script_downloads(
+    path: str,
+    text: str,
+    exceptions: dict[tuple[str, str], str] = UNPINNED_EXCEPTIONS,
+) -> tuple[list[str], int, set[tuple[str, str]]]:
+    """Audit all download/install commands in one shell script.
+
+    Returns (problems, download_count, used_exceptions).
+    """
+    maps = checksum_maps(text)
+    variables = string_vars(text)
+    lines = [
+        line for line in joined_text_lines(text) if line and not line.startswith("#")
+    ]
+    problems: list[str] = []
+    used_exceptions: set[tuple[str, str]] = set()
+    downloads = 0
+
+    for index, line in enumerate(lines):
+        if (path, line) in exceptions:
+            used_exceptions.add((path, line))
+            continue
+
+        if line == "download_https() {":
+            continue
+
+        if (
+            line == DOWNLOAD_HELPER_BODY
+            and index > 0
+            and lines[index - 1] == "download_https() {"
+        ):
+            continue
+
+        if _is_pure_apt_install(line):
+            continue
+
+        if PYTHON_FETCH.search(line):
+            problems.append(f"{path}: unverified inline Python fetch: {line}")
+            continue
+
+        if PIP_INSTALL.search(line) and PIP_REMOTE_OR_REQ.search(line):
+            if "--require-hashes" not in line:
+                problems.append(
+                    f"{path}: pip install must use --require-hashes or be an explicit exception: {line}"
+                )
+            continue
+
+        if GIT_CLONE.search(line):
+            checkout_ref = None
+            for follow in lines[index + 1 : index + 5]:
+                match = GIT_CHECKOUT.match(follow)
+                if match is not None:
+                    checkout_ref = match["ref"]
+                    break
+            if checkout_ref is None:
+                problems.append(
+                    f"{path}: git clone must be followed by a commit-pinned git checkout: {line}"
+                )
+            else:
+                var = VAR_REF.match(checkout_ref)
+                resolved = (
+                    variables.get(var["name"], "") if var is not None else checkout_ref
+                )
+                if not COMMIT_SHA.fullmatch(resolved or ""):
+                    problems.append(
+                        f"{path}: git checkout must pin a 40-hex commit SHA, got {checkout_ref!r}"
+                    )
+            continue
+
+        if DOWNLOAD_HELPER_WORD.search(line):
+            if not line.startswith("download_https ") or SHELL_COMPOUND.search(line):
+                problems.append(
+                    f"{path}: download_https must be a standalone command followed by verification: {line}"
+                )
+                continue
+            downloads += 1
+            if index + 1 >= len(lines):
+                problems.append(
+                    f"{path}: download must be followed by a checksum or fingerprint check: {line}"
+                )
+                continue
+            target = download_target(line)
+            gpg_check = _extract_gpg_fingerprints(lines, index + 1)
+            if gpg_check is not None:
+                checked_path, fingerprints = gpg_check
+                if target is not None and checked_path != target:
+                    problems.append(
+                        f"{path}: gpg fingerprint check targets {checked_path!r}, expected {target!r}"
+                    )
+                if not fingerprints:
+                    problems.append(
+                        f"{path}: gpg fingerprint check must require at least one 40-hex primary fingerprint"
+                    )
+                continue
+            check = CHECK.match(lines[index + 1])
+            if check is None:
+                problems.append(
+                    f"{path}: download must be followed on the next line by sha256sum -c - or gpg fingerprint check: {line}"
+                )
+                continue
+            digest = check["digest"]
+            lookup = LOOKUP.match(digest)
+            var = VAR_REF.match(digest)
+            if lookup is not None:
+                if lookup["map"] not in maps:
+                    problems.append(f"{path}: unknown checksum map {lookup['map']!r}")
+            elif var is not None:
+                if var["name"] not in variables or not DIGEST.fullmatch(
+                    variables[var["name"]]
+                ):
+                    problems.append(
+                        f"{path}: checksum variable {var['name']!r} is missing or not a 64-hex SHA-256"
+                    )
+            elif not DIGEST.fullmatch(digest):
+                problems.append(f"{path}: invalid SHA-256 digest {digest!r}")
+            if target is not None and check["path"] != target:
+                problems.append(
+                    f"{path}: sha256sum check targets {check['path']!r}, expected {target!r}"
+                )
+            continue
+
+        if CURL_OR_WGET.search(line):
+            problems.append(f"{path}: unverified curl/wget command: {line}")
+
+    return problems, downloads, used_exceptions
 
 
 def checksum_maps(text: str) -> dict[str, dict[str, str]]:
@@ -95,103 +275,67 @@ class TestBuildDownloadsArePinned(unittest.TestCase):
 
         for path in all_scripts:
             text = (ROOT / path).read_text()
-            maps = checksum_maps(text)
-            variables = string_vars(text)
-            lines = [
-                line for line in joined_lines(path) if line and not line.startswith("#")
-            ]
-            downloads = 0
-            for index, line in enumerate(lines):
-                if (path, line) in UNPINNED_EXCEPTIONS:
-                    used_exceptions.add((path, line))
-                    continue
-
-                if RAW_SHELL_DOWNLOAD.search(line):
-                    # Only the download_https() helper body may call curl directly.
-                    self.assertEqual(
-                        line,
-                        "curl --proto '=https' --proto-redir '=https' -fsSL \"$@\"",
-                        f"{path}: unverified raw download: {line}",
-                    )
-                    continue
-
-                if GIT_CLONE.search(line):
-                    with self.subTest(path=path, clone=line):
-                        checkout_ref = None
-                        for follow in lines[index + 1 : index + 5]:
-                            match = GIT_CHECKOUT.match(follow)
-                            if match is not None:
-                                checkout_ref = match["ref"]
-                                break
-                        self.assertIsNotNone(
-                            checkout_ref,
-                            f"{path}: git clone must be followed by a commit-pinned git checkout",
-                        )
-                        var = VAR_REF.match(checkout_ref or "")
-                        resolved = (
-                            variables.get(var["name"], "")
-                            if var is not None
-                            else checkout_ref
-                        )
-                        self.assertRegex(
-                            resolved or "",
-                            f"^{COMMIT_SHA.pattern}$",
-                            f"{path}: git checkout must pin a 40-hex commit SHA, got {checkout_ref!r}",
-                        )
-                    continue
-
-                if PIP_REQUIREMENTS_INSTALL.match(line):
-                    with self.subTest(path=path, pip=line):
-                        self.assertIn(
-                            "--require-hashes",
-                            line,
-                            f"{path}: pip -r install must use --require-hashes or be an explicit exception",
-                        )
-                    continue
-
-                if not line.startswith("download_https "):
-                    continue
-                downloads += 1
-                with self.subTest(path=path, download=line):
-                    self.assertLess(
-                        index + 1,
-                        len(lines),
-                        "download must be followed by a sha256sum check",
-                    )
-                    check = CHECK.match(lines[index + 1])
-                    self.assertIsNotNone(check, "the next line must verify it")
-                    digest = check["digest"]
-                    lookup = LOOKUP.match(digest)
-                    var = VAR_REF.match(digest)
-                    if lookup is not None:
-                        self.assertIn(lookup["map"], maps)
-                    elif var is not None:
-                        self.assertIn(var["name"], variables)
-                        self.assertRegex(variables[var["name"]], f"^{DIGEST.pattern}$")
-                    else:
-                        self.assertRegex(digest, f"^{DIGEST.pattern}$")
-                    target = download_target(line)
-                    if target is not None:
-                        self.assertEqual(check["path"], target)
-            if path in VERIFIED_SCRIPTS:
-                with self.subTest(path=path):
+            with self.subTest(path=path):
+                problems, downloads, used = check_script_downloads(path, text)
+                self.assertEqual(problems, [])
+                used_exceptions |= used
+                if path in VERIFIED_SCRIPTS:
                     self.assertGreater(downloads, 0, "no downloads found")
 
         # A stale exception must be removed, not left to excuse a future change.
         self.assertEqual(used_exceptions, set(UNPINNED_EXCEPTIONS))
 
-    def test_intel_graphics_key_digest_matches_across_scripts(self):
-        deps = string_vars((ROOT / "docker/main/install_deps.sh").read_text())
-        media = string_vars(
-            (ROOT / "docker/main/build_intel_media_driver.sh").read_text()
+    def test_download_guard_flags_unverified_mutations(self):
+        mutations = (
+            "if ! curl -fsSL https://example.com/x -o x; then exit 1; fi",
+            'fetch() { curl -fsSL "$@"; }',
+            "env wget -q https://example.com/x",
+            "if true; then wget -q https://example.com/x; fi",
+            "key=$(download_https https://example.com/x)",
+            "if ! download_https --output x https://example.com/x; then exit 1; fi",
+            "cd /tmp && download_https --output x https://example.com/x",
+            "pip3 install https://example.com/x.whl",
+            "python3 -m pip install -r req.txt",
+            "python3 -c \"import urllib.request; urllib.request.urlretrieve('https://example.com/x', 'x')\"",
+            "apt-get install -y curl && curl -fsSL https://example.com/x",
+            "git clone https://example.com/repo.git\ncd repo\ngit checkout v1.0.0",
+            "download_https https://example.com/x.tar.gz | tar -xz",
+            "download_https --output x https://example.com/x",
+            "pip install git+https://example.com/pkg.git",
         )
-        self.assertRegex(
-            deps.get("INTEL_GRAPHICS_GPG_SHA256", ""), f"^{DIGEST.pattern}$"
+        for snippet in mutations:
+            with self.subTest(snippet=snippet):
+                script = (
+                    "#!/bin/bash\nset -euxo pipefail\n"
+                    f"download_https() {{\n    {DOWNLOAD_HELPER_BODY}\n}}\n"
+                    f"{snippet}\n"
+                )
+                problems, _downloads, _used = check_script_downloads(
+                    "docker/main/synthetic.sh", script, exceptions={}
+                )
+                self.assertTrue(problems, f"Guard failed to flag: {snippet}")
+
+    def test_intel_graphics_key_fingerprints_match_across_scripts(self):
+        scripts = (
+            "docker/main/install_deps.sh",
+            "docker/main/build_intel_media_driver.sh",
         )
-        self.assertEqual(
-            deps["INTEL_GRAPHICS_GPG_SHA256"],
-            media.get("INTEL_GRAPHICS_GPG_SHA256"),
-        )
+        for path in scripts:
+            with self.subTest(path=path):
+                lines = [
+                    line
+                    for line in joined_lines(path)
+                    if line and not line.startswith("#")
+                ]
+                found = [
+                    result
+                    for index in range(len(lines))
+                    if (result := _extract_gpg_fingerprints(lines, index)) is not None
+                ]
+                self.assertEqual(
+                    found,
+                    [("/tmp/intel-graphics.key", INTEL_KEY_FINGERPRINTS)],
+                )
 
     def test_checksum_maps_hold_only_sha256_digests(self):
         for path in VERIFIED_SCRIPTS:

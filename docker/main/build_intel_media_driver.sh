@@ -18,10 +18,6 @@ MEDIA_DRIVER_VERSION="intel-media-25.2.6"
 MEDIA_DRIVER_SHA256="ba0f124c8e08e0675725f9631b7b1b1c371944b31b7a58a62d2c99338e7ce230"
 GMMLIB_VERSION="intel-gmmlib-22.7.2"
 GMMLIB_SHA256="36f2ff2b59158d1253a33d735f4e35a1b5740c4751818bdaa222b8ddf96ee881"
-# SHA-256 of Intel's apt signing key (GPG primary fingerprints
-# E0258B57D9C442D5DB1855C271740E4DE392BFE3 and
-# 4E9EFCDEF82800256C1E7C64B02DB9BD8C321DCB); update if Intel rotates it.
-INTEL_GRAPHICS_GPG_SHA256="2a75e2fc92645f63d39190100969e3b6fe2417b8c9ff0f0bc91951e6d8198888"
 
 apt-get -qq update
 apt-get -qq install -y curl wget gnupg ca-certificates cmake g++ make pkg-config
@@ -29,7 +25,12 @@ apt-get -qq install -y curl wget gnupg ca-certificates cmake g++ make pkg-config
 # Use Intel's jammy repo for newer libva-dev (2.22) which provides the
 # VVC/VVC-decode headers required by media-driver 25.x
 download_https --output /tmp/intel-graphics.key https://repositories.intel.com/gpu/intel-graphics.key
-echo "${INTEL_GRAPHICS_GPG_SHA256}  /tmp/intel-graphics.key" | sha256sum -c -
+gpg --show-keys --with-colons /tmp/intel-graphics.key | awk -F: '
+    $1 == "pub" { want = 1; next }
+    $1 == "sub" { want = 0; next }
+    $1 == "fpr" { if (want) { seen[$10] = 1; want = 0 } }
+    END { exit !(seen["E0258B57D9C442D5DB1855C271740E4DE392BFE3"] * seen["4E9EFCDEF82800256C1E7C64B02DB9BD8C321DCB"]) }
+'
 gpg --yes --dearmor --output /usr/share/keyrings/intel-graphics.gpg /tmp/intel-graphics.key
 rm -f /tmp/intel-graphics.key
 echo "deb [arch=amd64 signed-by=/usr/share/keyrings/intel-graphics.gpg] https://repositories.intel.com/gpu/ubuntu jammy client" > /etc/apt/sources.list.d/intel-gpu-jammy.list
