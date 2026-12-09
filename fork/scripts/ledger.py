@@ -18,10 +18,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent.parent
 LEDGER = ROOT / "FORK.md"
 ROW_DIR = ROOT / "fork" / "ledger"
+RESERVED_FILE = ROW_DIR / "RESERVED.md"
 COMPAT_DIR = ROOT / "fork" / "compat"
 HEADER = "| ID | Area | Files | Why | Upstream PR |"
 DIVIDER = "|----|------|-------|-----|-------------|"
 COLUMNS = 5
+RESERVED_HEADER = "| ID | Summary |"
+RESERVED_DIVIDER = "|----|---------|"
+RESERVED_COLUMNS = 2
+NON_ROW_FILES = frozenset({"README.md", "RESERVED.md"})
 
 _ID = re.compile(r"^([A-Z]+)(\d+)$")
 # FORK.md's older rows are not uniform (one has no closing pipe, two carry a
@@ -113,18 +118,97 @@ def sort_key(row_id: str) -> tuple[str, int]:
     return match.group(1), int(match.group(2))
 
 
+def parse_reserved(text: str) -> tuple[dict[str, str], list[str]]:
+    """Parse fork/ledger/RESERVED.md and return (id -> summary, problems).
+
+    Args:
+        text: Contents of fork/ledger/RESERVED.md
+
+    Returns:
+        A mapping of reserved IDs to their summaries and a list of format
+        problems (empty when valid)
+    """
+    lines = text.splitlines()
+    header_index = None
+    for index, line in enumerate(lines):
+        if line.strip() == RESERVED_HEADER:
+            header_index = index
+            break
+    if header_index is None:
+        return {}, [
+            f"fork/ledger/RESERVED.md: missing table header {RESERVED_HEADER!r}"
+        ]
+    divider_index = header_index + 1
+    if divider_index >= len(lines):
+        return {}, ["fork/ledger/RESERVED.md: missing table divider row"]
+    try:
+        divider_cells = split_row(lines[divider_index])
+    except ValueError as err:
+        return {}, [f"fork/ledger/RESERVED.md: line {divider_index + 1}: {err}"]
+    if len(divider_cells) != RESERVED_COLUMNS or not all(
+        re.fullmatch(r"-+", cell) for cell in divider_cells
+    ):
+        return {}, [
+            f"fork/ledger/RESERVED.md: line {divider_index + 1}: "
+            f"expected divider row {RESERVED_DIVIDER!r}"
+        ]
+
+    reserved: dict[str, str] = {}
+    problems: list[str] = []
+    for offset, raw in enumerate(lines[divider_index + 1 :], start=divider_index + 2):
+        stripped = raw.strip()
+        if not stripped:
+            continue
+        try:
+            cells = split_row(stripped)
+        except ValueError as err:
+            problems.append(f"fork/ledger/RESERVED.md: line {offset}: {err}")
+            continue
+        if len(cells) != RESERVED_COLUMNS:
+            problems.append(
+                f"fork/ledger/RESERVED.md: line {offset}: "
+                f"expected {RESERVED_COLUMNS} cells, found {len(cells)} "
+                "(write a literal pipe as \\|)"
+            )
+            continue
+        row_id, summary = cells
+        if not _ID.match(row_id):
+            problems.append(
+                f"fork/ledger/RESERVED.md: line {offset}: "
+                f"{row_id!r} is not a valid ledger ID"
+            )
+            continue
+        if not summary:
+            problems.append(
+                f"fork/ledger/RESERVED.md: line {offset}: {row_id} is missing a summary"
+            )
+            continue
+        if row_id in reserved:
+            problems.append(
+                f"fork/ledger/RESERVED.md: line {offset}: "
+                f"duplicate reserved ID {row_id}"
+            )
+            continue
+        reserved[row_id] = summary
+    return reserved, problems
+
+
 def check(
-    ledger_text: str, row_files: dict[str, str], compat_files: dict[str, str]
+    ledger_text: str,
+    row_files: dict[str, str],
+    compat_files: dict[str, str],
+    reserved_text: str | None = None,
 ) -> list[str]:
-    """Validate ledger rows and their optional compatibility notes.
+    """Validate ledger rows, optional compatibility notes, and reserved IDs.
 
     Args:
         ledger_text: Contents of FORK.md
         row_files: File name to contents, for everything in fork/ledger
         compat_files: File name to contents, for notes in fork/compat
+        reserved_text: Optional contents of fork/ledger/RESERVED.md
 
     Returns:
-        One message per problem, in file name order
+        One message per problem
     """
     taken = table_ids(ledger_text)
     problems = []
@@ -138,6 +222,24 @@ def check(
             )
         if not body.strip():
             problems.append(f"fork/compat/{name}: compatibility note is empty")
+    if reserved_text is not None:
+        reserved, reserved_problems = parse_reserved(reserved_text)
+        problems.extend(reserved_problems)
+        row_ids = {
+            name.removesuffix(".md") for name in row_files if name.endswith(".md")
+        }
+        for row_id in sorted(reserved, key=sort_key):
+            if row_id in row_ids:
+                problems.append(
+                    f"fork/ledger/{row_id}.md: {row_id} is still listed in "
+                    "fork/ledger/RESERVED.md; remove its line there in the same "
+                    "commit when closing that item"
+                )
+            elif row_id in taken:
+                problems.append(
+                    f"fork/ledger/RESERVED.md: {row_id} is already defined in "
+                    "FORK.md; remove it from RESERVED.md"
+                )
     return problems
 
 
@@ -163,13 +265,13 @@ def render(ledger_text: str, row_files: dict[str, str]) -> str:
 
 
 def read_row_files(directory: Path = ROW_DIR) -> dict[str, str]:
-    """Return file name to contents for the row files (README.md excluded)."""
+    """Return file name to contents for the row files (non-row docs excluded)."""
     if not directory.is_dir():
         return {}
     return {
         path.name: path.read_text(encoding="utf-8")
         for path in sorted(directory.iterdir())
-        if path.is_file() and path.name != "README.md"
+        if path.is_file() and path.name not in NON_ROW_FILES
     }
 
 
@@ -179,12 +281,21 @@ def main(argv: list[str]) -> int:
     row_files = read_row_files()
     if argv == ["--check"]:
         compat_files = read_row_files(COMPAT_DIR)
-        problems = check(ledger_text, row_files, compat_files)
+        if RESERVED_FILE.is_file():
+            reserved_text = RESERVED_FILE.read_text(encoding="utf-8")
+            reserved_ids, _ = parse_reserved(reserved_text)
+            problems = check(ledger_text, row_files, compat_files, reserved_text)
+        else:
+            reserved_ids = {}
+            problems = check(ledger_text, row_files, compat_files)
+            problems.append("fork/ledger/RESERVED.md: file is missing")
         for problem in problems:
             print(problem)
         if not problems:
             print(
-                f"{len(row_files)} ledger row file(s) and {len(compat_files)} compatibility note(s) are valid"
+                f"{len(row_files)} ledger row file(s), "
+                f"{len(compat_files)} compatibility note(s) and "
+                f"{len(reserved_ids)} reserved ID(s) are valid"
             )
         return 1 if problems else 0
     if argv:
