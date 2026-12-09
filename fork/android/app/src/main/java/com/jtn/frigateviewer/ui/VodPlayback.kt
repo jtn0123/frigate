@@ -604,6 +604,9 @@ internal class SharedOutageControl(
     val active: Boolean get() = raw && !dismissed
 }
 
+/** Plain holder for tracking an active retry coroutine without snapshot recompositions. */
+private class ActiveJobHolder(var job: Job? = null)
+
 @Composable
 internal fun rememberSharedOutageControl(
     vm: AppViewModel?,
@@ -612,24 +615,22 @@ internal fun rememberSharedOutageControl(
 ): SharedOutageControl {
     val raw = vm != null && (vm.remoteAccess?.unreachable == true || vm.hasUnreachableGridLoad)
     var dismissed by remember(vm) { mutableStateOf(false) }
-    var retryJob by remember(vm) { mutableStateOf<Job?>(null) }
+    val retryJob = remember(vm) { ActiveJobHolder() }
     val retryScope = rememberCoroutineScope()
     val retry: () -> Unit = {
-        if (retryJob?.isActive != true) {
-            onRetryStart?.invoke()
-            if (vm != null && raw) {
-                dismissed = true
-                retryJob = retryScope.launch {
-                    try {
-                        val jobs = listOfNotNull(
-                            vm.remoteAccess?.takeIf { it.unreachable }?.check(reusePending = true),
-                            if (vm.hasUnreachableCameraLoad) vm.refreshCamerasSilently() else null,
-                            if (vm.hasUnreachableReviewLoad) vm.reviewStore.refresh(session.api) else null,
-                        )
-                        jobs.forEach { it.join() }
-                    } finally {
-                        dismissed = false
-                    }
+        onRetryStart?.invoke()
+        if (vm != null && raw && retryJob.job?.isActive != true) {
+            dismissed = true
+            retryJob.job = retryScope.launch {
+                try {
+                    val jobs = listOfNotNull(
+                        vm.remoteAccess?.takeIf { it.unreachable }?.check(reusePending = true),
+                        if (vm.hasUnreachableCameraLoad) vm.refreshCamerasSilently() else null,
+                        if (vm.hasUnreachableReviewLoad) vm.reviewStore.refresh(session.api) else null,
+                    )
+                    jobs.forEach { it.join() }
+                } finally {
+                    dismissed = false
                 }
             }
         }

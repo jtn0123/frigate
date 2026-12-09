@@ -345,7 +345,7 @@ class VodAndOutageDecisionsTest {
             val whileRunning = requireNotNull(harness.controlRef.get())
             assertTrue("Outage notice stays dismissed while retry is running", whileRunning.dismissed)
             assertFalse(whileRunning.active)
-            assertEquals("Second quick tap must not invoke onRetryStart twice", 1, harness.retryStarts.get())
+            assertEquals("Screen's own onRetryStart still runs while shared retry is in flight", 2, harness.retryStarts.get())
             assertEquals("Second quick tap must not start a duplicate camera read", callsBefore + 1, harness.configCalls.get())
         } finally {
             harness.holdRetry.set(null)
@@ -353,12 +353,12 @@ class VodAndOutageDecisionsTest {
             gate.countDown()
         }
 
-        // Once the first retry finishes (still failing), dismissed clears and a subsequent tap works normally.
+        // Once the first retry finishes (still failing), dismissed clears and a subsequent tap launches a fresh shared retry.
         compose.awaitMain(what = "retry finishes and restores active outage") {
             val c = harness.controlRef.get()
             c != null && !c.dismissed && c.active
         }
         compose.runOnIdle { requireNotNull(harness.controlRef.get()).retry() }
-        compose.awaitMain { harness.retryStarts.get() == 2 }
+        compose.awaitMain { harness.retryStarts.get() == 3 && harness.configCalls.get() == callsBefore + 2 }
     }
 }
