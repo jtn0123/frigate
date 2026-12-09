@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CloudOff
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -40,7 +39,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
@@ -339,7 +337,7 @@ internal fun LoginRemoteHelp(vm: AppViewModel, retry: () -> Unit) {
         TextButton(onClick = { log = true }, contentPadding = RouteActionPadding) { Text(stringResource(R.string.set_wg_tunnel_log)) }
     }
     if (log) {
-        Dialog(onDismissRequest = { log = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        LockAwareDialog(onDismissRequest = { log = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             TunnelLogScreen(remote, vm.savedSettings.baseUrl) { log = false }
         }
     }
@@ -515,7 +513,7 @@ internal fun TunnelIdlePreference(remote: RemoteAccess) {
         Text(stringResource(R.string.wg_idle) + ": " + pluralStringResource(R.plurals.wg_minutes, remote.idleMinutes, remote.idleMinutes))
     }
     if (choosing) {
-        AlertDialog(
+        LockAwareAlertDialog(
             onDismissRequest = { choosing = false },
             title = { Text(stringResource(R.string.wg_idle)) },
             text = {

@@ -18,9 +18,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Check
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
-import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -116,7 +114,7 @@ internal fun ReviewDayPicker(
     val dates = (counts.orEmpty().keys + days.orEmpty() + today + today.minusDays(1) + listOfNotNull(store.calendar.pickedDay)).filter {
         it <= today
     }.sortedDescending()
-    AlertDialog(
+    LockAwareAlertDialog(
         onDismissRequest = { choosing = false },
         title = { Text(stringResource(R.string.review_pick_day)) },
         text = {
@@ -164,7 +162,7 @@ private fun CalendarDialog(selected: LocalDate, today: LocalDate, dismiss: () ->
             }
         },
     )
-    DatePickerDialog(
+    LockAwareDatePickerDialog(
         onDismissRequest = dismiss,
         confirmButton = {
             TextButton(enabled = state.selectedDateMillis != null, onClick = {

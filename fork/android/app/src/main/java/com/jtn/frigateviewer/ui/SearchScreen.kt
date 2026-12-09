@@ -27,7 +27,6 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DateRangePicker
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -216,7 +215,7 @@ private fun DatesDialog(from: LocalDate?, to: LocalDate?, onDismiss: () -> Unit,
 
     // The picker's dates are midnight UTC whatever the time zone.
     fun day(millis: Long) = Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate()
-    DatePickerDialog(
+    LockAwareDatePickerDialog(
         onDismissRequest = onDismiss,
         confirmButton = {
             val start = state.selectedStartDateMillis

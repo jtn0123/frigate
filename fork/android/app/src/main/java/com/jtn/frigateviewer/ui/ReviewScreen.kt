@@ -29,7 +29,6 @@ import androidx.compose.material.icons.outlined.DoneAll
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.TaskAlt
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -248,7 +247,7 @@ fun ReviewScreen(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
     }
 
     if (confirmMarkAll) {
-        AlertDialog(
+        LockAwareAlertDialog(
             onDismissRequest = { confirmMarkAll = false },
             title = { Text(uiPlural(R.plurals.rev_mark_all_title, unreviewed).resolve()) },
             text = { Text(stringResource(R.string.rev_mark_all_detail)) },

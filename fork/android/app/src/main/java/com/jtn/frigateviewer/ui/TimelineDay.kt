@@ -12,7 +12,6 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -149,7 +148,7 @@ internal fun RecordingDayPicker(
         }
     }
     if (picking) {
-        AlertDialog(
+        LockAwareAlertDialog(
             onDismissRequest = { picking = false },
             title = { Text(stringResource(R.string.timeline_recorded_days)) },
             text = {

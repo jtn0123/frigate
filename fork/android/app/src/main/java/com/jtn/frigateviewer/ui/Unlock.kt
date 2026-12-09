@@ -18,6 +18,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -97,6 +98,14 @@ fun LockScreen(reason: String?, onUnlock: () -> Unit) {
 }
 
 /**
+ * Whether any [LockGate] above this composition is currently locked.
+ * Window-creating pop-ups (dialogs, sheets, pop-ups) read this and skip
+ * composition while true, because separate Android windows sit above the
+ * activity window's lock overlay.
+ */
+val LocalLocked = compositionLocalOf { false }
+
+/**
  * Draws [lock] over [content] while [isLocked], keeping [content] composed so
  * every screen comes back as it was once unlocked. Meanwhile nothing of it is
  * drawn, touched, focused or read out, and it is told the app is stopped (its
@@ -116,6 +125,8 @@ fun LockGate(isLocked: () -> Boolean, lock: @Composable () -> Unit, content: @Co
         }
     }
     val locked = isLocked()
+    // An inner LockGate that is open must not clear an outer gate's lock.
+    val effectivelyLocked = LocalLocked.current || locked
     SideEffect { gated.update() }
     // A focused field behind the lock would still take typing.
     val focus = LocalFocusManager.current
@@ -129,7 +140,10 @@ fun LockGate(isLocked: () -> Boolean, lock: @Composable () -> Unit, content: @Co
                 .focusProperties { onEnter = { if (isLocked()) cancelFocusChange() } }
                 .focusGroup(),
         ) {
-            CompositionLocalProvider(LocalLifecycleOwner provides gated) { content(locked) }
+            CompositionLocalProvider(
+                LocalLifecycleOwner provides gated,
+                LocalLocked provides effectivelyLocked,
+            ) { content(locked) }
         }
         // Opaque and full size; a Surface also takes every touch, so none reaches the screens beneath.
         if (locked) Surface(Modifier.fillMaxSize()) { lock() }

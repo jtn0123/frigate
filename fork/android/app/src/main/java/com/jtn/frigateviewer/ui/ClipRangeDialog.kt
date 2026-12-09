@@ -35,7 +35,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.Camera
 import com.jtn.frigateviewer.data.ClipRange
@@ -118,7 +117,7 @@ internal fun ClipRangeDialog(
     onDismiss: () -> Unit,
     onSave: (ClipRange) -> Unit,
 ) {
-    Dialog(onDismissRequest = onDismiss) { ClipRangeForm(start, end, now, ongoing, onDismiss, onSave) }
+    LockAwareDialog(onDismissRequest = onDismiss) { ClipRangeForm(start, end, now, ongoing, onDismiss, onSave) }
 }
 
 @Composable

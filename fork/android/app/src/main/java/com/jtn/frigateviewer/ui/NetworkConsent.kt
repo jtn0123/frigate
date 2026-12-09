@@ -2,7 +2,6 @@ package com.jtn.frigateviewer.ui
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -98,7 +97,7 @@ internal class NetworkConsent(
 internal fun NetworkConsentDialog(vm: AppViewModel) {
     val consent = vm.networkConsent
     val key = consent.pending ?: return
-    AlertDialog(
+    LockAwareAlertDialog(
         onDismissRequest = consent::dismiss,
         title = { Text(stringResource(R.string.http_network_title)) },
         text = { Text(stringResource(R.string.http_network_detail, stringResource(consent.kind.label))) },

@@ -5,7 +5,6 @@ import android.content.Context
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -18,6 +17,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.core.content.edit
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.alerts.hasPostPermission
+import com.jtn.frigateviewer.ui.LockAwareAlertDialog
 
 /** The save already started. Permission only controls Android's result notification. */
 @Composable
@@ -27,7 +27,7 @@ internal fun rememberClipPermissionRequest(): () -> Unit {
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     var explain by rememberSaveable { mutableStateOf(false) }
     if (explain) {
-        AlertDialog(
+        LockAwareAlertDialog(
             onDismissRequest = { explain = false },
             title = { Text(stringResource(R.string.clip_permission_title)) },
             text = { Text(stringResource(R.string.clip_permission_detail)) },
