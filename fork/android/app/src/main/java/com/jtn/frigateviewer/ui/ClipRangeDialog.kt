@@ -117,7 +117,12 @@ internal fun ClipRangeDialog(
     onDismiss: () -> Unit,
     onSave: (ClipRange) -> Unit,
 ) {
-    LockAwareDialog(onDismissRequest = onDismiss) { ClipRangeForm(start, end, now, ongoing, onDismiss, onSave) }
+    // Hoisted above LockAwareDialog so locking and unlocking keeps what the user typed.
+    var from by rememberSaveable(start) { mutableStateOf((-minOf(PADDING_SECONDS, start)).toString()) }
+    var to by rememberSaveable(end) { mutableStateOf((if (ongoing) -LIVE_EDGE_SECONDS else PADDING_SECONDS).toString()) }
+    LockAwareDialog(onDismissRequest = onDismiss) {
+        ClipRangeForm(start, end, now, ongoing, from, { from = it }, to, { to = it }, onDismiss, onSave)
+    }
 }
 
 @Composable
@@ -131,6 +136,22 @@ internal fun ClipRangeForm(
 ) {
     var from by rememberSaveable(start) { mutableStateOf((-minOf(PADDING_SECONDS, start)).toString()) }
     var to by rememberSaveable(end) { mutableStateOf((if (ongoing) -LIVE_EDGE_SECONDS else PADDING_SECONDS).toString()) }
+    ClipRangeForm(start, end, now, ongoing, from, { from = it }, to, { to = it }, onDismiss, onSave)
+}
+
+@Composable
+private fun ClipRangeForm(
+    start: Long,
+    end: Long,
+    now: Long,
+    ongoing: Boolean,
+    from: String,
+    onFromChange: (String) -> Unit,
+    to: String,
+    onToChange: (String) -> Unit,
+    onDismiss: () -> Unit,
+    onSave: (ClipRange) -> Unit,
+) {
     val haptics = LocalHapticFeedback.current
     val range = offsetRange(start, end, from, to)
     val error = range.validationError(now)
@@ -143,8 +164,8 @@ internal fun ClipRangeForm(
             ) {
                 Text(stringResource(R.string.clip_offset_hint), style = MaterialTheme.typography.bodyMedium)
                 if (ongoing) Text(stringResource(R.string.clip_ongoing_hint), style = MaterialTheme.typography.bodyMedium)
-                RangeEdge(start, from, true, error != null) { from = it }
-                RangeEdge(end, to, false, error != null) { to = it }
+                RangeEdge(start, from, true, error != null, onFromChange)
+                RangeEdge(end, to, false, error != null, onToChange)
                 if (error == null && range != null) {
                     Text(
                         stringResource(R.string.clip_length, clipLength((range.end - range.start).toInt()).resolve()),

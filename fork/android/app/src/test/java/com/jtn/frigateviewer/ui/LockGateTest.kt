@@ -17,6 +17,8 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
@@ -255,33 +257,122 @@ class LockGateTest {
     }
 
     @Test
+    fun clipRangeDialogPreservesTypedOffsetsAcrossLockAndUnlock() {
+        locked = false
+        compose.setContent {
+            LockGate(isLocked = { locked }, lock = { Text("Locked") }) {
+                ClipRangeDialog(start = 500, end = 600, now = 700, onDismiss = {}, onSave = {})
+            }
+        }
+        compose.onNodeWithText("Start").performTextClearance()
+        compose.onNodeWithText("Start").performTextInput("-45")
+        compose.onNodeWithText("End").performTextClearance()
+        compose.onNodeWithText("End").performTextInput("75")
+
+        locked = true
+        compose.onNodeWithText("Start").assertDoesNotExist()
+
+        locked = false
+        compose.onNodeWithText("-45").assertExists()
+        compose.onNodeWithText("75").assertExists()
+    }
+
+    @Test
     fun everyWindowCreatingPopupInAppUsesLockAwareWrappers() {
-        val forbidden = listOf(
-            "androidx.compose.material3.AlertDialog",
-            "androidx.compose.material3.BasicAlertDialog",
-            "androidx.compose.material3.DatePickerDialog",
-            "androidx.compose.material3.DropdownMenu",
-            "androidx.compose.material3.ModalBottomSheet",
-            "androidx.compose.ui.window.Dialog",
-            "androidx.compose.ui.window.Popup",
-        )
-        val importPattern = Regex("""^\s*import\s+([A-Za-z0-9_.]+)""")
         val violations = mutableListOf<String>()
         val sourceRoot = File("src/main/java")
         assertTrue("src/main/java must exist", sourceRoot.isDirectory)
         sourceRoot.walkTopDown().filter { it.isFile && it.extension == "kt" && it.name != "LockAwarePopups.kt" }.forEach { file ->
-            file.readLines().forEachIndexed { index, line ->
-                val imported = importPattern.find(line)?.groupValues?.get(1)
-                if (imported != null && imported in forbidden) {
-                    violations += "${file.path}:${index + 1} imports $imported"
+            violations += popupGuardViolations(file.path, file.readLines())
+        }
+        assertEquals("Use LockAware* wrappers in LockAwarePopups.kt instead of raw Compose windows", emptyList<String>(), violations)
+    }
+
+    @Test
+    fun popupGuardCatchesWildcardAndUnwrappedWindowPrimitives() {
+        val badSamples = listOf(
+            "import androidx.compose.material3.*",
+            "import androidx.compose.ui.window.*",
+            "import androidx.compose.material.*",
+            "import androidx.compose.material3.TooltipBox",
+            "import androidx.compose.material3.ExposedDropdownMenuBox",
+            "ExposedDropdownMenu(expanded = true, onDismissRequest = {}) {}",
+            "import androidx.compose.material3.TimePickerDialog",
+            "import androidx.compose.material.AlertDialog",
+            "import androidx.compose.material.DropdownMenu",
+            "import android.app.Dialog",
+            "import android.app.AlertDialog",
+            "val b = AlertDialog.Builder(context)",
+            "import android.widget.PopupWindow",
+            "import android.widget.PopupMenu",
+            "val d = android.app.Dialog(context)",
+            "val p = android.widget.PopupWindow(view)",
+        )
+        badSamples.forEach { sample ->
+            val found = popupGuardViolations("Sample.kt", listOf(sample))
+            assertTrue("Expected guard to flag: $sample", found.isNotEmpty())
+        }
+        val cleanSample = listOf(
+            "package com.jtn.frigateviewer.ui",
+            "import androidx.compose.material3.Text",
+            "LockAwareAlertDialog(onDismissRequest = {}, confirmButton = {})",
+        )
+        assertEquals(emptyList<String>(), popupGuardViolations("Clean.kt", cleanSample))
+    }
+
+    private fun popupGuardViolations(path: String, lines: List<String>): List<String> {
+        val forbiddenImports = setOf(
+            "androidx.compose.material3.AlertDialog",
+            "androidx.compose.material3.BasicAlertDialog",
+            "androidx.compose.material3.DatePickerDialog",
+            "androidx.compose.material3.DropdownMenu",
+            "androidx.compose.material3.ExposedDropdownMenuBox",
+            "androidx.compose.material3.ModalBottomSheet",
+            "androidx.compose.material3.TimePickerDialog",
+            "androidx.compose.material3.TooltipBox",
+            "androidx.compose.ui.window.Dialog",
+            "androidx.compose.ui.window.Popup",
+            "androidx.compose.material.AlertDialog",
+            "androidx.compose.material.DropdownMenu",
+            "android.app.AlertDialog",
+            "android.app.DatePickerDialog",
+            "android.app.Dialog",
+            "android.app.TimePickerDialog",
+            "android.widget.PopupMenu",
+            "android.widget.PopupWindow",
+        )
+        val forbiddenWildcards = setOf(
+            "androidx.compose.material3.*",
+            "androidx.compose.ui.window.*",
+            "androidx.compose.material.*",
+            "android.app.*",
+            "android.widget.*",
+        )
+        val forbiddenDirectPatterns = listOf(
+            Regex("""\bExposedDropdownMenu\s*\("""),
+            Regex("""\bAlertDialog\.Builder\s*\("""),
+            Regex("""\bPopupWindow\s*\("""),
+            Regex("""\bPopupMenu\s*\("""),
+        )
+        val importPattern = Regex("""^\s*import\s+([A-Za-z0-9_.*]+)""")
+        val violations = mutableListOf<String>()
+        lines.forEachIndexed { index, raw ->
+            val line = raw.substringBefore("//")
+            val imported = importPattern.find(line)?.groupValues?.get(1)
+            if (imported != null && (imported in forbiddenImports || imported in forbiddenWildcards)) {
+                violations += "$path:${index + 1} imports $imported"
+            }
+            forbiddenImports.forEach { fqn ->
+                if (line.contains("$fqn(") || line.contains("$fqn.")) {
+                    violations += "$path:${index + 1} uses $fqn directly"
                 }
-                forbidden.forEach { fqn ->
-                    if (line.contains("$fqn(")) {
-                        violations += "${file.path}:${index + 1} calls $fqn directly"
-                    }
+            }
+            forbiddenDirectPatterns.forEach { pattern ->
+                if (pattern.containsMatchIn(line)) {
+                    violations += "$path:${index + 1} matches ${pattern.pattern}"
                 }
             }
         }
-        assertEquals("Use LockAware* wrappers in LockAwarePopups.kt instead of raw Compose windows", emptyList<String>(), violations)
+        return violations
     }
 }
