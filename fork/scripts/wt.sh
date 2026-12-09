@@ -57,7 +57,7 @@ else
   rm -rf "$dir/web/node_modules"
   # Same install as CI (.github/actions/fork-web-setup): no dependency
   # lifecycle scripts, then the app's own patch-package postinstall.
-  (cd "$dir/web" && npm ci --ignore-scripts --no-audit --no-fund && npm run -s postinstall)
+  (cd "$dir/web" && npm ci --ignore-scripts --no-audit --no-fund && npm run -s --if-present postinstall)
   echo "deps      npm ci in $((SECONDS - start))s"
 fi
 

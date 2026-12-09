@@ -660,7 +660,12 @@ class Runner:
     def install_web(self, log: Path) -> int:
         """Installs web deps without dependency lifecycle scripts when inputs changed."""
         web_dir = self.worktree / "web"
-        digest = web_install_digest(web_dir)
+        try:
+            digest = web_install_digest(web_dir)
+        except (OSError, ValueError) as err:
+            with log.open("a") as out:
+                out.write(f"install_web: failed to hash web install inputs: {err}\n")
+            return 1
         stamp = web_dir / "node_modules" / ".local-ci-lock"
         if stamp.exists() and stamp.read_text().strip() == digest:
             return 0
@@ -671,7 +676,9 @@ class Runner:
         )
         if rc != 0:
             return rc
-        rc = self.logged(["npm", "run", "-s", "postinstall"], log, cwd=web_dir)
+        rc = self.logged(
+            ["npm", "run", "-s", "--if-present", "postinstall"], log, cwd=web_dir
+        )
         if rc == 0:
             stamp.parent.mkdir(parents=True, exist_ok=True)
             stamp.write_text(digest)

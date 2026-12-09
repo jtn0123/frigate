@@ -883,7 +883,7 @@ class TestInstallWeb(unittest.TestCase):
                         ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
                         self.web,
                     ),
-                    (["npm", "run", "-s", "postinstall"], self.web),
+                    (["npm", "run", "-s", "--if-present", "postinstall"], self.web),
                 ],
             )
             calls.clear()
@@ -938,12 +938,17 @@ class TestInstallWeb(unittest.TestCase):
             self.assertEqual(logged.call_count, 2)
         self.assertFalse((self.web / "node_modules" / ".local-ci-lock").exists())
 
+    def test_malformed_package_json_returns_nonzero_and_logs(self):
+        (self.web / "package.json").write_text("{invalid json")
+        self.assertEqual(self.runner.install_web(self.log), 1)
+        self.assertIn("failed to hash web install inputs", self.log.read_text())
+
     def test_wt_script_compares_patches_before_cloning_node_modules(self):
         wt = (SCRIPTS / "wt.sh").read_text()
         self.assertIn('diff -rq "$main/web/patches" "$dir/web/patches"', wt)
         self.assertIn("&& patches_match", wt)
         self.assertIn("npm ci --ignore-scripts --no-audit --no-fund", wt)
-        self.assertIn("npm run -s postinstall", wt)
+        self.assertIn("npm run -s --if-present postinstall", wt)
 
 
 if __name__ == "__main__":
