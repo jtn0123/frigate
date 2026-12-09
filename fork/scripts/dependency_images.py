@@ -202,7 +202,6 @@ def main() -> None:
         json.loads(args.seed_caches.read_text())
         if args.seed_caches
         else [f"{args.cache}-{arch}" for arch in arches]
-        + [f"ghcr.io/blakeblackshear/frigate:cache-{arch}" for arch in arches]
     )
     env = os.environ | {
         "CACHE": args.cache,

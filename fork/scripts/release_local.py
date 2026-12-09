@@ -54,14 +54,15 @@ SERVER_TAG_PREFIX = "fork/"
 # The docker context of the Lima VM fork/release-vm/frigate-release.yaml
 # describes. Docker names a context's built-in builder after the context.
 RELEASE_VM_CONTEXT = "lima-frigate-release"
+COLIMA_CONTEXT = "colima"
 # The amd64 emulator that fork/LOCAL-CI.md registers in Colima, pinned by digest.
 BINFMT_IMAGE = (
     "tonistiigi/binfmt:qemu-v10.2.3@sha256:"
     "400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0"
 )
 REGISTER_EMULATOR = (
-    f"  docker run --privileged --rm {BINFMT_IMAGE} --uninstall qemu-x86_64\n"
-    f"  docker run --privileged --rm {BINFMT_IMAGE} --install amd64"
+    f"  docker --context {COLIMA_CONTEXT} run --privileged --rm {BINFMT_IMAGE} --uninstall qemu-x86_64\n"
+    f"  docker --context {COLIMA_CONTEXT} run --privileged --rm {BINFMT_IMAGE} --install amd64"
 )
 # glibc's loader lists the x86-64 levels the CPU offers. QEMU before 7.2 has no
 # AVX2, so it lacks x86-64-v3; Colima registers its own QEMU 7.0.0 when it
@@ -82,7 +83,7 @@ class ReleaseError(Exception):
 class Emulator:
     """Where a release builds, and what to do when that Docker cannot."""
 
-    context: str | None  # None builds with the current context (Colima)
+    context: str
     builder: str
     # The release creates this docker-container builder itself and restarts it
     # when it started before the emulator was registered.
@@ -93,8 +94,7 @@ class Emulator:
 
     def docker(self, *args: str) -> list[str]:
         """A docker command line for this emulator's context."""
-        context = ["--context", self.context] if self.context else []
-        return ["docker", *context, *args]
+        return ["docker", "--context", self.context, *args]
 
     def build_env(self) -> dict[str, str]:
         """The environment of dependency_images.py for this emulator.
@@ -104,9 +104,8 @@ class Emulator:
         key. DOCKER_HOST would override DOCKER_CONTEXT, so it is dropped.
         """
         env = dict(os.environ)
-        if self.context:
-            env.pop("DOCKER_HOST", None)
-            env["DOCKER_CONTEXT"] = self.context
+        env.pop("DOCKER_HOST", None)
+        env["DOCKER_CONTEXT"] = self.context
         return env
 
 
@@ -137,7 +136,7 @@ EMULATORS = {
         ),
     ),
     "qemu": Emulator(
-        context=None,
+        context=COLIMA_CONTEXT,
         builder=BUILDER,
         own_builder=True,
         not_running="Docker is not running. Start it: colima start",
@@ -414,11 +413,7 @@ def checkout(repo_root: Path, worktree: Path, sha: str) -> None:
 def build(
     release: Plan, source: Path, output: Path, rebuild: bool, emulator: Emulator
 ) -> None:
-    """Builds and pushes the amd64 image, holding the fork's Docker lock.
-
-    The release VM holds it too: running beside a Colima job would ask more
-    memory of the Mac than it has.
-    """
+    """Builds and pushes the amd64 image (caller holds the fork's Docker lock)."""
     command = [
         sys.executable,
         "-u",
@@ -437,11 +432,7 @@ def build(
         "--output",
         str(output),
     ] + (["--rebuild-dependencies"] if rebuild else [])
-    take(DOCKER_LOCK, "release build")
-    try:
-        subprocess.run(command, check=True, env=emulator.build_env())
-    finally:
-        release_lock(DOCKER_LOCK)
+    subprocess.run(command, check=True, env=emulator.build_env())
 
 
 def pushed_image(release: Plan, output: Path) -> str:
@@ -458,6 +449,38 @@ def pushed_image(release: Plan, output: Path) -> str:
     return f"{release.image}@{digest}"
 
 
+MAX_ERROR_OUTPUT = 4000
+
+
+def _decode_output(stream: str | bytes | None) -> str:
+    """Return stripped text from a subprocess stdout/stderr field, if present."""
+    if isinstance(stream, bytes):
+        return stream.decode(errors="replace").strip()
+    if isinstance(stream, str):
+        return stream.strip()
+    return ""
+
+
+def _tail_output(text: str, limit: int = MAX_ERROR_OUTPUT) -> str:
+    """Keep the tail of captured command output so large failures stay readable."""
+    if len(text) <= limit:
+        return text
+    return "... (truncated)\n" + text[-limit:]
+
+
+def _safe_cosign_stderr(stderr: str | bytes | None, key: str) -> str:
+    """Return cosign stderr on failure with any secret material removed."""
+    text = _decode_output(stderr)
+    if not text or "PRIVATE KEY" in text:
+        return ""
+    password = os.environ.get("COSIGN_PASSWORD", "")
+    if len(password) >= 4:
+        text = text.replace(password, "<redacted>")
+    if "PRIVATE KEY" in key or "://" in key:
+        text = text.replace(key, "<cosign-key>")
+    return _tail_output(text)
+
+
 def sign(image: str) -> None:
     """Sign the immutable image reference when owner signing is configured."""
     key = os.environ.get("FORK_COSIGN_KEY")
@@ -468,9 +491,13 @@ def sign(image: str) -> None:
     result = subprocess.run(
         [cosign, "sign", "--yes", "--key", key, image],
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
     )
     if result.returncode:
+        detail = _safe_cosign_stderr(result.stderr, key)
+        if detail:
+            raise ReleaseError(f"Cosign failed to sign the pushed image:\n{detail}")
         raise ReleaseError("Cosign failed to sign the pushed image")
 
 
@@ -553,22 +580,23 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
     emulator = EMULATORS[args.emulator]
-    repo_root = Path(run(["git", "rev-parse", "--show-toplevel"]))
-    common = Path(
-        run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"])
-    )
-    worktree = Path(
-        os.environ.get(
-            "FORK_RELEASE_WORKTREE", common.parent.parent / "frigate-wt" / "release"
-        )
-    )
     home = Path(
         os.environ.get("FORK_RELEASE_HOME", Path.home() / ".cache" / "frigate-release")
     )
     docker_config = (
         Path(os.environ.get("DOCKER_CONFIG", Path.home() / ".docker")) / "config.json"
     )
+    failed_build_dir: Path | None = None
     try:
+        repo_root = Path(run(["git", "rev-parse", "--show-toplevel"]))
+        common = Path(
+            run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"])
+        )
+        worktree = Path(
+            os.environ.get(
+                "FORK_RELEASE_WORKTREE", common.parent.parent / "frigate-wt" / "release"
+            )
+        )
         run(
             ["git", "fetch", "-q", "--tags", "origin", "main", "next", "dev"],
             cwd=repo_root,
@@ -589,12 +617,21 @@ def main(argv: list[str] | None = None) -> int:
         require_checked_main(REPO, repo_root, sha)
         preflight(docker_config, emulator)
         home.mkdir(parents=True, exist_ok=True)
-        ensure_builder(home, emulator)
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        output = home / "builds" / f"{stamp}-{sha[:9]}"
-        output.mkdir(parents=True)
         checkout(repo_root, worktree, sha)
-        build(release, worktree, output, args.rebuild_dependencies, emulator)
+        # Hold the Docker lock once across builder setup/probe and build so no
+        # CI job runs beside either; the release VM holds it too because
+        # running beside Colima would ask more memory of the Mac than it has.
+        take(DOCKER_LOCK, "release build")
+        try:
+            ensure_builder(home, emulator)
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            output = home / "builds" / f"{stamp}-{sha[:9]}"
+            output.mkdir(parents=True)
+            failed_build_dir = output
+            build(release, worktree, output, args.rebuild_dependencies, emulator)
+            failed_build_dir = None
+        finally:
+            release_lock(DOCKER_LOCK)
         image = pushed_image(release, output)
         print(f"Pushed {image}", flush=True)
         sign(image)
@@ -603,7 +640,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"release-local: {error}", file=sys.stderr)
         return 1
     except subprocess.CalledProcessError as error:
-        print(f"release-local: {error}; logs: {home / 'builds'}", file=sys.stderr)
+        headline = f"release-local: {error}"
+        if failed_build_dir is not None:
+            headline += f"; logs: {failed_build_dir}"
+        detail = _decode_output(error.stderr) or _decode_output(error.stdout)
+        if detail:
+            print(f"{headline}\n{_tail_output(detail)}", file=sys.stderr)
+        else:
+            print(headline, file=sys.stderr)
         return 1
     print(f"Published {release.image}:main ({release.version})", flush=True)
     return 0

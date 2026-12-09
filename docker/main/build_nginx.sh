@@ -11,8 +11,11 @@ NGINX_VERSION="1.30.7"
 # SHA-256 of the release tarball, whose nginx.org PGP signature was verified
 NGINX_SHA256="2565b5c837050e958f70fb0f73c48e2bca4542ad349fd356f46fb0c72610bc6e"
 VOD_MODULE_VERSION="v1.9.1"
+VOD_MODULE_SHA256="62870bb0c4001041a459361d9b163a3afe1ec32d06a6b70969826e8ca823c97d"
 SET_MISC_MODULE_VERSION="v0.33"
+SET_MISC_MODULE_SHA256="cd5e2cc834bcfa30149e7511f2b5a2183baf0b70dc091af717a89a64e44a2985"
 NGX_DEVEL_KIT_VERSION="v0.3.3"
+NGX_DEVEL_KIT_SHA256="faa2fcd5168b10764d35081356511d5f84db5c526a1aa4b6add2db94b6853b2b"
 
 source /etc/os-release
 
@@ -39,6 +42,7 @@ tar -zxf nginx-${NGINX_VERSION}.tar.gz -C /tmp/nginx --strip-components=1
 rm nginx-${NGINX_VERSION}.tar.gz
 mkdir /tmp/nginx-vod-module
 download_https --remote-name https://github.com/dio-az/nginx-vod-module/archive/refs/tags/${VOD_MODULE_VERSION}.tar.gz
+echo "${VOD_MODULE_SHA256}  ${VOD_MODULE_VERSION}.tar.gz" | sha256sum -c -
 tar -zxf ${VOD_MODULE_VERSION}.tar.gz -C /tmp/nginx-vod-module --strip-components=1
 rm ${VOD_MODULE_VERSION}.tar.gz
     # Patch MAX_CLIPS to allow more clips to be added than the default 128
@@ -61,11 +65,13 @@ EOF
 
 mkdir /tmp/ngx_devel_kit
 download_https --remote-name https://github.com/vision5/ngx_devel_kit/archive/refs/tags/${NGX_DEVEL_KIT_VERSION}.tar.gz
+echo "${NGX_DEVEL_KIT_SHA256}  ${NGX_DEVEL_KIT_VERSION}.tar.gz" | sha256sum -c -
 tar -zxf ${NGX_DEVEL_KIT_VERSION}.tar.gz -C /tmp/ngx_devel_kit --strip-components=1
 rm ${NGX_DEVEL_KIT_VERSION}.tar.gz
 
 mkdir /tmp/nginx-set-misc-module
 download_https --remote-name https://github.com/openresty/set-misc-nginx-module/archive/refs/tags/${SET_MISC_MODULE_VERSION}.tar.gz
+echo "${SET_MISC_MODULE_SHA256}  ${SET_MISC_MODULE_VERSION}.tar.gz" | sha256sum -c -
 tar -zxf ${SET_MISC_MODULE_VERSION}.tar.gz -C /tmp/nginx-set-misc-module --strip-components=1
 rm ${SET_MISC_MODULE_VERSION}.tar.gz
 
