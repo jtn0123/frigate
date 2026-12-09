@@ -1,11 +1,12 @@
 > **This is a fork: [`jtn0123/frigate`](https://github.com/jtn0123/frigate).**
-> UI/UX polish plus stability work on top of upstream Frigate 0.18.0, kept
+> UI/UX polish plus stability work on top of upstream Frigate 0.18.x, kept
 > mergeable with upstream. Everything below this block is upstream's README.
 >
 > - What differs and why: [`FORK.md`](FORK.md), the ledger of every divergence.
 >   Release notes: [GitHub Releases](https://github.com/jtn0123/frigate/releases).
-> - Images: `ghcr.io/jtn0123/frigate:main`, and `ghcr.io/jtn0123/frigate:main-rocm`
->   for AMD GPUs. Each release also has a versioned tag, listed in its notes.
+> - Images: `ghcr.io/jtn0123/frigate:main` (each release also has a versioned
+>   tag, listed in its notes). `ghcr.io/jtn0123/frigate:main-rocm` is frozen
+>   at its last Actions build (see [`fork/DEPLOYMENT.md`](fork/DEPLOYMENT.md)).
 > - Branches: pull requests land on `next`, `main` is the released branch and
 >   moves only through `make promote`, and `dev` mirrors upstream.
 > - Upstream lives at [blakeblackshear/frigate](https://github.com/blakeblackshear/frigate).
