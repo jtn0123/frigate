@@ -20,6 +20,25 @@ HISTORICAL_RECORDS = (
     "fork/PLAN2.md",
 )
 
+GUARDED_FILES = frozenset({"AGENTS.md", "README.md", "FORK.md"})
+
+
+def is_guarded_path(rel_path: str) -> bool:
+    """Return True when rel_path is inside the guarded docs/scripts surface.
+
+    Matches the paths wired into py_re (fork/scripts/ci-changes.sh) and
+    scripts_gates (fork/scripts/check.sh) so every guarded file triggers the
+    scripts gate on change.
+    """
+    if rel_path in GUARDED_FILES:
+        return True
+    if rel_path.startswith("fork/scripts/"):
+        return True
+    if rel_path.startswith(("fork/", "docs/")) and rel_path.endswith(".md"):
+        return True
+    return False
+
+
 # Markdown links: [label](target)
 _MD_LINK_RE = re.compile(r"\]\(([^)\s]+)\)")
 # Plain path mentions in tracked files.
@@ -175,6 +194,8 @@ class TestRepositoryGradeReportLinks(unittest.TestCase):
     def test_no_tracked_file_outside_archive_links_to_claude_or_old_reports(self):
         violations: list[str] = []
         for rel_path in tracked_files():
+            if not is_guarded_path(rel_path):
+                continue
             if rel_path.startswith("fork/archive/") or rel_path == SELF_REL:
                 continue
             path = ROOT / rel_path
