@@ -27,6 +27,9 @@ _ENCODED_SCHEME_SEP = re.compile(
 _ENCODED_URL_END = re.compile(r"""(?i)[\s&"'<>)\]}]|(?::|%3A)(?:/|%2F)(?:/|%2F)""")
 _ENC_USERINFO_DELIM = re.compile(r"(?i)[\s/?#:\[\]&]|%2F|%3F|%23|%3A|%5B|%5D")
 _ENC_AUTHORITY_END = re.compile(r"(?i)[\s/?#&]|%2F|%3F|%23")
+_RAW_URL_END = re.compile(r"""[\s"'<>)\]}]|://""")
+_RAW_USERINFO_DELIM = re.compile(r"[\s/?#:\[\]]")
+_RAW_AUTHORITY_END = re.compile(r"[\s/?#]")
 _ANY_CREDENTIAL_KEY = re.compile(
     rf"(?i)(?:(?:[?&_/]|%3F|%26|%2F|%5F)|(?:[?&]|%3F|%26)(?:[a-z0-9_.-]|%2E)*(?:\.|%2E))"
     rf"{_LOG_CREDENTIAL_KEYS}(?:=|%3D)"
@@ -107,6 +110,58 @@ def _mask_encoded_url_userinfo(line: str) -> str:
     return "".join(parts)
 
 
+def _raw_userinfo_at(line: str, pos: int, url_end: int) -> int | None:
+    """Find the userinfo '@' delimiter inside a raw '://' URL."""
+    delim = _RAW_USERINFO_DELIM.search(line, pos, url_end)
+    if delim is not None and delim.group(0) == ":":
+        at = line.rfind("@", delim.end(), url_end)
+        if at != -1:
+            return at
+
+    auth_match = _RAW_AUTHORITY_END.search(line, pos, url_end)
+    auth_end = auth_match.start() if auth_match is not None else url_end
+    at = line.rfind("@", pos, auth_end)
+    return at if at > pos else None
+
+
+def _mask_raw_credential_urls(line: str) -> str:
+    """Mask whole raw URLs whose pre-'@' span carries a credential key.
+
+    Runs before clean_camera_user_pass so a host:port URL with a path-style,
+    hyphenated, or dotted credential holding '@' (such as
+    rtsp://h:554/user=a_password=ab@TAIL) does not split at '@' and leak TAIL.
+    """
+    if "://" not in line or "@" not in line:
+        return line
+
+    parts: list[str] = []
+    copied = 0
+    pos = 0
+    while True:
+        start = line.find("://", pos)
+        if start == -1:
+            break
+        userinfo_start = start + 3
+        end_match = _RAW_URL_END.search(line, userinfo_start)
+        url_end = end_match.start() if end_match is not None else len(line)
+        at = _raw_userinfo_at(line, userinfo_start, url_end)
+        if at is None:
+            pos = userinfo_start
+            continue
+
+        userinfo = line[userinfo_start:at]
+        if _ANY_CREDENTIAL_KEY.search(userinfo):
+            parts.append(line[copied:start])
+            parts.append("://*:*@")
+            copied = url_end
+            pos = url_end
+        else:
+            pos = url_end
+
+    parts.append(line[copied:])
+    return "".join(parts)
+
+
 def scrub_encoded_credentials(line: str) -> str:
     """Mask percent-encoded URL credentials and log-only path/dotted secrets."""
     if "%" in line:
@@ -122,7 +177,9 @@ def scrub_log_text(line: str) -> str:
     """Mask raw and percent-encoded camera credentials for server log lines."""
     from frigate.util.builtin import clean_camera_user_pass
 
-    return scrub_encoded_credentials(clean_camera_user_pass(line))
+    return scrub_encoded_credentials(
+        clean_camera_user_pass(_mask_raw_credential_urls(line))
+    )
 
 
 def scrub_onvif_probe_result(
