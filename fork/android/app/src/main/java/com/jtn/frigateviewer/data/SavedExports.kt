@@ -54,7 +54,12 @@ internal data class ExportPages(val rows: List<ExportInfo> = emptyList(), val cu
         val last = page.lastOrNull()
         if (page.size != limit || last == null) return ExportPages().plus(page, limit)
         val read = page.mapTo(HashSet()) { it.id }
-        return copy(rows = ordered(page + rows.filter { it.id !in read && order.compare(it, last) > 0 }))
+        val advanced = cursor == null || order.compare(last, cursor) > 0
+        return copy(
+            rows = ordered(page + rows.filter { it.id !in read && order.compare(it, last) > 0 }),
+            cursor = if (advanced) last else cursor,
+            more = if (advanced) last.date != null else more,
+        )
     }
 
     private companion object {

@@ -55,8 +55,9 @@ internal class SavedClipList(private val onSessionLost: (UiText?) -> Unit) {
         if (api !== source) return
         val current = ready
         if (result is Remote.Ready) {
-            show(if (replace || current == null) ExportPages().plus(result.value) else current.newest(result.value))
-            if (replace && older is Remote.Failed) older = null
+            val next = if (replace || current == null) ExportPages().plus(result.value) else current.newest(result.value)
+            show(next)
+            if ((replace || !next.more) && older is Remote.Failed) older = null
         } else if (replace || current == null) {
             (result as? Remote.Failed)?.let { pages = it }
         }
@@ -91,15 +92,17 @@ internal class SavedClipList(private val onSessionLost: (UiText?) -> Unit) {
      */
     suspend fun addStarted(api: FrigateApi, ids: Set<String>) {
         if (api !== source || ready == null) return
-        val missing = ids - rows.mapTo(HashSet()) { it.id } - deleted
+        val known = rows.mapTo(HashSet()) { it.id } + deleted
+        val missing = ids - known
         if (missing.isEmpty()) {
-            queued = emptySet()
+            queued = queued - known
             return
         }
         val found = loadRemote(onSessionLost) { api.startedExports(missing) }
         if (found !is Remote.Ready || api !== source) return
         ready?.let { show(it.merged(found.value.listed)) }
-        queued = found.value.queued
+        val resolved = rows.mapTo(HashSet()) { it.id } + deleted
+        queued = (queued - missing - resolved) + (found.value.queued - resolved)
     }
 
     /** Reads the clips still being made again, and only those, and asks again for the ones still to begin. */
@@ -116,6 +119,7 @@ internal class SavedClipList(private val onSessionLost: (UiText?) -> Unit) {
     /** Drops [id], a clip deleted from the server, now and from any read still on its way. */
     fun removed(id: String) {
         deleted += id
+        queued = queued - id
         ready?.let { show(it) }
     }
 
@@ -138,3 +142,26 @@ internal class SavedClipList(private val onSessionLost: (UiText?) -> Unit) {
         source = api
     }
 }
+
+/**
+ * Pure paging-trigger check that waits for the list layout to reflect [rowCount] (plus the optional
+ * [OLDER_KEY] footer) before asking for another page.
+ */
+internal fun isNearSavedClipsEnd(
+    totalItemsCount: Int,
+    lastVisibleIndex: Int?,
+    lastVisibleKey: Any?,
+    rowCount: Int,
+    hasFooter: Boolean = false,
+): Boolean {
+    val expected = rowCount + if (hasFooter) 1 else 0
+    return rowCount > 0 &&
+        lastVisibleIndex != null &&
+        totalItemsCount >= expected &&
+        (hasFooter || lastVisibleKey != OLDER_KEY) &&
+        lastVisibleIndex >= totalItemsCount - LOAD_AHEAD_ROWS
+}
+
+/** How many rows from the end of the list the next page is read. */
+internal const val LOAD_AHEAD_ROWS = 5
+internal const val OLDER_KEY = "older"

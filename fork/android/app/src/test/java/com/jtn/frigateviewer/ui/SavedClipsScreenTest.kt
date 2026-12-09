@@ -21,6 +21,10 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
 import com.jtn.frigateviewer.WAIT_MS
 import com.jtn.frigateviewer.data.ClipRequest
@@ -70,8 +74,14 @@ class SavedClipsScreenTest {
 
     @Volatile private var olderFails = false
 
+    /** Total clips served when [paged] is true (105 = 2 pages, 250 = 3 pages). */
+    @Volatile private var totalPagedClips = 105
+
     /** Holds the second page's reply until counted down. */
     @Volatile private var holdOlder: CountDownLatch? = null
+
+    /** Optional lifecycle owner for backgrounding tests. */
+    private var lifecycleOwner: LifecycleOwner? = null
 
     /** Whether [MAKING_OLDER], on the second page, is still being made. */
     @Volatile private var olderMaking = false
@@ -106,7 +116,21 @@ class SavedClipsScreenTest {
     fun close() = scope.cancel()
 
     private fun open(role: String? = "admin", deleteCode: Int = 200, listedName: String = "Door opens"): AppViewModel {
-        val vm = compose.showApp(server.server, temp.root, scope, media = media, waitForReviews = false) { request ->
+        val vm = compose.showApp(
+            server.server,
+            temp.root,
+            scope,
+            media = media,
+            waitForReviews = false,
+            content = { model ->
+                val owner = lifecycleOwner
+                if (owner != null) {
+                    CompositionLocalProvider(LocalLifecycleOwner provides owner) { App(model) }
+                } else {
+                    App(model)
+                }
+            },
+        ) { request ->
             val path = request.url.encodedPath
             calls += path
             when (path) {
@@ -144,9 +168,16 @@ class SavedClipsScreenTest {
         Regex("/api/exports/old([0-9]+)").matchEntire(path)?.let { json(older(it.groupValues[1].toInt())) }
 
     private fun exportsPage(before: String?): MockResponse {
-        if (before == null) return json((listOf(info) + (1 until SAVED_CLIP_PAGE).map(::older)).joinToString(prefix = "[", postfix = "]"))
+        val all = listOf(info) + (1 until totalPagedClips).map(::older)
+        if (before == null) return json(all.take(SAVED_CLIP_PAGE).joinToString(prefix = "[", postfix = "]"))
         holdOlder?.await(WAIT_MS, TimeUnit.MILLISECONDS)
-        return if (olderFails) json("{}", code = 500) else json((100 until 105).map(::older).joinToString(prefix = "[", postfix = "]"))
+        if (olderFails) return json("{}", code = 500)
+        val cutoff = before.toDouble()
+        val remaining = all.filter { entry ->
+            val date = Regex(""""date":(-?[0-9]+)""").find(entry)!!.groupValues[1].toDouble()
+            date < cutoff
+        }
+        return json(remaining.take(SAVED_CLIP_PAGE).joinToString(prefix = "[", postfix = "]"))
     }
 
     /** The server's side of a clip this app starts, of older footage than the list has. */
@@ -486,6 +517,50 @@ class SavedClipsScreenTest {
         compose.onNodeWithContentDescription("Delete, Door opens").performClick()
         compose.awaitText("Only an administrator can delete saved clips.")
         assertTrue(deletes.isEmpty())
+    }
+
+    @Test
+    fun stoppingMidLoadAcrossThreePagesDoesNotFetchTheThirdPageInTheBackground() {
+        paged = true
+        totalPagedClips = 250
+        val hold = CountDownLatch(1).also { holdOlder = it }
+        val owner = object : LifecycleOwner {
+            val registry = LifecycleRegistry(this).apply { currentState = Lifecycle.State.RESUMED }
+            override val lifecycle: Lifecycle get() = registry
+        }
+        lifecycleOwner = owner
+        val vm = open()
+        val list = compose.onNode(hasScrollToKeyAction())
+        list.performScrollToKey("old99")
+        compose.awaitMain(what = "second page request sent") { pages.size == 2 }
+
+        // Stop the screen while page 2 is still in flight, then release the server reply in the background.
+        compose.runOnIdle { owner.registry.currentState = Lifecycle.State.CREATED }
+        holdOlder = null
+        hold.countDown()
+        compose.awaitMain(what = "in-flight page 2 cancels cleanly on stop") {
+            vm.clips.savedList.older == null
+        }
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        assertEquals("No page may be fetched while stopped in the background", 2, pages.size)
+
+        // Returning to foreground refreshes page 1 and fetches page 2 (still scrolled near row 99),
+        // then waits without fetching page 3 against the stale layout.
+        compose.runOnIdle { owner.registry.currentState = Lifecycle.State.RESUMED }
+        compose.awaitMain(what = "second page loads after returning to foreground") {
+            vm.clips.savedList.rows.size == 200 && vm.clips.savedList.older == null
+        }
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        assertTrue("Page 3 must not be fetched before scrolling near row 199: $pages", pages.none { "before=-189.0" in it })
+
+        // Scrolling to the end of page 2 then fetches page 3 normally.
+        list.performScrollToKey("old199")
+        compose.awaitMain(what = "third page fetched after scrolling near end") {
+            vm.clips.savedList.rows.size == 250
+        }
+        assertTrue("Page 3 starts after row 199: $pages", pages.any { "before=-189.0" in it })
     }
 
     @Test
