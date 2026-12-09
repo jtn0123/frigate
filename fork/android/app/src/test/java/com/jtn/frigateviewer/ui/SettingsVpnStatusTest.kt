@@ -119,7 +119,11 @@ class SettingsVpnStatusTest {
                 else -> json("{}")
             }
         }
-        val (vm, remote, route) = appWithRemote("settings-enter-outage.preferences_pb", externalVpn = true)
+        val (vm, remote, route) = compose.appWithRemote(
+            server.server.url("/").toString(),
+            File(temp.root, "settings-enter-outage.preferences_pb"),
+            scope,
+        )
         compose.awaitMain { vm.startup.confirmed != null && remote.status == TunnelStatus.Home && vm.feed.connected }
 
         // Sit on Settings with "Use another VPN app" on.
@@ -129,7 +133,7 @@ class SettingsVpnStatusTest {
 
         // Outage starts while Settings stays open: feed confirms it and Settings updates without a route check.
         mode.set("offline")
-        confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
+        compose.confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
         compose.awaitText("Frigate is unreachable. Check your VPN connection.")
         assertEquals("Entering outage on Settings must not run an extra route check", checksBefore, route.checkedWithTunnel.size)
 
@@ -145,7 +149,7 @@ class SettingsVpnStatusTest {
 
         // HTTP 503 while Settings stays open shows plain "Can't reach Frigate" without the VPN line or a route check.
         mode.set("503")
-        confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 2)
+        compose.confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 2)
         compose.awaitText("Can't reach Frigate")
         compose.onNodeWithText("Check your VPN connection.", substring = true).assertDoesNotExist()
         assertEquals("503 outage on Settings must not run an extra route check", checksBefore, route.checkedWithTunnel.size)
@@ -180,14 +184,18 @@ class SettingsVpnStatusTest {
                 else -> json("{}")
             }
         }
-        val (vm, remote, route) = appWithRemote("settings-leave-outage.preferences_pb", externalVpn = true)
+        val (vm, remote, route) = compose.appWithRemote(
+            server.server.url("/").toString(),
+            File(temp.root, "settings-leave-outage.preferences_pb"),
+            scope,
+        )
         compose.awaitMain { vm.startup.confirmed != null && remote.status == TunnelStatus.Home && vm.feed.connected }
         val checksBeforeOutage = route.checkedWithTunnel.size
 
         // Outage starts on Cameras -> one automatic route check puts RemoteAccess in ExternalUnavailable.
         offline.set(true)
         route.reach = Reach.NOT_DIRECT
-        confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
+        compose.confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
         compose.awaitMain { remote.status == TunnelStatus.ExternalUnavailable && vm.cameraStatus.cachedAt != null }
         assertEquals("One automatic route check on outage", checksBeforeOutage + 1, route.checkedWithTunnel.size)
 
@@ -214,7 +222,7 @@ class SettingsVpnStatusTest {
         compose.awaitMain { vm.feed.connected }
         offline.set(true)
         route.reach = Reach.NOT_DIRECT
-        confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 2)
+        compose.confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 2)
         compose.awaitMain { remote.status == TunnelStatus.ExternalUnavailable }
         assertEquals(checksBeforeOutage + 2, route.checkedWithTunnel.size)
     }
@@ -423,7 +431,7 @@ class SettingsVpnStatusTest {
             when {
                 request.url.encodedPath == "/api/fork/app/config" -> if (down.get()) json("{}", 503) else json(singleCamera)
                 request.url.encodedPath == "/api/front/recordings/summary" -> json("""[{"day":"$day"}]""")
-                request.url.encodedPath.startsWith("/api/front/recordings") -> json(coverageJson())
+                request.url.encodedPath.startsWith("/api/front/recordings") -> json(coverageJson(fixedNow))
                 request.url.encodedPath == "/api/review" -> json("[]")
                 request.url.encodedPath == "/api/review/activity/motion" -> json("[]")
                 request.url.encodedPath.startsWith("/vod/") ->
@@ -441,7 +449,7 @@ class SettingsVpnStatusTest {
 
         // Outage 1: push LiveFeed deep into reconnect backoff (2s -> 4s -> 8s -> 16s -> 32s).
         down.set(true)
-        confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
+        compose.confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
         compose.awaitText("Can't reach Frigate")
         compose.awaitMain { players.single().playbackState == Player.STATE_IDLE }
         // Advance past 8s and 16s failures so LiveFeed enters a 32s backoff sleep.
@@ -463,7 +471,7 @@ class SettingsVpnStatusTest {
 
         // Second outage right after recovery still increments outageSignal and shows Timeline notice promptly.
         down.set(true)
-        confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 2)
+        compose.confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 2)
         compose.awaitText("Can't reach Frigate")
         compose.onAllNodesWithText("Can't reach Frigate").assertCountEquals(1)
         compose.awaitMain { players.single().playbackState == Player.STATE_IDLE }
@@ -509,59 +517,4 @@ class SettingsVpnStatusTest {
         assertTrue("Expected layout result for '$text'", layouts.isNotEmpty())
         assertFalse("Header '$text' must wrap without ellipsis or clipping", layouts.first().hasVisualOverflow)
     }
-
-    private fun coverageJson(): String {
-        val from = fixedNow - 7000
-        val to = fixedNow - 5000
-        return """{"spans":[{"start_time":$from,"end_time":$to,"streams":["main"]}],"codecs_compatible":true,""" +
-            """"timelines":{"auto":[{"start_time":$from,"end_time":$to,"duration":2000000}],"main":[],"sub":[]}}"""
-    }
-
-    private fun openSocket(socketRef: AtomicReference<WebSocket?>) = object : WebSocketListener() {
-        override fun onOpen(webSocket: WebSocket, response: Response) {
-            socketRef.set(webSocket)
-        }
-
-        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-            webSocket.close(code, null)
-        }
-    }
-
-    private fun confirmFeedOutage(
-        vm: AppViewModel,
-        socket: AtomicReference<WebSocket?>,
-        wsAttempts: AtomicInteger,
-        expectedSignal: Int,
-    ) {
-        val beforeDrop = wsAttempts.get()
-        socket.get()?.close(1001, "paused")
-        compose.awaitMain { !vm.feed.connected }
-        compose.mainClock.advanceTimeBy(2_500)
-        compose.awaitMain { wsAttempts.get() >= beforeDrop + 1 }
-        compose.mainClock.advanceTimeBy(4_500)
-        compose.awaitMain { vm.feed.outageSignal >= expectedSignal }
-    }
-
-    private fun appWithRemote(
-        fileName: String,
-        externalVpn: Boolean,
-        initialReach: Reach = Reach.DIRECT,
-    ): Triple<AppViewModel, RemoteAccess, FakeRoute> {
-        useDefaultNetwork(networkCapabilities(metered = false))
-        val store = testSettingsStore(File(temp.root, fileName), scope)
-        runBlocking {
-            store.save(ServerSettings(baseUrl = server.server.url("/").toString()))
-            if (externalVpn) store.tunnelPreferences.setExternalVpn(true)
-        }
-        val route = FakeRoute(initialReach)
-        val remote = RemoteAccess(scope, store, FakeBackend(), route, "test.viewer")
-        remote.foreground()
-        val vm = AppViewModel(SavedStateHandle(), store, remoteAccess = remote).also { model ->
-            scope.coroutineContext.job.invokeOnCompletion { model.viewModelScope.cancel() }
-        }
-        compose.setContent { FrigateTheme { App(vm) } }
-        return Triple(vm, remote, route)
-    }
-
-    private fun drivewayResponse(): MockResponse = MockResponse.Builder().body(Buffer().write(ScreenshotTest.driveway)).build()
 }

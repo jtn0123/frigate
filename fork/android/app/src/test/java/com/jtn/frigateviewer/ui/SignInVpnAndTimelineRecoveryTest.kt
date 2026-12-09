@@ -672,7 +672,7 @@ class SignInVpnAndTimelineRecoveryTest {
 
         // Outage starts on Timeline; fallback review poll also fails right before recovery.
         down.set(true)
-        confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
+        compose.confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
         compose.awaitText("Can't reach Frigate")
         compose.awaitMain { players.single().playbackState == Player.STATE_IDLE }
         compose.runOnIdle { vm.refreshReviews() }
@@ -697,7 +697,7 @@ class SignInVpnAndTimelineRecoveryTest {
         return when {
             path == "/api/fork/app/config" -> json(singleCamera)
             path == "/api/street/recordings/summary" -> json("""[{"day":"$day"}]""")
-            path.startsWith("/api/street/recordings") -> json(coverageJson())
+            path.startsWith("/api/street/recordings") -> json(coverageJson(fixedNow))
             path == "/api/review" -> if (reviewDown.get()) json("{}", 503) else json("[]")
             path == "/api/review/activity/motion" -> json("[]")
             path.startsWith("/vod/") -> MockResponse.Builder().onResponseStart(SocketEffect.Stall).build()
@@ -719,7 +719,7 @@ class SignInVpnAndTimelineRecoveryTest {
         return when {
             path == "/api/fork/app/config" -> if (down.get()) json("{}", 503) else json(singleCamera)
             path == "/api/street/recordings/summary" -> json("""[{"day":"$day"}]""")
-            path.startsWith("/api/street/recordings") -> json(coverageJson())
+            path.startsWith("/api/street/recordings") -> json(coverageJson(fixedNow))
             path == "/api/review" -> if (down.get()) json("{}", 503) else json("[]")
             path == "/api/review/activity/motion" -> json("[]")
             path.startsWith("/vod/") -> MockResponse.Builder().onResponseStart(SocketEffect.Stall).build()
@@ -729,38 +729,6 @@ class SignInVpnAndTimelineRecoveryTest {
             }
             else -> null
         }
-    }
-
-    private fun coverageJson(): String {
-        val from = fixedNow - 7000
-        val to = fixedNow - 5000
-        return """{"spans":[{"start_time":$from,"end_time":$to,"streams":["main"]}],"codecs_compatible":true,""" +
-            """"timelines":{"auto":[{"start_time":$from,"end_time":$to,"duration":2000000}],"main":[],"sub":[]}}"""
-    }
-
-    private fun openSocket(socketRef: AtomicReference<WebSocket?>) = object : WebSocketListener() {
-        override fun onOpen(webSocket: WebSocket, response: Response) {
-            socketRef.set(webSocket)
-        }
-
-        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-            webSocket.close(code, null)
-        }
-    }
-
-    private fun confirmFeedOutage(
-        vm: AppViewModel,
-        socket: AtomicReference<WebSocket?>,
-        wsAttempts: AtomicInteger,
-        expectedSignal: Int,
-    ) {
-        val beforeDrop = wsAttempts.get()
-        socket.get()?.close(1001, "paused")
-        compose.awaitMain { !vm.feed.connected }
-        compose.mainClock.advanceTimeBy(2_500)
-        compose.awaitMain { wsAttempts.get() >= beforeDrop + 1 }
-        compose.mainClock.advanceTimeBy(4_500)
-        compose.awaitMain { vm.feed.outageSignal >= expectedSignal }
     }
 }
 

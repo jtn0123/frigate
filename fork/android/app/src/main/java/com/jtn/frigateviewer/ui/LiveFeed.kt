@@ -235,7 +235,7 @@ class LiveFeed(
         activity = activity + (camera to change(activity[camera] ?: CameraActivity()))
     }
 
-    private companion object {
+    internal companion object {
         const val RETRY_MIN_MS = 2_000L
         const val RETRY_MAX_MS = 60_000L
         const val OUTAGE_FAILURES = 2

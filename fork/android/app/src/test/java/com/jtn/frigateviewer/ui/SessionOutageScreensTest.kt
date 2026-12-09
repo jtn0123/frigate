@@ -76,7 +76,7 @@ class SessionOutageScreensTest {
         compose.awaitText("Front")
 
         down.set(true)
-        confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
+        compose.confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
         compose.awaitMain(what = "session collector confirms outage on CameraDetail") {
             vm.hasUnreachableCameraLoad && vm.cameraStatus.cachedAt != null
         }
@@ -98,7 +98,7 @@ class SessionOutageScreensTest {
         "/api/fork/app/config" -> if (down) json("{}", 503) else json(twoCameras)
         "/api/review" -> if (down) json("{}", 503) else json("[]")
         "/api/front/latest.jpg", "/api/yard/latest.jpg" ->
-            if (down) json("{}", 503) else MockResponse.Builder().body(Buffer().write(ScreenshotTest.driveway)).build()
+            if (down) json("{}", 503) else drivewayResponse()
         "/ws" -> {
             wsAttempts.incrementAndGet()
             if (down) json("{}", 503) else MockResponse.Builder().webSocketUpgrade(openSocket(socket)).build()
@@ -144,19 +144,11 @@ class SessionOutageScreensTest {
                 else -> json("{}")
             }
         }
-        useDefaultNetwork(networkCapabilities(metered = false))
-        val store = testSettingsStore(File(temp.root, "session-screens.preferences_pb"), scope)
-        runBlocking {
-            store.save(ServerSettings(baseUrl = server.server.url("/").toString()))
-            store.tunnelPreferences.setExternalVpn(true)
-        }
-        val route = FakeRoute(Reach.DIRECT)
-        val remote = RemoteAccess(scope, store, FakeBackend(), route, "test.viewer")
-        remote.foreground()
-        val vm = AppViewModel(SavedStateHandle(), store, remoteAccess = remote).also { model ->
-            scope.coroutineContext.job.invokeOnCompletion { model.viewModelScope.cancel() }
-        }
-        compose.setContent { FrigateTheme { App(vm) } }
+        val (vm, remote, route) = compose.appWithRemote(
+            server.server.url("/").toString(),
+            File(temp.root, "session-screens.preferences_pb"),
+            scope,
+        )
         compose.awaitMain { vm.startup.confirmed != null && remote.status == TunnelStatus.Home && vm.feed.connected }
 
         val overlays = listOf(Overlay.Search, Overlay.Health, Overlay.LiveGrid(), Overlay.TunnelLog)
@@ -170,7 +162,7 @@ class SessionOutageScreensTest {
 
             offline.set(true)
             route.reach = Reach.NOT_DIRECT
-            confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = index + 1)
+            compose.confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = index + 1)
             compose.awaitMain(what = "outage detected on $overlay") { remote.status == TunnelStatus.ExternalUnavailable }
             assertEquals("Single route check on $overlay", checksBefore + 1, route.checkedWithTunnel.size)
             assertTrue(vm.allowAutomaticRouteChecks)
@@ -187,30 +179,5 @@ class SessionOutageScreensTest {
             }
             assertFalse(vm.hasUnreachableCameraLoad)
         }
-    }
-
-    private fun openSocket(socketRef: AtomicReference<WebSocket?>) = object : WebSocketListener() {
-        override fun onOpen(webSocket: WebSocket, response: Response) {
-            socketRef.set(webSocket)
-        }
-
-        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-            webSocket.close(code, null)
-        }
-    }
-
-    private fun confirmFeedOutage(
-        vm: AppViewModel,
-        socket: AtomicReference<WebSocket?>,
-        wsAttempts: AtomicInteger,
-        expectedSignal: Int,
-    ) {
-        val beforeDrop = wsAttempts.get()
-        socket.get()?.close(1001, "paused")
-        compose.awaitMain { !vm.feed.connected }
-        compose.mainClock.advanceTimeBy(2_500)
-        compose.awaitMain { wsAttempts.get() >= beforeDrop + 1 }
-        compose.mainClock.advanceTimeBy(4_500)
-        compose.awaitMain { vm.feed.outageSignal >= expectedSignal }
     }
 }

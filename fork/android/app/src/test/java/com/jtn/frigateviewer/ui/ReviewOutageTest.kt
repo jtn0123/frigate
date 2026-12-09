@@ -74,15 +74,10 @@ class ReviewOutageTest {
     @After
     fun tearDown() = scope.cancel()
 
-    private fun reviewJson(id: String, camera: String, severity: String, start: Long, reviewed: Boolean = false) =
-        """{"id":"$id","camera":"$camera","start_time":$start,"end_time":${start + 15},
-            "has_been_reviewed":$reviewed,"severity":"$severity","thumb_path":"/media/frigate/clips/review/$id.webp",
-            "data":{"objects":["person"],"zones":[],"audio":[]}}"""
-
     @Test
     fun thumbnailLoadedBeforeOutageStaysVisibleAcrossTabSwitchAndRecreation() {
         val now = System.currentTimeMillis() / 1000
-        val alert = "[${reviewJson("r1", "street", "alert", now - 30)}]"
+        val alert = "[${reviewJson("r1", now - 30, camera = "street", severity = "alert")}]"
         val down = AtomicBoolean(false)
         val thumbRequests = AtomicInteger()
         val restoration = StateRestorationTester(compose)
@@ -129,7 +124,7 @@ class ReviewOutageTest {
     @Test
     fun unloadedThumbnailShowsPlaceholderDuringOutageAndLoadsAfterRecovery() {
         val now = System.currentTimeMillis() / 1000
-        val alert = "[${reviewJson("r1", "street", "alert", now - 30)}]"
+        val alert = "[${reviewJson("r1", now - 30, camera = "street", severity = "alert")}]"
         val reviewDown = AtomicBoolean(false)
         val thumbDown = AtomicBoolean(true)
         val vm = compose.showApp(server.server, temp.root, scope) { request ->
@@ -184,7 +179,7 @@ class ReviewOutageTest {
     @Test
     fun thumbnailStillLoadingAtRecoveryRetriesOnceAfterFailing() {
         val now = System.currentTimeMillis() / 1000
-        val alert = "[${reviewJson("r1", "street", "alert", now - 30)}]"
+        val alert = "[${reviewJson("r1", now - 30, camera = "street", severity = "alert")}]"
         val reviewDown = AtomicBoolean(false)
         val firstThumbStarted = CountDownLatch(1)
         val releaseFirstThumb = CountDownLatch(1)
@@ -265,7 +260,7 @@ class ReviewOutageTest {
     @Test
     fun backgroundSignOutAndServerSwitchEmptyThumbnailCacheWithoutRecomposition() {
         val now = System.currentTimeMillis() / 1000
-        val alert = "[${reviewJson("r1", "street", "alert", now - 30)}]"
+        val alert = "[${reviewJson("r1", now - 30, camera = "street", severity = "alert")}]"
         var composed by mutableStateOf(true)
         val vm = compose.showApp(
             server.server,
@@ -325,7 +320,7 @@ class ReviewOutageTest {
                 "/api/review" -> if (down.get()) {
                     json("{}", 503)
                 } else {
-                    json("[${reviewJson("a1", "street", "alert", fakeClock / 1000 - 20)}]")
+                    json("[${reviewJson("a1", fakeClock / 1000 - 20, camera = "street", severity = "alert")}]")
                 }
                 else -> json("{}")
             }
@@ -391,14 +386,14 @@ class ReviewOutageTest {
                 "/api/fork/app/config" -> json(camerasJson)
                 "/api/review" -> if (singleUnreviewedWithReviewedLot.get()) {
                     json(
-                        "[${reviewJson("a1", "street", "alert", now - 30)}," +
-                            "${reviewJson("a3", "lot", "alert", now - 40, reviewed = true)}," +
-                            "${reviewJson("d1", "lot", "detection", now - 50, reviewed = true)}]",
+                        "[${reviewJson("a1", now - 30, camera = "street", severity = "alert")}," +
+                            "${reviewJson("a3", now - 40, camera = "lot", severity = "alert", reviewed = true)}," +
+                            "${reviewJson("d1", now - 50, camera = "lot", severity = "detection", reviewed = true)}]",
                     )
                 } else {
                     json(
-                        "[${reviewJson("a1", "street", "alert", now - 30)}," +
-                            "${reviewJson("a2", "street", "alert", now - 60)}]",
+                        "[${reviewJson("a1", now - 30, camera = "street", severity = "alert")}," +
+                            "${reviewJson("a2", now - 60, camera = "street", severity = "alert")}]",
                     )
                 }
                 else -> null
@@ -444,10 +439,10 @@ class ReviewOutageTest {
                 "/api/fork/app/config" -> json(camerasJson)
                 "/api/review" -> when (mode.get()) {
                     0 -> json("[]")
-                    1 -> json("[${reviewJson("a1", "street", "alert", now - 30, reviewed = true)}]")
+                    1 -> json("[${reviewJson("a1", now - 30, camera = "street", severity = "alert", reviewed = true)}]")
                     else -> json(
-                        "[${reviewJson("a1", "street", "alert", now - 30, reviewed = true)}," +
-                            "${reviewJson("d1", "street", "detection", now - 50, reviewed = true)}]",
+                        "[${reviewJson("a1", now - 30, camera = "street", severity = "alert", reviewed = true)}," +
+                            "${reviewJson("d1", now - 50, camera = "street", severity = "detection", reviewed = true)}]",
                     )
                 }
                 else -> null

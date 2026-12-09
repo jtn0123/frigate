@@ -91,8 +91,6 @@ class ConnectionWordingAndOutageTest {
 
     private fun json(body: String, code: Int = 200) = MockResponse.Builder().code(code).body(body).build()
 
-    private fun drivewayResponse() = MockResponse.Builder().body(Buffer().write(ScreenshotTest.driveway)).build()
-
     private fun activitySocket(holder: AtomicReference<WebSocket?> = AtomicReference()): WebSocketListener = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
             holder.set(webSocket)

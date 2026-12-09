@@ -86,7 +86,12 @@ class CamerasOutagePolishTest {
         val holdReload = AtomicReference<CountDownLatch?>(null)
         val reloadStarted = AtomicReference(CountDownLatch(1))
         server.server.dispatcher = latchedOutageDispatcher(mode, holdReload, reloadStarted)
-        val (vm, remote, route) = appWithRemote("airplane-return.preferences_pb", externalVpn = false, initialReach = Reach.DIRECT)
+        val (vm, remote, route) = compose.appWithRemote(
+            server.server.url("/").toString(),
+            File(temp.root, "airplane-return.preferences_pb"),
+            scope,
+            RemoteAppOptions(externalVpn = false, initialReach = Reach.DIRECT),
+        )
         compose.awaitMain { vm.startup.confirmed != null && remote.status == TunnelStatus.NotSetUp }
 
         // Enter airplane mode: notice appears with no WiFiman and no VPN line.
@@ -235,7 +240,12 @@ class CamerasOutagePolishTest {
         val holdReload = AtomicReference<CountDownLatch?>(null)
         val reloadStarted = AtomicReference(CountDownLatch(1))
         server.server.dispatcher = latchedOutageDispatcher(mode, holdReload, reloadStarted)
-        val (vm, remote, route) = appWithRemote("wifi-mobile.preferences_pb", externalVpn = false, initialReach = Reach.DIRECT)
+        val (vm, remote, route) = compose.appWithRemote(
+            server.server.url("/").toString(),
+            File(temp.root, "wifi-mobile.preferences_pb"),
+            scope,
+            RemoteAppOptions(externalVpn = false, initialReach = Reach.DIRECT),
+        )
         route.network = "wifi"
         compose.awaitMain { vm.startup.confirmed != null && remote.status == TunnelStatus.NotSetUp }
 
@@ -305,7 +315,12 @@ class CamerasOutagePolishTest {
                 else -> json("{}")
             }
         }
-        val (vm, remote, route) = appWithRemote("late-failure.preferences_pb", externalVpn = false, initialReach = Reach.DIRECT)
+        val (vm, remote, route) = compose.appWithRemote(
+            server.server.url("/").toString(),
+            File(temp.root, "late-failure.preferences_pb"),
+            scope,
+            RemoteAppOptions(externalVpn = false, initialReach = Reach.DIRECT),
+        )
         route.network = "wifi"
         compose.awaitMain { vm.startup.confirmed != null && vm.reviews is Remote.Ready }
 
@@ -351,7 +366,12 @@ class CamerasOutagePolishTest {
                 else -> json("{}")
             }
         }
-        val (vm, remote, route) = appWithRemote("cold-watch.preferences_pb", externalVpn = false, initialReach = Reach.NOT_DIRECT)
+        val (vm, remote, route) = compose.appWithRemote(
+            server.server.url("/").toString(),
+            File(temp.root, "cold-watch.preferences_pb"),
+            scope,
+            RemoteAppOptions(externalVpn = false, initialReach = Reach.NOT_DIRECT),
+        )
         route.network = "wifi"
         compose.awaitMain { vm.cameras is Remote.Failed && remote.status == TunnelStatus.NotSetUp }
 
@@ -448,7 +468,12 @@ class CamerasOutagePolishTest {
                 else -> json("{}")
             }
         }
-        val (vm, remote, _) = appWithRemote("signout-clear.preferences_pb", externalVpn = false, initialReach = Reach.DIRECT)
+        val (vm, remote, _) = compose.appWithRemote(
+            server.server.url("/").toString(),
+            File(temp.root, "signout-clear.preferences_pb"),
+            scope,
+            RemoteAppOptions(externalVpn = false, initialReach = Reach.DIRECT),
+        )
         compose.awaitMain { vm.startup.confirmed != null && remote.status == TunnelStatus.NotSetUp }
 
         offline.set(true)
@@ -473,27 +498,6 @@ class CamerasOutagePolishTest {
         compose.waitForIdle()
         compose.onNodeWithText("Frigate is unreachable.", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()
-    }
-
-    private fun appWithRemote(
-        fileName: String,
-        externalVpn: Boolean,
-        initialReach: Reach = Reach.DIRECT,
-    ): Triple<AppViewModel, RemoteAccess, FakeRoute> {
-        useDefaultNetwork(networkCapabilities(metered = false))
-        val store = testSettingsStore(File(temp.root, fileName), scope)
-        runBlocking {
-            store.save(ServerSettings(baseUrl = server.server.url("/").toString()))
-            if (externalVpn) store.tunnelPreferences.setExternalVpn(true)
-        }
-        val route = FakeRoute(initialReach)
-        val remote = RemoteAccess(scope, store, FakeBackend(), route, "test.viewer")
-        remote.foreground()
-        val vm = AppViewModel(SavedStateHandle(), store, remoteAccess = remote).also { model ->
-            scope.coroutineContext.job.invokeOnCompletion { model.viewModelScope.cancel() }
-        }
-        compose.setContent { FrigateTheme { App(vm) } }
-        return Triple(vm, remote, route)
     }
 
     private fun latchedOutageDispatcher(
@@ -560,6 +564,4 @@ class CamerasOutagePolishTest {
             webSocket.close(code, null)
         }
     }
-
-    private fun drivewayResponse(): MockResponse = MockResponse.Builder().body(Buffer().write(ScreenshotTest.driveway)).build()
 }
