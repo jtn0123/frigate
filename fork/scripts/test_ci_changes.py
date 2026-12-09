@@ -212,6 +212,20 @@ class TestCiChanges(unittest.TestCase):
             outputs(web=True, python=True, backend=False, coverage=True),
         )
 
+    def test_android_verification_metadata_runs_the_lock_audit(self):
+        # F33: the locks gate audits fork/android/gradle/verification-metadata.xml
+        # with osv-scanner, alongside the Android gate.
+        self.assertEqual(
+            jobs_for("fork/android/gradle/verification-metadata.xml"),
+            outputs(
+                web=False,
+                python=True,
+                backend=False,
+                coverage=False,
+                android=True,
+            ),
+        )
+
     def test_a_ledger_row_runs_only_the_light_python_job(self):
         # I69: test_ledger.py runs in Python - Lint with the whole checkout;
         # the backend image adds nothing a row can break.

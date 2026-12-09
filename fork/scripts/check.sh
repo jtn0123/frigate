@@ -290,10 +290,11 @@ audio_in_docker() {
 gate_audio() { docker_gate audio_in_docker; }
 
 # The lock checks from CI's "Python - Lint" job: the audio companion's lock
-# matches its requirements, and the fork's locks have no unreviewed advisories
-# (needs pip-audit, from fork/requirements-audit.txt).
+# matches its requirements, and the fork's Python, npm and Android locks have
+# no unreviewed advisories (needs pip-audit, npm and osv-scanner v2).
 gate_locks() {
   command -v npm >/dev/null || { echo "The locks gate requires npm to audit package-lock.json" >&2; return 1; }
+  command -v osv-scanner >/dev/null || { echo "The locks gate requires osv-scanner v2 to audit fork/android/gradle/verification-metadata.xml (brew install osv-scanner)" >&2; return 1; }
   python3 fork/scripts/audio-lock-check.py && python3 fork/scripts/lock-audit.py
 }
 

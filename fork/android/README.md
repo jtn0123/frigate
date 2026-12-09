@@ -218,10 +218,17 @@ Maven and Maven Central. Stable pins stay on stable releases. A prerelease pin
 can also report newer prereleases. The Compose BOM controls its unpinned
 libraries. Dependabot is configured for security updates only.
 
-With [OSV-Scanner v2](https://google.github.io/osv-scanner/installation/) on
-your PATH, the same command checks the Gradle verification metadata for
-advisories, including build and test dependencies. Available versions are
-informational. An advisory or an incomplete check returns a nonzero exit code.
+[OSV-Scanner v2](https://google.github.io/osv-scanner/installation/) is
+required on your `PATH` (on macOS, install with `brew install osv-scanner`).
+`scripts/outdated.sh` and CI's `locks` gate both run
+`fork/scripts/lock-audit.py` to scan `gradle/verification-metadata.xml` for
+advisories across runtime, build and test dependencies; missing `osv-scanner`,
+an unreviewed advisory or an incomplete check returns a nonzero exit code.
+Available version updates are informational. If an advisory truly does not
+apply and must be deferred, record an explicit entry in
+`fork/audit-exceptions.json` with `"package": "maven:<group>:<artifact>"`,
+`"id"`, `"reviewed": "YYYY-MM-DD"` and `"reason"` (no blanket ignores; stale
+entries fail CI once resolved).
 
 Gradle checks every dependency against the SHA-256 sums in
 `gradle/verification-metadata.xml`, so a tampered or swapped download fails the build.

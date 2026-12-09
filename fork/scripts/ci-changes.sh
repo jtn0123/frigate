@@ -65,8 +65,9 @@ backend_re="${shared}|^fork/(audio_trial|monitoring|benchmarks)/|^(frigate|migra
 # ledger rows, FORK.md and fork/compat/, test_build_scripts.py checks the
 # release VM and LOCAL-CI.md, test_fork_workflows.py checks fork workflows and
 # actions, test_download_security.py checks .devcontainer/post_create.sh, and
-# the locks gate audits the web and root npm locks (I69, F29, D99).
-py_re="${backend_re}|^fork/(ledger|compat|release-vm)/|^fork/LOCAL-CI\.md$|^FORK\.md$|^fork/mypy\.ini$|^(web/)?package-lock\.json$|^\.github/workflows/fork-.*\.yml$|^\.github/actions/fork-|^\.devcontainer/post_create\.sh$"
+# the locks gate audits the web/root npm locks and Android verification
+# metadata (I69, F29, D99, F33).
+py_re="${backend_re}|^fork/(ledger|compat|release-vm)/|^fork/LOCAL-CI\.md$|^FORK\.md$|^fork/mypy\.ini$|^(web/)?package-lock\.json$|^fork/android/gradle/verification-metadata\.xml$|^\.github/workflows/fork-.*\.yml$|^\.github/actions/fork-|^\.devcontainer/post_create\.sh$"
 # Sonar reads every file except its exclusions (fork/android/**, images) and
 # has no Markdown analyzer, so a change made only of those gives the scan, and
 # the coverage it needs, nothing to judge (I69).
