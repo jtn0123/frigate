@@ -314,7 +314,91 @@ class TestDependencyImages(unittest.TestCase):
         self.assertEqual(env["DEPENDENCY_AMD64_IMAGE"], digest)
         for name in ("DEPENDENCY_CACHE_FROM", "RUNTIME_CACHE_FROM"):
             self.assertNotIn("rocm", env[name])
-            self.assertIn("ghcr.io/blakeblackshear/frigate:cache-amd64", env[name])
+            self.assertNotIn("ghcr.io/blakeblackshear/frigate:cache-amd64", env[name])
+            self.assertIn("example.invalid/image:cache-amd64", env[name])
+
+    def test_explicit_seed_caches_still_reach_bake_env(self):
+        digest = "example.invalid/image@sha256:" + "a" * 64
+        upstream_cache = "ghcr.io/blakeblackshear/frigate:cache-amd64"
+        with tempfile.TemporaryDirectory() as directory:
+            seeds = Path(directory) / "seeds.json"
+            seeds.write_text(json.dumps([upstream_cache]))
+            argv = [
+                "dependency_images.py",
+                "--repository",
+                "example.invalid/image",
+                "--cache",
+                "example.invalid/image:cache",
+                "--amd64-tags",
+                "example.invalid/image:app-amd64",
+                "--output",
+                directory,
+                "--seed-caches",
+                str(seeds),
+            ]
+            with (
+                patch.object(sys, "argv", argv),
+                patch.object(dependencies, "dependency_key", return_value="test-key"),
+                patch.object(dependencies, "web_key", return_value="web-key"),
+                patch.object(dependencies, "image_digest", return_value=digest),
+                patch.object(dependencies.subprocess, "run") as run,
+            ):
+                dependencies.main()
+            env = run.call_args.kwargs["env"]
+            for name in ("DEPENDENCY_CACHE_FROM", "RUNTIME_CACHE_FROM"):
+                self.assertIn(upstream_cache, env[name])
+
+    def test_release_local_invocation_never_pulls_upstream_caches(self):
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import release_local
+
+        digest = "ghcr.io/jtn0123/frigate@sha256:" + "a" * 64
+        plan = release_local.Plan(
+            "0" * 40,
+            "0.18.3-20261208.local1",
+            False,
+            "ghcr.io/jtn0123/frigate",
+            ["ghcr.io/jtn0123/frigate:main"],
+            None,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            with (
+                patch.object(release_local, "take"),
+                patch.object(release_local, "release_lock"),
+                patch.object(release_local.subprocess, "run") as run_release,
+            ):
+                release_local.build(
+                    plan,
+                    Path(directory),
+                    Path(directory),
+                    False,
+                    release_local.EMULATORS["rosetta"],
+                )
+            command = run_release.call_args.args[0]
+            self.assertNotIn("--seed-caches", command)
+            script_index = next(
+                i
+                for i, arg in enumerate(command)
+                if arg.endswith("dependency_images.py")
+            )
+            dep_argv = command[script_index:]
+            with (
+                patch.object(sys, "argv", dep_argv),
+                patch.object(dependencies, "dependency_key", return_value="test-key"),
+                patch.object(dependencies, "web_key", return_value="web-key"),
+                patch.object(dependencies, "image_digest", return_value=digest),
+                patch.object(dependencies.subprocess, "run") as run_bake,
+            ):
+                dependencies.main()
+            env = run_bake.call_args.kwargs["env"]
+            for name in ("DEPENDENCY_CACHE_FROM", "RUNTIME_CACHE_FROM"):
+                refs = [ref for ref in env[name].split(",") if ref]
+                self.assertTrue(refs)
+                for ref in refs:
+                    self.assertNotIn("blakeblackshear", ref)
+                    self.assertTrue(ref.startswith("ghcr.io/jtn0123/frigate:cache"))
 
     def test_amd64_only_reuses_its_dependencies_without_a_rocm_image(self):
         digest = "example.invalid/image@sha256:" + "a" * 64
