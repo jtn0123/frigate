@@ -470,6 +470,95 @@ class VodPlaybackTest {
         }
     }
 
+    @Test
+    fun positionLoopPausesInTheBackgroundAndResumesInForeground() {
+        val url = serverRule.server.url("/vod/loop/index.m3u8").toString()
+        val session = Session(ServerSettings(baseUrl = serverRule.server.url("/").toString()), onTokenRenewed = {})
+        val positions = mutableListOf<Long>()
+        var fakePosition = 1_000L
+        compose.setContent {
+            CompositionLocalProvider(
+                LocalLifecycleOwner provides owner,
+                LocalPlayerFactory provides { builder ->
+                    val real = builder.build()
+                    object : ExoPlayer by real {
+                        override fun getPlaybackState() = Player.STATE_READY
+                        override fun getPlayWhenReady() = true
+                        override fun getCurrentPosition() = fakePosition
+                    }.also(players::add)
+                },
+            ) {
+                rememberVodPlayback(session, url, onPosition = { positions += it })
+            }
+        }
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(600)
+        compose.waitForIdle()
+        assertTrue("Position loop ticks while STARTED: $positions", positions.size >= 2)
+
+        background()
+        val countBeforeBackground = positions.size
+        fakePosition = 5_000L
+        compose.mainClock.advanceTimeBy(2_000)
+        compose.waitForIdle()
+        assertEquals("Position loop must pause while stopped in background", countBeforeBackground, positions.size)
+
+        foreground()
+        compose.mainClock.advanceTimeBy(600)
+        compose.waitForIdle()
+        assertTrue("Position loop resumes on STARTED", positions.size > countBeforeBackground)
+        assertEquals(5_000L, positions.last())
+    }
+
+    @Test
+    fun endedCallbackFiresOncePerEndedTransitionAndAgainAfterRewind() {
+        val url = serverRule.server.url("/vod/ended/index.m3u8").toString()
+        val session = Session(ServerSettings(baseUrl = serverRule.server.url("/").toString()), onTokenRenewed = {})
+        var fakeState = Player.STATE_READY
+        var endedCount = 0
+        compose.setContent {
+            CompositionLocalProvider(
+                LocalLifecycleOwner provides owner,
+                LocalPlayerFactory provides { builder ->
+                    val real = builder.build()
+                    object : ExoPlayer by real {
+                        override fun getPlaybackState() = fakeState
+                        override fun getPlayWhenReady() = true
+                        override fun hasNextMediaItem() = false
+                    }.also(players::add)
+                },
+            ) {
+                rememberVodPlayback(session, url, onEnded = { endedCount++ })
+            }
+        }
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(300)
+        compose.waitForIdle()
+        assertEquals(0, endedCount)
+
+        // Reaching STATE_ENDED fires onEnded exactly once across multiple 250 ms ticks.
+        fakeState = Player.STATE_ENDED
+        compose.mainClock.advanceTimeBy(1_500)
+        compose.waitForIdle()
+        assertEquals("onEnded must fire once per ended transition", 1, endedCount)
+
+        // Leaving and returning while still ended must not re-fire onEnded.
+        background()
+        foreground()
+        compose.mainClock.advanceTimeBy(600)
+        compose.waitForIdle()
+        assertEquals("Returning on an already-ended clip must not re-fire onEnded", 1, endedCount)
+
+        // Rewinding back to READY and ending again fires onEnded a second time.
+        fakeState = Player.STATE_READY
+        compose.mainClock.advanceTimeBy(300)
+        compose.waitForIdle()
+        fakeState = Player.STATE_ENDED
+        compose.mainClock.advanceTimeBy(600)
+        compose.waitForIdle()
+        assertEquals("Reaching the end again after rewind fires onEnded once more", 2, endedCount)
+    }
+
     private fun findPlayerView(root: View): PlayerView? = when (root) {
         is PlayerView -> root
         is ViewGroup -> (0 until root.childCount).firstNotNullOfOrNull { findPlayerView(root.getChildAt(it)) }

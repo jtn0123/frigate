@@ -61,6 +61,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -490,33 +491,55 @@ internal fun rememberVodPlayback(
         }
     }
     StopWhileBackgrounded(player, resume) { playback.resumePositionMs }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val latestPosition by rememberUpdatedState(onPosition)
     val latestEnded by rememberUpdatedState(onEnded)
     // Track playback position for every player so Retry resumes from where it stopped,
     // and report ticks to callers (such as Timeline) that follow playback progress.
-    LaunchedEffect(player, url, prefetchLeadMs) {
-        while (true) {
-            if (player.currentMediaItem?.localConfiguration?.uri.toString() == url) {
-                when {
-                    player.playbackState == Player.STATE_READY -> {
-                        val position = player.currentPosition
-                        playback.recordPosition(position)
-                        latestPosition?.invoke(position)
-                        if (latestApproachingEnd != null && playback.isApproachingEnd(prefetchLeadMs, position)) {
-                            latestApproachingEnd?.invoke()
+    LaunchedEffect(player, url, prefetchLeadMs, lifecycle) {
+        var endedNotified = false
+        val endResetListener = object : Player.Listener {
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady && !resume.stoppedForBackground) endedNotified = false
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY && !resume.stoppedForBackground) endedNotified = false
+            }
+        }
+        player.addListener(endResetListener)
+        try {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    if (player.currentMediaItem?.localConfiguration?.uri.toString() == url) {
+                        if (!player.finishedPlaying) endedNotified = false
+                        when {
+                            player.playbackState == Player.STATE_READY -> {
+                                val position = player.currentPosition
+                                playback.recordPosition(position)
+                                latestPosition?.invoke(position)
+                                if (latestApproachingEnd != null && playback.isApproachingEnd(prefetchLeadMs, position)) {
+                                    latestApproachingEnd?.invoke()
+                                }
+                            }
+                            player.finishedPlaying -> {
+                                if (player.hasNextMediaItem()) {
+                                    player.seekToNextMediaItem()
+                                    player.prepare()
+                                } else if (!endedNotified) {
+                                    endedNotified = true
+                                    latestEnded?.invoke()
+                                }
+                            }
                         }
+                    } else {
+                        endedNotified = false
                     }
-                    player.finishedPlaying -> {
-                        if (player.hasNextMediaItem()) {
-                            player.seekToNextMediaItem()
-                            player.prepare()
-                        } else {
-                            latestEnded?.invoke()
-                        }
-                    }
+                    delay(POSITION_INTERVAL_MS)
                 }
             }
-            delay(POSITION_INTERVAL_MS)
+        } finally {
+            player.removeListener(endResetListener)
         }
     }
     return playback
