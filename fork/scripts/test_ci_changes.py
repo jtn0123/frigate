@@ -330,6 +330,36 @@ class TestCiChanges(unittest.TestCase):
                 self.assertTrue(matches(path, gate))
         self.assertFalse(matches("fork/README.md", gate))
 
+    def test_android_contract_files_run_the_backend_and_android_suites(self):
+        # I184: Dockerfile.test copies fork/android/app/src/test/resources/contract/
+        # for test_http_fork_viewer_contract.py, so contract edits must run the
+        # server suite as well as Android, in CI and in make check-fast.
+        gate = check_pattern("py_gates")
+        for path in (
+            "fork/android/app/src/test/resources/contract/requests.json",
+            "fork/android/app/src/test/resources/contract/replies/review.json",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(
+                    jobs_for(path),
+                    outputs(
+                        web=False,
+                        python=True,
+                        backend=True,
+                        coverage=True,
+                        android=True,
+                    ),
+                )
+                self.assertTrue(matches(path, gate))
+        other = "fork/android/app/src/test/resources/other.json"
+        self.assertFalse(matches(other, gate))
+        self.assertEqual(
+            jobs_for(other),
+            outputs(
+                web=False, python=False, backend=False, coverage=False, android=True
+            ),
+        )
+
     def test_web_sources_run_the_web_suites_only(self):
         self.assertEqual(
             jobs_for("web/src/App.tsx"),
