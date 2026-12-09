@@ -12,7 +12,6 @@ listed here.
 | A12 | Break the package import cycles |
 | A13 | Load screen data one way |
 | A14 | Tidy loose scopes and global UI state |
-| A16 | Run outage detection and recovery once per session, not per screen |
 | A17 | Take the Timeline's window stitching out of the screen code |
 | B55 | Use server time for the remaining request windows |
 | B56 | Add response models to the JSON routes the app and web UI call |
@@ -29,8 +28,6 @@ listed here.
 | C47 | Move the login placeholder into string resources |
 | C49 | Keep Search, the tunnel log and landscape video controls clear of the system bars |
 | D91 | Use fixed times in review test fixtures |
-| D100 | Share the outage test helpers instead of copying them |
-| D101 | Unit-test the small Timeline and outage decisions, and stop double Retry |
 | D102 | Test the keyframe fix against the real video server |
 | E58 | Build releases only from this fork's caches |
 | E59 | Check the remaining downloads in the image build |
@@ -43,8 +40,6 @@ listed here.
 | G27 | Add a baseline profile |
 | G29 | Remember the network check on plain-HTTP sessions |
 | G31 | Keep network signal changes from redrawing the app root |
-| G32 | Read Saved Clips' next page only when it is wanted, and only while showing |
-| G34 | Pause the player's position timer in the background |
 | H14 | Document the app's missing features and packages |
 | H16 | State the supported Android versions and SDK setup |
 | H17 | Retire the stale grade reports |
