@@ -37,15 +37,16 @@ class TestAndroidCheckoutScripts(unittest.TestCase):
             with self.subTest(alias=alias, module=module, pin=pin):
                 self.assertIsNotNone(outdated.version_key(pin))
 
-    def test_outdated_script_fails_when_osv_scanner_is_missing(self):
+    def test_outdated_script_fails_before_uv_when_osv_scanner_is_missing(self):
         dirname = shutil.which("dirname")
         self.assertIsNotNone(dirname)
         assert dirname is not None
         with tempfile.TemporaryDirectory() as directory:
             fake_bin = Path(directory)
             (fake_bin / "dirname").symlink_to(dirname)
+            uv_marker = fake_bin / "uv-ran"
             uv = fake_bin / "uv"
-            uv.write_text("#!/bin/sh\nexit 0\n")
+            uv.write_text(f"#!/bin/sh\necho ran > {uv_marker}\nexit 0\n")
             uv.chmod(0o755)
             result = subprocess.run(
                 ["/bin/bash", str(ANDROID_OUTDATED_SH)],
@@ -54,8 +55,29 @@ class TestAndroidCheckoutScripts(unittest.TestCase):
                 text=True,
                 check=False,
             )
-        self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(uv_marker.exists())
+        self.assertEqual(result.returncode, 1)
         self.assertIn("osv-scanner is required", result.stderr)
+
+    def test_outdated_script_preserves_catalog_exit_status(self):
+        dirname = shutil.which("dirname")
+        self.assertIsNotNone(dirname)
+        assert dirname is not None
+        with tempfile.TemporaryDirectory() as directory:
+            fake_bin = Path(directory)
+            (fake_bin / "dirname").symlink_to(dirname)
+            for name, code in [("osv-scanner", 0), ("uv", 2), ("python3", 0)]:
+                stub = fake_bin / name
+                stub.write_text(f"#!/bin/sh\nexit {code}\n")
+                stub.chmod(0o755)
+            result = subprocess.run(
+                ["/bin/bash", str(ANDROID_OUTDATED_SH)],
+                env={"PATH": str(fake_bin)},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 2)
 
 
 if __name__ == "__main__":

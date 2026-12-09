@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 _ROOT = Path(__file__).resolve().parents[1]
+_REPO_ROOT = _ROOT.parent
 EXCEPTIONS = _ROOT / "audit-exceptions.json"
 OSV_EMPTY_CONFIG = (
     Path(__file__).resolve().parent
@@ -30,6 +31,13 @@ OSV_EMPTY_CONFIG = (
     / "lock-audit"
     / "osv-scanner-empty.toml"
 )
+
+
+def _resolve_lock(lock: str) -> Path:
+    """Resolve a repository-relative lock path against the repo root."""
+    path = Path(lock)
+    return path if path.is_absolute() else _REPO_ROOT / path
+
 
 # The audio companion installs torch from PyTorch's CPU index; pip-audit needs
 # the same index to resolve it, and reports it as skipped either way.
@@ -54,13 +62,14 @@ ANDROID_LOCKS = ("fork/android/gradle/verification-metadata.xml",)
 
 def audit(requirements: str, extra: list[str]) -> dict[str, Any]:
     """Run pip-audit over one requirements file and return its JSON report."""
+    resolved = str(_resolve_lock(requirements))
     result = subprocess.run(
         [
             sys.executable,
             "-m",
             "pip_audit",
             "-r",
-            requirements,
+            resolved,
             "--no-deps",
             "--disable-pip",
             "--format",
@@ -96,7 +105,7 @@ def npm_findings(lock: str) -> list[tuple[str, str, str]]:
         "npm",
         "audit",
         "--prefix",
-        str(Path(lock).parent.resolve()),
+        str(_resolve_lock(lock).parent.resolve()),
         "--package-lock-only",
         "--json",
         "--audit-level=info",
@@ -159,7 +168,7 @@ def osv_findings(lock: str) -> list[tuple[str, str, str]]:
         "--format",
         "json",
         "-L",
-        lock,
+        str(_resolve_lock(lock)),
     ]
     try:
         result = subprocess.run(command, capture_output=True, text=True, check=False)
@@ -291,6 +300,13 @@ def main() -> int:
     else:
         if args.json:
             reports = {str(args.json): json.loads(args.json.read_text())}
+            exceptions = {
+                "exceptions": [
+                    entry
+                    for entry in exceptions["exceptions"]
+                    if not str(entry.get("package", "")).startswith(("npm:", "maven:"))
+                ]
+            }
         else:
             reports = {name: audit(name, extra) for name, extra in TARGETS.items()}
         for name, report in reports.items():

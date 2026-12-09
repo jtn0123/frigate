@@ -194,10 +194,10 @@ class AuditProcessTests(unittest.TestCase):
         self.assertCountEqual(
             scanned,
             [
-                *_MODULE.TARGETS,
-                Path("web/package-lock.json").resolve(),
-                Path("package-lock.json").resolve(),
-                *_MODULE.ANDROID_LOCKS,
+                *(str(_MODULE._REPO_ROOT / target) for target in _MODULE.TARGETS),
+                (_MODULE._REPO_ROOT / "web/package-lock.json").resolve(),
+                (_MODULE._REPO_ROOT / "package-lock.json").resolve(),
+                *(str(_MODULE._REPO_ROOT / lock) for lock in _MODULE.ANDROID_LOCKS),
             ],
         )
 
@@ -354,6 +354,39 @@ class OsvAuditTests(unittest.TestCase):
         self.assertEqual(
             argv[argv.index("--config") + 1], str(_MODULE.OSV_EMPTY_CONFIG)
         )
+        self.assertEqual(
+            argv[argv.index("-L") + 1], str(_MODULE._REPO_ROOT / self.LOCK)
+        )
+
+    def test_json_mode_ignores_npm_and_maven_exceptions(self):
+        policy = {
+            "exceptions": [
+                {
+                    "id": "GHSA-qxc2-j82w-r537",
+                    "package": "npm:@faker-js/faker",
+                    "reviewed": "2026-12-08",
+                    "reason": "dev-only",
+                },
+                {
+                    "id": "GHSA-3pxv-7cmr-fjr4",
+                    "package": "maven:org.apache.logging.log4j:log4j-core",
+                    "reviewed": "2026-12-08",
+                    "reason": "build-time transitive only",
+                },
+            ]
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            exc_path = Path(directory) / "exceptions.json"
+            exc_path.write_text(json.dumps(policy))
+            report_path = Path(directory) / "report.json"
+            report_path.write_text(json.dumps({"dependencies": []}))
+            with (
+                unittest.mock.patch.object(_MODULE, "EXCEPTIONS", exc_path),
+                unittest.mock.patch.object(
+                    sys, "argv", ["lock-audit.py", "--json", str(report_path)]
+                ),
+            ):
+                self.assertEqual(_MODULE.main(), 0)
 
     def test_android_only_mode_reviews_maven_exceptions_without_python_or_npm(self):
         clean = subprocess.CompletedProcess(
