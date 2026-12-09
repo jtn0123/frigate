@@ -169,6 +169,10 @@ class AuditProcessTests(unittest.TestCase):
                 )
             if argv[0] == "osv-scanner":
                 scanned.append(argv[argv.index("-L") + 1])
+                self.assertIn("--config", argv)
+                self.assertEqual(
+                    argv[argv.index("--config") + 1], str(_MODULE.OSV_EMPTY_CONFIG)
+                )
                 self.assertIn("--format", argv)
                 self.assertEqual(argv[argv.index("--format") + 1], "json")
                 return subprocess.CompletedProcess(
@@ -333,6 +337,23 @@ class OsvAuditTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(RuntimeError, "osv-scanner is required"):
                 _MODULE.osv_findings(self.LOCK)
+
+    def test_passes_explicit_empty_config_to_block_directory_ignores(self):
+        self.assertTrue(_MODULE.OSV_EMPTY_CONFIG.is_file())
+        self.assertNotIn("IgnoredVulns", _MODULE.OSV_EMPTY_CONFIG.read_text())
+        with unittest.mock.patch.object(
+            _MODULE.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess(
+                [], 0, stdout=(_FIXTURES / "osv-clean.json").read_text(), stderr=""
+            ),
+        ) as run_mock:
+            self.assertEqual(_MODULE.osv_findings(self.LOCK), [])
+        argv = run_mock.call_args.args[0]
+        self.assertIn("--config", argv)
+        self.assertEqual(
+            argv[argv.index("--config") + 1], str(_MODULE.OSV_EMPTY_CONFIG)
+        )
 
     def test_android_only_mode_reviews_maven_exceptions_without_python_or_npm(self):
         clean = subprocess.CompletedProcess(

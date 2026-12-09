@@ -24,6 +24,12 @@ from typing import Any
 
 _ROOT = Path(__file__).resolve().parents[1]
 EXCEPTIONS = _ROOT / "audit-exceptions.json"
+OSV_EMPTY_CONFIG = (
+    Path(__file__).resolve().parent
+    / "fixtures"
+    / "lock-audit"
+    / "osv-scanner-empty.toml"
+)
 
 # The audio companion installs torch from PyTorch's CPU index; pip-audit needs
 # the same index to resolve it, and reports it as skipped either way.
@@ -142,10 +148,14 @@ def npm_findings(lock: str) -> list[tuple[str, str, str]]:
 
 def osv_findings(lock: str) -> list[tuple[str, str, str]]:
     """Audit a Gradle verification-metadata lockfile with OSV-Scanner v2."""
+    if not OSV_EMPTY_CONFIG.is_file():
+        raise RuntimeError(f"Missing empty osv-scanner config at {OSV_EMPTY_CONFIG}")
     command = [
         "osv-scanner",
         "scan",
         "source",
+        "--config",
+        str(OSV_EMPTY_CONFIG),
         "--format",
         "json",
         "-L",
