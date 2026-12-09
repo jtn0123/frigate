@@ -364,11 +364,7 @@ class TestDependencyImages(unittest.TestCase):
             None,
         )
         with tempfile.TemporaryDirectory() as directory:
-            with (
-                patch.object(release_local, "take"),
-                patch.object(release_local, "release_lock"),
-                patch.object(release_local.subprocess, "run") as run_release,
-            ):
+            with patch.object(release_local.subprocess, "run") as run_release:
                 release_local.build(
                     plan,
                     Path(directory),
@@ -399,6 +395,14 @@ class TestDependencyImages(unittest.TestCase):
                 for ref in refs:
                     self.assertNotIn("blakeblackshear", ref)
                     self.assertTrue(ref.startswith("ghcr.io/jtn0123/frigate:cache"))
+
+    def test_no_fork_bake_file_defaults_to_upstream_cache(self):
+        root = Path(__file__).resolve().parents[2]
+        bake_files = sorted((root / "docker").glob("fork*.hcl"))
+        self.assertGreaterEqual(len(bake_files), 3)
+        for path in bake_files:
+            with self.subTest(path=path.name):
+                self.assertNotIn("blakeblackshear", path.read_text())
 
     def test_amd64_only_reuses_its_dependencies_without_a_rocm_image(self):
         digest = "example.invalid/image@sha256:" + "a" * 64
