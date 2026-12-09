@@ -430,8 +430,40 @@ class TestClipKeyFrames(unittest.TestCase):
         plan = plan_clip(self._row([0, 5000]), 1002.0, 1010.0)
         assert plan.clip_from_ms == 0
         assert plan.duration_ms == 10000
+        assert plan.lead_in_ms == 2000
         assert plan.key_frame_durations == [4999]
         assert plan.first_key_frame_offset_ms == 0
+
+    def test_lead_in_ms_tracks_unshifted_keyframe_including_one_ms(self):
+        # Normal mid-file snap keeps unshifted lead-in (3500 - 3000 = 500 ms)
+        # even though clipFrom shifts to 2999 and duration grows by 1 ms.
+        normal = plan_clip(self._row([0, 3000, 6000]), 1003.5, 1010.0)
+        assert normal.clip_from_ms == 2999
+        assert normal.duration_ms == 7001
+        assert normal.lead_in_ms == 500
+
+        # keyframe_ms == 1 shifts clip_from_ms to 0, yet lead_in_ms stays
+        # inpoint - 1 rather than dropping the 1 ms offset.
+        row_kf1 = SimpleNamespace(
+            path="/tmp/kf1.mp4",
+            start_time=1007.9985,
+            end_time=1030.0,
+            duration=22.0015,
+            keyframes=[1, 10000],
+        )
+        kf1_plan = plan_clip(row_kf1, 1010.0, 1030.0)
+        assert kf1_plan.clip_from_ms == 0
+        assert kf1_plan.duration_ms == 22001
+        assert kf1_plan.lead_in_ms == 2000
+
+        # Unindexed mid-file snap serves from 0, so lead_in_ms equals inpoint.
+        unindexed = plan_clip(self._row(None), 1002.0, 1010.0)
+        assert unindexed.clip_from_ms is None
+        assert unindexed.lead_in_ms == 2000
+
+        # Starting at the recording start has zero lead-in.
+        at_start = plan_clip(self._row([0, 5000]), 1000.0, 1010.0)
+        assert at_start.lead_in_ms == 0
 
     def test_clip_key_frames_mid_playlist_and_nonzero_first_offset(self):
         # Mid-playlist full clip with pre-B69 rounded keyframe 3931 shifts cut
@@ -501,6 +533,10 @@ class TestVodManifestKeyFrames(CoverageDbTestCase):
         assert clips[1]["keyFrameDurations"] == [3930]
         assert mapping["durations"] == [5000, 10000]
         assert [t["duration"] for t in timeline] == mapping["durations"]
+        assert [set(t.keys()) for t in timeline] == [
+            {"start_time", "end_time", "duration"},
+            {"start_time", "end_time", "duration"},
+        ]
 
 
 class TestVodAudioCutShort(CoverageDbTestCase):
