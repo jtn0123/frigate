@@ -161,8 +161,9 @@ An HTTPS `HF_ENDPOINT` mirror must serve the same reviewed bytes.
 
 ## Runtime and operations
 
-- [Current engineering grade and prioritized findings](../.Codex/grade-report.md)
-- [Historical graded backlog (2026-09-18 snapshot)](GRADE-REPORT.md)
+- Open audit IDs live in [`fork/ledger/reserved/`](ledger/reserved/) and done items are rows in [`fork/ledger/`](ledger/) and [`FORK.md`](../FORK.md)
+- [Archived engineering assessment (2026-09-23 snapshot)](archive/grade-report-2026-09-23.md)
+- [Archived graded backlog (2026-09-18 snapshot)](archive/GRADE-REPORT-2026-09-18.md)
 - [Architecture and message ownership](ARCHITECTURE.md)
 - [Owner deployment, backup and rollback runbook](DEPLOYMENT.md)
 - [Container hardening versus upstream](HARDENING.md)

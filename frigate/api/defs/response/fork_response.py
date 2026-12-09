@@ -1,9 +1,9 @@
 """Fork: response models for the fork's own `fork_updates` endpoint.
 
-The fork asks upstream to declare `response_model` on its routes (B2 in
-fork/GRADE-REPORT.md); this router is fork-owned end to end, so its shape is
-exact in the OpenAPI spec and in the generated frontend types. The share
-router's models live in `fork_share_response.py`.
+The fork asks upstream to declare `response_model` on its routes (B2); this
+router is fork-owned end to end, so its shape is exact in the OpenAPI spec and
+in the generated frontend types. The share router's models live in
+`fork_share_response.py`.
 """
 
 from pydantic import BaseModel, Field

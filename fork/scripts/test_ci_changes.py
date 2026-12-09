@@ -119,7 +119,11 @@ class TestCiChanges(unittest.TestCase):
         )
 
     def test_docs_only_skips_every_suite_and_sonar(self):
-        for path in ("fork/PLAN.md", "fork/GRADE-REPORT.md", "docs/docs/index.md"):
+        for path in (
+            "fork/PLAN.md",
+            "fork/archive/GRADE-REPORT-2026-09-18.md",
+            "docs/docs/index.md",
+        ):
             with self.subTest(path=path):
                 self.assertEqual(
                     jobs_for(path),

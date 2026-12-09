@@ -1,5 +1,10 @@
 # Codebase Grade Report
 
+> **Archived on 2026-12-08.** This report is kept for historical context only; its
+> item statuses are no longer maintained. Open audit IDs now live in
+> [`fork/ledger/reserved/`](../ledger/reserved/), while done items are rows in
+> [`fork/ledger/`](../ledger/) and [`FORK.md`](../../FORK.md).
+
 **Project:** Frigate fork `jtn0123/frigate`
 **Audited:** 2026-09-23
 **Revision:** `origin/next` at `e667a41a34053703409d6907b3f324dd22339c10`
