@@ -91,6 +91,7 @@ import java.net.HttpURLConnection.HTTP_FORBIDDEN
 import java.net.HttpURLConnection.HTTP_NOT_FOUND
 import java.net.HttpURLConnection.HTTP_UNAUTHORIZED
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -562,21 +563,24 @@ internal fun rememberSharedOutageControl(
 ): SharedOutageControl {
     val raw = vm != null && (vm.remoteAccess?.unreachable == true || vm.hasUnreachableGridLoad)
     var dismissed by remember(vm) { mutableStateOf(false) }
+    var retryJob by remember(vm) { mutableStateOf<Job?>(null) }
     val retryScope = rememberCoroutineScope()
     val retry: () -> Unit = {
-        onRetryStart?.invoke()
-        if (vm != null && raw) {
-            dismissed = true
-            retryScope.launch {
-                try {
-                    val jobs = listOfNotNull(
-                        vm.remoteAccess?.takeIf { it.unreachable }?.check(reusePending = true),
-                        if (vm.hasUnreachableCameraLoad) vm.refreshCamerasSilently() else null,
-                        if (vm.hasUnreachableReviewLoad) vm.reviewStore.refresh(session.api) else null,
-                    )
-                    jobs.forEach { it.join() }
-                } finally {
-                    dismissed = false
+        if (retryJob?.isActive != true) {
+            onRetryStart?.invoke()
+            if (vm != null && raw) {
+                dismissed = true
+                retryJob = retryScope.launch {
+                    try {
+                        val jobs = listOfNotNull(
+                            vm.remoteAccess?.takeIf { it.unreachable }?.check(reusePending = true),
+                            if (vm.hasUnreachableCameraLoad) vm.refreshCamerasSilently() else null,
+                            if (vm.hasUnreachableReviewLoad) vm.reviewStore.refresh(session.api) else null,
+                        )
+                        jobs.forEach { it.join() }
+                    } finally {
+                        dismissed = false
+                    }
                 }
             }
         }
