@@ -10,7 +10,6 @@ from fastapi import APIRouter, Request
 from fastapi.params import Depends
 from fastapi.responses import JSONResponse
 from peewee import Case, DoesNotExist, fn, operator
-from playhouse.shortcuts import model_to_dict
 
 from frigate.api.auth import (
     allow_any_authenticated,
@@ -662,27 +661,60 @@ def motion_activity(
     return JSONResponse(content=normalized)
 
 
+def _get_user_review(where_clause, user_id: str) -> dict:
+    """Fetch a single review segment joined with the caller's review status."""
+    return (
+        ReviewSegment.select(
+            ReviewSegment.id,
+            ReviewSegment.camera,
+            ReviewSegment.start_time,
+            ReviewSegment.end_time,
+            ReviewSegment.severity,
+            ReviewSegment.thumb_path,
+            ReviewSegment.data,
+            fn.COALESCE(UserReviewStatus.has_been_reviewed, False).alias(
+                "has_been_reviewed"
+            ),
+        )
+        .left_outer_join(
+            UserReviewStatus,
+            on=(
+                (ReviewSegment.id == UserReviewStatus.review_segment)
+                & (UserReviewStatus.user_id == user_id)
+            ),
+        )
+        .where(where_clause)
+        .dicts()
+        .get()
+    )
+
+
 @router.get(
     "/review/event/{event_id}",
-    response_model=ReviewSegmentResponse,
+    response_model=UserReviewSegmentResponse,
     dependencies=[Depends(allow_any_authenticated())],
 )
 async def get_review_from_event(
     request: Request,
     event_id: str,
+    current_user: dict = Depends(get_current_user),
     allowed_cameras: list[str] = Depends(get_allowed_cameras_for_filter),
 ):
+    if isinstance(current_user, JSONResponse):
+        return current_user
+
     try:
         review = await asyncio.to_thread(
-            ReviewSegment.get,
+            _get_user_review,
             (ReviewSegment.camera << allowed_cameras)
             & (
                 fn.instr(ReviewSegment.data["detections"].cast("text"), f'"{event_id}"')
                 > 0
             ),
+            current_user["username"],
         )
-        await require_camera_access(review.camera, request=request)
-        return model_to_dict(review)
+        await require_camera_access(review["camera"], request=request)
+        return review
     except DoesNotExist:
         return JSONResponse(
             content={"success": False, "message": "Review item not found"},
@@ -692,16 +724,25 @@ async def get_review_from_event(
 
 @router.get(
     "/review/{review_id}",
-    response_model=ReviewSegmentResponse,
+    response_model=UserReviewSegmentResponse,
     dependencies=[Depends(allow_any_authenticated())],
 )
-async def get_review(request: Request, review_id: str):
+async def get_review(
+    request: Request,
+    review_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    if isinstance(current_user, JSONResponse):
+        return current_user
+
     try:
         review = await asyncio.to_thread(
-            ReviewSegment.get, ReviewSegment.id == review_id
+            _get_user_review,
+            ReviewSegment.id == review_id,
+            current_user["username"],
         )
-        await require_camera_access(review.camera, request=request)
-        return model_to_dict(review)
+        await require_camera_access(review["camera"], request=request)
+        return review
     except DoesNotExist:
         return JSONResponse(
             content={"success": False, "message": "Review item not found"},
