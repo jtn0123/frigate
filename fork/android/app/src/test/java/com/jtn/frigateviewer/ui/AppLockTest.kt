@@ -47,4 +47,15 @@ class AppLockTest {
 
         assertFalse(lock.locked)
     }
+
+    @Test
+    fun lockingDirectlyRequiresUnlockAgain() {
+        lock.unlocked()
+        lock.onBackground()
+        lock.lock()
+
+        assertTrue(lock.locked)
+        lock.onForeground()
+        assertTrue(lock.locked)
+    }
 }

@@ -9,6 +9,7 @@ import android.content.Intent
 import android.view.WindowManager
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import com.jtn.frigateviewer.AppContainer
@@ -21,6 +22,7 @@ import com.jtn.frigateviewer.ui.json
 import com.jtn.frigateviewer.ui.testSettingsStore
 import com.jtn.frigateviewer.waitOnMain
 import java.io.File
+import java.time.Duration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -42,6 +44,7 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowSystemClock
 
 /** The widget's camera picker, which any app can open: only for this app's widgets, and behind the app lock. */
 @RunWith(RobolectricTestRunner::class)
@@ -239,6 +242,70 @@ class WidgetSetupTest {
             awaitText("Not signed in")
             awaitText("Open Frigate")
             assertEquals(0, compose.onAllNodes(hasText("Retry")).fetchSemanticsNodes().size)
+        }
+    }
+
+    @Test
+    fun returningAfterTheGracePeriodRelocksWidgetSetup() {
+        setUp { it.copy(appLock = true) }
+        place(14)
+
+        ActivityScenario.launch<WidgetSetupActivity>(intent(14)).use { scenario ->
+            awaitText("Frigate is locked")
+            scenario.onActivity { requireNotNull(pendingUnlock)(true, null) }
+            awaitText("Yard")
+            val requestsBefore = serverRule.server.requestCount
+
+            scenario.moveToState(Lifecycle.State.CREATED)
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(31))
+            scenario.moveToState(Lifecycle.State.RESUMED)
+
+            awaitText("Frigate is locked")
+            assertEquals(0, compose.onAllNodes(hasText("Yard")).fetchSemanticsNodes().size)
+            assertEquals(2, unlockAsked)
+
+            scenario.onActivity { requireNotNull(pendingUnlock)(true, null) }
+            awaitText("Yard")
+            assertEquals("Unlocking after background keeps loaded cameras", requestsBefore, serverRule.server.requestCount)
+        }
+    }
+
+    @Test
+    fun returningWithinTheGracePeriodStaysUnlocked() {
+        setUp { it.copy(appLock = true) }
+        place(15)
+
+        ActivityScenario.launch<WidgetSetupActivity>(intent(15)).use { scenario ->
+            awaitText("Frigate is locked")
+            scenario.onActivity { requireNotNull(pendingUnlock)(true, null) }
+            awaitText("Yard")
+
+            scenario.moveToState(Lifecycle.State.CREATED)
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(10))
+            scenario.moveToState(Lifecycle.State.RESUMED)
+
+            awaitText("Yard")
+            assertEquals(1, unlockAsked)
+        }
+    }
+
+    @Test
+    fun turningRequireUnlockOnWhileOpenRelocksWidgetSetup() {
+        val container = setUp { it.copy(appLock = false) }
+        place(16)
+
+        ActivityScenario.launch<WidgetSetupActivity>(intent(16)).use { scenario ->
+            awaitText("Yard")
+            assertEquals(0, unlockAsked)
+
+            container.changeSettings { it.copy(appLock = true) }
+
+            awaitText("Frigate is locked")
+            assertEquals(0, compose.onAllNodes(hasText("Yard")).fetchSemanticsNodes().size)
+            assertEquals(1, unlockAsked)
+
+            scenario.onActivity { requireNotNull(pendingUnlock)(true, null) }
+            awaitText("Yard")
         }
     }
 

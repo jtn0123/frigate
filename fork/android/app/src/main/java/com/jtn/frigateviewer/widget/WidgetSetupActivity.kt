@@ -47,6 +47,7 @@ import com.jtn.frigateviewer.container
 import com.jtn.frigateviewer.data.Camera
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.profile
+import com.jtn.frigateviewer.ui.AppLock
 import com.jtn.frigateviewer.ui.AppTheme
 import com.jtn.frigateviewer.ui.EmptyAction
 import com.jtn.frigateviewer.ui.EmptyState
@@ -72,6 +73,8 @@ import kotlinx.coroutines.launch
  * and with the app lock on it lists nothing until unlocked.
  */
 class WidgetSetupActivity : ComponentActivity() {
+    private var ownWidget = false
+
     private val vm: WidgetSetupViewModel by viewModels {
         viewModelFactory {
             initializer { WidgetSetupViewModel(container) }
@@ -87,6 +90,7 @@ class WidgetSetupActivity : ComponentActivity() {
             finish()
             return
         }
+        ownWidget = true
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         // Protected until the settings are read, so no frame is captured before the lock is known.
         protectScreenCapture(vm.captureProtected.value)
@@ -118,6 +122,17 @@ class WidgetSetupActivity : ComponentActivity() {
 
     private val openApp = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { vm.reloadAfterSignIn() }
 
+    override fun onStart() {
+        // Before super, which tells Compose it started: a lock due now hides the list first.
+        if (ownWidget) vm.lock.onForeground()
+        super.onStart()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (ownWidget && !isChangingConfigurations) vm.lock.onBackground()
+    }
+
     /** Whether [id] is a widget of this app's [CameraWidget], not another app's or a made-up one. */
     private fun isOwnWidget(id: Int): Boolean = id != AppWidgetManager.INVALID_APPWIDGET_ID &&
         AppWidgetManager.getInstance(this).getAppWidgetInfo(id)?.provider == ComponentName(this, CameraWidget::class.java)
@@ -144,33 +159,42 @@ internal class WidgetSetupViewModel(private val container: AppContainer) : ViewM
     private val _captureProtected = MutableStateFlow(true)
     val captureProtected: StateFlow<Boolean> get() = _captureProtected
 
+    val lock = AppLock()
+
+    private var loaded by mutableStateOf(false)
+    private var appLock by mutableStateOf(true)
+
     /** Null until the settings are read; true while the app lock waits to be unlocked. */
-    var locked by mutableStateOf<Boolean?>(null)
-        private set
+    val locked: Boolean? get() = if (!loaded) null else appLock && lock.locked
     var lockReason by mutableStateOf<String?>(null)
         private set
 
-    private var loaded = false
+    private var needsLoad = true
     private var loadJob: Job? = null
 
     init {
         viewModelScope.launch {
             container.settingsStore.settings.collect { settings ->
+                val wasLocked = locked != false
+                val wasAppLock = appLock
                 theme = AppTheme.byId(settings.theme)
                 _captureProtected.value = settings.appLock
+                appLock = settings.appLock
                 if (!loaded) {
                     loaded = true
-                    locked = settings.appLock
-                    if (!settings.appLock) load()
+                } else if (!wasAppLock && settings.appLock) {
+                    lockReason = null
+                    lock.lock()
                 }
+                if (wasLocked && locked == false && needsLoad) load()
             }
         }
     }
 
     fun onUnlocked() {
         lockReason = null
-        locked = false
-        load()
+        lock.unlocked()
+        if (needsLoad) load()
     }
 
     fun onUnlockFailed(reason: String?) {
@@ -178,10 +202,12 @@ internal class WidgetSetupViewModel(private val container: AppContainer) : ViewM
     }
 
     fun reloadAfterSignIn() {
+        needsLoad = true
         if (locked == false) load()
     }
 
     fun load() {
+        needsLoad = false
         loadJob?.cancel()
         cameras = Remote.Loading
         loadJob = viewModelScope.launch {
