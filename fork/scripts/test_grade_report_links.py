@@ -41,12 +41,25 @@ def is_guarded_path(rel_path: str) -> bool:
 
 # Markdown links: [label](target)
 _MD_LINK_RE = re.compile(r"\]\(([^)\s]+)\)")
-# Plain path mentions in tracked files.
-_CLAUDE_DIR_RE = re.compile(r"(?:^|[\s`\"'(</])\.claude/")
-_CLAUDE_FILE_RE = re.compile(r"(?:^|[\s`\"'(</])\.claude/[^\s`\"')>]+")
+# Plain-text paths pointing into .claude/ as a report reference (such as
+# .claude/grade-report* or .claude/*.md), ignoring ~/ home paths and plain
+# mentions like .claude/settings.local.json or bare .claude/ prose.
+_CLAUDE_REPORT_REF_RE = re.compile(
+    r"(?:^|[\s`\"'(<]|(?<!~)/)\.claude/"
+    r"(?:[^\s`\"')>]*grade-report[^\s`\"')>]*|[^\s`\"')>]+\.md\b)",
+    re.IGNORECASE,
+)
 _OLD_REPORT_MENTION_RE = re.compile(
     r"(?:fork/GRADE-REPORT\.md|\.Codex/grade-report\.md)"
 )
+
+
+def _is_exempt_config(rel_path: str) -> bool:
+    """Return True for ignore and config files that may legitimately list .claude/."""
+    name = Path(rel_path).name
+    if name.startswith(".") and name.endswith("ignore"):
+        return True
+    return name.endswith((".toml", ".properties"))
 
 
 def _is_old_report_target(target: str) -> bool:
@@ -74,7 +87,7 @@ def find_disallowed_links(rel_path: str, text: str) -> list[str]:
     if rel_path.startswith("fork/archive/") or rel_path == SELF_REL:
         return []
 
-    is_gitignore = rel_path == ".gitignore" or rel_path.endswith("/.gitignore")
+    is_exempt = _is_exempt_config(rel_path)
     is_historical = rel_path in HISTORICAL_RECORDS or rel_path.startswith(
         "fork/ledger/"
     )
@@ -91,14 +104,12 @@ def find_disallowed_links(rel_path: str, text: str) -> list[str]:
                     f"{rel_path}:{lineno}: markdown link to retired grade report ({target})"
                 )
 
-        if not is_gitignore:
-            claude_pattern = _CLAUDE_FILE_RE if is_historical else _CLAUDE_DIR_RE
-            if claude_pattern.search(line):
-                violations.append(
-                    f"{rel_path}:{lineno}: reference to untracked .claude/ path"
-                )
+        if not is_exempt and _CLAUDE_REPORT_REF_RE.search(line):
+            violations.append(
+                f"{rel_path}:{lineno}: reference to untracked .claude/ report"
+            )
 
-        if not is_gitignore and not is_historical:
+        if not is_exempt and not is_historical:
             match = _OLD_REPORT_MENTION_RE.search(line)
             if match is not None:
                 violations.append(
@@ -174,8 +185,13 @@ class TestGradeReportLinksUnit(unittest.TestCase):
         self.assertTrue(
             find_disallowed_links("fork/README.md", "Read `.claude/grade-report.md`.")
         )
+        self.assertTrue(
+            find_disallowed_links(
+                "AGENTS.md", "See ../.claude/grade-report-2026-12-08.md for items."
+            )
+        )
 
-    def test_allows_archive_links_gitignore_and_historical_backticks(self):
+    def test_allows_archive_links_config_files_and_non_report_claude_mentions(self):
         self.assertEqual(
             find_disallowed_links(
                 "fork/README.md",
@@ -184,10 +200,27 @@ class TestGradeReportLinksUnit(unittest.TestCase):
             ),
             [],
         )
-        self.assertEqual(find_disallowed_links(".gitignore", ".claude/*\n"), [])
-        self.assertEqual(
-            find_disallowed_links("fork/android/.gitignore", ".claude/\n"), []
-        )
+        for cfg in (
+            ".gitignore",
+            "fork/android/.gitignore",
+            ".dockerignore",
+            ".gitleaksignore",
+            ".gitleaks.toml",
+            "sonar-project.properties",
+        ):
+            with self.subTest(config=cfg):
+                self.assertEqual(
+                    find_disallowed_links(cfg, ".claude/*\n.claude/grade-report.md\n"),
+                    [],
+                )
+        # Non-report mentions and home-directory paths are not broken repo links.
+        for prose in (
+            "Ignore local `.claude/settings.local.json` overrides.\n",
+            "Personal notes live in `~/.claude/grade-report.md`.\n",
+            "Untracked `.claude/` folders are excluded from git.\n",
+        ):
+            with self.subTest(prose=prose):
+                self.assertEqual(find_disallowed_links("fork/README.md", prose), [])
         self.assertEqual(
             find_disallowed_links(
                 "fork/archive/GRADE-REPORT-2026-09-18.md",
