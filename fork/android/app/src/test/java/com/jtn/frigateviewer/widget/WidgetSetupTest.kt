@@ -206,6 +206,42 @@ class WidgetSetupTest {
         }
     }
 
+    @Test
+    fun rotatingKeepsCamerasAndUnlockStateWithoutReloading() {
+        setUp { it.copy(appLock = true) }
+        place(12)
+
+        ActivityScenario.launch<WidgetSetupActivity>(intent(12)).use { scenario ->
+            awaitText("Frigate is locked")
+            assertEquals(1, unlockAsked)
+
+            scenario.onActivity { requireNotNull(pendingUnlock)(true, null) }
+            awaitText("Yard")
+            val requestsBefore = serverRule.server.requestCount
+
+            scenario.recreate()
+
+            awaitText("Yard")
+            assertEquals("Rotation must not ask to unlock again", 1, unlockAsked)
+            assertEquals("Rotation must not reload cameras", requestsBefore, serverRule.server.requestCount)
+        }
+    }
+
+    @Test
+    fun anExpiredLoginShowsOpenAppInsteadOfRetry() {
+        setUp()
+        serverRule.server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = MockResponse.Builder().code(401).build()
+        }
+        place(13)
+
+        ActivityScenario.launch<WidgetSetupActivity>(intent(13)).use {
+            awaitText("Not signed in")
+            awaitText("Open Frigate")
+            assertEquals(0, compose.onAllNodes(hasText("Retry")).fetchSemanticsNodes().size)
+        }
+    }
+
     /**
      * Changes the settings off the main thread while running its looper. A write the activity
      * began, such as saving the session cookie the server just renewed, holds the same lock and

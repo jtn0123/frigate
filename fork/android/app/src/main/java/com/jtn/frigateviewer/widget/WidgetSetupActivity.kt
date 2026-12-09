@@ -10,6 +10,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -34,7 +35,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.jtn.frigateviewer.AppContainer
 import com.jtn.frigateviewer.MainActivity
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.container
@@ -55,6 +61,8 @@ import com.jtn.frigateviewer.ui.TabSheet
 import com.jtn.frigateviewer.ui.loadRemote
 import com.jtn.frigateviewer.ui.protectScreenCapture
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -64,13 +72,11 @@ import kotlinx.coroutines.launch
  * and with the app lock on it lists nothing until unlocked.
  */
 class WidgetSetupActivity : ComponentActivity() {
-    private var cameras by mutableStateOf<Remote<List<Camera>>?>(Remote.Loading)
-    private var theme by mutableStateOf(AppTheme.Default)
-
-    /** Null until the settings are read; true while the app lock waits to be unlocked. */
-    private var locked by mutableStateOf<Boolean?>(null)
-    private var lockReason by mutableStateOf<String?>(null)
-    private var settingsJob: Job? = null
+    private val vm: WidgetSetupViewModel by viewModels {
+        viewModelFactory {
+            initializer { WidgetSetupViewModel(container) }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -82,18 +88,20 @@ class WidgetSetupActivity : ComponentActivity() {
             return
         }
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
-        readSettings()
+        // Protected until the settings are read, so no frame is captured before the lock is known.
+        protectScreenCapture(vm.captureProtected.value)
+        lifecycleScope.launch { vm.captureProtected.collect(::protectScreenCapture) }
         setContent {
-            FrigateTheme(theme) {
+            FrigateTheme(vm.theme) {
                 // The surface gives text the theme's color, as in the app.
                 Surface(Modifier.fillMaxSize()) {
-                    when (locked) {
+                    when (vm.locked) {
                         null -> Unit
-                        true -> LockScreen(lockReason, ::unlock)
+                        true -> LockScreen(vm.lockReason, ::unlock)
                         false -> WidgetSetupScreen(
-                            cameras,
+                            vm.cameras,
                             selectedCamera = remember(id) { WidgetChoices(this)[id]?.camera },
-                            onRetry = ::load,
+                            onRetry = vm::load,
                             onClose = ::finish,
                             onOpenApp = { openApp.launch(Intent(this, MainActivity::class.java)) },
                         ) { camera ->
@@ -108,26 +116,7 @@ class WidgetSetupActivity : ComponentActivity() {
         }
     }
 
-    private val openApp = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { readSettings() }
-
-    private fun readSettings() {
-        locked = null
-        // Protected until the settings are read, so no frame is captured before the lock is known.
-        protectScreenCapture(true)
-        settingsJob?.cancel()
-        settingsJob = lifecycleScope.launch {
-            var initial = true
-            container.settingsStore.settings.collect { settings ->
-                theme = AppTheme.byId(settings.theme)
-                protectScreenCapture(settings.appLock)
-                if (initial) {
-                    initial = false
-                    locked = settings.appLock
-                    if (!settings.appLock) load()
-                }
-            }
-        }
-    }
+    private val openApp = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { vm.reloadAfterSignIn() }
 
     /** Whether [id] is a widget of this app's [CameraWidget], not another app's or a made-up one. */
     private fun isOwnWidget(id: Int): Boolean = id != AppWidgetManager.INVALID_APPWIDGET_ID &&
@@ -136,28 +125,79 @@ class WidgetSetupActivity : ComponentActivity() {
     private fun unlock() {
         container.unlock(this) { success, why ->
             if (success) {
-                locked = false
-                load()
+                vm.onUnlocked()
             } else {
-                lockReason = why
-            }
-        }
-    }
-
-    private fun load() {
-        cameras = Remote.Loading
-        lifecycleScope.launch {
-            val session = container.resumeSession(container.settingsStore.settings.first(), lifecycleScope)
-            cameras = session?.let {
-                loadRemote(onSessionLost = {}) {
-                    val allowed = it.api.profile().allowedCameras
-                    it.api.config().cameras.filter { camera -> camera.enabled && (allowed == null || camera.name in allowed) }
-                }
+                vm.onUnlockFailed(why)
             }
         }
     }
 
     private fun result(id: Int) = Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+}
+
+/** Keeps the widget camera list and unlock state across activity recreations such as rotation. */
+internal class WidgetSetupViewModel(private val container: AppContainer) : ViewModel() {
+    var cameras by mutableStateOf<Remote<List<Camera>>?>(Remote.Loading)
+        private set
+    var theme by mutableStateOf(AppTheme.Default)
+        private set
+    private val _captureProtected = MutableStateFlow(true)
+    val captureProtected: StateFlow<Boolean> get() = _captureProtected
+
+    /** Null until the settings are read; true while the app lock waits to be unlocked. */
+    var locked by mutableStateOf<Boolean?>(null)
+        private set
+    var lockReason by mutableStateOf<String?>(null)
+        private set
+
+    private var loaded = false
+    private var loadJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            container.settingsStore.settings.collect { settings ->
+                theme = AppTheme.byId(settings.theme)
+                _captureProtected.value = settings.appLock
+                if (!loaded) {
+                    loaded = true
+                    locked = settings.appLock
+                    if (!settings.appLock) load()
+                }
+            }
+        }
+    }
+
+    fun onUnlocked() {
+        lockReason = null
+        locked = false
+        load()
+    }
+
+    fun onUnlockFailed(reason: String?) {
+        lockReason = reason
+    }
+
+    fun reloadAfterSignIn() {
+        if (locked == false) load()
+    }
+
+    fun load() {
+        loadJob?.cancel()
+        cameras = Remote.Loading
+        loadJob = viewModelScope.launch {
+            val session = container.resumeSession(container.settingsStore.settings.first(), viewModelScope)
+            if (session == null) {
+                cameras = null
+                return@launch
+            }
+            var sessionLost = false
+            val result = loadRemote(onSessionLost = { sessionLost = true }) {
+                val allowed = session.api.profile().allowedCameras
+                session.api.config().cameras.filter { camera -> camera.enabled && (allowed == null || camera.name in allowed) }
+            }
+            cameras = if (sessionLost) null else result
+        }
+    }
 }
 
 /** The cameras to choose from; null [cameras] means nobody is signed in. */
