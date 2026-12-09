@@ -417,29 +417,22 @@ class SavedClipListTest {
     }
 
     @Test
-    fun isNearSavedClipsEndGuardsStaleLayoutAndOptionalFooter() {
+    fun isNearSavedClipsEndGuardsStaleLayoutAndStaleFooter() {
         assertFalse(isNearSavedClipsEnd(totalItemsCount = 0, lastVisibleIndex = null, lastVisibleKey = null, rowCount = 0))
         // Stale layout: second page arrived (200 rows) while LazyColumn still has 101 items (100 rows + loading footer).
         assertFalse(
-            isNearSavedClipsEnd(totalItemsCount = 101, lastVisibleIndex = 99, lastVisibleKey = "old99", rowCount = 200, hasFooter = false),
+            isNearSavedClipsEnd(totalItemsCount = 101, lastVisibleIndex = 99, lastVisibleKey = "old99", rowCount = 200),
         )
         // Stale layout with 1-row page where totalItemsCount happens to match rowCount because the footer item is still laid out.
         assertFalse(
-            isNearSavedClipsEnd(totalItemsCount = 101, lastVisibleIndex = 100, lastVisibleKey = "older", rowCount = 101, hasFooter = false),
-        )
-        // Optional footer item accounted for when present.
-        assertFalse(
-            isNearSavedClipsEnd(totalItemsCount = 100, lastVisibleIndex = 99, lastVisibleKey = "old99", rowCount = 100, hasFooter = true),
-        )
-        assertTrue(
-            isNearSavedClipsEnd(totalItemsCount = 101, lastVisibleIndex = 100, lastVisibleKey = "older", rowCount = 100, hasFooter = true),
+            isNearSavedClipsEnd(totalItemsCount = 101, lastVisibleIndex = 100, lastVisibleKey = "older", rowCount = 101),
         )
         // Caught-up layout without footer: near end triggers, earlier rows do not.
         assertFalse(
-            isNearSavedClipsEnd(totalItemsCount = 100, lastVisibleIndex = 94, lastVisibleKey = "old94", rowCount = 100, hasFooter = false),
+            isNearSavedClipsEnd(totalItemsCount = 100, lastVisibleIndex = 94, lastVisibleKey = "old94", rowCount = 100),
         )
         assertTrue(
-            isNearSavedClipsEnd(totalItemsCount = 100, lastVisibleIndex = 95, lastVisibleKey = "old95", rowCount = 100, hasFooter = false),
+            isNearSavedClipsEnd(totalItemsCount = 100, lastVisibleIndex = 95, lastVisibleKey = "old95", rowCount = 100),
         )
     }
 

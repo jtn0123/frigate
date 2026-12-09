@@ -144,23 +144,20 @@ internal class SavedClipList(private val onSessionLost: (UiText?) -> Unit) {
 }
 
 /**
- * Pure paging-trigger check that waits for the list layout to reflect [rowCount] (plus the optional
- * [OLDER_KEY] footer) before asking for another page.
+ * Pure paging-trigger check called only when [SavedClipList.wantsOlder] is true (so no [OLDER_KEY]
+ * footer is composed). Waits until the list layout reflects [rowCount] and has dropped any stale
+ * [OLDER_KEY] footer before asking for another page.
  */
 internal fun isNearSavedClipsEnd(
     totalItemsCount: Int,
     lastVisibleIndex: Int?,
     lastVisibleKey: Any?,
     rowCount: Int,
-    hasFooter: Boolean = false,
-): Boolean {
-    val expected = rowCount + if (hasFooter) 1 else 0
-    return rowCount > 0 &&
-        lastVisibleIndex != null &&
-        totalItemsCount >= expected &&
-        (hasFooter || lastVisibleKey != OLDER_KEY) &&
-        lastVisibleIndex >= totalItemsCount - LOAD_AHEAD_ROWS
-}
+): Boolean = rowCount > 0 &&
+    lastVisibleIndex != null &&
+    totalItemsCount >= rowCount &&
+    lastVisibleKey != OLDER_KEY &&
+    lastVisibleIndex >= totalItemsCount - LOAD_AHEAD_ROWS
 
 /** How many rows from the end of the list the next page is read. */
 internal const val LOAD_AHEAD_ROWS = 5

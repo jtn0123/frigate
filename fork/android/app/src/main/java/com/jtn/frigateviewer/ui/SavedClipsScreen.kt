@@ -115,7 +115,7 @@ internal fun SavedClipsScreen(vm: AppViewModel, session: Session, playingId: Str
     }
     LaunchedEffect(api, list, scroll, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            snapshotFlow { list.wantsOlder && scroll.nearEnd(list.rows.size, hasFooter = list.older != null) }
+            snapshotFlow { list.wantsOlder && scroll.nearEnd(list.rows.size) }
                 .collect { wanted -> if (wanted) launch { list.loadOlder(api) } }
         }
     }
@@ -221,7 +221,7 @@ internal fun LoadingLine(text: String, modifier: Modifier = Modifier) {
 }
 
 /** The last rows are showing, so the next page is wanted before the list runs out. */
-private fun LazyListState.nearEnd(rowCount: Int, hasFooter: Boolean): Boolean {
+private fun LazyListState.nearEnd(rowCount: Int): Boolean {
     val info = layoutInfo
     val last = info.visibleItemsInfo.lastOrNull()
     return isNearSavedClipsEnd(
@@ -229,7 +229,6 @@ private fun LazyListState.nearEnd(rowCount: Int, hasFooter: Boolean): Boolean {
         lastVisibleIndex = last?.index,
         lastVisibleKey = last?.key,
         rowCount = rowCount,
-        hasFooter = hasFooter,
     )
 }
 
