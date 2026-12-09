@@ -123,6 +123,13 @@ internal class VodPlayback(
         private set
     internal var resumePositionMs: Long? = null
         private set
+    internal var endedNotified = false
+    internal var resumingEndedFromBackground = false
+
+    internal fun rearmEnded() {
+        endedNotified = false
+        resumingEndedFromBackground = false
+    }
 
     internal fun recordPosition(positionMs: Long) {
         val clamped = positionMs.coerceAtLeast(0L)
@@ -252,6 +259,10 @@ internal class VodResume(var positionMs: Long = 0, var playOnResume: Boolean = t
 
     var stoppedForBackground = false
 
+    /** True while [resumeFromBackground] is re-seeking and preparing on foreground return. */
+    var resumingFromBackground = false
+        private set
+
     /**
      * A new recording was set while stopped for the background. It is prepared
      * on return even if the last one failed, since that failure was not its own.
@@ -280,15 +291,20 @@ internal class VodResume(var positionMs: Long = 0, var playOnResume: Boolean = t
         stoppedForBackground = false
         val changed = sourceChanged
         sourceChanged = false
-        if (target.playerError != null && !changed) {
-            // A failed recording keeps its error and its message until Retry. Only whether it
-            // was playing comes back, for a recording chosen on a later return.
-            target.playWhenReady = playOnResume
-            return
+        resumingFromBackground = true
+        try {
+            if (target.playerError != null && !changed) {
+                // A failed recording keeps its error and its message until Retry. Only whether it
+                // was playing comes back, for a recording chosen on a later return.
+                target.playWhenReady = playOnResume
+                return
+            }
+            target.seekTo(positionMs)
+            target.prepare()
+            if (playOnResume) target.play()
+        } finally {
+            resumingFromBackground = false
         }
-        target.seekTo(positionMs)
-        target.prepare()
-        if (playOnResume) target.play()
     }
 
     companion object {
@@ -368,12 +384,18 @@ internal fun rememberVodPlayback(
         // keep the end position so the pending play request continues into the next recording.
         // Hide track-skip commands for Timeline's internal slices so prefetched windows never
         // expose playlist-skip controls.
+        var rearmEnded: (() -> Unit)? = null
         val viewPlayer = if (timelineCamera == null) {
             player
         } else {
             object : ForwardingPlayer(player) {
                 override fun seekToDefaultPosition() {
-                    if (playbackState == Player.STATE_ENDED && continueWindow()) deferredRewind?.invoke() else super.seekToDefaultPosition()
+                    if (playbackState == Player.STATE_ENDED && continueWindow()) {
+                        rearmEnded?.invoke()
+                        deferredRewind?.invoke()
+                    } else {
+                        super.seekToDefaultPosition()
+                    }
                 }
 
                 override fun getAvailableCommands(): Player.Commands = super.getAvailableCommands()
@@ -401,7 +423,7 @@ internal fun rememberVodPlayback(
             appendSource = { nextUrl, nextClipStartMs ->
                 player.addMediaSource(createSource(nextUrl, nextClipStartMs))
             },
-        )
+        ).also { created -> rearmEnded = created::rearmEnded }
     }
     val player = playback.player
     LaunchedEffect(player, url, clipStartMs) {
@@ -491,21 +513,46 @@ internal fun rememberVodPlayback(
             player.release()
         }
     }
-    StopWhileBackgrounded(player, resume) { playback.resumePositionMs }
+    StopWhileBackgrounded(
+        player,
+        resume,
+        onBackground = { if (playback.endedNotified) playback.resumingEndedFromBackground = true },
+    ) { playback.resumePositionMs }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val latestPosition by rememberUpdatedState(onPosition)
     val latestEnded by rememberUpdatedState(onEnded)
     // Track playback position for every player so Retry resumes from where it stopped,
     // and report ticks to callers (such as Timeline) that follow playback progress.
     LaunchedEffect(player, url, prefetchLeadMs, lifecycle) {
-        var endedNotified = false
+        playback.rearmEnded()
         val endResetListener = object : Player.Listener {
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                if (!playWhenReady && !resume.stoppedForBackground) endedNotified = false
+                if (!playWhenReady && !resume.stoppedForBackground) playback.rearmEnded()
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY && !resume.stoppedForBackground) endedNotified = false
+                if (resume.stoppedForBackground) return
+                if (playback.resumingEndedFromBackground) {
+                    when (playbackState) {
+                        Player.STATE_READY -> playback.rearmEnded()
+                        Player.STATE_ENDED -> playback.resumingEndedFromBackground = false
+                    }
+                } else if (playbackState != Player.STATE_ENDED) {
+                    playback.endedNotified = false
+                }
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int,
+            ) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK &&
+                    !resume.stoppedForBackground &&
+                    !resume.resumingFromBackground
+                ) {
+                    playback.rearmEnded()
+                }
             }
         }
         player.addListener(endResetListener)
@@ -513,7 +560,9 @@ internal fun rememberVodPlayback(
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 while (true) {
                     if (player.currentMediaItem?.localConfiguration?.uri.toString() == url) {
-                        if (!player.finishedPlaying) endedNotified = false
+                        if (!player.finishedPlaying && !playback.resumingEndedFromBackground) {
+                            playback.endedNotified = false
+                        }
                         when {
                             player.playbackState == Player.STATE_READY -> {
                                 val position = player.currentPosition
@@ -527,14 +576,14 @@ internal fun rememberVodPlayback(
                                 if (player.hasNextMediaItem()) {
                                     player.seekToNextMediaItem()
                                     player.prepare()
-                                } else if (!endedNotified) {
-                                    endedNotified = true
+                                } else if (!playback.endedNotified) {
+                                    playback.endedNotified = true
                                     latestEnded?.invoke()
                                 }
                             }
                         }
-                    } else {
-                        endedNotified = false
+                    } else if (!playback.resumingEndedFromBackground) {
+                        playback.endedNotified = false
                     }
                     delay(POSITION_INTERVAL_MS)
                 }
@@ -863,14 +912,25 @@ internal fun VodError(
  * if it was playing when it left.
  */
 @Composable
-private fun StopWhileBackgrounded(player: Player, intent: VodResume, preferredPositionMs: () -> Long? = { null }) {
+private fun StopWhileBackgrounded(
+    player: Player,
+    intent: VodResume,
+    onBackground: () -> Unit = {},
+    preferredPositionMs: () -> Long? = { null },
+) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle, player) {
         // Opened while already in the background, it waits for the app to return.
-        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) intent.stopForBackground(player, preferredPositionMs())
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+            onBackground()
+            intent.stopForBackground(player, preferredPositionMs())
+        }
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_STOP -> intent.stopForBackground(player, preferredPositionMs())
+                Lifecycle.Event.ON_STOP -> {
+                    onBackground()
+                    intent.stopForBackground(player, preferredPositionMs())
+                }
                 Lifecycle.Event.ON_START -> intent.resumeFromBackground(player)
                 else -> Unit
             }
