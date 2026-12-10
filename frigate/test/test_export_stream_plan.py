@@ -200,14 +200,39 @@ class TestStagedChapterLeadIn(ExportPlanDbTestCase):
                 timespec="seconds"
             )
 
-        # the sub file plays 22.001s (2.001s lead-in with 1ms seek safety + 20s),
-        # so the last main run starts at 32.001s rather than 30s
+        # the sub file plays 22s (2s real keyframe lead-in + 20s), so the
+        # chapter title stays on 1008 and the last main run starts at 32s
         self.assertEqual(
             chapters,
             [
                 (0, 10000, iso(1000)),
-                (10000, 32001, iso(1007)),
-                (32001, 42001, iso(1030)),
+                (10000, 32000, iso(1008)),
+                (32000, 42000, iso(1030)),
+            ],
+        )
+
+    def test_segment_chapters_handle_keyframe_at_one_millisecond(self) -> None:
+        self._insert("m1", 1000.0, 1010.0, "main", False, keyframes=[0])
+        # Keyframe at 1 ms shifts clipFrom to 0 via _safe_keyframe_ms(1), but
+        # the real lead-in is inpoint (2001 ms) - 1 ms = 2000 ms (1008.0 s).
+        self._insert("s1", 1007.9985, 1030.0, "sub", False, keyframes=[1, 10000])
+        self._insert("m2", 1030.0, 1040.0, "main", False, keyframes=[0])
+        exporter = _exporter(1000.0, 1040.0)
+        exporter.chapters = ChaptersEnum.recording_segments
+        exporter.config.ui.timezone = None
+        exporter.staged_runs = ["/cache/s0.mp4", "/cache/s1.mp4", "/cache/s2.mp4"]
+
+        def iso(ts: float) -> str:
+            return datetime.datetime.fromtimestamp(ts, tz=datetime.UTC).isoformat(
+                timespec="seconds"
+            )
+
+        self.assertEqual(
+            self._chapters(exporter),
+            [
+                (0, 10000, iso(1000)),
+                (10000, 32000, iso(1008)),
+                (32000, 42000, iso(1030)),
             ],
         )
 
@@ -225,7 +250,7 @@ class TestStagedChapterLeadIn(ExportPlanDbTestCase):
         )
         exporter = self._staged_exporter(ChaptersEnum.review_items)
 
-        self.assertEqual(self._chapters(exporter), [(34001, 38001, "Alert: person")])
+        self.assertEqual(self._chapters(exporter), [(34000, 38000, "Alert: person")])
 
 
 class TestUnstagedAutoRows(ExportPlanDbTestCase):

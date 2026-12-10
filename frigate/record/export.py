@@ -43,9 +43,10 @@ from frigate.util.recording_coverage import (
     build_spans,
     known_video_codecs,
     manifest_intervals,
-    realized_timeline,
+    plan_clip,
     recording_overlap,
     resolve_coverage,
+    sequence_needs_audio,
     stream_media_summary,
 )
 from frigate.util.services import get_video_properties
@@ -1221,19 +1222,21 @@ class RecordingExporter(threading.Thread):
             intervals = manifest_intervals(
                 resolve_coverage(self.camera, run.start_time, run.end_time)
             )
+            spans = build_spans(intervals, run.stream_type)
+            needs_audio = sequence_needs_audio(spans)
 
-            for clip in realized_timeline(intervals, run.stream_type):
+            for row, span_start, span_end, _ in spans:
+                plan = plan_clip(row, span_start, span_end, needs_audio)
                 # a skipped clip is absent from the playlist, and so from
                 # the staged file
-                if clip["duration"] <= 0:
+                if plan.skipped:
                     continue
 
-                span = clip["end_time"] - clip["start_time"]
                 windows.append(
                     _ChapterWindow(
-                        clip["start_time"],
-                        clip["end_time"],
-                        max(0.0, clip["duration"] / 1000.0 - span),
+                        span_start,
+                        span_end,
+                        plan.lead_in_ms / 1000.0,
                     )
                 )
 

@@ -1,9 +1,13 @@
 """Host-runnable unit tests for frigate.fork.credential_scrub (E56)."""
 
 import importlib.util
+import re
+import sys
 import time
+import types
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location(
@@ -14,9 +18,64 @@ SCRUB = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(SCRUB)
 
 scrub_encoded_credentials = SCRUB.scrub_encoded_credentials
+scrub_log_text = SCRUB.scrub_log_text
 scrub_onvif_probe_result = SCRUB.scrub_onvif_probe_result
+mask_raw_credential_urls = SCRUB._mask_raw_credential_urls
 
 LEAK_MARKER = "S3cr3t-E56"
+
+
+def _builtin_clean_camera_user_pass_stub(line: str) -> str:
+    """Host-only convenience mirror of frigate.util.builtin.clean_camera_user_pass.
+
+    Importing frigate.util.builtin pulls in image/runtime dependencies unavailable
+    on the bare host; frigate/test/test_fork_camera_log_redaction.py exercises
+    scrub_log_text against the real clean_camera_user_pass inside the test image.
+    """
+    url_end_re = re.compile(r"\s|://")
+    delim_re = re.compile(r"[\s/?#:\[\]]")
+    auth_end_re = re.compile(r"[\s/?#]")
+    query_key_re = re.compile(
+        r"(?i)[?&](?:user(?:name)?|usr|login|pass(?:word|wd)?|pwd"
+        r"|(?:[a-z_]*_)?token|(?:[a-z_]*_)?secret|client_private|api_?key)="
+    )
+    query_param_re = re.compile(
+        r"(?i)([?&](?:user(?:name)?|usr|login|pass(?:word|wd)?|pwd"
+        r"|(?:[a-z_]*_)?token|(?:[a-z_]*_)?secret|client_private|api_?key)=)[^&\s]*"
+    )
+
+    parts: list[str] = []
+    copied = 0
+    start = line.find("://")
+    while start != -1:
+        u_start = start + 3
+        end_m = url_end_re.search(line, u_start)
+        u_end = end_m.start() if end_m else len(line)
+        d_m = delim_re.search(line, u_start, u_end)
+        at: int | None = None
+        if d_m is not None and d_m.group(0) == ":":
+            found = line.rfind("@", d_m.end(), u_end)
+            if found != -1:
+                at = found
+        if at is None:
+            a_m = auth_end_re.search(line, u_start, u_end)
+            found = line.rfind("@", u_start, a_m.start() if a_m else u_end)
+            if found > u_start:
+                at = found
+        if at is None:
+            start = line.find("://", u_start)
+            continue
+        parts.append(line[copied:start])
+        userinfo = line[u_start:at]
+        rest = line[at + 1 : u_end]
+        if query_key_re.search(userinfo):
+            parts.append("://*:*@")
+        else:
+            parts.append(f"://*:*@{rest}")
+        copied = u_end
+        start = line.find("://", u_end)
+    parts.append(line[copied:])
+    return query_param_re.sub(r"\1*", "".join(parts))
 
 
 class TestCredentialScrub(unittest.TestCase):
@@ -113,6 +172,78 @@ class TestCredentialScrub(unittest.TestCase):
                 self.assertEqual(masked, expected)
                 self.assertNotIn(LEAK_MARKER, masked)
                 self.assertEqual(scrub_encoded_credentials(masked), masked)
+
+    def test_scrub_log_text_masks_raw_path_and_query_passwords_containing_at(
+        self,
+    ) -> None:
+        fake_builtin = types.ModuleType("frigate.util.builtin")
+        setattr(
+            fake_builtin,
+            "clean_camera_user_pass",
+            _builtin_clean_camera_user_pass_stub,
+        )
+        fake_util = types.ModuleType("frigate.util")
+        setattr(fake_util, "builtin", fake_builtin)
+        fake_frigate = types.ModuleType("frigate")
+        setattr(fake_frigate, "util", fake_util)
+
+        delimiter_chars = (")", "'", '"', "]", "}", "<", ">")
+        cases = [
+            f"rtsp://h:554/user=a_password=ab@{LEAK_MARKER}",
+            f"rtsp://h:554/user=a_password=ab@{LEAK_MARKER}_channel=1",
+            f"Opening 'rtsp://h:554/user=a_password=ab@{LEAK_MARKER}' failed",
+            f"Opening 'rtsp://h:554/user=a_password=a'b@{LEAK_MARKER}' failed",
+            *(
+                f"rtsp://h:554/user=a_password=a{ch}b@{LEAK_MARKER}"
+                for ch in delimiter_chars
+            ),
+            *(
+                f"rtsp://h:554/live?token=a{ch}b@{LEAK_MARKER}"
+                for ch in delimiter_chars
+            ),
+            f"rtsp://h:554/user%3Da_password%3Dab@{LEAK_MARKER}",
+            f"rtsp://h:554/live?api-key=ab@{LEAK_MARKER}",
+            f"rtsp://h:554/live?x-api-key=ab@{LEAK_MARKER}",
+            f"rtsp://h:554/live?cameras.front.onvif.password=ab@{LEAK_MARKER}",
+            f"rtsp://admin:{LEAK_MARKER}/token=zz@10.0.0.1/live",
+            f"rtsp%3A%2F%2Fh%3A554%2Fuser%3Da_password%3Dab%40{LEAK_MARKER}",
+            f"rtsp://h:554/user=a_password=ab%40{LEAK_MARKER}",
+            f"rtsp://h/user=a_password=ab@{LEAK_MARKER}",
+        ]
+        with patch.dict(
+            sys.modules,
+            {
+                "frigate": fake_frigate,
+                "frigate.util": fake_util,
+                "frigate.util.builtin": fake_builtin,
+            },
+        ):
+            for raw in cases:
+                with self.subTest(raw=raw):
+                    masked = scrub_log_text(raw)
+                    self.assertNotIn(LEAK_MARKER, masked)
+                    self.assertEqual(scrub_log_text(masked), masked)
+
+            # Standard userinfo with '@' in password still preserves host/path.
+            normal = scrub_log_text(f"rtsp://admin:ab@{LEAK_MARKER}@10.0.0.1:554/live")
+            self.assertEqual(normal, "rtsp://*:*@10.0.0.1:554/live")
+            self.assertNotIn(LEAK_MARKER, normal)
+            # Trailing quote around ffmpeg error URL stays intact even when the
+            # password itself contains a quote before '@'.
+            quoted = scrub_log_text(
+                f"Opening 'rtsp://h:554/user=a_password=a'b@{LEAK_MARKER}' failed"
+            )
+            self.assertEqual(quoted, "Opening 'rtsp://*:*@' failed")
+
+    def test_linear_time_on_raw_urls_with_repeated_separators(self) -> None:
+        start = time.perf_counter()
+        mask_raw_credential_urls("rtsp://h:554/" + "?a." * 4000 + "@x")
+        mask_raw_credential_urls("rtsp://u:p@" * 5000)
+        mask_raw_credential_urls(
+            "rtsp://h:554/user=a_password=" + ")'\"]}<>" * 5000 + "@TAIL"
+        )
+        mask_raw_credential_urls("rtsp://h:554/user=a_password=ab@" + ")" * 40000)
+        self.assertLess(time.perf_counter() - start, 1.0)
 
     def test_safe_strings_and_commas_survive(self) -> None:
         for line in (

@@ -397,6 +397,10 @@ class ClipPlan:
     keyframe data for nginx-vod sub-file segmentation; None means no
     usable index, and the manifest declares one whole-clip segment (the
     only safe cut without keyframe knowledge).
+
+    lead_in_ms is the unshifted keyframe back-snap lead-in (ms) before the
+    requested span start, excluding the 1 ms seek-safety margin applied to
+    clip_from_ms.
     """
 
     clip_from_ms: int | None
@@ -404,6 +408,7 @@ class ClipPlan:
     skipped: bool
     key_frame_durations: list[int] | None = None
     first_key_frame_offset_ms: int = 0
+    lead_in_ms: int = 0
 
 
 def sequence_needs_audio(spans: list[list[Any]]) -> bool:
@@ -432,6 +437,7 @@ def plan_clip(
 
     clip_from: int | None = None
     audio_start_ms = 0
+    lead_in_ms = 0
     duration = int(row.duration * 1000)
 
     # adjust start offset if start is after the recording start
@@ -452,6 +458,7 @@ def plan_clip(
         if keyframe_ms is not None:
             safe_from = _safe_keyframe_ms(keyframe_ms)
             gained = clip_from - safe_from
+            lead_in_ms = clip_from - keyframe_ms
             clip_from = safe_from
             audio_start_ms = keyframe_ms
             duration += gained
@@ -467,6 +474,7 @@ def plan_clip(
                 "VOD: no keyframe index for %s, removing clipFrom to use full recording",
                 row.path,
             )
+            lead_in_ms = inpoint
             clip_from = None
             duration = int(row.duration * 1000)
             if row.end_time > end:
@@ -507,6 +515,7 @@ def plan_clip(
         duration,
         False,
         *_clip_key_frames(row.keyframes, clip_from, duration),
+        lead_in_ms=lead_in_ms,
     )
 
 

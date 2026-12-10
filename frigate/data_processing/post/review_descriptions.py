@@ -193,7 +193,7 @@ class ReviewDescriptionProcessor(PostProcessorApi):
                 return
 
             threading.Thread(
-                target=self._describe_finished_review,
+                target=self._run_describe_finished_review,
                 name=f"review_description_{id}",
                 daemon=True,
                 args=(
@@ -202,6 +202,17 @@ class ReviewDescriptionProcessor(PostProcessorApi):
                     camera_config.review.genai.image_source,
                 ),
             ).start()
+
+    def _run_describe_finished_review(
+        self,
+        camera_config: CameraConfig,
+        final_data: dict[str, Any],
+        image_source: ImageSourceEnum,
+    ) -> None:
+        try:
+            self._describe_finished_review(camera_config, final_data, image_source)
+        except Exception:
+            logger.exception("Review description failed for %s", final_data.get("id"))
 
     def _describe_finished_review(
         self,
@@ -273,7 +284,7 @@ class ReviewDescriptionProcessor(PostProcessorApi):
             # frame extraction shells out to ffmpeg once per frame, so run the
             # whole thing off the maintainer loop and answer the caller now
             threading.Thread(
-                target=self.regenerate_description,
+                target=self._run_regenerate_description,
                 name=f"regenerate_review_description_{review_id}",
                 daemon=True,
                 args=(review_id,),
@@ -415,6 +426,12 @@ class ReviewDescriptionProcessor(PostProcessorApi):
             )
         else:
             return None
+
+    def _run_regenerate_description(self, review_id: str) -> None:
+        try:
+            self.regenerate_description(review_id)
+        except Exception:
+            logger.exception("Review description failed for %s", review_id)
 
     def regenerate_description(self, review_id: str) -> None:
         """Re-run a finished review item through the description process.

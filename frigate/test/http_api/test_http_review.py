@@ -957,6 +957,7 @@ class TestHttpReview(BaseTestHttp):
                     "severity": "alert",
                     "thumb_path": "False",
                     "data": {"detections": {"event_id": event_id}},
+                    "has_been_reviewed": False,
                 },
                 response_json,
             )
@@ -1028,6 +1029,7 @@ class TestHttpReview(BaseTestHttp):
                     "severity": "alert",
                     "thumb_path": "False",
                     "data": {},
+                    "has_been_reviewed": False,
                 },
                 response_json,
             )
