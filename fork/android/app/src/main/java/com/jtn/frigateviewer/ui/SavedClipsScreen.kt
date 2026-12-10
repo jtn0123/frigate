@@ -363,23 +363,11 @@ private fun RefreshPhoneCopy(vm: AppViewModel, session: Session, clip: ExportInf
 
 @Composable
 private fun SavedClipPlayer(vm: AppViewModel, session: Session, id: String, copyRevision: Int) {
-    var clip by remember(id, session.client) { mutableStateOf<Remote<ExportInfo?>>(Remote.Loading) }
-    var attempt by remember(id, session.client) { mutableIntStateOf(0) }
-    var retryLateUnreachable by remember(id, session.client) { mutableStateOf(false) }
-    val lost = LocalSessionLost.current
-    val scope = rememberCoroutineScope()
-    LaunchedEffect(id, session.client, attempt) {
-        clip = Remote.Loading
-        val loaded = loadRemote({ lost() }) { session.api.exportInfo(id) }
-        if (loaded is Remote.Failed && loaded.failure.isUnreachable && retryLateUnreachable) {
-            retryLateUnreachable = false
-            attempt++
-        } else {
-            retryLateUnreachable = false
-            clip = loaded
-        }
+    val lookup = rememberOutageLookup(vm, session, id to session.client) {
+        session.api.exportInfo(id)
     }
-    val ready = (clip as? Remote.Ready)?.value
+    val scope = rememberCoroutineScope()
+    val ready = (lookup.state as? Remote.Ready)?.value
     if (ready?.status == ExportStatus.READY) {
         RefreshPhoneCopy(vm, session, ready, copyRevision)
         val camera = vm.cameraLabel(ready.camera)
@@ -417,43 +405,16 @@ private fun SavedClipPlayer(vm: AppViewModel, session: Session, id: String, copy
             }
         }
     } else {
-        val lookupOutage = rememberSharedOutageControl(vm, session) { attempt++ }
-        var loadingDuringOutage by remember(id, session.client) { mutableStateOf(false) }
-        LaunchedEffect(lookupOutage.active, clip, lookupOutage.dismissed) {
-            if (lookupOutage.active && clip == Remote.Loading) {
-                loadingDuringOutage = true
-            } else if (!lookupOutage.active && !lookupOutage.dismissed && loadingDuringOutage) {
-                loadingDuringOutage = false
-                if (clip == Remote.Loading || (clip as? Remote.Failed)?.failure?.isUnreachable == true) {
-                    retryLateUnreachable = true
-                    attempt++
-                }
-            }
-        }
-        OnOutageRecovered(vm) {
-            val sharedCleared = vm.remoteAccess?.unreachable != true && !vm.hasUnreachableGridLoad
-            if (sharedCleared) {
-                when {
-                    (clip as? Remote.Failed)?.failure?.isUnreachable == true -> attempt++
-                    clip == Remote.Loading && loadingDuringOutage -> {
-                        loadingDuringOutage = false
-                        retryLateUnreachable = true
-                        attempt++
-                    }
-                    clip == Remote.Loading -> retryLateUnreachable = true
-                }
-            }
-        }
         Column {
             DetailHeader(stringResource(R.string.saved_clips), onBack = vm.nav::back)
-            if (lookupOutage.active && clip == Remote.Loading) {
+            if (lookup.outage.active && lookup.state == Remote.Loading) {
                 EmptyState(
                     Icons.Outlined.CloudOff,
                     stringResource(R.string.status_cant_reach),
-                    action = EmptyAction(stringResource(R.string.retry), lookupOutage.retry),
+                    action = EmptyAction(stringResource(R.string.retry), lookup.outage.retry),
                 )
             } else {
-                RemoteContent(clip, onRetry = lookupOutage.retry) {
+                RemoteContent(lookup.state, onRetry = lookup.outage.retry) {
                     EmptyState(Icons.Outlined.VideoLibrary, stringResource(R.string.clips_unavailable))
                 }
             }

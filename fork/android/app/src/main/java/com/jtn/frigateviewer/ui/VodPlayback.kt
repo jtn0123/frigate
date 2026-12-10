@@ -601,6 +601,7 @@ internal class SharedOutageControl(
     val raw: Boolean,
     val dismissed: Boolean,
     val retry: () -> Unit,
+    val vm: AppViewModel? = null,
 ) {
     val active: Boolean get() = raw && !dismissed
 }
@@ -636,7 +637,7 @@ internal fun rememberSharedOutageControl(
             }
         }
     }
-    return SharedOutageControl(raw = raw, dismissed = dismissed, retry = retry)
+    return SharedOutageControl(raw = raw, dismissed = dismissed, retry = retry, vm = vm)
 }
 
 /** Shared-outage state for non-Timeline recording players (event, recording, moment, saved clip). */
@@ -671,58 +672,12 @@ internal fun rememberOutageAwareVodPlayback(
         serverUnreachable = sharedOutage,
         onRetry = outage.retry,
     )
-    val playerError = playback.playerError ?: playback.player.playerError
-    val playerUnreachable = playback.error != null &&
-        !missingPlaylist(playerError) &&
-        (playback.errorDuringOutage || isUnreachablePlaybackError(playerError, serverUnreachable = sharedOutage))
-    LaunchedEffect(playback, sharedOutage, playback.playbackState, playback.error) {
-        if (sharedOutage && playback.error == null && playback.playbackState == Player.STATE_BUFFERING) {
-            playback.pauseForOutage()
-        } else if (!sharedOutage && playback.outagePaused) {
-            if (playback.error == null) {
-                playback.resumeFromOutage()
-            } else {
-                playback.outagePaused = false
-            }
-        }
-    }
-    var hadOutage by remember(playback) { mutableStateOf(false) }
-    LaunchedEffect(playback, sharedOutage, outage.dismissed) {
-        if (sharedOutage) {
-            hadOutage = true
-        } else if (hadOutage && !outage.dismissed) {
-            hadOutage = false
-            if (playback.errorDuringOutage || playerUnreachable) playback.recoverFromError()
-        }
-    }
-    if (vm != null) {
-        OnOutageRecovered(vm) {
-            val sharedCleared = vm.remoteAccess?.unreachable != true && !vm.hasUnreachableGridLoad
-            if (sharedCleared) {
-                when {
-                    playback.outagePaused -> playback.resumeFromOutage()
-                    playback.errorDuringOutage || playerUnreachable -> playback.recoverFromError()
-                }
-            }
-        }
-    }
-    val retryUnreachable: () -> Unit = {
-        outage.retry()
-        when {
-            playback.error != null || playback.outagePaused -> playback.retry()
-            playback.player.playbackState != Player.STATE_READY &&
-                playback.player.playbackState != Player.STATE_ENDED -> {
-                playback.captureRecoveryPosition()
-                playback.player.stop()
-                playback.resumeFromOutage()
-            }
-        }
-    }
-    val videoShowsUnreachable = playback.outagePaused || playerUnreachable
+    val outageRetry = rememberOutageRetry(playback, outage)
+    val videoShowsUnreachable = playback.outagePaused || outageRetry.playerUnreachable
     return PlayerOutageState(
         playback = playback,
         showInlineUnreachable = sharedOutage && !videoShowsUnreachable,
-        retryUnreachable = retryUnreachable,
+        retryUnreachable = outageRetry.retry,
     )
 }
 
