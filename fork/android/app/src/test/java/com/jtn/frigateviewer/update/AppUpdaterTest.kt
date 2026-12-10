@@ -51,6 +51,8 @@ internal class FakeUpdateInstaller(
     var onBeforeSessionCreated: (() -> Unit)? = null,
     var onInstall: ((Int) -> Unit)? = null,
     var throwOnInstall: RuntimeException? = null,
+    var throwOnAbandon: (() -> Throwable?)? = null,
+    var throwOnCleanup: (() -> Throwable?)? = null,
 ) : ApkInstaller {
     val installedFiles = CopyOnWriteArrayList<File>()
     val abandonedSessions = CopyOnWriteArrayList<Int>()
@@ -75,10 +77,12 @@ internal class FakeUpdateInstaller(
 
     override fun abandonSession(sessionId: Int) {
         abandonedSessions += sessionId
+        throwOnAbandon?.invoke()?.let { throw it }
     }
 
     override fun cleanupOldDownloads(keep: File?) {
         cleanupCalls.incrementAndGet()
+        throwOnCleanup?.invoke()?.let { throw it }
         val keepPath = keep?.canonicalPath
         if (updatesDir.exists()) {
             updatesDir.listFiles()?.forEach { file ->

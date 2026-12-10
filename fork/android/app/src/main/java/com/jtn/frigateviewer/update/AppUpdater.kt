@@ -2,6 +2,7 @@ package com.jtn.frigateviewer.update
 
 import android.content.Context
 import android.os.Build
+import android.util.Log
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -12,6 +13,7 @@ import com.jtn.frigateviewer.ui.UiText
 import com.jtn.frigateviewer.ui.uiText
 import java.io.File
 import java.io.IOException
+import java.util.logging.Logger
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
@@ -51,6 +53,7 @@ class AppUpdater internal constructor(
     io: CoroutineDispatcher = Dispatchers.IO,
     main: CoroutineContext = EmptyCoroutineContext,
     installEvents: Flow<InstallStatusEvent> = UpdateInstallBus.events,
+    logWarning: (String) -> Unit = Logger.getLogger(LOG_TAG)::warning,
 ) {
     var available by mutableStateOf<AvailableUpdate?>(null)
         private set
@@ -79,6 +82,7 @@ class AppUpdater internal constructor(
         isLocked = { locked },
         io = io,
         main = main,
+        logWarning = logWarning,
     )
 
     val installState: UpdateInstallState
@@ -89,7 +93,11 @@ class AppUpdater internal constructor(
 
     init {
         if (enabled) {
-            scope.launch(io) { installer.cleanupOldDownloads() }
+            scope.launch(io) {
+                runUpdateCleanupSafely("Clean old update downloads", logWarning) {
+                    installer.cleanupOldDownloads()
+                }
+            }
             if (preferences != null) {
                 scope.launch { preferences.record.collect(::applyStoredRecord) }
             }
@@ -207,6 +215,7 @@ class AppUpdater internal constructor(
         const val CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
         const val FAILURE_RETRY_INTERVAL_MS = 60L * 60L * 1000L
         private const val DEFAULT_PACKAGE_NAME = "com.jtn.frigateviewer"
+        private const val LOG_TAG = "FrigateUpdate"
 
         /** Creates the production updater wired to Android's PackageManager, PackageInstaller, and SettingsStore. */
         fun create(
@@ -230,6 +239,7 @@ class AppUpdater internal constructor(
                 currentVersionName = BuildConfig.VERSION_NAME,
                 expectedPackageName = appContext.packageName,
                 main = Dispatchers.Main.immediate,
+                logWarning = { Log.w(LOG_TAG, it) },
             )
         }
     }
@@ -246,6 +256,7 @@ internal class UpdateInstallRunner(
     private val isLocked: () -> Boolean,
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val main: CoroutineContext = EmptyCoroutineContext,
+    private val logWarning: (String) -> Unit = Logger.getLogger("FrigateUpdate")::warning,
 ) {
     var state by mutableStateOf<UpdateInstallState>(UpdateInstallState.Idle)
         private set
@@ -289,7 +300,9 @@ internal class UpdateInstallRunner(
                 installer.updatesDir.mkdirs()
                 val file = File.createTempFile("update-${update.versionCode}-", ".apk", installer.updatesDir)
                 activeApkFile = file
-                installer.cleanupOldDownloads(keep = file)
+                runUpdateCleanupSafely("Clean old update downloads", logWarning) {
+                    installer.cleanupOldDownloads(keep = file)
+                }
                 file
             }
             state = UpdateInstallState.Downloading(0L, update.apkSize)
@@ -372,7 +385,9 @@ internal class UpdateInstallRunner(
                 }
                 apkFile.delete()
                 if (isLocked() || !parentJob.isActive) {
-                    installer.abandonSession(id)
+                    runUpdateCleanupSafely("Abandon install session", logWarning) {
+                        installer.abandonSession(id)
+                    }
                     false
                 } else {
                     succeeded = true
@@ -422,7 +437,11 @@ internal class UpdateInstallRunner(
         if (isLocked()) {
             abort(markLockedError = true)
             if (eventSessionId >= 0) {
-                scope.launch(io) { installer.abandonSession(eventSessionId) }
+                scope.launch(io) {
+                    runUpdateCleanupSafely("Abandon install session", logWarning) {
+                        installer.abandonSession(eventSessionId)
+                    }
+                }
             }
             return
         }
@@ -434,17 +453,29 @@ internal class UpdateInstallRunner(
             }
             is InstallStatusEvent.Success -> {
                 activeSessionId = null
-                scope.launch(io) { installer.cleanupOldDownloads(keep = activeApkFile) }
+                scope.launch(io) {
+                    runUpdateCleanupSafely("Clean old update downloads", logWarning) {
+                        installer.cleanupOldDownloads(keep = activeApkFile)
+                    }
+                }
                 state = UpdateInstallState.Installed
             }
             is InstallStatusEvent.Aborted -> {
                 activeSessionId = null
-                scope.launch(io) { installer.cleanupOldDownloads(keep = activeApkFile) }
+                scope.launch(io) {
+                    runUpdateCleanupSafely("Clean old update downloads", logWarning) {
+                        installer.cleanupOldDownloads(keep = activeApkFile)
+                    }
+                }
                 state = UpdateInstallState.Idle
             }
             is InstallStatusEvent.Failed -> {
                 activeSessionId = null
-                scope.launch(io) { installer.cleanupOldDownloads(keep = activeApkFile) }
+                scope.launch(io) {
+                    runUpdateCleanupSafely("Clean old update downloads", logWarning) {
+                        installer.cleanupOldDownloads(keep = activeApkFile)
+                    }
+                }
                 state = UpdateInstallState.Error(event.message)
             }
         }
@@ -465,8 +496,14 @@ internal class UpdateInstallRunner(
         val sessionId = activeSessionId
         activeSessionId = null
         scope.launch(io) {
-            if (sessionId != null) installer.abandonSession(sessionId)
-            installer.cleanupOldDownloads(keep = activeApkFile)
+            if (sessionId != null) {
+                runUpdateCleanupSafely("Abandon install session", logWarning) {
+                    installer.abandonSession(sessionId)
+                }
+            }
+            runUpdateCleanupSafely("Clean old update downloads", logWarning) {
+                installer.cleanupOldDownloads(keep = activeApkFile)
+            }
         }
         state = if (markLockedError) UpdateInstallState.Error(uiText(R.string.update_locked_blocked)) else UpdateInstallState.Idle
     }
@@ -477,4 +514,26 @@ private fun InstallStatusEvent.sessionId(): Int = when (this) {
     is InstallStatusEvent.Success -> sessionId
     is InstallStatusEvent.Aborted -> sessionId
     is InstallStatusEvent.Failed -> sessionId
+}
+
+private inline fun runUpdateCleanupSafely(
+    operation: String,
+    logWarning: (String) -> Unit,
+    block: () -> Unit,
+) {
+    try {
+        block()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: IOException) {
+        logWarning("$operation failed: ${error.javaClass.simpleName}")
+    } catch (error: SecurityException) {
+        logWarning("$operation failed: ${error.javaClass.simpleName}")
+    } catch (error: IllegalStateException) {
+        logWarning("$operation failed: ${error.javaClass.simpleName}")
+    } catch (error: IllegalArgumentException) {
+        logWarning("$operation failed: ${error.javaClass.simpleName}")
+    } catch (error: UnsupportedOperationException) {
+        logWarning("$operation failed: ${error.javaClass.simpleName}")
+    }
 }

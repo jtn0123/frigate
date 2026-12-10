@@ -176,4 +176,22 @@ class UpdateInstallReceiverAndInstallerTest {
         }
         pmInstaller.unregisterSessionCallback(callback)
     }
+
+    @Test
+    fun androidApkInstallerSwallowsCleanupAndAbandonErrorsWithoutLeakingPaths() {
+        val warnings = mutableListOf<String>()
+        val installer = AndroidApkInstaller(context) { warnings += it }
+        installer.updatesDir.mkdirs()
+
+        val failingKeep = object : File(installer.updatesDir, "active.apk") {
+            override fun getCanonicalPath(): String = throw IOException("/data/user/0/private/active.apk")
+        }
+        installer.cleanupOldDownloads(keep = failingKeep)
+        assertTrue("Expected IOException warning from cleanup", warnings.any { it.contains("IOException") })
+        assertTrue("Warning must not contain user file paths", warnings.none { it.contains("/data/user") })
+
+        // Abandoning an invalid or already-gone session must never throw.
+        installer.abandonSession(-1)
+        installer.abandonSession(999_999)
+    }
 }
