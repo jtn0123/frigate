@@ -27,7 +27,8 @@ _ENCODED_SCHEME_SEP = re.compile(
 _ENCODED_URL_END = re.compile(r"""(?i)[\s&"'<>)\]}]|(?::|%3A)(?:/|%2F)(?:/|%2F)""")
 _ENC_USERINFO_DELIM = re.compile(r"(?i)[\s/?#:\[\]&]|%2F|%3F|%23|%3A|%5B|%5D")
 _ENC_AUTHORITY_END = re.compile(r"(?i)[\s/?#&]|%2F|%3F|%23")
-_RAW_URL_END = re.compile(r"""[\s"'<>)\]}]|://""")
+_RAW_URL_END = re.compile(r"\s|://")
+_RAW_TRAILING_DELIMS = frozenset("\"'<>)]}")
 _RAW_USERINFO_DELIM = re.compile(r"[\s/?#:\[\]]")
 _RAW_AUTHORITY_END = re.compile(r"[\s/?#]")
 _ANY_CREDENTIAL_KEY = re.compile(
@@ -151,9 +152,14 @@ def _mask_raw_credential_urls(line: str) -> str:
 
         userinfo = line[userinfo_start:at]
         if _ANY_CREDENTIAL_KEY.search(userinfo):
+            # Preserve only trailing wrapper punctuation after '@' so log lines
+            # like "Opening 'rtsp://...' failed" keep their closing quote.
+            mask_end = url_end
+            while mask_end > at + 1 and line[mask_end - 1] in _RAW_TRAILING_DELIMS:
+                mask_end -= 1
             parts.append(line[copied:start])
             parts.append("://*:*@")
-            copied = url_end
+            copied = mask_end
             pos = url_end
         else:
             pos = url_end

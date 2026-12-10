@@ -270,6 +270,11 @@ class TestCameraLogRedaction(BaseTestHttp):
 
         at_tail_cases = [
             f"rtsp://h:554/user=a_password=ab@{LEAK_MARKER}",
+            *(
+                f"rtsp://h:554/user=a_password=a{ch}b@{LEAK_MARKER}"
+                for ch in (")", "'", '"', "]", "}", "<", ">")
+            ),
+            f"Opening 'rtsp://h:554/user=a_password=a'b@{LEAK_MARKER}' failed",
             f"rtsp://h:554/live?api-key=ab@{LEAK_MARKER}",
             f"rtsp://h:554/live?cameras.front.onvif.password=ab@{LEAK_MARKER}",
             f"rtsp://admin:{LEAK_MARKER}/token=zz@10.0.0.1/live",
