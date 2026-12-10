@@ -48,6 +48,7 @@ internal class FakeUpdateInspector(
 internal class FakeUpdateInstaller(
     override val updatesDir: File,
     var permitted: Boolean = true,
+    var onBeforeSessionCreated: (() -> Unit)? = null,
     var onInstall: ((Int) -> Unit)? = null,
     var throwOnInstall: RuntimeException? = null,
 ) : ApkInstaller {
@@ -63,6 +64,7 @@ internal class FakeUpdateInstaller(
         expectedSha256: String,
         onSessionCreated: (Int) -> Unit,
     ): Int {
+        onBeforeSessionCreated?.invoke()
         val sessionId = nextSession.getAndIncrement()
         onSessionCreated(sessionId)
         onInstall?.invoke(sessionId)

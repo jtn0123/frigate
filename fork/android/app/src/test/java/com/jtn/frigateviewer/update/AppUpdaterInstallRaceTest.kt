@@ -4,16 +4,22 @@ import android.content.Intent
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.ui.uiText
 import java.io.File
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -37,7 +43,8 @@ class AppUpdaterInstallRaceTest {
         baseUrl: String,
         installer: FakeUpdateInstaller,
         inspector: FakeUpdateInspector,
-        events: MutableSharedFlow<InstallStatusEvent> = MutableSharedFlow(extraBufferCapacity = 4),
+        events: Flow<InstallStatusEvent> = MutableSharedFlow(extraBufferCapacity = 4),
+        io: CoroutineDispatcher = Dispatchers.IO,
     ): AppUpdater = AppUpdater(
         scope = updaterScope,
         preferences = null,
@@ -48,6 +55,7 @@ class AppUpdaterInstallRaceTest {
         currentVersionCode = 13,
         currentVersionName = "0.9.0",
         deviceSdk = 34,
+        io = io,
         installEvents = events,
     )
 
@@ -74,30 +82,78 @@ class AppUpdaterInstallRaceTest {
         val apkBytes = "apk-early-broadcast".toByteArray()
         val cert = "3".repeat(64)
         val events = MutableSharedFlow<InstallStatusEvent>(extraBufferCapacity = 4)
+        val eventHandled = CompletableDeferred<Unit>()
+        // emit() runs the collector inline, so completing after emit() proves handleEvent finished before install() returns.
+        val trackedEvents = flow {
+            events.collect { event ->
+                emit(event)
+                eventHandled.complete(Unit)
+            }
+        }
         val confirmIntent = Intent()
         startTestReleaseServer(apkBytes = apkBytes).use { server ->
             val installer = FakeUpdateInstaller(
                 updatesDir = File(temp.root, "early-broadcast-updates"),
                 permitted = true,
                 onInstall = { sessionId ->
-                    // Broadcast arrives before install() returns to verifyAndCommit().
-                    events.tryEmit(InstallStatusEvent.PendingUserAction(sessionId, confirmIntent))
+                    // Broadcast arrives and finishes handling before install() returns to verifyAndCommit().
+                    assertTrue(events.tryEmit(InstallStatusEvent.PendingUserAction(sessionId, confirmIntent)))
+                    runBlocking { eventHandled.await() }
                 },
             )
             val inspector = FakeUpdateInspector(
                 archive = ApkMetadata("com.jtn.frigateviewer", 14L, setOf(cert)),
                 installed = ApkMetadata("com.jtn.frigateviewer", 13L, setOf(cert)),
             )
-            val updater = newUpdater(server.url("/").toString(), installer, inspector, events)
+            val updater = newUpdater(server.url("/").toString(), installer, inspector, trackedEvents)
 
             events.subscriptionCount.first { it > 0 }
             updater.checkNow()?.join()
             updater.startInstall()?.join()
 
-            awaitUpdaterState { updater.installState is UpdateInstallState.PendingConfirmation }
+            assertTrue(
+                "Early broadcast handled during commit must not be dropped",
+                updater.installState is UpdateInstallState.PendingConfirmation,
+            )
             val state = updater.installState as UpdateInstallState.PendingConfirmation
             assertEquals(100, state.sessionId)
             assertSame(confirmIntent, state.confirmIntent)
+        }
+    }
+
+    @Test
+    fun lockBeforeSessionCreatedCallbackAbandonsCommittedSession() = runTest {
+        val apkBytes = "apk-pre-callback-lock-race".toByteArray()
+        val cert = "9".repeat(64)
+        val enteredBeforeCallback = CompletableDeferred<Unit>()
+        val releaseBeforeCallback = CompletableDeferred<Unit>()
+        startTestReleaseServer(apkBytes = apkBytes).use { server ->
+            val updatesDir = File(temp.root, "pre-callback-lock-updates")
+            val installer = FakeUpdateInstaller(
+                updatesDir = updatesDir,
+                permitted = true,
+                onBeforeSessionCreated = {
+                    enteredBeforeCallback.complete(Unit)
+                    runBlocking { releaseBeforeCallback.await() }
+                },
+            )
+            val inspector = FakeUpdateInspector(
+                archive = ApkMetadata("com.jtn.frigateviewer", 14L, setOf(cert)),
+                installed = ApkMetadata("com.jtn.frigateviewer", 13L, setOf(cert)),
+            )
+            val updater = newUpdater(server.url("/").toString(), installer, inspector)
+
+            updater.checkNow()?.join()
+            val job = requireNotNull(updater.startInstall())
+            enteredBeforeCallback.await()
+            updater.onLockChanged(true)
+            assertTrue("abort() has no session id to abandon before onSessionCreated runs", installer.abandonedSessions.isEmpty())
+            releaseBeforeCallback.complete(Unit)
+            job.join()
+
+            assertEquals("Post-commit lock check must abandon the session", listOf(100), installer.abandonedSessions)
+            assertTrue("Temp APK must be deleted", updatesDir.listFiles().orEmpty().isEmpty())
+            assertEquals(UpdateInstallState.Error(uiText(R.string.update_locked_blocked)), updater.installState)
         }
     }
 
@@ -216,34 +272,41 @@ class AppUpdaterInstallRaceTest {
         val apkBytes = "stale-event-apk".toByteArray()
         val cert = "4".repeat(64)
         val events = MutableSharedFlow<InstallStatusEvent>(extraBufferCapacity = 4)
-        startTestReleaseServer(apkBytes = apkBytes).use { server ->
-            val installer = FakeUpdateInstaller(File(temp.root, "stale-events-updates"), permitted = true)
-            val inspector = FakeUpdateInspector(
-                archive = ApkMetadata("com.jtn.frigateviewer", 14L, setOf(cert)),
-                installed = ApkMetadata("com.jtn.frigateviewer", 13L, setOf(cert)),
-            )
-            val updater = newUpdater(server.url("/").toString(), installer, inspector, events)
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { serialIo ->
+            startTestReleaseServer(apkBytes = apkBytes).use { server ->
+                val installer = FakeUpdateInstaller(File(temp.root, "stale-events-updates"), permitted = true)
+                val inspector = FakeUpdateInspector(
+                    archive = ApkMetadata("com.jtn.frigateviewer", 14L, setOf(cert)),
+                    installed = ApkMetadata("com.jtn.frigateviewer", 13L, setOf(cert)),
+                )
+                val updater = newUpdater(server.url("/").toString(), installer, inspector, events, io = serialIo)
 
-            events.subscriptionCount.first { it > 0 }
-            updater.checkNow()?.join()
-            requireNotNull(updater.startInstall()).join()
-            assertEquals(UpdateInstallState.Installing, updater.installState)
+                events.subscriptionCount.first { it > 0 }
+                updater.checkNow()?.join()
+                requireNotNull(updater.startInstall()).join()
+                assertEquals(UpdateInstallState.Installing, updater.installState)
 
-            // Snapshot cleanup count after startup and download setup, then emit stale events from old sessions.
-            val cleanupsBefore = installer.cleanupCalls.get()
-            val realConfirm = Intent()
-            events.emit(InstallStatusEvent.Aborted(999))
-            events.emit(InstallStatusEvent.Failed(998, uiText(R.string.update_error_install)))
-            events.emit(InstallStatusEvent.PendingUserAction(997, Intent()))
-            events.emit(InstallStatusEvent.PendingUserAction(100, realConfirm))
+                // Drain startup and download-setup work on the FIFO IO dispatcher before snapshotting cleanup count.
+                withContext(serialIo) {}
+                val cleanupsBefore = installer.cleanupCalls.get()
+                val realConfirm = Intent()
+                events.emit(InstallStatusEvent.Aborted(999))
+                events.emit(InstallStatusEvent.Failed(998, uiText(R.string.update_error_install)))
+                events.emit(InstallStatusEvent.PendingUserAction(997, Intent()))
+                events.emit(InstallStatusEvent.PendingUserAction(100, realConfirm))
 
-            awaitUpdaterState {
-                (updater.installState as? UpdateInstallState.PendingConfirmation)?.confirmIntent === realConfirm
+                awaitUpdaterState {
+                    (updater.installState as? UpdateInstallState.PendingConfirmation)?.confirmIntent === realConfirm
+                }
+                // Drain any cleanup tasks that unfiltered stale Aborted/Failed events would have queued on serialIo.
+                withContext(serialIo) {}
+                assertEquals("Stale Aborted/Failed must not trigger cleanup", cleanupsBefore, installer.cleanupCalls.get())
+
+                events.emit(InstallStatusEvent.Success(100))
+                awaitUpdaterState { updater.installState == UpdateInstallState.Installed }
+                withContext(serialIo) {}
+                assertEquals("Matching Success must trigger cleanup", cleanupsBefore + 1, installer.cleanupCalls.get())
             }
-            assertEquals("Stale Aborted/Failed must not trigger cleanup", cleanupsBefore, installer.cleanupCalls.get())
-
-            events.emit(InstallStatusEvent.Success(100))
-            awaitUpdaterState { updater.installState == UpdateInstallState.Installed }
         }
     }
 
