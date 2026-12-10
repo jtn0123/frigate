@@ -243,6 +243,7 @@ internal class SessionOutageCollector(
     private var job: Job? = null
     private var recoveryRetryJob: Job? = null
     private var handledSignal = 0
+    internal val handledOutageSignal: Int get() = handledSignal
     private var lastConnected = false
     private var lastConnectGeneration = 0
     private var awaitingNewConnection = false
