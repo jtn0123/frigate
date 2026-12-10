@@ -394,6 +394,22 @@ class PublishReleaseTest(unittest.TestCase):
         self.assertEqual(2, result.returncode)
         self.assertIn("apksigner failed", result.stderr)
 
+    def test_rejects_expected_cert_file_override_flag(self) -> None:
+        release_dir = self.make_release_dir()
+        other_pin = self.root / "other.sha256"
+        other_pin.write_text(f"{UNPINNED_RELEASE_CERT_SHA256}\n")
+
+        result = self.run_publish(
+            str(release_dir),
+            "--expected-cert-file",
+            str(other_pin),
+            FAKE_CERT="other_release",
+        )
+
+        self.assertEqual(2, result.returncode)
+        self.assertIn("unrecognized arguments", result.stderr)
+        self.assertIn("--expected-cert-file", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

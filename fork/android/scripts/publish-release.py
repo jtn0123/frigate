@@ -485,11 +485,6 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"GitHub repository in owner/name form (default: {DEFAULT_REPO})",
     )
     parser.add_argument(
-        "--expected-cert-file",
-        default=str(android_root() / "release-cert.sha256"),
-        help="Path to file containing expected signing cert SHA-256",
-    )
-    parser.add_argument(
         "--min-sdk",
         type=int,
         help="Override minSdk written to release.json (default: read from app/build.gradle.kts)",
@@ -506,7 +501,7 @@ def main(argv: list[str] | None = None) -> int:
         release_dir = select_release_dir(args.release_dir)
         root = android_root()
         repo_root = git_repo_root(root)
-        expected_cert_file = Path(args.expected_cert_file).expanduser().resolve()
+        expected_cert_file = (root / "release-cert.sha256").resolve()
         min_sdk = (
             args.min_sdk
             if args.min_sdk is not None
