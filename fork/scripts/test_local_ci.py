@@ -943,6 +943,16 @@ class TestInstallWeb(unittest.TestCase):
         self.assertEqual(self.runner.install_web(self.log), 1)
         self.assertIn("failed to hash web install inputs", self.log.read_text())
 
+    def test_non_object_package_json_returns_nonzero_and_logs(self):
+        for payload in ("[]", '"not-an-object"', "42", "null"):
+            with self.subTest(payload=payload):
+                self.log.unlink(missing_ok=True)
+                (self.web / "package.json").write_text(payload)
+                self.assertEqual(self.runner.install_web(self.log), 1)
+                text = self.log.read_text()
+                self.assertIn("failed to hash web install inputs", text)
+                self.assertIn("JSON object", text)
+
     def test_wt_script_compares_patches_before_cloning_node_modules(self):
         wt = (SCRIPTS / "wt.sh").read_text()
         self.assertIn('diff -rq "$main/web/patches" "$dir/web/patches"', wt)

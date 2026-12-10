@@ -1,7 +1,11 @@
 """Row files in fork/ledger must each hold one valid, unclaimed ledger row."""
 
+import contextlib
+import io
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import ledger
 
@@ -86,6 +90,34 @@ class TestReadRowFiles(unittest.TestCase):
         self.assertNotIn("README.md", rows)
         self.assertNotIn("reserved", rows)
 
+    def test_excludes_readme_in_reserved_directory(self):
+        self.assertTrue((ledger.RESERVED_DIR / "README.md").is_file())
+        reserved = ledger.read_row_files(ledger.RESERVED_DIR)
+        self.assertNotIn("README.md", reserved)
+
+    def test_ignores_dotfiles_in_ledger_and_reserved_directories(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            row_dir = root / "ledger"
+            reserved_dir = row_dir / "reserved"
+            reserved_dir.mkdir(parents=True)
+
+            (row_dir / "README.md").write_text("# Ledger\n", encoding="utf-8")
+            (row_dir / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1\xff")
+            (row_dir / ".C99.md").write_text("hidden\n", encoding="utf-8")
+            (row_dir / "C30.md").write_text(ROW, encoding="utf-8")
+
+            (reserved_dir / "README.md").write_text("# Reserved\n", encoding="utf-8")
+            (reserved_dir / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1\xff")
+            (reserved_dir / ".gitkeep").write_text("", encoding="utf-8")
+            (reserved_dir / "C31.md").write_text("pending item\n", encoding="utf-8")
+
+            rows = ledger.read_row_files(row_dir)
+            reserved = ledger.read_row_files(reserved_dir)
+            self.assertEqual(list(rows), ["C30.md"])
+            self.assertEqual(list(reserved), ["C31.md"])
+            self.assertEqual(ledger.check(FORK_MD, rows, {}, reserved), [])
+
 
 class TestReservedIds(unittest.TestCase):
     def test_accepts_valid_reservation_file(self):
@@ -135,6 +167,31 @@ class TestReservedIds(unittest.TestCase):
             {"C31.md": "pending audit item\n", "E99.md": "another audit item\n"},
         )
         self.assertEqual(problems, [])
+
+    def test_check_cli_accepts_zero_reserved_ids_with_readme(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fork_md = root / "FORK.md"
+            fork_md.write_text(FORK_MD, encoding="utf-8")
+            row_dir = root / "ledger"
+            reserved_dir = row_dir / "reserved"
+            compat_dir = root / "compat"
+            reserved_dir.mkdir(parents=True)
+            compat_dir.mkdir(parents=True)
+            (row_dir / "C30.md").write_text(ROW, encoding="utf-8")
+            (reserved_dir / "README.md").write_text("# Reserved\n", encoding="utf-8")
+
+            stdout = io.StringIO()
+            with (
+                patch.object(ledger, "LEDGER", fork_md),
+                patch.object(ledger, "ROW_DIR", row_dir),
+                patch.object(ledger, "COMPAT_DIR", compat_dir),
+                patch.object(ledger, "RESERVED_DIR", reserved_dir),
+                contextlib.redirect_stdout(stdout),
+            ):
+                rc = ledger.main(["--check"])
+            self.assertEqual(rc, 0)
+            self.assertIn("0 reserved ID(s) are valid", stdout.getvalue())
 
 
 class TestRepository(unittest.TestCase):

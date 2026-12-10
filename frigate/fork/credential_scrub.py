@@ -24,24 +24,101 @@ _LOG_CREDENTIAL_FIELDS = (
 _ENCODED_SCHEME_SEP = re.compile(
     r"(?i)(?:%3A(?:/|%2F)(?:/|%2F)|:(?:/%2F|%2F(?:/|%2F)))"
 )
-_ENCODED_URL_END = re.compile(r"""(?i)[\s&"'<>)\]}]|(?::|%3A)(?:/|%2F)(?:/|%2F)""")
+# Scan URL userinfo spans without stopping at quotes or brackets, so a
+# quote/bracket inside a password cannot leak its tail (S2/R2):
+# - _ENCODED_URL_END stops at whitespace, '&', or the next scheme separator.
+# - _RAW_URL_END stops at whitespace or '://' (not '&', matching upstream).
+# When a credential key appears before '@' or '%40', the whole-URL mask extends
+# past scheme separators (to whitespace or '&' for encoded URLs, whitespace for
+# raw URLs) so a scheme separator after '@' or '%40' cannot leak the tail (R1).
+# Key=value parameter masks scan only to whitespace or '&' (_PARAM_VALUE_END),
+# matching upstream REGEX_CREDENTIAL_QUERY_PARAM so a '://' or '%3A%2F%2F'
+# inside a password stays masked (B1). Trailing wrapper and punctuation
+# characters are restored only at whitespace or end-of-line boundaries (R3).
+_ENCODED_URL_END = re.compile(r"(?i)[\s&]|(?::|%3A)(?:/|%2F)(?:/|%2F)")
 _ENC_USERINFO_DELIM = re.compile(r"(?i)[\s/?#:\[\]&]|%2F|%3F|%23|%3A|%5B|%5D")
 _ENC_AUTHORITY_END = re.compile(r"(?i)[\s/?#&]|%2F|%3F|%23")
 _RAW_URL_END = re.compile(r"\s|://")
-_RAW_TRAILING_DELIMS = frozenset("\"'<>)]}")
+_WHITESPACE = re.compile(r"\s")
+_PARAM_VALUE_END = re.compile(r"[\s&]")
+# Trailing wrapper and sentence/list punctuation preserved when a masked URL or
+# credential ends at whitespace or end-of-line (R3).
+# Trade-offs (preferring over-masking over leaking) and known limits:
+# 1. In whitespace-free compact JSON such as {"url":"rtsp://...","k":"v"},
+#    fields after the URL before the next whitespace are swallowed because an
+#    unescaped quote inside a password cannot be safely distinguished from a
+#    closing JSON quote. This also applies to credential-free encoded URLs
+#    followed by '@' in a later JSON field (matching raw URLs upstream).
+# 2. If a bare secret ends with characters from this set (for example
+#    "hunter2." or ")))"), those exact trailing characters remain visible (and
+#    a value made solely of characters in this set is shown in full); no other
+#    secret body characters are exposed.
+# 3. Unchanged limits matching upstream clean_camera_user_pass: '&' and
+#    whitespace inside a credential value still end the mask (since '&' cannot
+#    be distinguished from a query-parameter separator and whitespace ends the
+#    log token), and '://' (or an encoded scheme separator) ends URL-level
+#    userinfo scans.
+_TRAILING_DELIMS = frozenset("\"'<>)]},;:.")
 _RAW_USERINFO_DELIM = re.compile(r"[\s/?#:\[\]]")
 _RAW_AUTHORITY_END = re.compile(r"[\s/?#]")
 _ANY_CREDENTIAL_KEY = re.compile(
     rf"(?i)(?:(?:[?&_/]|%3F|%26|%2F|%5F)|(?:[?&]|%3F|%26)(?:[a-z0-9_.-]|%2E)*(?:\.|%2E))"
     rf"{_LOG_CREDENTIAL_KEYS}(?:=|%3D)"
 )
-_ENCODED_CREDENTIAL_QUERY_PARAM = re.compile(
-    rf"""(?i)((?:(?:[?&_/]|%3F|%26|%2F|%5F)|(?:[?&]|%3F|%26)(?:[a-z0-9_.-]|%2E)*(?:\.|%2E)){_LOG_CREDENTIAL_KEYS}%3D)[^&\s"'<>)\]]*"""
+_ENCODED_CREDENTIAL_QUERY_KEY = re.compile(
+    rf"(?i)(?:(?:[?&_/]|%3F|%26|%2F|%5F)|(?:[?&]|%3F|%26)(?:[a-z0-9_.-]|%2E)*(?:\.|%2E))"
+    rf"{_LOG_CREDENTIAL_KEYS}%3D"
 )
-_PATH_OR_DOTTED_CREDENTIAL_PARAM = re.compile(
-    rf"""(?i)((?:[_/]|(?:^|[\s?&])[a-z0-9_.-]*\.){_LOG_CREDENTIAL_FIELDS}=)[^&\s"'<>)\]]*"""
+_PATH_OR_DOTTED_CREDENTIAL_KEY = re.compile(
+    rf"(?i)(?:[_/]|(?:^|[\s?&])[a-z0-9_.-]*\.){_LOG_CREDENTIAL_FIELDS}="
 )
-_HYPHEN_API_KEY_PARAM = re.compile(r"""(?i)([?&](?:x-)?api-key=)[^&\s"'<>)\]]*""")
+_HYPHEN_API_KEY = re.compile(r"(?i)[?&](?:x-)?api-key=")
+
+
+def _trim_trailing_delims(
+    line: str,
+    start: int,
+    end: int,
+    end_match: re.Match[str] | None,
+) -> int:
+    """Keep trailing log wrapper/punctuation only at whitespace or end-of-line.
+
+    Never trims before '&' or a following scheme separator, where those
+    characters belong to the credential value rather than log punctuation.
+    """
+    if end_match is not None and not end_match.group(0).isspace():
+        return end
+    mask_end = end
+    while mask_end > start and line[mask_end - 1] in _TRAILING_DELIMS:
+        mask_end -= 1
+    return mask_end
+
+
+def _mask_key_value_params(
+    line: str,
+    key_pattern: re.Pattern[str],
+    value_end_pattern: re.Pattern[str],
+) -> str:
+    """Mask values after key_pattern up to value_end_pattern, keeping wrappers."""
+    parts: list[str] = []
+    copied = 0
+    pos = 0
+    while True:
+        match = key_pattern.search(line, pos)
+        if match is None:
+            break
+        val_start = match.end()
+        end_match = value_end_pattern.search(line, val_start)
+        val_end = end_match.start() if end_match is not None else len(line)
+        mask_end = _trim_trailing_delims(line, val_start, val_end, end_match)
+        parts.append(line[copied:val_start])
+        parts.append("*")
+        copied = mask_end
+        pos = val_end
+    if not parts:
+        return line
+    parts.append(line[copied:])
+    return "".join(parts)
 
 
 def _rfind_at(line: str, lower: str, start: int, end: int) -> tuple[int, int] | None:
@@ -95,17 +172,26 @@ def _mask_encoded_url_userinfo(line: str) -> str:
             pos = userinfo_start
             continue
 
-        at_start, _at_end = at
+        at_start, at_end = at
         userinfo = line[userinfo_start:at_start]
         scheme = match.group(0)
         parts.append(line[copied:start])
         if _ANY_CREDENTIAL_KEY.search(userinfo):
+            # Recompute the end past any scheme separator so a password tail
+            # after '@'/'%40' containing '://' or '%3A%2F%2F' cannot leak (R1).
+            full_end_match = _PARAM_VALUE_END.search(line, at_end)
+            full_end = (
+                full_end_match.start() if full_end_match is not None else len(line)
+            )
+            mask_end = _trim_trailing_delims(line, at_end, full_end, full_end_match)
             parts.append(f"{scheme}*:*@")
+            copied = mask_end
+            pos = full_end
         else:
             parts.append(f"{scheme}*:*")
             parts.append(line[at_start:url_end])
-        copied = url_end
-        pos = url_end
+            copied = url_end
+            pos = url_end
 
     parts.append(line[copied:])
     return "".join(parts)
@@ -152,15 +238,17 @@ def _mask_raw_credential_urls(line: str) -> str:
 
         userinfo = line[userinfo_start:at]
         if _ANY_CREDENTIAL_KEY.search(userinfo):
-            # Preserve only trailing wrapper punctuation after '@' so log lines
-            # like "Opening 'rtsp://...' failed" keep their closing quote.
-            mask_end = url_end
-            while mask_end > at + 1 and line[mask_end - 1] in _RAW_TRAILING_DELIMS:
-                mask_end -= 1
+            # Recompute the end to whitespace only (not '&' or '://') so a
+            # password tail after '@' holding '://' or '&' cannot leak (R1).
+            full_end_match = _WHITESPACE.search(line, at + 1)
+            full_end = (
+                full_end_match.start() if full_end_match is not None else len(line)
+            )
+            mask_end = _trim_trailing_delims(line, at + 1, full_end, full_end_match)
             parts.append(line[copied:start])
             parts.append("://*:*@")
             copied = mask_end
-            pos = url_end
+            pos = full_end
         else:
             pos = url_end
 
@@ -172,10 +260,14 @@ def scrub_encoded_credentials(line: str) -> str:
     """Mask percent-encoded URL credentials and log-only path/dotted secrets."""
     if "%" in line:
         line = _mask_encoded_url_userinfo(line)
-        line = _ENCODED_CREDENTIAL_QUERY_PARAM.sub(r"\1*", line)
+        line = _mask_key_value_params(
+            line, _ENCODED_CREDENTIAL_QUERY_KEY, _PARAM_VALUE_END
+        )
     if "=" in line:
-        line = _HYPHEN_API_KEY_PARAM.sub(r"\1*", line)
-        line = _PATH_OR_DOTTED_CREDENTIAL_PARAM.sub(r"\1*", line)
+        line = _mask_key_value_params(line, _HYPHEN_API_KEY, _PARAM_VALUE_END)
+        line = _mask_key_value_params(
+            line, _PATH_OR_DOTTED_CREDENTIAL_KEY, _PARAM_VALUE_END
+        )
     return line
 
 

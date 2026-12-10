@@ -217,20 +217,20 @@ def render(ledger_text: str, row_files: dict[str, str]) -> str:
 
 
 def read_row_files(directory: Path = ROW_DIR) -> dict[str, str]:
-    """Return file name to contents for the row files (README.md excluded)."""
+    """Return file name to contents for row files (README.md and dotfiles excluded)."""
     if not directory.is_dir():
         return {}
     return {
         path.name: path.read_text(encoding="utf-8")
         for path in sorted(directory.iterdir())
-        if path.is_file() and path.name != "README.md"
+        if path.is_file() and path.name != "README.md" and not path.name.startswith(".")
     }
 
 
 def main(argv: list[str]) -> int:
     """Print the table, or with --check the problems in the row files."""
     ledger_text = LEDGER.read_text(encoding="utf-8")
-    row_files = read_row_files()
+    row_files = read_row_files(ROW_DIR)
     if argv == ["--check"]:
         compat_files = read_row_files(COMPAT_DIR)
         reserved_files = read_row_files(RESERVED_DIR) if RESERVED_DIR.is_dir() else None

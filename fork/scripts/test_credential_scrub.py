@@ -235,6 +235,361 @@ class TestCredentialScrub(unittest.TestCase):
             )
             self.assertEqual(quoted, "Opening 'rtsp://*:*@' failed")
 
+    def test_scrub_log_text_r2_r3_table_and_edge_cases(self) -> None:
+        fake_builtin = types.ModuleType("frigate.util.builtin")
+        setattr(
+            fake_builtin,
+            "clean_camera_user_pass",
+            _builtin_clean_camera_user_pass_stub,
+        )
+        fake_util = types.ModuleType("frigate.util")
+        setattr(fake_util, "builtin", fake_builtin)
+        fake_frigate = types.ModuleType("frigate")
+        setattr(fake_frigate, "util", fake_util)
+
+        secret1 = "TAILSECRET"
+        secret2 = "SECONDSECRET"
+        # (name, input, expected, forbidden_substrings)
+        cases: list[tuple[str, str, str, tuple[str, ...]]] = [
+            # R2 recheck examples: quote/bracket in path, dotted, or hyphenated
+            # passwords without '@' or without port must never leak the tail.
+            (
+                "r2_path_paren_no_at",
+                f"rtsp://h:554/user=a_password=abc){secret1}",
+                "rtsp://h:554/user=a_password=*",
+                (secret1, "abc"),
+            ),
+            (
+                "r2_path_paren_no_port_with_at",
+                f"rtsp://h/user=a_password=a)b@{secret1}",
+                "rtsp://h/user=a_password=*",
+                (secret1,),
+            ),
+            (
+                "r2_dotted_bracket",
+                f"rtsp://h:554/live?cameras.front.onvif.password=ab]{secret1}",
+                "rtsp://h:554/live?cameras.front.onvif.password=*",
+                (secret1,),
+            ),
+            (
+                "r2_hyphen_api_key_quote",
+                f'rtsp://h:554/live?api-key=ab"{secret1}',
+                "rtsp://h:554/live?api-key=*",
+                (secret1,),
+            ),
+            (
+                "r2_encoded_path_paren",
+                f"rtsp%3A%2F%2Fh%3A554%2Fuser%3Da_password%3Dabc){secret1}",
+                "rtsp%3A%2F%2Fh%3A554%2Fuser%3D*",
+                (secret1,),
+            ),
+            (
+                "r2_encoded_userinfo_paren",
+                f"src=rtsp%3A%2F%2Fadmin%3Aa)b{secret1}%4010.0.0.1%2Flive&ok=1",
+                "src=rtsp%3A%2F%2F*:*%4010.0.0.1%2Flive&ok=1",
+                (secret1,),
+            ),
+            (
+                "r2_trailing_bracket_before_amp_not_leaked",
+                f"rtsp://h:554/live?api-key=ab{secret1}]&ok=1",
+                "rtsp://h:554/live?api-key=*&ok=1",
+                (secret1, "]"),
+            ),
+            # B1 regression tests: scheme separators inside values must not cut
+            # masking early for path-style, dotted, hyphenated, or encoded forms.
+            (
+                "b1_path_scheme_sep",
+                f"rtsp://h:554/user=a_password=ab://c{secret1}",
+                "rtsp://h:554/user=a_password=*",
+                (secret1, "://c"),
+            ),
+            (
+                "b1_dotted_scheme_sep",
+                f"rtsp://10.0.0.1:554/live?cameras.front.onvif.password=ab://{secret1}",
+                "rtsp://10.0.0.1:554/live?cameras.front.onvif.password=*",
+                (secret1, "*://"),
+            ),
+            (
+                "b1_x_api_key_scheme_sep",
+                f"http://h/api?x-api-key=ab://{secret1}&a=1",
+                "http://h/api?x-api-key=*&a=1",
+                (secret1, "*://"),
+            ),
+            (
+                "b1_encoded_api_key_encoded_scheme_sep",
+                f"src=http%3A%2F%2Fh%2Fx%3Fapi-key%3Dab%3A%2F%2F{secret1}",
+                "src=http%3A%2F%2Fh%2Fx%3Fapi-key%3D*",
+                (secret1,),
+            ),
+            (
+                "b1_encoded_path_raw_scheme_sep",
+                f"src=rtsp%3A%2F%2Fh%3A554%2Fuser%3Da_password%3Dab://c{secret1}",
+                "src=rtsp%3A%2F%2Fh%3A554%2Fuser%3D*",
+                (secret1, "://c"),
+            ),
+            # R1 regression tests: whole-URL credential-key masks must not stop
+            # at a scheme separator after '@' or '%40'.
+            (
+                "r1_encoded_port_brace_at_scheme_sep",
+                f"src=http%3A%2F%2Fh:554%2Fx%3Fapi-key%3Dab}}c%40%3A%2F%2F{secret1}",
+                "src=http%3A%2F%2F*:*@",
+                (secret1,),
+            ),
+            (
+                "r1_encoded_port_path_brace_at_scheme_sep",
+                f"src=rtsp%3A%2F%2Fh%3A554%2Fuser%3Da_password%3Dab}}c%40x%3A%2F%2F{secret1}",
+                "src=rtsp%3A%2F%2F*:*@",
+                (secret1,),
+            ),
+            (
+                "r1_raw_port_path_at_scheme_sep",
+                "rtsp://h:554/user=a_password=abc@x://TAIL",
+                "rtsp://*:*@",
+                ("TAIL", "://TAIL"),
+            ),
+            # S1 pinned trade-offs: trailing punctuation on a bare password
+            # stays visible so sentence/list wrappers survive; body stays masked.
+            (
+                "s1_trailing_period_on_bare_password",
+                "rtsp://h:554/user=a_password=hunter2.",
+                "rtsp://h:554/user=a_password=*.",
+                ("hunter2",),
+            ),
+            (
+                "s1_trailing_semicolon_on_bare_password",
+                "rtsp://h:554/user=a_password=x.y:z;",
+                "rtsp://h:554/user=a_password=*;",
+                ("x.y:z",),
+            ),
+            (
+                "s1_all_delimiters_bare_password",
+                "rtsp://h:554/live?api-key=..;;",
+                "rtsp://h:554/live?api-key=*..;;",
+                (),
+            ),
+            # R3 recheck examples: surrounding wrapper and sentence/list
+            # punctuation survive while credentials stay masked.
+            (
+                "r3_argv_list_comma",
+                f"['ffmpeg', '-i', 'rtsp://h:554/user=a_password=ab@{secret1}', '-c', 'copy']",
+                "['ffmpeg', '-i', 'rtsp://*:*@', '-c', 'copy']",
+                (secret1,),
+            ),
+            (
+                "r3_parens_colon",
+                f"(rtsp://h:554/user=a_password=ab@{secret1}): refused",
+                "(rtsp://*:*@): refused",
+                (secret1,),
+            ),
+            (
+                "r3_compact_json_prefers_overmasking",
+                f'{{"url":"rtsp://h:554/user=a_password=ab@{secret1}","camera":"front","error":"timeout"}}',
+                '{"url":"rtsp://*:*@"}',
+                (secret1,),
+            ),
+            (
+                "r3_spaced_json_preserves_fields",
+                f'{{"url": "rtsp://h:554/user=a_password=ab@{secret1}", "camera": "front", "error": "timeout"}}',
+                '{"url": "rtsp://*:*@", "camera": "front", "error": "timeout"}',
+                (secret1,),
+            ),
+            (
+                "r3_quoted_r2_path_keeps_quotes",
+                f"Opening 'rtsp://h:554/user=a_password=abc){secret1}' failed",
+                "Opening 'rtsp://h:554/user=a_password=*' failed",
+                (secret1,),
+            ),
+            (
+                "r3_argv_list_r2_path",
+                f"['ffmpeg', '-i', 'rtsp://h:554/user=a_password=abc){secret1}', '-c', 'copy']",
+                "['ffmpeg', '-i', 'rtsp://h:554/user=a_password=*', '-c', 'copy']",
+                (secret1,),
+            ),
+            (
+                "r3_parens_colon_dotted",
+                f"(rtsp://h:554/live?cameras.front.onvif.password=ab]{secret1}): refused",
+                "(rtsp://h:554/live?cameras.front.onvif.password=*): refused",
+                (secret1,),
+            ),
+            (
+                "r3_bracket_semicolon_api_key",
+                f'[rtsp://h:554/live?api-key=ab"{secret1}]; retry',
+                "[rtsp://h:554/live?api-key=*]; retry",
+                (secret1,),
+            ),
+            (
+                "r3_angle_period",
+                f"<rtsp://h:554/user=a_password=ab@{secret1}>.",
+                "<rtsp://*:*@>.",
+                (secret1,),
+            ),
+            (
+                "r3_encoded_parens_colon",
+                f"(rtsp%3A%2F%2Fh%3A554%2Fuser%3Da_password%3Dab%40{secret1}): refused",
+                "(rtsp%3A%2F%2F*:*@): refused",
+                (secret1,),
+            ),
+            # Ports, no ports, and IPv6 hosts.
+            (
+                "port_userinfo",
+                f"rtsp://admin:{secret1}@10.0.0.1:554/live",
+                "rtsp://*:*@10.0.0.1:554/live",
+                (secret1,),
+            ),
+            (
+                "no_port_userinfo",
+                f"rtsp://admin:{secret1}@10.0.0.1/live",
+                "rtsp://*:*@10.0.0.1/live",
+                (secret1,),
+            ),
+            (
+                "ipv6_port_userinfo",
+                f"rtsp://admin:{secret1}@[::1]:554/live",
+                "rtsp://*:*@[::1]:554/live",
+                (secret1,),
+            ),
+            (
+                "ipv6_userinfo_with_at_in_password",
+                f"rtsp://admin:p@{secret1}@[2001:db8::1]:554/live",
+                "rtsp://*:*@[2001:db8::1]:554/live",
+                (secret1,),
+            ),
+            (
+                "ipv6_port_path_style_paren_and_at",
+                f"rtsp://[::1]:554/user=a_password=a)b@{secret1}",
+                "rtsp://[::1]:554/user=a_password=*",
+                (secret1,),
+            ),
+            (
+                "ipv6_no_port_hyphen_api_key",
+                f'rtsp://[::1]/live?api-key=ab"{secret1}',
+                "rtsp://[::1]/live?api-key=*",
+                (secret1,),
+            ),
+            (
+                "ipv6_dotted_query_preserves_following_param",
+                f"http://[fe80::1]:8080/api?cameras.front.onvif.password=ab]{secret1}&ok=1",
+                "http://[fe80::1]:8080/api?cameras.front.onvif.password=*&ok=1",
+                (secret1,),
+            ),
+            # user:pass@ vs path-style and query strings.
+            (
+                "userinfo_with_quote_and_paren_in_argv",
+                f"['ffmpeg', '-i', 'rtsp://admin:a'b){secret1}@10.0.0.1:554/live', '-c', 'copy']",
+                "['ffmpeg', '-i', 'rtsp://*:*@10.0.0.1:554/live', '-c', 'copy']",
+                (secret1,),
+            ),
+            (
+                "userinfo_plus_query_api_key",
+                f'rtsp://admin:{secret1}@10.0.0.1:554/live?api-key=ab"{secret2}',
+                "rtsp://*:*@10.0.0.1:554/live?api-key=*",
+                (secret1, secret2),
+            ),
+            (
+                "standard_query_params_preserve_trailing_param",
+                f"http://10.0.0.1:80/flv?user=admin&password=a){secret1}&stream=0",
+                "http://10.0.0.1:80/flv?user=*&password=*&stream=0",
+                (secret1,),
+            ),
+            (
+                "x_api_key_query_param",
+                f"http://10.0.0.1/api?x-api-key=ab'{secret1}&camera=front",
+                "http://10.0.0.1/api?x-api-key=*&camera=front",
+                (secret1,),
+            ),
+            # Multiple URLs per line.
+            (
+                "multi_url_quoted_sentence",
+                f"Opening 'rtsp://h:554/user=a_password=ab@{secret1}' and 'rtsp://h:554/live?api-key=ab\"{secret2}' failed",
+                "Opening 'rtsp://*:*@' and 'rtsp://h:554/live?api-key=*' failed",
+                (secret1, secret2),
+            ),
+            (
+                "multi_url_userinfo_and_ipv6_path",
+                f"rtsp://admin:{secret1}@10.0.0.1:554/s1 rtsp://[::1]:554/user=a_password=a){secret2}",
+                "rtsp://*:*@10.0.0.1:554/s1 rtsp://[::1]:554/user=a_password=*",
+                (secret1, secret2),
+            ),
+            (
+                "multi_url_comma_separated_userinfo",
+                f"rtsp://admin:{secret1}@10.0.0.1:554/s1,rtsp://admin:{secret2}@10.0.0.2:554/s2",
+                "rtsp://*:*@10.0.0.1:554/s1,rtsp://*:*@10.0.0.2:554/s2",
+                (secret1, secret2),
+            ),
+            (
+                "multi_url_argv_list",
+                f"['rtsp://h:554/user=a_password=ab@{secret1}', 'rtsp://h:554/live?cameras.front.onvif.password=ab]{secret2}']",
+                "['rtsp://*:*@', 'rtsp://h:554/live?cameras.front.onvif.password=*']",
+                (secret1, secret2),
+            ),
+            # No credentials (unchanged).
+            (
+                "no_creds_ipv4",
+                "rtsp://10.0.0.2:554/live",
+                "rtsp://10.0.0.2:554/live",
+                (),
+            ),
+            (
+                "no_creds_ipv6",
+                "rtsp://[::1]:554/live",
+                "rtsp://[::1]:554/live",
+                (),
+            ),
+            (
+                "no_creds_argv_list",
+                "['ffmpeg', '-i', 'rtsp://10.0.0.2:554/live', '-c', 'copy']",
+                "['ffmpeg', '-i', 'rtsp://10.0.0.2:554/live', '-c', 'copy']",
+                (),
+            ),
+            (
+                "no_creds_email_query",
+                "(http://10.0.0.1/snap.jpg?email=me@example.com): ok",
+                "(http://10.0.0.1/snap.jpg?email=me@example.com): ok",
+                (),
+            ),
+            (
+                "no_creds_compact_json",
+                '{"url":"rtsp://10.0.0.2:554/live","camera":"front"}',
+                '{"url":"rtsp://10.0.0.2:554/live","camera":"front"}',
+                (),
+            ),
+            (
+                "no_creds_plain_text",
+                "Camera front_door is not responding",
+                "Camera front_door is not responding",
+                (),
+            ),
+        ]
+
+        with patch.dict(
+            sys.modules,
+            {
+                "frigate": fake_frigate,
+                "frigate.util": fake_util,
+                "frigate.util.builtin": fake_builtin,
+            },
+        ):
+            for name, raw, expected, forbidden in cases:
+                with self.subTest(case=name):
+                    masked = scrub_log_text(raw)
+                    self.assertEqual(masked, expected)
+                    for secret in forbidden:
+                        self.assertNotIn(secret, masked)
+                    self.assertEqual(scrub_log_text(masked), masked)
+
+            for ch in (")", "'", '"', "]", "}", "<", ">"):
+                for raw in (
+                    f"rtsp://h:554/user=a_password=a{ch}{secret1}",
+                    f"rtsp://h/user=a_password=a{ch}b@{secret1}",
+                    f"rtsp://h:554/live?cameras.front.onvif.password=a{ch}{secret1}",
+                    f"rtsp://h:554/live?api-key=a{ch}{secret1}",
+                    f"rtsp://h:554/live?x-api-key=a{ch}{secret1}",
+                ):
+                    with self.subTest(ch=ch, raw=raw):
+                        masked = scrub_log_text(raw)
+                        self.assertNotIn(secret1, masked)
+                        self.assertEqual(scrub_log_text(masked), masked)
+
     def test_linear_time_on_raw_urls_with_repeated_separators(self) -> None:
         start = time.perf_counter()
         mask_raw_credential_urls("rtsp://h:554/" + "?a." * 4000 + "@x")

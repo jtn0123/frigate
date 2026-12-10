@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 import unittest.mock
 from pathlib import Path
@@ -340,7 +341,9 @@ class OsvAuditTests(unittest.TestCase):
 
     def test_passes_explicit_empty_config_to_block_directory_ignores(self):
         self.assertTrue(_MODULE.OSV_EMPTY_CONFIG.is_file())
-        self.assertNotIn("IgnoredVulns", _MODULE.OSV_EMPTY_CONFIG.read_text())
+        self.assertEqual(
+            tomllib.loads(_MODULE.OSV_EMPTY_CONFIG.read_text(encoding="utf-8")), {}
+        )
         with unittest.mock.patch.object(
             _MODULE.subprocess,
             "run",
