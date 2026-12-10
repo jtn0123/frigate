@@ -19,7 +19,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,6 +27,8 @@ TAG_PREFIX = "android-v"
 APK_SOURCE_NAME = "app-release.apk"
 METADATA_NAME = "metadata.properties"
 MANIFEST_NAME = "release.json"
+MAX_RELEASE_NOTES_CHARS = 2000
+MAX_DRAFT_TITLE_CHARS = 120
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 VERSION_NAME_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)+(?:-[A-Za-z0-9.+_-]+)?$")
@@ -323,15 +324,40 @@ def tag_exists(tag: str, repo: str, repo_root: Path) -> bool:
     return False
 
 
-def parse_ledger_row(path: Path) -> tuple[str, str] | None:
-    for line in path.read_text(encoding="utf-8").splitlines():
+def parse_ledger_row_text(text: str) -> tuple[str, str, str, str] | None:
+    for line in text.splitlines():
         stripped = line.strip()
         if not stripped.startswith("|"):
             continue
         cells = [cell.strip() for cell in stripped.strip("|").split("|")]
         if len(cells) >= 4 and cells[0]:
-            return cells[0], cells[3]
+            return cells[0], cells[1], cells[2], cells[3]
     return None
+
+
+def is_android_ledger_row(entry_id: str, area: str, files_cell: str) -> bool:
+    return (
+        entry_id.startswith("AN")
+        or "android" in area.lower()
+        or "fork/android/" in files_cell
+    )
+
+
+def extract_short_title(summary: str, max_chars: int = MAX_DRAFT_TITLE_CHARS) -> str:
+    collapsed = " ".join(summary.split())
+    if ": " in collapsed:
+        title = collapsed.split(": ", 1)[0].strip()
+    elif ". " in collapsed:
+        title = collapsed.split(". ", 1)[0].strip().rstrip(".")
+    else:
+        title = collapsed
+    if len(title) <= max_chars:
+        return title
+    cutoff = max_chars - 3
+    trimmed = title[:cutoff].rsplit(" ", 1)[0].rstrip(" ,;:")
+    if not trimmed:
+        trimmed = title[:cutoff]
+    return f"{trimmed}..."
 
 
 def ledger_sort_key(entry_id: str) -> tuple[str, int, str]:
@@ -339,6 +365,89 @@ def ledger_sort_key(entry_id: str) -> tuple[str, int, str]:
     if match:
         return (match.group(1), int(match.group(2)), entry_id)
     return (entry_id, 0, entry_id)
+
+
+def read_ledger_at_ref(repo_root: Path, target_ref: str, rel_path: str) -> str | None:
+    shown = subprocess.run(
+        ["git", "show", f"{target_ref}:{rel_path}"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if shown.returncode == 0:
+        return shown.stdout
+    full_path = repo_root / rel_path
+    if full_path.is_file():
+        return full_path.read_text(encoding="utf-8")
+    return None
+
+
+def collect_android_ledger_titles(
+    repo_root: Path,
+    previous_tag: str,
+    target_ref: str,
+) -> list[tuple[str, str]]:
+    log_proc = subprocess.run(
+        [
+            "git",
+            "log",
+            "--format=COMMIT:%H",
+            "--diff-filter=A",
+            "--name-only",
+            f"{previous_tag}..{target_ref}",
+            "--",
+            "fork/ledger/",
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if log_proc.returncode != 0:
+        return []
+
+    commit_batches: list[list[str]] = []
+    current_batch: list[str] = []
+    for raw_line in log_proc.stdout.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("COMMIT:"):
+            if current_batch:
+                commit_batches.append(current_batch)
+            current_batch = []
+        else:
+            current_batch.append(line)
+    if current_batch:
+        commit_batches.append(current_batch)
+
+    rows: list[tuple[str, str]] = []
+    seen_ids: set[str] = set()
+    for batch in commit_batches:
+        batch_rows: list[tuple[str, str]] = []
+        for rel_path in batch:
+            path_obj = Path(rel_path)
+            if path_obj.parent != Path("fork/ledger") or not rel_path.endswith(".md"):
+                continue
+            if path_obj.name.upper() == "README.MD":
+                continue
+            text = read_ledger_at_ref(repo_root, target_ref, rel_path)
+            if text is None:
+                continue
+            parsed = parse_ledger_row_text(text)
+            if parsed is None:
+                continue
+            row_id, area, files_cell, summary = parsed
+            if row_id in seen_ids or not is_android_ledger_row(
+                row_id, area, files_cell
+            ):
+                continue
+            seen_ids.add(row_id)
+            batch_rows.append((row_id, extract_short_title(summary)))
+        batch_rows.sort(key=lambda item: ledger_sort_key(item[0]), reverse=True)
+        rows.extend(batch_rows)
+    return rows
 
 
 def generate_default_notes(
@@ -372,44 +481,18 @@ def generate_default_notes(
     if verify_commit.returncode == 0:
         target_ref = meta.commit
 
-    rows: list[tuple[str, str]] = []
-    if previous_tag:
-        diff_proc = subprocess.run(
-            [
-                "git",
-                "diff",
-                "--name-only",
-                "--diff-filter=A",
-                f"{previous_tag}..{target_ref}",
-                "--",
-                "fork/ledger/",
-            ],
-            cwd=repo_root,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if diff_proc.returncode == 0:
-            for rel_path in diff_proc.stdout.splitlines():
-                rel_path = rel_path.strip()
-                if not rel_path.endswith(".md") or not Path(rel_path).name.startswith(
-                    "AN"
-                ):
-                    continue
-                full_path = repo_root / rel_path
-                if full_path.is_file():
-                    parsed = parse_ledger_row(full_path)
-                    if parsed is not None:
-                        rows.append(parsed)
-
-    rows.sort(key=lambda item: ledger_sort_key(item[0]))
+    rows = (
+        collect_android_ledger_titles(repo_root, previous_tag, target_ref)
+        if previous_tag
+        else []
+    )
     if rows:
         header = (
-            f"Changes since {previous_tag}:"
+            f"Draft changes since {previous_tag} (newest first; pass --notes-file to publish):"
             if previous_tag
             else f"Frigate Viewer {meta.version_name} (Android):"
         )
-        bullets = "\n".join(f"- {row_id}: {summary}" for row_id, summary in rows)
+        bullets = "\n".join(f"- {row_id}: {title}" for row_id, title in rows)
         return f"{header}\n\n{bullets}\n"
     return f"Frigate Viewer {meta.version_name} (versionCode {meta.version_code}).\n"
 
@@ -477,7 +560,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--notes-file",
-        help="Path to release notes file (default: ledger rows added since previous android-v tag)",
+        help="Path to release notes file (required for --publish; dry run shows a draft from ledger titles)",
     )
     parser.add_argument(
         "--repo",
@@ -498,6 +581,12 @@ def main(argv: list[str] | None = None) -> int:
     publish = bool(args.publish)
 
     try:
+        if publish and not args.notes_file:
+            raise PublishError(
+                "--publish requires --notes-file (run a dry run first to preview draft notes, "
+                "then pass a concise user-facing notes file)"
+            )
+
         release_dir = select_release_dir(args.release_dir)
         root = android_root()
         repo_root = git_repo_root(root)
@@ -532,9 +621,19 @@ def main(argv: list[str] | None = None) -> int:
             if not notes_path.is_file():
                 raise PublishError(f"Notes file does not exist: {notes_path}")
             notes_text = notes_path.read_text(encoding="utf-8")
+            if not notes_text.strip():
+                raise PublishError(f"Notes file is empty: {notes_path}")
         else:
             notes_path = None
             notes_text = generate_default_notes(repo_root, tag, meta)
+
+        notes_length = len(notes_text.strip())
+        if notes_length > MAX_RELEASE_NOTES_CHARS:
+            print(
+                f"warning: release notes are {notes_length} characters "
+                f"(the app truncates notes above {MAX_RELEASE_NOTES_CHARS} characters)",
+                file=sys.stderr,
+            )
 
         cmd_base = [
             "gh",
@@ -549,7 +648,7 @@ def main(argv: list[str] | None = None) -> int:
             title,
             "--latest=false",
             "--notes-file",
-            str(notes_path) if notes_path else "<generated-notes>",
+            str(notes_path) if notes_path else "<notes-file-required-for-publish>",
             str(release_dir / apk_asset_name),
             str(release_dir / MANIFEST_NAME),
         ]
@@ -584,44 +683,29 @@ def main(argv: list[str] | None = None) -> int:
             )
         manifest_file.write_text(manifest_text, encoding="utf-8")
 
-        temp_notes: Path | None = None
-        try:
-            if notes_path is None:
-                fd, tmp_name = tempfile.mkstemp(
-                    prefix="frigate-android-notes-", suffix=".md"
-                )
-                os.close(fd)
-                temp_notes = Path(tmp_name)
-                temp_notes.write_text(notes_text, encoding="utf-8")
-                effective_notes = temp_notes
-            else:
-                effective_notes = notes_path
-
-            cmd = [
-                gh,
-                "release",
-                "create",
-                tag,
-                "--repo",
-                args.repo,
-                "--target",
-                meta.commit,
-                "--title",
-                title,
-                "--latest=false",
-                "--notes-file",
-                str(effective_notes),
-                str(apk_copy),
-                str(manifest_file),
-            ]
-            proc = subprocess.run(cmd, cwd=repo_root, check=False)
-            if proc.returncode != 0:
-                raise PublishError(
-                    f"gh release create exited with status {proc.returncode}"
-                )
-        finally:
-            if temp_notes is not None and temp_notes.exists():
-                temp_notes.unlink()
+        assert notes_path is not None
+        cmd = [
+            gh,
+            "release",
+            "create",
+            tag,
+            "--repo",
+            args.repo,
+            "--target",
+            meta.commit,
+            "--title",
+            title,
+            "--latest=false",
+            "--notes-file",
+            str(notes_path),
+            str(apk_copy),
+            str(manifest_file),
+        ]
+        proc = subprocess.run(cmd, cwd=repo_root, check=False)
+        if proc.returncode != 0:
+            raise PublishError(
+                f"gh release create exited with status {proc.returncode}"
+            )
 
         return 0
     except PublishError as err:

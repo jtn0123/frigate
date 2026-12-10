@@ -251,6 +251,10 @@ class PublishReleaseTest(unittest.TestCase):
         self.assertIn(expected_sha, result.stdout)
         self.assertIn("AN76: In-app GitHub updates", result.stdout)
         self.assertIn("AN77: Release publish script", result.stdout)
+        self.assertLess(
+            result.stdout.index("AN77: Release publish script"),
+            result.stdout.index("AN76: In-app GitHub updates"),
+        )
         self.assertNotIn("AN75:", result.stdout)
         self.assertFalse((newest / "release.json").exists())
         self.assertFalse((newest / "frigate-viewer-0.10.0.apk").exists())
@@ -261,14 +265,54 @@ class PublishReleaseTest(unittest.TestCase):
         )
         self.assertNotIn("release create", gh_log)
 
+    def test_publish_requires_notes_file(self) -> None:
+        release_dir = self.make_release_dir(signing="debug")
+
+        result = self.run_publish(
+            str(release_dir), "--publish", FAKE_CERT="pinned_debug"
+        )
+
+        self.assertEqual(2, result.returncode)
+        self.assertIn("--notes-file", result.stderr)
+        self.assertFalse((release_dir / "release.json").exists())
+        self.assertFalse((release_dir / "frigate-viewer-0.10.0.apk").exists())
+        gh_log = (
+            Path(self.env["GH_LOG"]).read_text()
+            if Path(self.env["GH_LOG"]).exists()
+            else ""
+        )
+        self.assertNotIn("release create", gh_log)
+
+    def test_publish_refuses_empty_notes_file(self) -> None:
+        release_dir = self.make_release_dir(signing="debug")
+        empty_notes = self.root / "empty-notes.md"
+        empty_notes.write_text("   \n\n")
+
+        result = self.run_publish(
+            str(release_dir),
+            "--publish",
+            "--notes-file",
+            str(empty_notes),
+            FAKE_CERT="pinned_debug",
+        )
+
+        self.assertEqual(2, result.returncode)
+        self.assertIn("empty", result.stderr.lower())
+
     def test_publish_writes_assets_passes_target_commit_and_excludes_mapping(
         self,
     ) -> None:
         release_dir = self.make_release_dir(signing="debug")
+        notes_file = self.root / "release-notes.md"
+        notes_file.write_text("What's new in 0.10.0:\n- In-app updates\n")
         expected_sha = hashlib.sha256(b"signed-release-apk-bytes").hexdigest()
 
         result = self.run_publish(
-            str(release_dir), "--publish", FAKE_CERT="pinned_debug"
+            str(release_dir),
+            "--publish",
+            "--notes-file",
+            str(notes_file),
+            FAKE_CERT="pinned_debug",
         )
 
         self.assertEqual(0, result.returncode, result.stderr)
@@ -302,9 +346,64 @@ class PublishReleaseTest(unittest.TestCase):
         self.assertNotIn("mapping.txt", create_cmd)
 
         notes = Path(self.env["GH_NOTES_CAPTURED"]).read_text()
-        self.assertIn("Changes since android-v0.9.0:", notes)
-        self.assertIn("- AN76: In-app GitHub updates", notes)
-        self.assertIn("- AN77: Release publish script", notes)
+        self.assertEqual("What's new in 0.10.0:\n- In-app updates\n", notes)
+
+    def test_dry_run_draft_uses_newest_first_short_titles_and_warns_above_2000_chars(
+        self,
+    ) -> None:
+        (self.repo / "fork/ledger/C51.md").write_text(
+            "| C51 | android | `fork/android/app/src/...` | "
+            "Fix cancel progress race: long internal details that should not appear in the draft title | fork-only |\n"
+        )
+        (self.repo / "fork/ledger/B99.md").write_text(
+            "| B99 | backend | `frigate/api/app.py` | Server-only change | fork-only |\n"
+        )
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "C51: cancel race fix")
+        newer_commit = self.git("rev-parse", "HEAD")
+
+        release_dir = self.make_release_dir(commit=newer_commit)
+        result = self.run_publish(str(release_dir), FAKE_CERT="pinned_debug")
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("- C51: Fix cancel progress race", result.stdout)
+        self.assertNotIn("long internal details", result.stdout)
+        self.assertNotIn("B99:", result.stdout)
+        self.assertLess(
+            result.stdout.index("- C51: Fix cancel progress race"),
+            result.stdout.index("- AN77: Release publish script"),
+        )
+        self.assertLess(
+            result.stdout.index("- AN77: Release publish script"),
+            result.stdout.index("- AN76: In-app GitHub updates"),
+        )
+        self.assertEqual("", result.stderr)
+
+        # Oversized notes (> 2000 chars) emit a warning on stderr for both custom and generated drafts.
+        long_notes = self.root / "long-notes.md"
+        long_notes.write_text("x" * 2001 + "\n")
+        warn_res = self.run_publish(
+            str(release_dir), "--notes-file", str(long_notes), FAKE_CERT="pinned_debug"
+        )
+        self.assertEqual(0, warn_res.returncode)
+        self.assertIn("warning:", warn_res.stderr.lower())
+        self.assertIn("2000", warn_res.stderr)
+
+        for idx in range(30):
+            (self.repo / f"fork/ledger/AN{200 + idx}.md").write_text(
+                f"| AN{200 + idx} | android | `fork/android/app/src/A.kt` | "
+                f"Short title number {idx:02d} describing a user visible improvement in detail | fork-only |\n"
+            )
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "AN200-229: many android updates")
+        many_commit = self.git("rev-parse", "HEAD")
+        many_dir = self.make_release_dir(
+            name=f"14-{many_commit[:12]}", commit=many_commit
+        )
+        draft_warn = self.run_publish(str(many_dir), FAKE_CERT="pinned_debug")
+        self.assertEqual(0, draft_warn.returncode)
+        self.assertIn("warning:", draft_warn.stderr.lower())
+        self.assertIn("2000", draft_warn.stderr)
 
     def test_custom_notes_file_is_used(self) -> None:
         release_dir = self.make_release_dir()
