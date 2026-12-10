@@ -85,6 +85,8 @@ http {{
     access_log {cls.access_log};
     {_block(conf, "map $scheme $hsts_value {")}
     {_block(conf, "map $http_x_forwarded_host $forwarded_host {")}
+    {_block(conf, 'map "$proxy_host:$http_upgrade" $forward_upgrade {')}
+    {_block(conf, "map $forward_upgrade $forward_connection {")}
     upstream frigate_api {{
         server unix:{cls.backend_socket};
     }}
