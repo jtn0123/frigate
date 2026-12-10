@@ -267,3 +267,27 @@ class TestCameraLogRedaction(BaseTestHttp):
         )
         self.assertEqual(clean_camera_user_pass(path_style), path_style)
         self.assertNotIn("abc", scrub_log_text(path_style))
+
+        at_tail_cases = [
+            f"rtsp://h:554/user=a_password=ab@{LEAK_MARKER}",
+            *(
+                f"rtsp://h:554/user=a_password=a{ch}b@{LEAK_MARKER}"
+                for ch in (")", "'", '"', "]", "}", "<", ">")
+            ),
+            f"Opening 'rtsp://h:554/user=a_password=a'b@{LEAK_MARKER}' failed",
+            f"rtsp://h:554/live?api-key=ab@{LEAK_MARKER}",
+            f"rtsp://h:554/live?cameras.front.onvif.password=ab@{LEAK_MARKER}",
+            f"rtsp://admin:{LEAK_MARKER}/token=zz@10.0.0.1/live",
+            f"rtsp%3A%2F%2Fh%3A554%2Fuser%3Da_password%3Dab%40{LEAK_MARKER}",
+        ]
+        for raw in at_tail_cases:
+            with self.subTest(raw=raw):
+                masked = scrub_log_text(raw)
+                self.assertNotIn(LEAK_MARKER, masked)
+                self.assertEqual(scrub_log_text(masked), masked)
+
+        # clean_camera_user_pass stays unchanged for config-save round-trips.
+        self.assertEqual(
+            clean_camera_user_pass(f"rtsp://admin:{LEAK_MARKER}@10.0.0.1:554/live"),
+            "rtsp://*:*@10.0.0.1:554/live",
+        )

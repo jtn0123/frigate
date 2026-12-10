@@ -21,6 +21,7 @@
     ]
   },
   "end_time": 1700000020.0,
+  "has_been_reviewed": true,
   "id": "review-id",
   "severity": "alert",
   "start_time": 1700000000.0,

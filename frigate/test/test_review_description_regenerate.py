@@ -201,6 +201,94 @@ class TestRegenerateReviewDescription(unittest.TestCase):
         self._run(processor, self._review())
         processor.start_analysis.assert_not_called()
 
+    def test_regenerate_thread_logs_db_failure_with_review_id(self):
+        processor = self._make_processor()
+        uncaught: list[threading.ExceptHookArgs] = []
+        orig_hook = threading.excepthook
+        threading.excepthook = uncaught.append
+        self.addCleanup(setattr, threading, "excepthook", orig_hook)
+
+        spawned: list[threading.Thread] = []
+        real_thread = threading.Thread
+
+        def capture_thread(*args, **kwargs):
+            thread = real_thread(*args, **kwargs)
+            spawned.append(thread)
+            return thread
+
+        with (
+            patch.object(
+                review_descriptions.threading, "Thread", side_effect=capture_thread
+            ),
+            patch.object(
+                review_descriptions.ReviewSegment,
+                "get",
+                side_effect=RuntimeError("db failure"),
+            ),
+            self.assertLogs(review_descriptions.logger, level="ERROR") as logs,
+        ):
+            resp = processor.handle_request(
+                EmbeddingsRequestEnum.regenerate_review_description.value,
+                {"review_id": "r-db-err"},
+            )
+            self.assertEqual(resp, "started")
+            self.assertEqual(len(spawned), 1)
+            spawned[0].join(timeout=5)
+            self.assertFalse(spawned[0].is_alive())
+
+        self.assertEqual(uncaught, [])
+        joined = "\n".join(logs.output)
+        self.assertIn("Review description failed for r-db-err", joined)
+        self.assertIn("RuntimeError: db failure", joined)
+
+    def test_regenerate_thread_logs_extraction_failure_with_review_id(self):
+        processor = self._make_processor()
+        processor.get_recording_frames.side_effect = RuntimeError("ffmpeg boom")
+        uncaught: list[threading.ExceptHookArgs] = []
+        orig_hook = threading.excepthook
+        threading.excepthook = uncaught.append
+        self.addCleanup(setattr, threading, "excepthook", orig_hook)
+
+        spawned: list[threading.Thread] = []
+        real_thread = threading.Thread
+
+        def capture_thread(*args, **kwargs):
+            thread = real_thread(*args, **kwargs)
+            spawned.append(thread)
+            return thread
+
+        review = self._review()
+        with (
+            patch.object(
+                review_descriptions.threading, "Thread", side_effect=capture_thread
+            ),
+            patch.object(review_descriptions.ReviewSegment, "get", return_value=review),
+            patch.object(
+                review_descriptions,
+                "model_to_dict",
+                return_value={
+                    "id": "r-extract-err",
+                    "camera": review.camera,
+                    "start_time": 100.0,
+                    "end_time": 130.0,
+                    "data": {},
+                },
+            ),
+            self.assertLogs(review_descriptions.logger, level="ERROR") as logs,
+        ):
+            processor.handle_request(
+                EmbeddingsRequestEnum.regenerate_review_description.value,
+                {"review_id": "r-extract-err"},
+            )
+            self.assertEqual(len(spawned), 1)
+            spawned[0].join(timeout=5)
+            self.assertFalse(spawned[0].is_alive())
+
+        self.assertEqual(uncaught, [])
+        joined = "\n".join(logs.output)
+        self.assertIn("Review description failed for r-extract-err", joined)
+        self.assertIn("RuntimeError: ffmpeg boom", joined)
+
 
 class TestEmbeddingsContextRegenerate(unittest.TestCase):
     def test_request_is_sent_to_the_embeddings_process(self):
@@ -292,6 +380,38 @@ class TestReviewDescriptionProcessData(unittest.TestCase):
         processor.get_recording_frames.assert_not_called()
         processor.start_analysis.assert_called_once()
         self.assertEqual(processor.start_analysis.call_args.args[2], [b"p"])
+
+    def test_finished_review_thread_logs_failure_with_review_id(self):
+        processor = self._make_processor()
+        processor.get_recording_frames.side_effect = RuntimeError("probe boom")
+        uncaught: list[threading.ExceptHookArgs] = []
+        orig_hook = threading.excepthook
+        threading.excepthook = uncaught.append
+        self.addCleanup(setattr, threading, "excepthook", orig_hook)
+
+        spawned: list[threading.Thread] = []
+        real_thread = threading.Thread
+
+        def capture_thread(*args, **kwargs):
+            thread = real_thread(*args, **kwargs)
+            spawned.append(thread)
+            return thread
+
+        with (
+            patch.object(
+                review_descriptions.threading, "Thread", side_effect=capture_thread
+            ),
+            self.assertLogs(review_descriptions.logger, level="ERROR") as logs,
+        ):
+            processor.process_data(self._end(), PostProcessDataEnum.review)
+            self.assertEqual(len(spawned), 1)
+            spawned[0].join(timeout=5)
+            self.assertFalse(spawned[0].is_alive())
+
+        self.assertEqual(uncaught, [])
+        joined = "\n".join(logs.output)
+        self.assertIn("Review description failed for r1", joined)
+        self.assertIn("RuntimeError: probe boom", joined)
 
     def test_start_analysis_runs_in_a_background_thread(self):
         processor = ReviewDescriptionProcessor.__new__(ReviewDescriptionProcessor)

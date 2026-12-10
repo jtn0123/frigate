@@ -10025,7 +10025,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ReviewSegmentResponse"];
+                    "application/json": components["schemas"]["UserReviewSegmentResponse"];
                 };
             };
             /** @description Validation Error */
@@ -10056,7 +10056,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ReviewSegmentResponse"];
+                    "application/json": components["schemas"]["UserReviewSegmentResponse"];
                 };
             };
             /** @description Validation Error */
