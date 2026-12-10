@@ -358,12 +358,45 @@ class TestCameraLogRedaction(BaseTestHttp):
                 "src=rtsp%3A%2F%2Fh%3A554%2Fuser%3D*",
                 (LEAK_MARKER, "://c"),
             ),
-            # S1 pinned trade-off: trailing punctuation on bare password stays visible.
+            # R1 regression tests: whole-URL credential-key masks must not stop
+            # at a scheme separator after '@' or '%40'.
+            (
+                "r1_encoded_port_brace_at_scheme_sep",
+                f"src=http%3A%2F%2Fh:554%2Fx%3Fapi-key%3Dab}}c%40%3A%2F%2F{LEAK_MARKER}",
+                "src=http%3A%2F%2F*:*@",
+                (LEAK_MARKER,),
+            ),
+            (
+                "r1_encoded_port_path_brace_at_scheme_sep",
+                f"src=rtsp%3A%2F%2Fh%3A554%2Fuser%3Da_password%3Dab}}c%40x%3A%2F%2F{LEAK_MARKER}",
+                "src=rtsp%3A%2F%2F*:*@",
+                (LEAK_MARKER,),
+            ),
+            (
+                "r1_raw_port_path_at_scheme_sep",
+                "rtsp://h:554/user=a_password=abc@x://TAIL",
+                "rtsp://*:*@",
+                ("TAIL", "://TAIL"),
+            ),
+            # S1 pinned trade-offs: trailing punctuation on bare passwords stays
+            # visible so sentence/list wrappers survive; body stays masked.
             (
                 "s1_trailing_period_on_bare_password",
                 "rtsp://h:554/user=a_password=hunter2.",
                 "rtsp://h:554/user=a_password=*.",
                 ("hunter2",),
+            ),
+            (
+                "s1_trailing_semicolon_on_bare_password",
+                "rtsp://h:554/user=a_password=x.y:z;",
+                "rtsp://h:554/user=a_password=*;",
+                ("x.y:z",),
+            ),
+            (
+                "s1_all_delimiters_bare_password",
+                "rtsp://h:554/live?api-key=..;;",
+                "rtsp://h:554/live?api-key=*..;;",
+                (),
             ),
             # R3 recheck examples: surrounding punctuation survives where safe.
             (
