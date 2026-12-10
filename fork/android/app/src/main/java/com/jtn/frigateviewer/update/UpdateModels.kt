@@ -52,6 +52,7 @@ data class AvailableUpdate(
 data class UpdateRecord(
     val lastCheckMs: Long = 0L,
     val available: AvailableUpdate? = null,
+    val retryIntervalMs: Long = AppUpdater.CHECK_INTERVAL_MS,
 )
 
 enum class UpdateFailure {

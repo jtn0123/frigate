@@ -287,6 +287,120 @@ class AppUpdaterTest {
     }
 
     @Test
+    fun networkFailureRetriesAfterOneHourAndPersistsBackoff() = runTest {
+        val now = AtomicLong(3_000_000_000L)
+        val deadServer = MockWebServer()
+        deadServer.start()
+        val deadUrl = deadServer.url("/").toString()
+        deadServer.close()
+
+        val store = testSettingsStore(File(temp.root, "network-backoff.preferences_pb"), storeScope)
+        val offlineUpdater = AppUpdater(
+            scope = updaterScope,
+            preferences = store.updates,
+            client = UpdateClient(createUpdateHttpClient(), "jtn0123/frigate", deadUrl),
+            verifier = ApkVerifier(FakeUpdateInspector(null, null)),
+            installer = FakeUpdateInstaller(File(temp.root, "updates")),
+            enabled = true,
+            currentVersionCode = 13,
+            currentVersionName = "0.9.0",
+            deviceSdk = 34,
+            clock = now::get,
+        )
+        offlineUpdater.checkIfDue()?.join()
+        val saved = store.updates.record.first()
+        assertEquals(3_000_000_000L, saved.lastCheckMs)
+        assertEquals(AppUpdater.FAILURE_RETRY_INTERVAL_MS, saved.retryIntervalMs)
+
+        // Fresh updater after restart honors the 1-hour backoff, then retries once 1 hour passes.
+        val hits = AtomicInteger(0)
+        startTestReleaseServer(requestsCounter = hits).use { liveServer ->
+            val recovered = AppUpdater(
+                scope = updaterScope,
+                preferences = store.updates,
+                client = UpdateClient(createUpdateHttpClient(), "jtn0123/frigate", liveServer.url("/").toString()),
+                verifier = ApkVerifier(FakeUpdateInspector(null, null)),
+                installer = FakeUpdateInstaller(File(temp.root, "updates")),
+                enabled = true,
+                currentVersionCode = 13,
+                currentVersionName = "0.9.0",
+                deviceSdk = 34,
+                clock = now::get,
+            )
+
+            now.addAndGet(AppUpdater.FAILURE_RETRY_INTERVAL_MS - 1_000L)
+            recovered.checkIfDue()?.join()
+            assertEquals(0, hits.get())
+
+            now.addAndGet(1_000L)
+            recovered.checkIfDue()?.join()
+            assertEquals(1, hits.get())
+            assertEquals("0.10.0", recovered.available?.versionName)
+            assertEquals(AppUpdater.CHECK_INTERVAL_MS, store.updates.record.first().retryIntervalMs)
+
+            // After succeeding, automatic checks return to the 24-hour throttle.
+            now.addAndGet(AppUpdater.FAILURE_RETRY_INTERVAL_MS)
+            recovered.checkIfDue()?.join()
+            assertEquals(1, hits.get())
+        }
+    }
+
+    @Test
+    fun transientServerErrorUsesOneHourRetryWhileHttp429Keeps24HourThrottle() = runTest {
+        val transientHits = AtomicInteger(0)
+        val now = AtomicLong(4_000_000_000L)
+        startTestReleaseServer(releasesCode = 500, requestsCounter = transientHits).use { server ->
+            val store = testSettingsStore(File(temp.root, "http500.preferences_pb"), storeScope)
+            val updater = AppUpdater(
+                scope = updaterScope,
+                preferences = store.updates,
+                client = UpdateClient(createUpdateHttpClient(), "jtn0123/frigate", server.url("/").toString()),
+                verifier = ApkVerifier(FakeUpdateInspector(null, null)),
+                installer = FakeUpdateInstaller(File(temp.root, "updates")),
+                enabled = true,
+                currentVersionCode = 13,
+                currentVersionName = "0.9.0",
+                deviceSdk = 34,
+                clock = now::get,
+            )
+            updater.checkIfDue()?.join()
+            assertEquals(1, transientHits.get())
+            now.addAndGet(AppUpdater.FAILURE_RETRY_INTERVAL_MS - 1_000L)
+            updater.checkIfDue()?.join()
+            assertEquals(1, transientHits.get())
+            now.addAndGet(1_000L)
+            updater.checkIfDue()?.join()
+            assertEquals(2, transientHits.get())
+        }
+
+        val rateLimitHits = AtomicInteger(0)
+        startTestReleaseServer(releasesCode = 429, requestsCounter = rateLimitHits).use { server ->
+            val store = testSettingsStore(File(temp.root, "http429.preferences_pb"), storeScope)
+            val updater = AppUpdater(
+                scope = updaterScope,
+                preferences = store.updates,
+                client = UpdateClient(createUpdateHttpClient(), "jtn0123/frigate", server.url("/").toString()),
+                verifier = ApkVerifier(FakeUpdateInspector(null, null)),
+                installer = FakeUpdateInstaller(File(temp.root, "updates")),
+                enabled = true,
+                currentVersionCode = 13,
+                currentVersionName = "0.9.0",
+                deviceSdk = 34,
+                clock = now::get,
+            )
+            updater.checkIfDue()?.join()
+            assertEquals(1, rateLimitHits.get())
+            assertEquals(AppUpdater.CHECK_INTERVAL_MS, store.updates.record.first().retryIntervalMs)
+            now.addAndGet(AppUpdater.FAILURE_RETRY_INTERVAL_MS)
+            updater.checkIfDue()?.join()
+            assertEquals(1, rateLimitHits.get())
+            now.addAndGet(AppUpdater.CHECK_INTERVAL_MS)
+            updater.checkIfDue()?.join()
+            assertEquals(2, rateLimitHits.get())
+        }
+    }
+
+    @Test
     fun failedManifestFetchPreservesStoredUpdateAndShowsManualError() = runTest {
         startTestReleaseServer(manifestCode = 500).use { server ->
             val store = testSettingsStore(File(temp.root, "manifest-fail.preferences_pb"), storeScope)

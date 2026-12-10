@@ -64,6 +64,7 @@ class AppUpdater internal constructor(
     @Volatile
     private var locked = false
     private var lastCheckMs: Long = 0L
+    private var retryIntervalMs: Long = CHECK_INTERVAL_MS
     private var loadedFromStore = preferences == null
     private var checkJob: Job? = null
     private var checkSequence = 0L
@@ -98,6 +99,7 @@ class AppUpdater internal constructor(
 
     private suspend fun applyStoredRecord(record: UpdateRecord) {
         lastCheckMs = record.lastCheckMs
+        retryIntervalMs = record.retryIntervalMs
         loadedFromStore = true
         val stored = record.available
         val valid = stored != null && stored.versionCode > currentVersionCode && stored.minSdk <= deviceSdk
@@ -115,7 +117,10 @@ class AppUpdater internal constructor(
         installs.abortIfActive(markLockedError = true)
     }
 
-    /** Runs a quiet update check if at least 24 hours have passed since the last automatic check attempt. */
+    /**
+     * Runs a quiet update check once the current retry interval has elapsed
+     * (24 hours after success or rate limiting, 1 hour after transient failures).
+     */
     fun checkIfDue(): Job? {
         if (!enabled || locked || checkJob?.isActive == true) return null
         val seq = ++checkSequence
@@ -124,7 +129,7 @@ class AppUpdater internal constructor(
                 applyStoredRecord(preferences.record.first())
             }
             val elapsed = clock() - lastCheckMs
-            val due = lastCheckMs == 0L || elapsed !in 0L until CHECK_INTERVAL_MS
+            val due = lastCheckMs == 0L || elapsed !in 0L until retryIntervalMs
             if (due) performCheck(manual = false, sequence = seq)
         }.also { checkJob = it }
     }
@@ -157,6 +162,7 @@ class AppUpdater internal constructor(
             is UpdateCheckResult.Available -> {
                 val now = clock()
                 lastCheckMs = now
+                retryIntervalMs = CHECK_INTERVAL_MS
                 available = result.update
                 checkError = null
                 preferences?.saveCheck(now, result.update)
@@ -164,6 +170,7 @@ class AppUpdater internal constructor(
             UpdateCheckResult.UpToDate -> {
                 val now = clock()
                 lastCheckMs = now
+                retryIntervalMs = CHECK_INTERVAL_MS
                 available = null
                 checkError = null
                 preferences?.saveCheck(now, null)
@@ -172,10 +179,16 @@ class AppUpdater internal constructor(
                 if (manual) {
                     checkError = result.reason.toUiText()
                 } else {
-                    // Throttle failed automatic checks too so offline/403 states do not retry every foreground.
+                    // Keep 24 h backoff when rate limited, but retry transient failures after 1 h.
                     val now = clock()
+                    val interval = if (result.reason == UpdateFailure.RATE_LIMITED) {
+                        CHECK_INTERVAL_MS
+                    } else {
+                        FAILURE_RETRY_INTERVAL_MS
+                    }
                     lastCheckMs = now
-                    preferences?.saveAttemptTime(now)
+                    retryIntervalMs = interval
+                    preferences?.saveAttemptTime(now, interval)
                 }
             }
         }
@@ -192,6 +205,7 @@ class AppUpdater internal constructor(
 
     companion object {
         const val CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
+        const val FAILURE_RETRY_INTERVAL_MS = 60L * 60L * 1000L
         private const val DEFAULT_PACKAGE_NAME = "com.jtn.frigateviewer"
 
         /** Creates the production updater wired to Android's PackageManager, PackageInstaller, and SettingsStore. */
