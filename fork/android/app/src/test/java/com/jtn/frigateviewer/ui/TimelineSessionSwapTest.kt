@@ -241,17 +241,66 @@ class TimelineSessionSwapTest {
 
         val replacement = Session(ServerSettings(baseUrl = serverRule.server.url("/").toString()))
         replacementRef.set(replacement.api)
-        compose.runOnIdle { activeSession.value = replacement }
-        holdPrefetch.complete(Unit)
+        try {
+            compose.runOnIdle { activeSession.value = replacement }
 
-        compose.awaitMain(what = "replacement session runs its normal window lookup") {
-            players.size == 2 && replacementSpansAfter.contains(windowStart)
+            compose.awaitMain(what = "replacement session runs its normal window lookup") {
+                players.size == 2 && replacementSpansAfter.contains(windowStart)
+            }
+            compose.waitForIdle()
+            assertFalse(
+                "Stale prefetchTargetEnd must not trigger a prefetch request on the replacement session",
+                replacementSpansAfter.any { it >= initialEnd },
+            )
+        } finally {
+            holdPrefetch.complete(Unit)
+        }
+    }
+
+    @Test
+    fun inPlaceSessionSwapResolvingSameGapBeforeNextFrameStopsReplacementPlayer() {
+        val players = mutableListOf<ExoPlayer>()
+        val targetStart = day.atStartOfDay(zone).toEpochSecond()
+        val replacementLookups = CopyOnWriteArrayList<Long>()
+        val replacementRef = AtomicReference<FrigateApi?>(null)
+        val activeSession = mutableStateOf<Session?>(null)
+
+        mountTimeline(
+            entry = Overlay.Timeline("driveway", targetStart),
+            activeSession = activeSession,
+            players = players,
+            clockMs = { (now + 86400 * 7) * 1000 },
+            // Return synchronously so the replacement lookup writes the identical Gap(null) before frame 2 composes.
+            readSpans = { api, _, after, _ ->
+                if (api === replacementRef.get()) replacementLookups += after
+                emptyList()
+            },
+        ) { request ->
+            val path = request.url.encodedPath
+            when {
+                path.startsWith("/vod/") -> MockResponse.Builder().onResponseStart(SocketEffect.Stall).build()
+                else -> baseTimelineRoute(path)
+            }
+        }
+        compose.awaitText("No recordings on this day")
+        assertEquals(1, players.size)
+        assertEquals(Player.STATE_IDLE, players.single().playbackState)
+
+        val replacement = Session(ServerSettings(baseUrl = serverRule.server.url("/").toString()))
+        replacementRef.set(replacement.api)
+        compose.runOnIdle { activeSession.value = replacement }
+
+        compose.awaitMain(what = "replacement session resolves same gap") {
+            players.size == 2 && replacementLookups.isNotEmpty()
         }
         compose.waitForIdle()
-        assertFalse(
-            "Stale prefetchTargetEnd must not trigger a prefetch request on the replacement session",
-            replacementSpansAfter.any { it >= initialEnd },
-        )
+        compose.runOnIdle {
+            assertEquals(
+                "Gap effect must relaunch after source reset when replacement resolves to the same gap",
+                Player.STATE_IDLE,
+                players.last().playbackState,
+            )
+        }
     }
 
     private companion object {

@@ -366,7 +366,9 @@ private fun TimelinePlayback(
     ) { ms ->
         windows.onPosition(ms, windowStart)
     }
-    LaunchedEffect(playback, activeGap) {
+    // Read live snapshot because the source-change SideEffect reset lands after composition; key on source.value
+    // so an A-B-A gap flip (same Gap restored before the next frame) still relaunches and stops the player.
+    LaunchedEffect(playback, activeGap, source.value) {
         val empty = windows.snapshot.gap != null
         playback.noRecording = empty
         if (empty) {
@@ -390,6 +392,7 @@ private fun TimelinePlayback(
         windows.awaitPrefetchBackoff()
     }
     val readSpans = LocalRecordingSpans.current
+    // Read live snapshot because the source-change SideEffect clears prefetchTargetEnd after composition.
     LaunchedEffect(session.api, camera.name, day, windowStart, windowEnd, windowState.prefetchTargetEnd) {
         val current = windows.snapshot
         val target = current.prefetchTargetEnd ?: return@LaunchedEffect
