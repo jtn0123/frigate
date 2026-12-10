@@ -3,7 +3,10 @@ package com.jtn.frigateviewer.update
 import java.io.File
 import java.io.IOException
 import java.net.InetAddress
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.Dispatcher
@@ -333,6 +336,20 @@ class UpdateHttpTest {
         }
     }
 
+    private suspend fun assertDownloadRejected(
+        client: UpdateClient,
+        update: AvailableUpdate,
+        dest: File,
+        label: String,
+    ) {
+        try {
+            client.downloadApk(update, dest) { _, _ -> }
+            fail("Expected IOException for $label")
+        } catch (_: IOException) {
+            assertFalse("$label must not leave file on disk", dest.exists())
+        }
+    }
+
     @Test
     fun rejectsHttpsToHttpRedirectAndUntrustedRedirectHost() = runTest {
         val (serverCerts, httpsClient) = httpsFixture()
@@ -342,58 +359,53 @@ class UpdateHttpTest {
             httpTarget.enqueue(MockResponse.Builder().code(200).body(Buffer().write(payload)).build())
             httpTarget.start()
 
-            MockWebServer().use { httpsServer ->
-                httpsServer.useHttps(serverCerts.sslSocketFactory())
-                // 1. HTTPS -> HTTP downgrade redirect must be blocked (followSslRedirects=false).
-                httpsServer.enqueue(
-                    MockResponse.Builder().code(302).addHeader("Location", httpTarget.url("/downgrade.apk").toString()).build(),
-                )
-                // 2. HTTPS redirect to untrusted host must be rejected by UpdateHostGuard.
-                httpsServer.enqueue(
-                    MockResponse.Builder().code(302).addHeader("Location", "https://evil.example/app.apk").build(),
-                )
-                // 3. HTTPS redirect within allowed host succeeds.
-                httpsServer.enqueue(
-                    MockResponse.Builder().code(302).addHeader("Location", "/final.apk").build(),
-                )
-                httpsServer.enqueue(MockResponse.Builder().code(200).body(Buffer().write(payload)).build())
-                httpsServer.start()
+            // A second reachable HTTPS server with a valid cert on a different host ("127.0.0.1" vs "localhost"):
+            // without UpdateHostGuard this redirect would succeed with 200 OK.
+            MockWebServer().use { untrustedHttpsTarget ->
+                untrustedHttpsTarget.useHttps(serverCerts.sslSocketFactory())
+                untrustedHttpsTarget.enqueue(MockResponse.Builder().code(200).body(Buffer().write(payload)).build())
+                untrustedHttpsTarget.start()
 
-                val base = httpsServer.url("/").toString()
-                val client = UpdateClient(httpsClient, "jtn0123/frigate", base)
-                val update = AvailableUpdate(
-                    tagName = "android-v0.10.0",
-                    versionCode = 14,
-                    versionName = "0.10.0",
-                    minSdk = 29,
-                    apkName = "app.apk",
-                    apkUrl = httpsServer.url("/start.apk").toString(),
-                    apkSize = payload.size.toLong(),
-                    sha256 = sha256Hex(payload),
-                    releaseNotes = "",
-                )
+                MockWebServer().use { httpsServer ->
+                    httpsServer.useHttps(serverCerts.sslSocketFactory())
+                    httpsServer.start()
+                    val primaryHost = httpsServer.url("/").host.lowercase()
+                    val altHost = if (primaryHost == "localhost") "127.0.0.1" else "localhost"
+                    val untrustedRedirectUrl = "https://$altHost:${untrustedHttpsTarget.port}/app.apk"
 
-                val dest1 = File(temp.root, "downgrade.apk")
-                try {
-                    client.downloadApk(update, dest1) { _, _ -> }
-                    fail("Expected IOException on HTTPS->HTTP redirect")
-                } catch (_: IOException) {
-                    assertFalse(dest1.exists())
+                    httpsServer.enqueue(
+                        MockResponse.Builder().code(302).addHeader("Location", httpTarget.url("/downgrade.apk").toString()).build(),
+                    )
+                    httpsServer.enqueue(
+                        MockResponse.Builder().code(302).addHeader("Location", untrustedRedirectUrl).build(),
+                    )
+                    httpsServer.enqueue(MockResponse.Builder().code(302).addHeader("Location", "/final.apk").build())
+                    httpsServer.enqueue(MockResponse.Builder().code(200).body(Buffer().write(payload)).build())
+
+                    val client = UpdateClient(httpsClient, "jtn0123/frigate", httpsServer.url("/").toString())
+                    val update = AvailableUpdate(
+                        tagName = "android-v0.10.0",
+                        versionCode = 14,
+                        versionName = "0.10.0",
+                        minSdk = 29,
+                        apkName = "app.apk",
+                        apkUrl = httpsServer.url("/start.apk").toString(),
+                        apkSize = payload.size.toLong(),
+                        sha256 = sha256Hex(payload),
+                        releaseNotes = "",
+                    )
+
+                    assertDownloadRejected(client, update, File(temp.root, "downgrade.apk"), "HTTPS->HTTP redirect")
+                    assertEquals("HTTP redirect target must never be contacted", 0, httpTarget.requestCount)
+
+                    assertDownloadRejected(client, update, File(temp.root, "untrusted-host.apk"), "untrusted redirect host")
+                    assertEquals("Untrusted HTTPS redirect host must never receive a request", 0, untrustedHttpsTarget.requestCount)
+
+                    val dest3 = File(temp.root, "allowed-redirect.apk")
+                    client.downloadApk(update, dest3) { _, _ -> }
+                    assertTrue(dest3.isFile)
+                    assertEquals(payload.size.toLong(), dest3.length())
                 }
-                assertEquals("HTTP redirect target must never be contacted", 0, httpTarget.requestCount)
-
-                val dest2 = File(temp.root, "untrusted-host.apk")
-                try {
-                    client.downloadApk(update, dest2) { _, _ -> }
-                    fail("Expected IOException on untrusted redirect host")
-                } catch (_: IOException) {
-                    assertFalse(dest2.exists())
-                }
-
-                val dest3 = File(temp.root, "allowed-redirect.apk")
-                client.downloadApk(update, dest3) { _, _ -> }
-                assertTrue(dest3.isFile)
-                assertEquals(payload.size.toLong(), dest3.length())
             }
         }
     }
@@ -567,6 +579,58 @@ class UpdateHttpTest {
             job.join()
             assertTrue(cancelled)
             assertFalse("Cancelled download must delete partial file", dest.exists())
+        }
+    }
+
+    @Test
+    fun cancellingStalledDownloadUnblocksPromptlyAndDeletesPartialFile() = runTest {
+        // First 64 KiB chunk arrives immediately and triggers onProgress; the second 64 KiB stalls for 30 s.
+        val chunkSize = 64 * 1024
+        val payload = ByteArray(chunkSize * 2) { 0x42 }
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(200)
+                    .body(Buffer().write(payload))
+                    .throttleBody(bytesPerPeriod = chunkSize.toLong(), period = 30L, unit = TimeUnit.SECONDS)
+                    .build(),
+            )
+            server.start()
+
+            val client = UpdateClient(createUpdateHttpClient(), "jtn0123/frigate", server.url("/").toString())
+            val update = AvailableUpdate(
+                tagName = "android-v0.10.0",
+                versionCode = 14,
+                versionName = "0.10.0",
+                minSdk = 29,
+                apkName = "app.apk",
+                apkUrl = server.url("/stalled.apk").toString(),
+                apkSize = payload.size.toLong(),
+                sha256 = sha256Hex(payload),
+                releaseNotes = "",
+            )
+            val dest = File(temp.root, "stalled.apk")
+            val firstChunkArrived = CompletableDeferred<Unit>()
+            var sawCancellation = false
+            val job = launch(Dispatchers.Default) {
+                try {
+                    client.downloadApk(update, dest) { downloaded, _ ->
+                        if (downloaded > 0L) firstChunkArrived.complete(Unit)
+                    }
+                } catch (_: CancellationException) {
+                    sawCancellation = true
+                }
+            }
+
+            firstChunkArrived.await()
+            val cancelStartNs = System.nanoTime()
+            job.cancel()
+            job.join()
+            val cancelElapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - cancelStartNs)
+
+            assertTrue("Stalled download must finish with CancellationException", sawCancellation)
+            assertTrue("Cancelling stalled read took ${cancelElapsedMs}ms (expected << 30s timeout)", cancelElapsedMs < 5_000L)
+            assertFalse("Cancelled stalled download must delete partial file", dest.exists())
         }
     }
 }

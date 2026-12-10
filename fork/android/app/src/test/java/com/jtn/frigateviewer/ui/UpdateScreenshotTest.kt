@@ -86,7 +86,11 @@ class UpdateScreenshotTest {
 
                 override fun canRequestPackageInstalls(): Boolean = true
 
-                override fun install(apkFile: File, expectedSha256: String): Int = 1
+                override fun install(
+                    apkFile: File,
+                    expectedSha256: String,
+                    onSessionCreated: (Int) -> Unit,
+                ): Int = 1
 
                 override fun abandonSession(sessionId: Int) = Unit
 

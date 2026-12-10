@@ -1,0 +1,274 @@
+package com.jtn.frigateviewer.update
+
+import android.content.Intent
+import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.ui.uiText
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class AppUpdaterInstallRaceTest {
+    @get:Rule val temp = TemporaryFolder()
+
+    private val updaterScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+
+    @After
+    fun tearDown() {
+        updaterScope.cancel()
+    }
+
+    private fun newUpdater(
+        baseUrl: String,
+        installer: FakeUpdateInstaller,
+        inspector: FakeUpdateInspector,
+        events: MutableSharedFlow<InstallStatusEvent> = MutableSharedFlow(extraBufferCapacity = 4),
+    ): AppUpdater = AppUpdater(
+        scope = updaterScope,
+        preferences = null,
+        client = UpdateClient(createUpdateHttpClient(), "jtn0123/frigate", baseUrl),
+        verifier = ApkVerifier(inspector),
+        installer = installer,
+        enabled = true,
+        currentVersionCode = 13,
+        currentVersionName = "0.9.0",
+        deviceSdk = 34,
+        installEvents = events,
+    )
+
+    @Test
+    fun pendingUserActionArrivingWhileLockedAbandonsEventSessionDirectly() = runTest {
+        val events = MutableSharedFlow<InstallStatusEvent>(extraBufferCapacity = 4)
+        val installer = FakeUpdateInstaller(File(temp.root, "locked-event-updates"), permitted = true)
+        val updater = newUpdater("https://api.github.com", installer, FakeUpdateInspector(null, null), events)
+
+        events.subscriptionCount.first { it > 0 }
+        updater.onLockChanged(true)
+        assertTrue(installer.abandonedSessions.isEmpty())
+        events.emit(InstallStatusEvent.PendingUserAction(999, Intent()))
+
+        awaitUpdaterState {
+            installer.abandonedSessions.contains(999) &&
+                updater.installState == UpdateInstallState.Error(uiText(R.string.update_locked_blocked))
+        }
+        assertEquals(UpdateInstallState.Error(uiText(R.string.update_locked_blocked)), updater.installState)
+    }
+
+    @Test
+    fun broadcastArrivingDuringSessionCommitIsNotDropped() = runTest {
+        val apkBytes = "apk-early-broadcast".toByteArray()
+        val cert = "3".repeat(64)
+        val events = MutableSharedFlow<InstallStatusEvent>(extraBufferCapacity = 4)
+        val confirmIntent = Intent()
+        startTestReleaseServer(apkBytes = apkBytes).use { server ->
+            val installer = FakeUpdateInstaller(
+                updatesDir = File(temp.root, "early-broadcast-updates"),
+                permitted = true,
+                onInstall = { sessionId ->
+                    // Broadcast arrives before install() returns to verifyAndCommit().
+                    events.tryEmit(InstallStatusEvent.PendingUserAction(sessionId, confirmIntent))
+                },
+            )
+            val inspector = FakeUpdateInspector(
+                archive = ApkMetadata("com.jtn.frigateviewer", 14L, setOf(cert)),
+                installed = ApkMetadata("com.jtn.frigateviewer", 13L, setOf(cert)),
+            )
+            val updater = newUpdater(server.url("/").toString(), installer, inspector, events)
+
+            events.subscriptionCount.first { it > 0 }
+            updater.checkNow()?.join()
+            updater.startInstall()?.join()
+
+            awaitUpdaterState { updater.installState is UpdateInstallState.PendingConfirmation }
+            val state = updater.installState as UpdateInstallState.PendingConfirmation
+            assertEquals(100, state.sessionId)
+            assertSame(confirmIntent, state.confirmIntent)
+        }
+    }
+
+    @Test
+    fun lockDuringSessionCommitAbandonsCommittedSession() = runTest {
+        val apkBytes = "apk-commit-race".toByteArray()
+        val cert = "7".repeat(64)
+        val enteredCommit = CompletableDeferred<Unit>()
+        val releaseCommit = CompletableDeferred<Unit>()
+        startTestReleaseServer(apkBytes = apkBytes).use { server ->
+            val updatesDir = File(temp.root, "commit-lock-updates")
+            val installer = FakeUpdateInstaller(
+                updatesDir = updatesDir,
+                permitted = true,
+                onInstall = {
+                    enteredCommit.complete(Unit)
+                    runBlocking { releaseCommit.await() }
+                },
+            )
+            val inspector = FakeUpdateInspector(
+                archive = ApkMetadata("com.jtn.frigateviewer", 14L, setOf(cert)),
+                installed = ApkMetadata("com.jtn.frigateviewer", 13L, setOf(cert)),
+            )
+            val updater = newUpdater(server.url("/").toString(), installer, inspector)
+
+            updater.checkNow()?.join()
+            val job = requireNotNull(updater.startInstall())
+            enteredCommit.await()
+            updater.onLockChanged(true)
+            releaseCommit.complete(Unit)
+            job.join()
+
+            assertTrue("Session committed during lock must be abandoned", installer.abandonedSessions.contains(100))
+            assertTrue("Temp APK must be deleted", updatesDir.listFiles().orEmpty().isEmpty())
+            assertEquals(UpdateInstallState.Error(uiText(R.string.update_locked_blocked)), updater.installState)
+        }
+    }
+
+    @Test
+    fun lockDuringVerificationDeletesApkAndNeverInstalls() = runTest {
+        val apkBytes = "apk-verify-race".toByteArray()
+        val cert = "8".repeat(64)
+        val enteredVerify = CompletableDeferred<Unit>()
+        val releaseVerify = CompletableDeferred<Unit>()
+        startTestReleaseServer(apkBytes = apkBytes).use { server ->
+            val updatesDir = File(temp.root, "verify-lock-updates")
+            val installer = FakeUpdateInstaller(updatesDir, permitted = true)
+            val inspector = FakeUpdateInspector(
+                archive = ApkMetadata("com.jtn.frigateviewer", 14L, setOf(cert)),
+                installed = ApkMetadata("com.jtn.frigateviewer", 13L, setOf(cert)),
+                onInspectArchive = {
+                    enteredVerify.complete(Unit)
+                    runBlocking { releaseVerify.await() }
+                },
+            )
+            val updater = newUpdater(server.url("/").toString(), installer, inspector)
+
+            updater.checkNow()?.join()
+            val job = requireNotNull(updater.startInstall())
+            enteredVerify.await()
+            updater.onLockChanged(true)
+            releaseVerify.complete(Unit)
+            job.join()
+
+            assertTrue("Locked verification must never invoke installer", installer.installedFiles.isEmpty())
+            assertTrue("APK file must be deleted on lock during verify", updatesDir.listFiles().orEmpty().isEmpty())
+            assertEquals(UpdateInstallState.Error(uiText(R.string.update_locked_blocked)), updater.installState)
+        }
+    }
+
+    @Test
+    fun cancellingAndRetryingUsesUniqueTempFiles() = runTest {
+        val apkBytes = "retry-apk-bytes".toByteArray()
+        val cert = "4".repeat(64)
+        val firstDownloadStarted = CompletableDeferred<Unit>()
+        val firstDownloadGate = CompletableDeferred<Unit>()
+        val attempt = AtomicInteger(0)
+
+        startTestReleaseServer(
+            apkBytes = apkBytes,
+            onDownloadRequest = {
+                if (attempt.incrementAndGet() == 1) {
+                    firstDownloadStarted.complete(Unit)
+                    runBlocking { firstDownloadGate.await() }
+                }
+            },
+        ).use { server ->
+            val updatesDir = File(temp.root, "retry-updates")
+            val installer = FakeUpdateInstaller(updatesDir, permitted = true)
+            val inspector = FakeUpdateInspector(
+                archive = ApkMetadata("com.jtn.frigateviewer", 14L, setOf(cert)),
+                installed = ApkMetadata("com.jtn.frigateviewer", 13L, setOf(cert)),
+            )
+            val updater = newUpdater(server.url("/").toString(), installer, inspector)
+
+            updater.checkNow()?.join()
+            val firstJob = requireNotNull(updater.startInstall())
+            firstDownloadStarted.await()
+            val firstFiles = updatesDir.listFiles().orEmpty().toList()
+            updater.cancelInstall()
+            firstDownloadGate.complete(Unit)
+            firstJob.join()
+
+            requireNotNull(updater.startInstall()).join()
+
+            assertEquals(1, installer.installedFiles.size)
+            if (firstFiles.isNotEmpty()) {
+                assertNotEquals(firstFiles.single().name, installer.installedFiles.single().name)
+            }
+            assertEquals(UpdateInstallState.Installing, updater.installState)
+        }
+    }
+
+    @Test
+    fun staleEventsAfterCommitAreIgnoredAndDoNotTriggerCleanup() = runTest {
+        val apkBytes = "stale-event-apk".toByteArray()
+        val cert = "4".repeat(64)
+        val events = MutableSharedFlow<InstallStatusEvent>(extraBufferCapacity = 4)
+        startTestReleaseServer(apkBytes = apkBytes).use { server ->
+            val installer = FakeUpdateInstaller(File(temp.root, "stale-events-updates"), permitted = true)
+            val inspector = FakeUpdateInspector(
+                archive = ApkMetadata("com.jtn.frigateviewer", 14L, setOf(cert)),
+                installed = ApkMetadata("com.jtn.frigateviewer", 13L, setOf(cert)),
+            )
+            val updater = newUpdater(server.url("/").toString(), installer, inspector, events)
+
+            events.subscriptionCount.first { it > 0 }
+            updater.checkNow()?.join()
+            requireNotNull(updater.startInstall()).join()
+            assertEquals(UpdateInstallState.Installing, updater.installState)
+
+            // Snapshot cleanup count after startup and download setup, then emit stale events from old sessions.
+            val cleanupsBefore = installer.cleanupCalls.get()
+            val realConfirm = Intent()
+            events.emit(InstallStatusEvent.Aborted(999))
+            events.emit(InstallStatusEvent.Failed(998, uiText(R.string.update_error_install)))
+            events.emit(InstallStatusEvent.PendingUserAction(997, Intent()))
+            events.emit(InstallStatusEvent.PendingUserAction(100, realConfirm))
+
+            awaitUpdaterState {
+                (updater.installState as? UpdateInstallState.PendingConfirmation)?.confirmIntent === realConfirm
+            }
+            assertEquals("Stale Aborted/Failed must not trigger cleanup", cleanupsBefore, installer.cleanupCalls.get())
+
+            events.emit(InstallStatusEvent.Success(100))
+            awaitUpdaterState { updater.installState == UpdateInstallState.Installed }
+        }
+    }
+
+    @Test
+    fun illegalStateFromPackageInstallerSetsErrorWithoutCrashing() = runTest {
+        val apkBytes = "apk-illegal-state".toByteArray()
+        val cert = "6".repeat(64)
+        startTestReleaseServer(apkBytes = apkBytes).use { server ->
+            val updatesDir = File(temp.root, "illegal-state-updates")
+            val installer = FakeUpdateInstaller(
+                updatesDir = updatesDir,
+                permitted = true,
+                throwOnInstall = IllegalStateException("too many sessions"),
+            )
+            val inspector = FakeUpdateInspector(
+                archive = ApkMetadata("com.jtn.frigateviewer", 14L, setOf(cert)),
+                installed = ApkMetadata("com.jtn.frigateviewer", 13L, setOf(cert)),
+            )
+            val updater = newUpdater(server.url("/").toString(), installer, inspector)
+
+            updater.checkNow()?.join()
+            updater.startInstall()?.join()
+
+            assertEquals(UpdateInstallState.Error(uiText(R.string.update_error_install)), updater.installState)
+            assertTrue(updatesDir.listFiles().orEmpty().isEmpty())
+        }
+    }
+}

@@ -17,9 +17,15 @@ interface ApkInstaller {
 
     /**
      * Streams [apkFile] into a [PackageInstaller.Session] while re-hashing every byte written.
-     * Refuses to commit if the streamed SHA-256 differs from [expectedSha256].
+     * Invokes [onSessionCreated] with the session ID right before committing so callers can
+     * track status broadcasts without racing the commit, and refuses to commit if the streamed
+     * SHA-256 differs from [expectedSha256].
      */
-    fun install(apkFile: File, expectedSha256: String): Int
+    fun install(
+        apkFile: File,
+        expectedSha256: String,
+        onSessionCreated: (Int) -> Unit = {},
+    ): Int
 
     fun abandonSession(sessionId: Int)
 
@@ -33,7 +39,11 @@ class AndroidApkInstaller(private val context: Context) : ApkInstaller {
 
     override fun canRequestPackageInstalls(): Boolean = context.packageManager.canRequestPackageInstalls()
 
-    override fun install(apkFile: File, expectedSha256: String): Int {
+    override fun install(
+        apkFile: File,
+        expectedSha256: String,
+        onSessionCreated: (Int) -> Unit,
+    ): Int {
         val installer = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             setAppPackageName(context.packageName)
@@ -54,6 +64,7 @@ class AndroidApkInstaller(private val context: Context) : ApkInstaller {
                 throw IOException("Streamed APK checksum did not match expected SHA-256")
             }
             val pendingIntent = buildCommitPendingIntent(context, sessionId)
+            onSessionCreated(sessionId)
             session.commit(pendingIntent.intentSender)
             committed = true
             return sessionId

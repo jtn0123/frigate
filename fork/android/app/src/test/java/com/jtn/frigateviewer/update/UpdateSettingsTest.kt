@@ -41,6 +41,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
@@ -98,7 +99,12 @@ class UpdateSettingsTest {
 
         override fun canRequestPackageInstalls(): Boolean = permitted
 
-        override fun install(apkFile: File, expectedSha256: String): Int {
+        override fun install(
+            apkFile: File,
+            expectedSha256: String,
+            onSessionCreated: (Int) -> Unit,
+        ): Int {
+            onSessionCreated(77)
             installed += apkFile
             return 77
         }
@@ -360,6 +366,7 @@ class UpdateSettingsTest {
                 installEvents = events,
             )
             runBlocking {
+                events.subscriptionCount.first { it > 0 }
                 updater.checkNow()?.join()
                 updater.startInstall()?.join()
                 // Deliver PendingUserAction while unlocked so PendingConfirmation is queued, before mounting UI while locked.

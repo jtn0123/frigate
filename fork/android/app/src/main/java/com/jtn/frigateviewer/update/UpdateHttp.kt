@@ -11,10 +11,13 @@ import java.net.HttpURLConnection.HTTP_NOT_FOUND
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
@@ -125,36 +128,37 @@ class UpdateClient(
 
     /**
      * Streams [update]'s APK into [destination], reporting byte progress via [onProgress].
-     * Cancels the underlying OkHttp call immediately when the coroutine is cancelled, and
-     * deletes [destination] on cancellation or error.
+     * A cancellation watcher calls `call.cancel()` immediately when the coroutine is
+     * cancelled so a stalled connect or body read unblocks promptly, and deletes
+     * [destination] on cancellation or error.
      */
     suspend fun downloadApk(
         update: AvailableUpdate,
         destination: File,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
-    ): File = withContext(io) {
-        if (!isAllowedUrl(update.apkUrl, allowedAssetHosts)) throw IOException("Rejected untrusted or non-HTTPS APK URL")
-        if (update.apkSize > maxApkBytes) throw IOException("APK exceeds size limit")
-        destination.parentFile?.mkdirs()
-        if (destination.exists()) destination.delete()
+    ): File = coroutineScope {
+        validateDownloadTarget(update)
+        withContext(io) {
+            destination.parentFile?.mkdirs()
+            if (destination.exists()) destination.delete()
+        }
         val request = Request.Builder()
             .url(update.apkUrl)
             .header("User-Agent", userAgent)
             .get()
             .build()
         val call = client.newCall(request)
-        val cancelHook = currentCoroutineContext().job.invokeOnCompletion { cause ->
-            if (cause is CancellationException) call.cancel()
+        var finished = false
+        val cancelWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                if (!finished) call.cancel()
+            }
         }
         try {
-            call.execute().use { response ->
-                if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
-                val body = response.body
-                val contentLength = body.contentLength()
-                if (contentLength > maxApkBytes) throw IOException("APK exceeds size limit")
-                val total = contentLength.takeIf { it > 0L } ?: update.apkSize
-                copyBody(body.byteStream(), destination, total, onProgress)
-            }
+            withContext(io) { executeDownloadCall(call, update, destination, onProgress) }
+            finished = true
             destination
         } catch (cancelled: CancellationException) {
             call.cancel()
@@ -162,9 +166,32 @@ class UpdateClient(
             throw cancelled
         } catch (error: IOException) {
             destination.delete()
+            currentCoroutineContext().ensureActive()
             throw error
         } finally {
-            cancelHook.dispose()
+            finished = true
+            cancelWatcher.cancel()
+        }
+    }
+
+    private fun validateDownloadTarget(update: AvailableUpdate) {
+        if (!isAllowedUrl(update.apkUrl, allowedAssetHosts)) throw IOException("Rejected untrusted or non-HTTPS APK URL")
+        if (update.apkSize > maxApkBytes) throw IOException("APK exceeds size limit")
+    }
+
+    private suspend fun executeDownloadCall(
+        call: okhttp3.Call,
+        update: AvailableUpdate,
+        destination: File,
+        onProgress: (Long, Long) -> Unit,
+    ) {
+        call.execute().use { response ->
+            if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
+            val body = response.body
+            val contentLength = body.contentLength()
+            if (contentLength > maxApkBytes) throw IOException("APK exceeds size limit")
+            val total = contentLength.takeIf { it > 0L } ?: update.apkSize
+            copyBody(body.byteStream(), destination, total, onProgress)
         }
     }
 

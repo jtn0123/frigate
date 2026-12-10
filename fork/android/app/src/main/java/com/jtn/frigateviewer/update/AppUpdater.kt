@@ -230,6 +230,8 @@ internal class UpdateInstallRunner(
         private set
 
     private var downloadJob: Job? = null
+
+    @Volatile
     private var activeSessionId: Int? = null
 
     @Volatile
@@ -312,22 +314,36 @@ internal class UpdateInstallRunner(
         }
         onInstalling()
         state = UpdateInstallState.Installing
-        // Keep session creation, commit, cleanup, and lock-triggered abandonment atomic across cancellation.
+        // Keep pre-commit lock check, session id registration, commit, cleanup, and abandonment atomic.
         val parentJob = currentCoroutineContext().job
-        val committedId = withContext(NonCancellable + io) {
-            val id = installer.install(apkFile, update.sha256)
-            apkFile.delete()
+        val committed = withContext(NonCancellable + io) {
             if (isLocked() || !parentJob.isActive) {
-                installer.abandonSession(id)
-                null
-            } else {
-                id
+                apkFile.delete()
+                return@withContext false
+            }
+            var recordedId: Int? = null
+            var succeeded = false
+            try {
+                val id = installer.install(apkFile, update.sha256) { createdId ->
+                    recordedId = createdId
+                    activeSessionId = createdId
+                }
+                apkFile.delete()
+                if (isLocked() || !parentJob.isActive) {
+                    installer.abandonSession(id)
+                    false
+                } else {
+                    succeeded = true
+                    true
+                }
+            } finally {
+                if (!succeeded && recordedId != null && activeSessionId == recordedId) {
+                    activeSessionId = null
+                }
             }
         }
-        if (committedId == null) {
+        if (!committed) {
             state = UpdateInstallState.Error(uiText(R.string.update_locked_blocked))
-        } else {
-            activeSessionId = committedId
         }
     }
 
@@ -362,10 +378,10 @@ internal class UpdateInstallRunner(
     fun handleEvent(event: InstallStatusEvent) {
         val eventSessionId = event.sessionId()
         if (isLocked()) {
+            abort(markLockedError = true)
             if (eventSessionId >= 0) {
                 scope.launch(io) { installer.abandonSession(eventSessionId) }
             }
-            abort(markLockedError = true)
             return
         }
         val expected = activeSessionId
