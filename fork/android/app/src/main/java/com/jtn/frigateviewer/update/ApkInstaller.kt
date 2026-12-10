@@ -88,26 +88,26 @@ class AndroidApkInstaller(
 
     private fun abandonQuietly(session: PackageInstaller.Session?, sessionId: Int) {
         if (session != null) {
-            runInstallerSafely("Abandon install session", logWarning) { session.abandon() }
+            runUpdateCleanupSafely("Abandon install session", logWarning) { session.abandon() }
         } else if (sessionId != INVALID_SESSION_ID) {
             abandonSession(sessionId)
         }
     }
 
     override fun abandonSession(sessionId: Int) {
-        runInstallerSafely("Abandon install session", logWarning) {
+        runUpdateCleanupSafely("Abandon install session", logWarning) {
             context.packageManager.packageInstaller.abandonSession(sessionId)
         }
     }
 
     override fun cleanupOldDownloads(keep: File?) {
-        runInstallerSafely("Clean old update downloads", logWarning) {
+        runUpdateCleanupSafely("Clean old update downloads", logWarning) {
             val dir = updatesDir
             if (!dir.exists()) return
             val keepPath = keep?.canonicalPath
             dir.listFiles()?.forEach { file ->
-                runInstallerSafely("Delete cached update file", logWarning) {
-                    if (keepPath != null && file.canonicalPath == keepPath) return@runInstallerSafely
+                runUpdateCleanupSafely("Delete cached update file", logWarning) {
+                    if (keepPath != null && file.canonicalPath == keepPath) return@runUpdateCleanupSafely
                     if (file.isDirectory) file.deleteRecursively() else file.delete()
                 }
             }
@@ -145,7 +145,7 @@ class AndroidApkInstaller(
     }
 }
 
-private inline fun runInstallerSafely(
+internal inline fun runUpdateCleanupSafely(
     operation: String,
     logWarning: (String) -> Unit,
     block: () -> Unit,

@@ -525,25 +525,3 @@ private fun InstallStatusEvent.sessionId(): Int = when (this) {
     is InstallStatusEvent.Aborted -> sessionId
     is InstallStatusEvent.Failed -> sessionId
 }
-
-private inline fun runUpdateCleanupSafely(
-    operation: String,
-    logWarning: (String) -> Unit,
-    block: () -> Unit,
-) {
-    try {
-        block()
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (error: IOException) {
-        logWarning("$operation failed: ${error.javaClass.simpleName}")
-    } catch (error: SecurityException) {
-        logWarning("$operation failed: ${error.javaClass.simpleName}")
-    } catch (error: IllegalStateException) {
-        logWarning("$operation failed: ${error.javaClass.simpleName}")
-    } catch (error: IllegalArgumentException) {
-        logWarning("$operation failed: ${error.javaClass.simpleName}")
-    } catch (error: UnsupportedOperationException) {
-        logWarning("$operation failed: ${error.javaClass.simpleName}")
-    }
-}
