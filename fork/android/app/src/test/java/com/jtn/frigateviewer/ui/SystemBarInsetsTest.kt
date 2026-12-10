@@ -200,6 +200,9 @@ class SystemBarInsetsTest {
         compose.runOnIdle { vm.nav.openCamera("driveway") }
         compose.onNodeWithContentDescription("Exit fullscreen").assertIsDisplayed()
 
+        val exitBefore = compose.onNodeWithContentDescription("Exit fullscreen").fetchSemanticsNode().boundsInRoot
+        val statusBefore = compose.onNodeWithText("Snapshot · No live stream configured").fetchSemanticsNode().boundsInRoot
+
         val navRight = 108
         val navBottom = 96
         val statusTop = 72
@@ -207,35 +210,37 @@ class SystemBarInsetsTest {
 
         val window = compose.onRoot().fetchSemanticsNode().boundsInRoot
         val videoBounds = compose.onNodeWithContentDescription("Snapshot of Driveway").fetchSemanticsNode().boundsInRoot
-        val exitBounds = compose.onNodeWithContentDescription("Exit fullscreen").fetchSemanticsNode().boundsInRoot
-        val statusBounds = compose.onNodeWithText("Snapshot · No live stream configured").fetchSemanticsNode().boundsInRoot
-        val density = compose.density.density
+        val exitAfter = compose.onNodeWithContentDescription("Exit fullscreen").fetchSemanticsNode().boundsInRoot
+        val statusAfter = compose.onNodeWithText("Snapshot · No live stream configured").fetchSemanticsNode().boundsInRoot
 
-        // Controls sit on the full-screen layer padded once from the window edge, not pushed inward from the pillarboxed video edge.
-        assertTrue("16:9 video must be pillarboxed in 20:9 landscape", videoBounds.right < window.right - navRight)
-        val expectedMaxRight = window.right - navRight
-        val expectedMinRight = maxOf(videoBounds.right, expectedMaxRight - 24f * density)
+        // 16:9 video is already >36 dp clear of the right bar, so horizontal position must not shift inward at all.
+        assertTrue("16:9 video must be pillarboxed clear of right bar", videoBounds.right < window.right - navRight)
+        org.junit.Assert.assertEquals(
+            "Exit fullscreen must not be pushed inward horizontally when pillarbox already clears right bar",
+            exitBefore.right,
+            exitAfter.right,
+            1f,
+        )
+        org.junit.Assert.assertEquals(
+            "Status pill must not be pushed inward horizontally when pillarbox already clears right bar",
+            statusBefore.right,
+            statusAfter.right,
+            1f,
+        )
+        // Top and bottom of the 16:9 video touch the screen edges, so vertical insets still apply.
         assertTrue(
-            "Exit fullscreen (${exitBounds.right}) must clear right bar ($expectedMaxRight) without double-padding past $expectedMinRight",
-            exitBounds.right in expectedMinRight..expectedMaxRight,
+            "Exit fullscreen (${exitAfter.bottom}) must clear bottom bar (${window.bottom - navBottom})",
+            exitAfter.bottom <= window.bottom - navBottom,
         )
         assertTrue(
-            "Exit fullscreen (${exitBounds.bottom}) must clear bottom bar (${window.bottom - navBottom})",
-            exitBounds.bottom <= window.bottom - navBottom,
-        )
-        assertTrue(
-            "Status pill (${statusBounds.right}) must clear right bar ($expectedMaxRight) without double-padding past $expectedMinRight",
-            statusBounds.right in expectedMinRight..expectedMaxRight,
-        )
-        assertTrue(
-            "Status pill (${statusBounds.top}) must clear top bar ($statusTop)",
-            statusBounds.top >= statusTop,
+            "Status pill (${statusAfter.top}) must clear top bar ($statusTop)",
+            statusAfter.top >= statusTop,
         )
     }
 
     @Test
     @Config(qualifiers = "w411dp-h891dp-xxhdpi")
-    fun letterboxedExpandedPortraitControlsStayAtScreenSafeEdgesInsteadOfInsideVideoBand() {
+    fun letterboxedExpandedPortraitControlsAreNotPushedInwardWhenVideoBandClearsBars() {
         // 16:9 camera expanded in portrait leaves large black letterboxes above and below the video.
         val standardConfig =
             """{"cameras":{"driveway":{"friendly_name":"Driveway","detect":{"width":1920,"height":1080}}},"go2rtc":{"streams":{}}}"""
@@ -250,27 +255,33 @@ class SystemBarInsetsTest {
         compose.onNodeWithContentDescription("Snapshot of Driveway").performClick()
         compose.onNodeWithContentDescription("Close").assertIsDisplayed()
 
+        val statusBefore = compose.onNodeWithText("Snapshot · No live stream configured").fetchSemanticsNode().boundsInRoot
+        val fullscreenBefore = compose.onNodeWithContentDescription("Fullscreen").fetchSemanticsNode().boundsInRoot
+
         val statusTop = 90
         val navBottom = 110
         dispatchInsets(statusTop = statusTop, navBottom = navBottom)
 
         val window = compose.onRoot().fetchSemanticsNode().boundsInRoot
-        val videoBounds = compose.onNodeWithContentDescription("Snapshot of Driveway").fetchSemanticsNode().boundsInRoot
-        val statusBounds = compose.onNodeWithText("Snapshot · No live stream configured").fetchSemanticsNode().boundsInRoot
-        val fullscreenBounds = compose.onNodeWithContentDescription("Fullscreen").fetchSemanticsNode().boundsInRoot
+        val statusAfter = compose.onNodeWithText("Snapshot · No live stream configured").fetchSemanticsNode().boundsInRoot
+        val fullscreenAfter = compose.onNodeWithContentDescription("Fullscreen").fetchSemanticsNode().boundsInRoot
 
-        assertTrue("Status pill (${statusBounds.top}) must clear status bar ($statusTop)", statusBounds.top >= statusTop)
+        assertTrue("Status pill (${statusAfter.top}) must clear status bar ($statusTop)", statusAfter.top >= statusTop)
         assertTrue(
-            "Status pill (${statusBounds.bottom}) must sit in top letterbox above video (${videoBounds.top}), not pushed inside video",
-            statusBounds.bottom <= videoBounds.top,
+            "Bottom controls (${fullscreenAfter.bottom}) must clear navigation bar (${window.bottom - navBottom})",
+            fullscreenAfter.bottom <= window.bottom - navBottom,
         )
-        assertTrue(
-            "Bottom controls (${fullscreenBounds.bottom}) must clear navigation bar (${window.bottom - navBottom})",
-            fullscreenBounds.bottom <= window.bottom - navBottom,
+        org.junit.Assert.assertEquals(
+            "Status pill must not shift downward inside letterboxed video band already clear of status bar",
+            statusBefore.top,
+            statusAfter.top,
+            1f,
         )
-        assertTrue(
-            "Bottom controls (${fullscreenBounds.top}) must sit in bottom letterbox below video (${videoBounds.bottom})",
-            fullscreenBounds.top >= videoBounds.bottom,
+        org.junit.Assert.assertEquals(
+            "Bottom controls must not shift upward inside letterboxed video band already clear of navigation bar",
+            fullscreenBefore.bottom,
+            fullscreenAfter.bottom,
+            1f,
         )
     }
 
