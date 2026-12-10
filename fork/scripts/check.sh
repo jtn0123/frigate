@@ -116,12 +116,13 @@ py_files='^(frigate|migrations|docker|fork/(scripts|audio_trial|monitoring|bench
 read -r -a py_lint_targets < <(fork/scripts/targets.sh py-lint)
 py_gates='^fork/scripts/[^/]+\.py$|^(frigate|migrations|docker|fork/(audio_trial|monitoring|benchmarks))/|^[^/]+\.py$|^(Makefile|pyproject\.toml)$|^fork/(Dockerfile\.test|runtime-base\.env|requirements-dev\.lock|requirements-runtime-[a-z0-9]+\.lock|scripts/(targets|py-checks)\.sh|scripts/dev-lock-check\.py)$|^docs/static/frigate-api\.yaml$|^fork/android/app/src/test/resources/contract/'
 # The scripts tests (gate_scripts) cover the shell gates (test_ci_changes.py),
-# ledger and compat notes (test_ledger.py), docker/ build scripts
+# ledger and compat notes (test_ledger.py), guarded docs and archived grade
+# reports (test_grade_report_links.py, H17), docker/ build scripts
 # (test_build_scripts.py, test_download_security.py, test_image_build*.py),
 # Android catalog/settings/outdated.sh (test_android_scripts.py), workflows
 # (test_fork_workflows.py), and lock/coverage configs (D99). Android
 # verification-metadata.xml is audited by gate_locks, not check-fast.
-scripts_gates='^fork/(scripts|ledger|compat|release-vm|audio_trial)/|^fork/(LOCAL-CI\.md|runtime-base\.env|audit-exceptions\.json|coverage-floor\.json|sonar-token\.env|requirements-.*\.lock)$|^fork/android/(gradle/libs\.versions\.toml|settings\.gradle\.kts|scripts/outdated\.sh)$|^FORK\.md$|^docker/|^\.github/workflows/fork-.*\.yml$|^\.github/actions/fork-|^\.devcontainer/post_create\.sh$'
+scripts_gates='^fork/(scripts|ledger|compat|release-vm|audio_trial|archive)/|^fork/.*\.md$|^docs/.*\.md$|^(FORK|AGENTS|README)\.md$|^fork/(runtime-base\.env|audit-exceptions\.json|coverage-floor\.json|sonar-token\.env|requirements-.*\.lock)$|^fork/android/(gradle/libs\.versions\.toml|settings\.gradle\.kts|scripts/outdated\.sh)$|^docker/|^\.github/workflows/fork-.*\.yml$|^\.github/actions/fork-|^\.devcontainer/post_create\.sh$'
 e2e_args=()
 
 # ---- gates: gate_<name> runs one check; its output goes to the gate's log ----

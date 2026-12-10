@@ -2,7 +2,7 @@
 
 > Historical planning snapshot, archived 2026-09-21. Unchecked tasks and branch
 > statuses below are not a current queue. Consult [the ledger](../FORK.md),
-> [pending ledger entries](ledger/), and [the audit](GRADE-REPORT.md) for status.
+> [pending ledger entries](ledger/), and [reserved audit IDs](ledger/reserved/) for status.
 > New work follows the current user request and repository AGENTS.md.
 
 `fork/PLAN.md` comes first. This file holds the items the owner selected on

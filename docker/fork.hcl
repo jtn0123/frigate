@@ -10,8 +10,6 @@ target "_fork-cache" {
   cache-from = [
     "type=registry,ref=${CACHE}-amd64",
     "type=registry,ref=${CACHE}-rocm",
-    "type=registry,ref=ghcr.io/blakeblackshear/frigate:cache-amd64",
-    "type=registry,ref=ghcr.io/blakeblackshear/frigate:cache-rocm",
   ]
 }
 target "wget" { inherits = ["_fork-cache"] }

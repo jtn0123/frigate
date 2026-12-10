@@ -14,6 +14,9 @@ vmOpts:
     rosetta:
       enabled: true
       binfmt: true
+# Builds stream over the Docker socket and need no host folders. Use null
+# rather than [] so Lima clears the ~ mount inherited from base: (E60).
+mounts: null
 # The Mac has 18 cores and 48 GiB, and Colima keeps 20 GiB for local CI.
 cpus: 16
 memory: 24GiB

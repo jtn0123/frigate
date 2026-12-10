@@ -94,6 +94,18 @@ class TestEmulatorHints(unittest.TestCase):
             docs,
         )
 
+    def test_the_release_vm_mounts_no_host_folders(self):
+        vm = ROOT / "fork/release-vm/frigate-release.yaml"
+        config = vm.read_text()
+        docs = (ROOT / "fork/LOCAL-CI.md").read_text()
+        # Lima merges list fields from base:, so mounts: [] still inherits ~;
+        # mounts: null is required to drop the inherited home mount (E60).
+        self.assertRegex(config, r"(?m)^mounts:\s*null$")
+        self.assertNotRegex(config, r"(?m)^mounts:\s*\[\s*\]$")
+        self.assertIn("mounts: null", docs)
+        self.assertIn("recreated", docs)
+        self.assertIn("BuildKit cache", docs)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -12,7 +12,8 @@ rm -rf /var/lib/apt/lists/*
 
 
 SQLITE3_VERSION="3.46.1"
-PYSQLITE3_VERSION="0.5.3"
+# Commit SHA of tag 0.5.3 (pinned so a moved tag cannot change the build).
+PYSQLITE3_COMMIT="67014040e4eb5ab2abc0c7bdcf2dfefea13332ab"
 
 # Install libsqlite3-dev if not present (needed for some base images like NVIDIA TensorRT)
 if ! dpkg -l | grep -q libsqlite3-dev; then
@@ -30,8 +31,10 @@ if [[ ! -d "sqlite" ]]; then
   # Download the pre-built amalgamation from sqlite.org
   # For SQLite 3.46.1, the amalgamation version is 3460100
   SQLITE_AMALGAMATION_VERSION="3460100"
+  SQLITE_AMALGAMATION_SHA256="77823cb110929c2bcb0f5d48e4833b5c59a8a6e40cdea3936b99e199dbbe5784"
 
   download_https https://www.sqlite.org/2024/sqlite-amalgamation-${SQLITE_AMALGAMATION_VERSION}.zip --output sqlite-amalgamation.zip
+  echo "${SQLITE_AMALGAMATION_SHA256}  sqlite-amalgamation.zip" | sha256sum -c -
   unzip sqlite-amalgamation.zip
   mv sqlite-amalgamation-${SQLITE_AMALGAMATION_VERSION}/* .
   rmdir sqlite-amalgamation-${SQLITE_AMALGAMATION_VERSION}
@@ -46,7 +49,7 @@ if [[ ! -d "./pysqlite3" ]]; then
 fi
 
 cd pysqlite3/
-git checkout ${PYSQLITE3_VERSION}
+git checkout "${PYSQLITE3_COMMIT}"
 
 # Copy the sqlite3 source amalgamation into the pysqlite3 directory so we can
 # create a self-contained extension module.
