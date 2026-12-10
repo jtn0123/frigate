@@ -245,6 +245,7 @@ internal class SessionOutageCollector(
     private var handledSignal = 0
     private var lastConnected = false
     private var lastConnectGeneration = 0
+    private var awaitingNewConnection = false
 
     fun start(scope: CoroutineScope) {
         if (job?.isActive == true) return
@@ -292,6 +293,7 @@ internal class SessionOutageCollector(
         val current = connectionFlow.value
         lastConnected = current.connected
         lastConnectGeneration = current.generation
+        awaitingNewConnection = current.connected
     }
 
     suspend fun confirmOutage() {
@@ -316,13 +318,12 @@ internal class SessionOutageCollector(
         recoveryRetryJob = null
         if (!connection.connected) {
             lastConnected = false
+            awaitingNewConnection = false
             return
         }
-        val reconnected = !lastConnected || connection.generation != lastConnectGeneration
-        lastConnected = true
-        lastConnectGeneration = connection.generation
+        val reconnected = recordConnected(connection)
         if (reconnected && !target.cameraLoadUnreachable) target.clearRouteOutage()
-        val shouldRecover = target.recovering && (reconnected || reconnectedSinceOutage())
+        val shouldRecover = shouldRecoverAfter(reconnected)
         if (!shouldRecover && !reconnected) return
         val recoveryJob = if (shouldRecover) startRecoveryRead() else null
         recoveryJob?.join()
@@ -332,6 +333,17 @@ internal class SessionOutageCollector(
             launchRecoveryRetries(scope)
         }
     }
+
+    private fun recordConnected(connection: FeedConnection): Boolean {
+        val reconnected = !lastConnected || connection.generation != lastConnectGeneration
+        if (reconnected) awaitingNewConnection = false
+        lastConnected = true
+        lastConnectGeneration = connection.generation
+        return reconnected
+    }
+
+    private fun shouldRecoverAfter(reconnected: Boolean): Boolean =
+        target.recovering && (reconnected || (!awaitingNewConnection && reconnectedSinceOutage()))
 
     private fun launchRecoveryRetries(scope: CoroutineScope) {
         recoveryRetryJob = scope.launch {

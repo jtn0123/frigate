@@ -282,15 +282,22 @@ class SessionOutageCollectorTest {
     fun resetWhileConnectedIgnoresOldSessionConnectionAndCatchesNewSessionFirstConnect() = runTest {
         val outage = MutableStateFlow(0)
         val connection = MutableStateFlow(FeedConnection(connected = true, generation = 1))
-        val target = FakeTarget().apply { recovering = true }
-        val collector = SessionOutageCollector(outage, connection, { false }, target)
+        val target = FakeTarget().apply {
+            recovering = true
+            allowRouteChecks = false
+            cameraRefreshGate = CompletableDeferred<Unit>().apply { complete(Unit) }
+        }
+        // Real feed still reports reconnectedSinceOutage = true while the old session's socket is open.
+        val collector = SessionOutageCollector(outage, connection, { true }, target)
 
         // Session replaced in place while old feed's StateFlow still holds connected = true, generation = 1.
         collector.onSessionStarted(foreground = true, scope = this)
         runCurrent()
+        advanceTimeBy(SessionOutageCollector.RECOVERY_RETRY_MAX_MS * 2)
+        runCurrent()
         assertEquals("Old session's connected state must not count as a reconnect", 0, target.clearCalls)
         assertEquals("Old session's connected state must not trigger route checks", 0, target.routeReachableCalls)
-        assertEquals("Old session's connected state must not trigger camera reads", 0, target.cameraRefreshCalls)
+        assertEquals("Old session's connected state must not trigger camera reads or retries", 0, target.cameraRefreshCalls)
         assertEquals(0, collector.recoveryGeneration)
 
         // New session's first connect uses a higher monotonic generation (even if false in between was conflated).
@@ -298,6 +305,13 @@ class SessionOutageCollectorTest {
         runCurrent()
         assertEquals(1, target.cameraRefreshCalls)
         assertEquals(1, collector.recoveryGeneration)
+
+        // Once a new connection has been seen, stop/start while still recovering honors reconnectedSinceOutage again.
+        collector.stop()
+        collector.start(this)
+        runCurrent()
+        assertEquals(2, target.cameraRefreshCalls)
+        assertEquals(2, collector.recoveryGeneration)
         collector.stop()
     }
 

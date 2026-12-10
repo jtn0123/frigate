@@ -111,6 +111,35 @@ class LiveFeedStateTest {
         runBlocking { feed.follow() }
         assertFalse(feed.connected)
     }
+
+    @Test
+    fun connectionFlowGenerationStaysMonotonicAcrossSessionApiReplacement() {
+        val server = serverRule.server
+        server.enqueue(MockResponse.Builder().webSocketUpgrade(frigate(closeAfter = false)).build())
+        server.enqueue(MockResponse.Builder().webSocketUpgrade(frigate(closeAfter = false)).build())
+        val firstApi = FrigateApi(buildHttpClient(null, pin = null), server.url("/").toString())
+        val secondApi = FrigateApi(buildHttpClient(null, pin = null), server.url("/").toString())
+        var activeApi: FrigateApi? = firstApi
+        val feed = LiveFeed({ activeApi }, onReview = {}, onCommands = {}, onReconnect = {})
+
+        val first = scope.launch { feed.follow() }
+        waitUntil("first session feed to connect") { feed.connected }
+        val firstConnection = feed.connectionFlow.value
+        assertEquals(FeedConnection(connected = true, generation = 1), firstConnection)
+        assertEquals(1, feed.connectGeneration)
+
+        runBlocking { first.cancelAndJoin() }
+        activeApi = secondApi
+        val second = scope.launch { feed.follow() }
+        waitUntil("second session feed to connect") { feed.connected }
+        assertEquals("Per-session connectGeneration resets for the new API", 1, feed.connectGeneration)
+        assertTrue(
+            "connectionFlow generation must increase across session replacement so StateFlow does not conflate it",
+            feed.connectionFlow.value.generation > firstConnection.generation,
+        )
+        assertEquals(FeedConnection(connected = true, generation = 2), feed.connectionFlow.value)
+        runBlocking { second.cancelAndJoin() }
+    }
 }
 
 private const val GOING_AWAY = 1001
