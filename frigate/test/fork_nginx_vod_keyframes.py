@@ -43,6 +43,9 @@ DEFAULT_FFPROBE = "/usr/lib/ffmpeg/8.0/bin/ffprobe"
 ROOT = Path(__file__).resolve().parents[2]
 CONF_DIR = ROOT / "docker/main/rootfs/usr/local/nginx/conf"
 
+FRAME_WIDTH = 64
+FRAME_HEIGHT = 64
+FRAME_BYTES = FRAME_WIDTH * FRAME_HEIGHT * 3
 TIMESCALE = 12288
 FRAME_TICKS = 2415
 GOP_FRAMES = 20
@@ -95,14 +98,19 @@ def _vod_settings(conf: str) -> str:
 
 
 def _generate_fractional_keyframe_mp4(ffmpeg: str, output: Path) -> None:
-    """Create a 3-GOP H.264 MP4 (red, green, blue) with a keyframe at 48300/12288."""
+    """Create a 3-GOP H.264 MP4 (red, lime, blue) with a keyframe at 48300/12288."""
     # Rate 4096/805 fps in timescale 12288 gives exact integer frame duration
     # 2415 ticks, placing keyframes at ticks 0, 48300 (3930.664 ms), and 96600.
+    # Reset per-clip PTS before concat without altering frame pacing.
+    size = f"{FRAME_WIDTH}x{FRAME_HEIGHT}"
     filter_complex = (
-        f"color=c=red:s=64x64:r=4096/805,trim=end_frame={GOP_FRAMES}[c0];"
-        f"color=c=green:s=64x64:r=4096/805,trim=end_frame={GOP_FRAMES}[c1];"
-        f"color=c=blue:s=64x64:r=4096/805,trim=end_frame={GOP_FRAMES}[c2];"
-        "[c0][c1][c2]concat=n=3:v=1:a=0,setpts=N/TB"
+        f"color=c=red:s={size}:r=4096/805,trim=end_frame={GOP_FRAMES},"
+        "setpts=PTS-STARTPTS[c0];"
+        f"color=c=lime:s={size}:r=4096/805,trim=end_frame={GOP_FRAMES},"
+        "setpts=PTS-STARTPTS[c1];"
+        f"color=c=blue:s={size}:r=4096/805,trim=end_frame={GOP_FRAMES},"
+        "setpts=PTS-STARTPTS[c2];"
+        "[c0][c1][c2]concat=n=3:v=1:a=0"
     )
     subprocess.run(
         [
@@ -162,6 +170,42 @@ def _probe_video_packets(ffprobe: str, path: Path) -> dict:
     return json.loads(raw)
 
 
+def _average_rgb(chunk: bytes) -> tuple[int, int, int]:
+    pixel_count = len(chunk) // 3
+    r = sum(chunk[0::3]) // pixel_count
+    g = sum(chunk[1::3]) // pixel_count
+    b = sum(chunk[2::3]) // pixel_count
+    return r, g, b
+
+
+def _decoded_frame_rgbs(ffmpeg: str, path: Path) -> list[tuple[int, int, int]]:
+    """Decode every frame in a 64x64 video to its average (R, G, B)."""
+    raw = subprocess.check_output(
+        [
+            ffmpeg,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            str(path),
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "pipe:1",
+        ],
+        stderr=subprocess.PIPE,
+    )
+    if len(raw) < FRAME_BYTES or len(raw) % FRAME_BYTES != 0:
+        raise AssertionError(
+            f"Unexpected decoded frame byte length {len(raw)} for {FRAME_WIDTH}x{FRAME_HEIGHT}"
+        )
+    return [
+        _average_rgb(raw[offset : offset + FRAME_BYTES])
+        for offset in range(0, len(raw), FRAME_BYTES)
+    ]
+
+
 def _first_frame_rgb(ffmpeg: str, path: Path) -> tuple[int, int, int]:
     """Return the average (R, G, B) of the first decoded video frame."""
     raw = subprocess.check_output(
@@ -184,16 +228,22 @@ def _first_frame_rgb(ffmpeg: str, path: Path) -> tuple[int, int, int]:
     )
     if len(raw) < 3:
         raise AssertionError("ffmpeg decoded no pixels from served segment")
-    pixel_count = len(raw) // 3
-    r = sum(raw[0::3]) // pixel_count
-    g = sum(raw[1::3]) // pixel_count
-    b = sum(raw[2::3]) // pixel_count
-    return r, g, b
+    return _average_rgb(raw)
+
+
+def _is_red_gop(rgb: tuple[int, int, int]) -> bool:
+    r, g, b = rgb
+    return r > g + 150 and r > b + 150
 
 
 def _is_green_gop(rgb: tuple[int, int, int]) -> bool:
     r, g, b = rgb
-    return g > r + 80 and g > b + 80
+    return g > r + 150 and g > b + 150
+
+
+def _is_blue_gop(rgb: tuple[int, int, int]) -> bool:
+    r, g, b = rgb
+    return b > r + 150 and b > g + 150
 
 
 class _UnixConnection(http.client.HTTPConnection):
@@ -501,7 +551,9 @@ http {{
 
         self.assertEqual(total_frames, GOP_FRAMES * 2)
         expected_served_s = (TOTAL_FRAMES - GOP_FRAMES) * FRAME_TICKS / TIMESCALE
-        self.assertAlmostEqual(sum(extinfs), expected_served_s, delta=0.5)
+        self.assertAlmostEqual(
+            sum(extinfs), expected_served_s, delta=FRAME_TICKS / TIMESCALE
+        )
 
     def test_generated_mp4_has_exact_fractional_keyframe(self) -> None:
         streams = self.source_probe["streams"]
@@ -520,6 +572,19 @@ http {{
             48300 / TIMESCALE,
             places=5,
         )
+        frame_rgbs = _decoded_frame_rgbs(self.ffmpeg, self.mp4)
+        self.assertEqual(len(frame_rgbs), TOTAL_FRAMES)
+        self.assertTrue(
+            _is_red_gop(frame_rgbs[0]), f"GOP 0 frame 0 not red: {frame_rgbs[0]}"
+        )
+        self.assertTrue(
+            _is_green_gop(frame_rgbs[GOP_FRAMES]),
+            f"GOP 1 frame {GOP_FRAMES} not green: {frame_rgbs[GOP_FRAMES]}",
+        )
+        self.assertTrue(
+            _is_blue_gop(frame_rgbs[GOP_FRAMES * 2]),
+            f"GOP 2 frame {GOP_FRAMES * 2} not blue: {frame_rgbs[GOP_FRAMES * 2]}",
+        )
 
     def test_probe_and_plan_clip_floor_and_shift_keyframes(self) -> None:
         self.assertEqual(self.integrity.reason, "ok")
@@ -537,49 +602,53 @@ http {{
         status, text, init_uri, segments, _extinfs = self._fetch_served_playlist(
             "pre_b69_broken"
         )
-        if status != 200 or init_uri is None or not segments:
-            return
+        self.assertEqual(status, 200, f"pre_b69_broken playlist failed:\n{text}")
+        self.assertIn("#EXT-X-VERSION:6", text)
+        self.assertIsNotNone(
+            init_uri, f"pre_b69_broken playlist missing EXT-X-MAP:\n{text}"
+        )
+        self.assertTrue(
+            segments, f"pre_b69_broken playlist has no media segments:\n{text}"
+        )
 
+        assert init_uri is not None
         init_status, _headers, init_bytes = self._get(init_uri)
-        if init_status != 200 or not init_bytes:
-            return
+        self.assertEqual(init_status, 200, "pre_b69_broken init segment failed")
+        self.assertGreater(len(init_bytes), 0)
 
         total_frames = 0
-        first_segment_failed = False
-        first_frame_green = False
+        first_delivered_rgb: tuple[int, int, int] | None = None
         for idx, seg_uri in enumerate(segments):
             seg_status, _headers, seg_bytes = self._get(seg_uri)
             if seg_status != 200 or not seg_bytes:
-                if idx == 0:
-                    first_segment_failed = True
                 continue
             combined = self.tmp / f"pre_b69_broken_seg_{idx}.mp4"
             combined.write_bytes(init_bytes + seg_bytes)
-            try:
-                packets = _probe_video_packets(self.ffprobe, combined)["packets"]
-            except subprocess.CalledProcessError:
-                if idx == 0:
-                    first_segment_failed = True
+            packets = _probe_video_packets(self.ffprobe, combined)["packets"]
+            if not packets:
                 continue
-            if idx == 0:
-                if not packets:
-                    first_segment_failed = True
-                else:
-                    first_frame_green = _is_green_gop(
-                        _first_frame_rgb(self.ffmpeg, combined)
-                    )
+            self.assertIn(
+                "K",
+                str(packets[0].get("flags", "")),
+                f"pre_b69_broken segment {idx} does not start on a keyframe",
+            )
+            if first_delivered_rgb is None:
+                first_delivered_rgb = _first_frame_rgb(self.ffmpeg, combined)
             total_frames += len(packets)
 
-        # Unshifted clipFrom=3931 sits 0.336 ms past 48300/12288, so nginx-vod
-        # must skip the green GOP (either failing segment 1 or serving only the
-        # 20-frame blue GOP).
-        self.assertTrue(
-            first_segment_failed
-            or not first_frame_green
-            or total_frames < GOP_FRAMES * 2,
-            f"Expected clipFrom=3931 to skip GOP 1, got total_frames={total_frames} "
-            f"first_frame_green={first_frame_green}\nplaylist:\n{text}",
+        # Unshifted clipFrom=3931 sits 0.336 ms past the 48300/12288 lime
+        # keyframe, so nginx-vod skips GOP 1 and serves only the 20-frame blue
+        # GOP starting at 96600/12288.
+        self.assertIsNotNone(
+            first_delivered_rgb,
+            f"pre_b69_broken delivered no video frames\nplaylist:\n{text}",
         )
+        assert first_delivered_rgb is not None
+        self.assertTrue(
+            _is_blue_gop(first_delivered_rgb),
+            f"Expected clipFrom=3931 to skip to blue GOP 2, got RGB {first_delivered_rgb}",
+        )
+        self.assertEqual(total_frames, GOP_FRAMES)
 
 
 if __name__ == "__main__":
