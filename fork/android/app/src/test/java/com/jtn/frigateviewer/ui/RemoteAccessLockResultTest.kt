@@ -50,7 +50,8 @@ import org.robolectric.shadows.ShadowVpnService
 
 /**
  * Verifies that WireGuard file picker and VPN consent ActivityResult callbacks are dropped
- * while the app is locked (or when delivered before onStart() locks the app on return).
+ * while the app is locked (or when delivered before onStart() locks the app on return),
+ * and that the user is told to retry after unlocking.
  */
 @RunWith(RobolectricTestRunner::class)
 class RemoteAccessLockResultTest {
@@ -124,7 +125,7 @@ class RemoteAccessLockResultTest {
     }
 
     @Test
-    fun fileImportResultIsDroppedWhileLockedAndNotAppliedAfterUnlock() {
+    fun fileImportResultIsDroppedWhileLockedAndTellsUserAfterUnlock() {
         val remote = startRemote(tunnel = null)
         val registry = CapturingRegistry()
         val owner = FakeLifecycleOwner()
@@ -141,13 +142,14 @@ class RemoteAccessLockResultTest {
         compose.waitForIdle()
         assertNull("Locked app must not import a picked WireGuard file", remote.tunnel)
 
+        // Unlocking reveals the drop notice rather than silently leaving Settings unchanged or importing the dropped file.
         compose.runOnIdle { locked = false }
-        compose.waitForIdle()
+        compose.awaitText(IMPORT_LOCKED_MESSAGE)
         assertNull("Dropped file picker result must not apply after unlocking", remote.tunnel)
     }
 
     @Test
-    fun fileImportResultDeliveredBeforeOnStartIsDroppedIfReturnLocksApp() {
+    fun fileImportResultDeliveredBeforeOnStartIsDroppedIfReturnLocksAppAndRetrySucceeds() {
         val remote = startRemote(tunnel = null)
         val registry = CapturingRegistry()
         val owner = FakeLifecycleOwner()
@@ -157,7 +159,7 @@ class RemoteAccessLockResultTest {
         compose.onNodeWithText("Set up WireGuard").performClick()
         val requestCode = requireNotNull(registry.lastRequestCode)
 
-        // Activity stops while file picker is open; result arrives before onStart() locks the app.
+        // Activity stops while file picker is open; result arrives before onStart() locks the app (e.g. >30s grace).
         val conf = File(temp.root, "late.conf").apply { writeText(tunnelFile()) }
         compose.runOnIdle {
             owner.registry.currentState = Lifecycle.State.CREATED
@@ -174,10 +176,17 @@ class RemoteAccessLockResultTest {
         compose.waitForIdle()
         assertNull("App locking on return must drop pending file import", remote.tunnel)
 
-        // Unlocking afterward must not replay the dropped import.
+        // Unlocking shows the drop message and keeps the dropped file unimported.
         compose.runOnIdle { locked = false }
-        compose.waitForIdle()
+        compose.awaitText(IMPORT_LOCKED_MESSAGE)
         assertNull("Dropped pre-start import must remain dropped after unlock", remote.tunnel)
+
+        // Retrying while unlocked imports the file cleanly and clears the message.
+        compose.onNodeWithText("Set up WireGuard").performClick()
+        val retryCode = requireNotNull(registry.lastRequestCode)
+        compose.runOnIdle { registry.dispatchResult(retryCode, Uri.fromFile(conf)) }
+        compose.awaitMain(what = "unlocked retry imports tunnel") { remote.tunnel != null }
+        compose.onNodeWithText(IMPORT_LOCKED_MESSAGE).assertDoesNotExist()
     }
 
     @Test
@@ -194,10 +203,11 @@ class RemoteAccessLockResultTest {
         compose.runOnIdle { registry.dispatchResult(requestCode, Uri.fromFile(conf)) }
         compose.awaitMain(what = "unlocked file import saves tunnel") { remote.tunnel != null }
         assertNotNull(remote.tunnel)
+        compose.onNodeWithText(IMPORT_LOCKED_MESSAGE).assertDoesNotExist()
     }
 
     @Test
-    fun vpnConsentResultIsDroppedWhileLockedAndOnPreStartLock() {
+    fun vpnConsentResultIsDroppedWhileLockedAndOnPreStartLockAndTellsUser() {
         ShadowVpnService.setPrepareResult(Intent("android.net.vpn.PREPARE"))
         val backend = FakeBackend().apply { permitted = false }
         val remote = startRemote(TunnelSettings(tunnelFile(), "home", enabled = true), backend)
@@ -210,7 +220,7 @@ class RemoteAccessLockResultTest {
         compose.onNodeWithText("Allow the VPN connection").performClick()
         val requestCode = requireNotNull(registry.lastRequestCode)
 
-        // Result arrives while locked: neither consentResult nor consentUnavailable should apply.
+        // Result arrives while locked: dropped and explained after unlock.
         backend.permitted = true
         compose.runOnIdle { locked = true }
         compose.waitForIdle()
@@ -220,12 +230,13 @@ class RemoteAccessLockResultTest {
         assertEquals(TunnelStatus.NeedsPermission, remote.status)
 
         compose.runOnIdle { locked = false }
-        compose.waitForIdle()
+        compose.awaitText(CONSENT_LOCKED_MESSAGE)
         assertTrue("Dropped VPN consent result must not apply after unlock", backend.ups.isEmpty())
         assertEquals(TunnelStatus.NeedsPermission, remote.status)
 
         // Launch again, stop activity, deliver RESULT_CANCELED before onStart() locks the app.
         compose.onNodeWithText("Allow the VPN connection").performClick()
+        compose.onNodeWithText(CONSENT_LOCKED_MESSAGE).assertDoesNotExist()
         val secondCode = requireNotNull(registry.lastRequestCode)
         compose.runOnIdle {
             owner.registry.currentState = Lifecycle.State.CREATED
@@ -235,15 +246,23 @@ class RemoteAccessLockResultTest {
         }
         compose.waitForIdle()
         compose.runOnIdle { locked = false }
-        compose.waitForIdle()
+        compose.awaitText(CONSENT_LOCKED_MESSAGE)
         compose.onNodeWithText("Open Android VPN settings").assertDoesNotExist()
         assertTrue(backend.ups.isEmpty())
 
-        // While unlocked, VPN consent applies normally and starts the tunnel.
+        // While unlocked, retrying applies VPN consent normally, clears the notice, and starts the tunnel.
         compose.onNodeWithText("Allow the VPN connection").performClick()
         val thirdCode = requireNotNull(registry.lastRequestCode)
         compose.runOnIdle { registry.dispatchResult(thirdCode, ActivityResult(Activity.RESULT_OK, null)) }
         compose.awaitText("Away from home, connected through the tunnel.")
+        compose.onNodeWithText(CONSENT_LOCKED_MESSAGE).assertDoesNotExist()
         assertEquals(1, backend.ups.size)
+    }
+
+    private companion object {
+        const val IMPORT_LOCKED_MESSAGE =
+            "The app locked before the file was imported. Unlock and choose the file again."
+        const val CONSENT_LOCKED_MESSAGE =
+            "The app locked before the VPN permission was applied. Unlock and try again."
     }
 }

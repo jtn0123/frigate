@@ -85,18 +85,25 @@ fun RemoteAccessSettings(remote: RemoteAccess, onShowLog: () -> Unit) {
     val latestLocked by rememberUpdatedState(locked)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val saveFailed = stringResource(R.string.set_wg_save_failed)
+    val importLocked = stringResource(R.string.set_wg_import_locked)
     var pendingImport by remember { mutableStateOf<Uri?>(null) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null || latestLocked) return@rememberLauncherForActivityResult
+        if (uri == null) return@rememberLauncherForActivityResult
+        if (latestLocked) {
+            problem = importLocked
+            return@rememberLauncherForActivityResult
+        }
         pendingImport = uri
     }
     LaunchedEffect(pendingImport, locked) {
         val uri = pendingImport ?: return@LaunchedEffect
         if (locked) {
             pendingImport = null
+            problem = importLocked
             return@LaunchedEffect
         }
         // Wait for STARTED so a result delivered before onStart() is dropped if the app locks on return.
+        // LocalLocked also covers the inner auth/session LockGate when the viewer is temporarily blocked.
         lifecycle.withStarted {}
         problem = when (val file = readTunnelFile(context, uri)) {
             is PickedFile.Read -> try {
@@ -226,7 +233,9 @@ internal fun ConsentAction(remote: RemoteAccess, offerManualStart: Boolean = fal
     val locked = LocalLocked.current
     val latestLocked by rememberUpdatedState(locked)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val consentLocked = stringResource(R.string.set_wg_consent_locked)
     var consentUnavailable by rememberSaveable { mutableStateOf(false) }
+    var consentProblem by rememberSaveable { mutableStateOf<String?>(null) }
     var takeoverRequested by rememberSaveable { mutableStateOf(false) }
     var forceRequested by rememberSaveable { mutableStateOf(false) }
     var pendingConsent by remember { mutableStateOf<PendingVpnConsent?>(null) }
@@ -235,7 +244,10 @@ internal fun ConsentAction(remote: RemoteAccess, offerManualStart: Boolean = fal
         val force = forceRequested
         takeoverRequested = false
         forceRequested = false
-        if (latestLocked) return@rememberLauncherForActivityResult
+        if (latestLocked) {
+            consentProblem = consentLocked
+            return@rememberLauncherForActivityResult
+        }
         pendingConsent = PendingVpnConsent(
             granted = result.resultCode == Activity.RESULT_OK,
             takeover = takeover,
@@ -246,16 +258,20 @@ internal fun ConsentAction(remote: RemoteAccess, offerManualStart: Boolean = fal
         val pending = pendingConsent ?: return@LaunchedEffect
         if (locked) {
             pendingConsent = null
+            consentProblem = consentLocked
             return@LaunchedEffect
         }
         // Wait for STARTED so a result delivered before onStart() is dropped if the app locks on return.
+        // LocalLocked also covers the inner auth/session LockGate when the viewer is temporarily blocked.
         lifecycle.withStarted {}
+        consentProblem = null
         consentUnavailable = !pending.granted
         remote.consentResult(pending.granted, pending.takeover, pending.force)
         pendingConsent = null
     }
 
     fun askForPermission(takeOver: Boolean = false, force: Boolean = false) {
+        consentProblem = null
         if (remote.otherVpnOn && !takeOver) {
             remote.check()
             return
@@ -319,6 +335,7 @@ internal fun ConsentAction(remote: RemoteAccess, offerManualStart: Boolean = fal
             actionLabel = stringResource(R.string.wg_start_anyway),
         )
     }
+    consentProblem?.let { ImportProblem(it) }
 }
 
 /** Why the picked file was not used. */
