@@ -12,15 +12,19 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -171,10 +175,17 @@ fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, image
             // The floating window is too small for controls; it has its own.
             if (inPip && canFloat && liveState == LiveState.PLAYING) return@Box
             val status = if (hasLive) liveState.label else R.string.status_stream_missing
-            // Landscape puts the back button top-left, so the status moves out of its way.
+            val fullControls = (landscape || expanded) && !inPip
+            // Fullscreen puts Back or Close top-left, so the status moves out of its way and clears system bars.
             val place = Modifier
-                .align(if (landscape) Alignment.TopEnd else Alignment.TopStart)
-                .then(if (landscape) Modifier.safeDrawingPadding() else Modifier)
+                .align(if (fullControls) Alignment.TopEnd else Alignment.TopStart)
+                .then(
+                    if (fullControls) {
+                        Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
+                    } else {
+                        Modifier
+                    },
+                )
             // TalkBack reads out each change of status, which otherwise only shows.
             if (hasLive && liveState.fallback && !inPip) {
                 RetryLivePill(stringResource(status), place.padding(4.dp)) { liveRetries++ }
@@ -183,7 +194,18 @@ fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, image
             }
             if (inPip) return@Box
             Row(
-                Modifier.align(Alignment.BottomEnd).padding(6.dp),
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .then(
+                        if (fullControls) {
+                            Modifier.windowInsetsPadding(
+                                WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+                            )
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .padding(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (hasLive) {

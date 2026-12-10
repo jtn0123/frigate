@@ -10,7 +10,9 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.github.takahirom.roborazzi.RoborazziOptions
@@ -104,6 +106,27 @@ class PlayerAndHeaderScreenshotTest {
                     compose.onAllNodes(hasContentDescription("Show two columns")).fetchSemanticsNodes().isNotEmpty()
             }
             compose.onNodeWithTag("cameras header").captureRoboImage(roborazziOptions = options)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w891dp-h411dp-land-xxhdpi")
+    fun landscapeCameraDetail() {
+        MockWebServer().use { server ->
+            server.start()
+            val vm = compose.showApp(server, temp.root, scope, content = { Phone(true) { FrigateTheme { App(it) } } }) { request ->
+                when (request.url.encodedPath) {
+                    "/api/fork/app/config" -> json(
+                        """{"cameras":{"driveway":{"friendly_name":"Driveway"}},"go2rtc":{"streams":{}}}""",
+                    )
+                    "/api/driveway/latest.jpg" -> MockResponse.Builder().body(Buffer().write(jpeg)).build()
+                    else -> null
+                }
+            }
+            compose.runOnIdle { vm.nav.openCamera("driveway") }
+            compose.awaitMain { vm.snapshots["driveway"].frame != null }
+            compose.onNodeWithContentDescription("Exit fullscreen").assertExists()
+            compose.onRoot().captureRoboImage(roborazziOptions = options)
         }
     }
 
