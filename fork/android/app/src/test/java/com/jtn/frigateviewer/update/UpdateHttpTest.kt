@@ -2,6 +2,7 @@ package com.jtn.frigateviewer.update
 
 import java.io.File
 import java.io.IOException
+import java.net.InetAddress
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
@@ -9,6 +10,9 @@ import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
+import okhttp3.OkHttpClient
+import okhttp3.tls.HandshakeCertificates
+import okhttp3.tls.HeldCertificate
 import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -27,6 +31,25 @@ class UpdateHttpTest {
             .bufferedReader()
             .use { it.readText() }
             .replace("__BASE__", baseUrl.trimEnd('/'))
+
+    private fun httpsFixture(): Pair<HandshakeCertificates, OkHttpClient> {
+        val localhost = InetAddress.getByName("127.0.0.1").canonicalHostName
+        val serverCert = HeldCertificate.Builder()
+            .addSubjectAlternativeName("localhost")
+            .addSubjectAlternativeName("127.0.0.1")
+            .addSubjectAlternativeName(localhost)
+            .build()
+        val serverCertificates = HandshakeCertificates.Builder()
+            .heldCertificate(serverCert)
+            .build()
+        val clientCertificates = HandshakeCertificates.Builder()
+            .addTrustedCertificate(serverCert.certificate)
+            .build()
+        val client = createUpdateHttpClient().newBuilder()
+            .sslSocketFactory(clientCertificates.sslSocketFactory(), clientCertificates.trustManager)
+            .build()
+        return serverCertificates to client
+    }
 
     @Test
     fun parsesFixtureAndIgnoresServerDraftPrereleaseAndNoManifestReleases() = runTest {
@@ -54,7 +77,7 @@ class UpdateHttpTest {
             server.start()
 
             val client = UpdateClient(
-                client = createUpdateHttpClient(),
+                baseClient = createUpdateHttpClient(),
                 repo = "jtn0123/frigate",
                 apiBaseUrl = server.url("/").toString(),
             )
@@ -71,9 +94,8 @@ class UpdateHttpTest {
             assertEquals(1024L, update.apkSize)
             assertEquals("Changes in 0.10.0:\n- In-app update check from GitHub\n- Playback polish", update.releaseNotes)
 
-            // Only the releases listing and the single eligible android-v0.10.0 manifest were requested.
             assertEquals(2, recordedRequests.size)
-            assertEquals("/repos/jtn0123/frigate/releases?per_page=30", recordedRequests[0].target)
+            assertEquals("/repos/jtn0123/frigate/releases?per_page=100", recordedRequests[0].target)
             recordedRequests.forEach { req ->
                 assertNull("Must not send cookies", req.headers["Cookie"])
                 assertNull("Must not send Authorization", req.headers["Authorization"])
@@ -100,18 +122,14 @@ class UpdateHttpTest {
             }
             server.start()
             val client = UpdateClient(
-                client = createUpdateHttpClient(),
+                baseClient = createUpdateHttpClient(),
                 repo = "jtn0123/frigate",
                 apiBaseUrl = server.url("/").toString(),
             )
 
-            // Already at versionCode 14 -> up to date.
             assertEquals(UpdateCheckResult.UpToDate, client.checkForUpdate(currentVersionCode = 14, deviceSdk = 34))
-            // Already newer than 14 -> up to date.
             assertEquals(UpdateCheckResult.UpToDate, client.checkForUpdate(currentVersionCode = 15, deviceSdk = 34))
-            // Device SDK 30 < minSdk 31 -> ignored / up to date.
             assertEquals(UpdateCheckResult.UpToDate, client.checkForUpdate(currentVersionCode = 13, deviceSdk = 30))
-            // Device SDK 31 == minSdk 31 and versionCode 14 > 13 -> available.
             assertTrue(client.checkForUpdate(currentVersionCode = 13, deviceSdk = 31) is UpdateCheckResult.Available)
         }
     }
@@ -170,6 +188,226 @@ class UpdateHttpTest {
     }
 
     @Test
+    fun failedManifestFetchReturnsFailedNotUpToDate() = runTest {
+        MockWebServer().use { server ->
+            server.start()
+            val base = server.url("/").toString().trimEnd('/')
+            val releasesJson = """
+                [
+                  {
+                    "tag_name": "android-v0.10.0",
+                    "draft": false,
+                    "prerelease": false,
+                    "body": "Notes",
+                    "assets": [
+                      {"name": "release.json", "browser_download_url": "$base/release.json", "size": 120},
+                      {"name": "app.apk", "browser_download_url": "$base/app.apk", "size": 500}
+                    ]
+                  }
+                ]
+            """.trimIndent()
+            server.enqueue(MockResponse.Builder().code(200).body(releasesJson).build())
+            server.enqueue(MockResponse.Builder().code(403).body("rate limited").build())
+            server.enqueue(MockResponse.Builder().code(200).body(releasesJson).build())
+            server.enqueue(MockResponse.Builder().code(500).body("server error").build())
+
+            val client = UpdateClient(createUpdateHttpClient(), "jtn0123/frigate", server.url("/").toString())
+            assertEquals(UpdateCheckResult.Failed(UpdateFailure.RATE_LIMITED), client.checkForUpdate(13, 34))
+            assertEquals(UpdateCheckResult.Failed(UpdateFailure.INVALID_RESPONSE), client.checkForUpdate(13, 34))
+        }
+    }
+
+    @Test
+    fun capsReleaseListAndManifestBodySizes() = runTest {
+        val sha = "a".repeat(64)
+        MockWebServer().use { server ->
+            server.start()
+            val base = server.url("/").toString().trimEnd('/')
+            // 1. Release list body larger than maxReleasesBytes.
+            server.enqueue(MockResponse.Builder().code(200).body("[${" ".repeat(300)}]").build())
+            // 2. Manifest rejected via declared asset.size > maxManifestBytes.
+            val oversizedDeclared = """
+                [
+                  {
+                    "tag_name": "android-v0.10.0",
+                    "draft": false,
+                    "prerelease": false,
+                    "assets": [
+                      {"name": "release.json", "browser_download_url": "$base/m.json", "size": 5000},
+                      {"name": "app.apk", "browser_download_url": "$base/app.apk", "size": 500}
+                    ]
+                  }
+                ]
+            """.trimIndent()
+            server.enqueue(MockResponse.Builder().code(200).body(oversizedDeclared).build())
+            // 3. Manifest declared small but streamed body exceeds maxManifestBytes.
+            val liedSize = """
+                [
+                  {
+                    "tag_name": "android-v0.10.0",
+                    "draft": false,
+                    "prerelease": false,
+                    "assets": [
+                      {"name": "release.json", "browser_download_url": "$base/m.json", "size": 50},
+                      {"name": "app.apk", "browser_download_url": "$base/app.apk", "size": 500}
+                    ]
+                  }
+                ]
+            """.trimIndent()
+            server.enqueue(MockResponse.Builder().code(200).body(liedSize).build())
+            val hugeManifest = """{"versionCode":14,"versionName":"0.10.0","apk":"app.apk","sha256":"$sha","minSdk":29,"pad":"${"x".repeat(
+                500,
+            )}"}"""
+            server.enqueue(MockResponse.Builder().code(200).body(hugeManifest).build())
+
+            val client = UpdateClient(
+                baseClient = createUpdateHttpClient(),
+                repo = "jtn0123/frigate",
+                apiBaseUrl = server.url("/").toString(),
+                maxReleasesBytes = 256,
+                maxManifestBytes = 256,
+            )
+            assertEquals(UpdateCheckResult.Failed(UpdateFailure.INVALID_RESPONSE), client.checkForUpdate(13, 34))
+
+            val clientForManifest = UpdateClient(
+                baseClient = createUpdateHttpClient(),
+                repo = "jtn0123/frigate",
+                apiBaseUrl = server.url("/").toString(),
+                maxManifestBytes = 256,
+            )
+            assertEquals(UpdateCheckResult.Failed(UpdateFailure.INVALID_RESPONSE), clientForManifest.checkForUpdate(13, 34))
+            assertEquals(UpdateCheckResult.Failed(UpdateFailure.INVALID_RESPONSE), clientForManifest.checkForUpdate(13, 34))
+        }
+    }
+
+    @Test
+    fun httpsModeRejectsHttpUrlsAndUntrustedHostsForManifestAndApk() = runTest {
+        val (serverCerts, httpsClient) = httpsFixture()
+        val sha = "e".repeat(64)
+        val manifest = """{"versionCode":14,"versionName":"0.10.0","apk":"app.apk","sha256":"$sha","minSdk":29}"""
+
+        MockWebServer().use { server ->
+            server.useHttps(serverCerts.sslSocketFactory())
+            server.start()
+            val httpsBase = server.url("/").toString().trimEnd('/')
+            val httpBase = httpsBase.replaceFirst("https://", "http://")
+
+            fun releasesBody(manifestUrl: String, apkUrl: String) = """
+                [
+                  {
+                    "tag_name": "android-v0.10.0",
+                    "draft": false,
+                    "prerelease": false,
+                    "assets": [
+                      {"name": "release.json", "browser_download_url": "$manifestUrl", "size": 100},
+                      {"name": "app.apk", "browser_download_url": "$apkUrl", "size": 500}
+                    ]
+                  }
+                ]
+            """.trimIndent()
+
+            // 1. HTTP manifest URL rejected under HTTPS API base.
+            server.enqueue(MockResponse.Builder().code(200).body(releasesBody("$httpBase/m.json", "$httpsBase/app.apk")).build())
+            // 2. Untrusted manifest host rejected.
+            server.enqueue(
+                MockResponse.Builder().code(200).body(releasesBody("https://evil.example/m.json", "$httpsBase/app.apk")).build(),
+            )
+            // 3. HTTP APK URL rejected under HTTPS API base.
+            server.enqueue(MockResponse.Builder().code(200).body(releasesBody("$httpsBase/m.json", "$httpBase/app.apk")).build())
+            server.enqueue(MockResponse.Builder().code(200).body(manifest).build())
+            // 4. Untrusted APK host rejected.
+            server.enqueue(
+                MockResponse.Builder().code(200).body(releasesBody("$httpsBase/m.json", "https://evil.example/app.apk")).build(),
+            )
+            server.enqueue(MockResponse.Builder().code(200).body(manifest).build())
+            // 5. Trusted HTTPS manifest and APK URLs accepted.
+            server.enqueue(MockResponse.Builder().code(200).body(releasesBody("$httpsBase/m.json", "$httpsBase/app.apk")).build())
+            server.enqueue(MockResponse.Builder().code(200).body(manifest).build())
+
+            val client = UpdateClient(httpsClient, "jtn0123/frigate", httpsBase)
+            assertEquals(UpdateCheckResult.Failed(UpdateFailure.INVALID_RESPONSE), client.checkForUpdate(13, 34))
+            assertEquals(UpdateCheckResult.Failed(UpdateFailure.INVALID_RESPONSE), client.checkForUpdate(13, 34))
+            assertEquals(UpdateCheckResult.Failed(UpdateFailure.INVALID_RESPONSE), client.checkForUpdate(13, 34))
+            assertEquals(UpdateCheckResult.Failed(UpdateFailure.INVALID_RESPONSE), client.checkForUpdate(13, 34))
+            assertTrue(client.checkForUpdate(13, 34) is UpdateCheckResult.Available)
+        }
+    }
+
+    @Test
+    fun rejectsHttpsToHttpRedirectAndUntrustedRedirectHost() = runTest {
+        val (serverCerts, httpsClient) = httpsFixture()
+        val payload = "signed-apk".toByteArray()
+
+        MockWebServer().use { httpTarget ->
+            httpTarget.enqueue(MockResponse.Builder().code(200).body(Buffer().write(payload)).build())
+            httpTarget.start()
+
+            MockWebServer().use { httpsServer ->
+                httpsServer.useHttps(serverCerts.sslSocketFactory())
+                // 1. HTTPS -> HTTP downgrade redirect must be blocked (followSslRedirects=false).
+                httpsServer.enqueue(
+                    MockResponse.Builder().code(302).addHeader("Location", httpTarget.url("/downgrade.apk").toString()).build(),
+                )
+                // 2. HTTPS redirect to untrusted host must be rejected by UpdateHostGuard.
+                httpsServer.enqueue(
+                    MockResponse.Builder().code(302).addHeader("Location", "https://evil.example/app.apk").build(),
+                )
+                // 3. HTTPS redirect within allowed host succeeds.
+                httpsServer.enqueue(
+                    MockResponse.Builder().code(302).addHeader("Location", "/final.apk").build(),
+                )
+                httpsServer.enqueue(MockResponse.Builder().code(200).body(Buffer().write(payload)).build())
+                httpsServer.start()
+
+                val base = httpsServer.url("/").toString()
+                val client = UpdateClient(httpsClient, "jtn0123/frigate", base)
+                val update = AvailableUpdate(
+                    tagName = "android-v0.10.0",
+                    versionCode = 14,
+                    versionName = "0.10.0",
+                    minSdk = 29,
+                    apkName = "app.apk",
+                    apkUrl = httpsServer.url("/start.apk").toString(),
+                    apkSize = payload.size.toLong(),
+                    sha256 = sha256Hex(payload),
+                    releaseNotes = "",
+                )
+
+                val dest1 = File(temp.root, "downgrade.apk")
+                try {
+                    client.downloadApk(update, dest1) { _, _ -> }
+                    fail("Expected IOException on HTTPS->HTTP redirect")
+                } catch (_: IOException) {
+                    assertFalse(dest1.exists())
+                }
+                assertEquals("HTTP redirect target must never be contacted", 0, httpTarget.requestCount)
+
+                val dest2 = File(temp.root, "untrusted-host.apk")
+                try {
+                    client.downloadApk(update, dest2) { _, _ -> }
+                    fail("Expected IOException on untrusted redirect host")
+                } catch (_: IOException) {
+                    assertFalse(dest2.exists())
+                }
+
+                val dest3 = File(temp.root, "allowed-redirect.apk")
+                client.downloadApk(update, dest3) { _, _ -> }
+                assertTrue(dest3.isFile)
+                assertEquals(payload.size.toLong(), dest3.length())
+            }
+        }
+    }
+
+    @Test
+    fun defaultAssetHostsPinGithubDomainsInProduction() {
+        assertEquals(
+            setOf("github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"),
+            UpdateClient.defaultAssetHosts("https://api.github.com"),
+        )
+        assertEquals(setOf("127.0.0.1"), UpdateClient.defaultAssetHosts("http://127.0.0.1:8080"))
+    }
+
+    @Test
     fun mapsHttpErrorsAndMalformedResponses() = runTest {
         MockWebServer().use { server ->
             server.enqueue(MockResponse.Builder().code(403).body("rate limited").build())
@@ -200,25 +438,29 @@ class UpdateHttpTest {
     }
 
     @Test
-    fun sanitizesAndCapsReleaseNotes() {
+    fun sanitizesAndCapsReleaseNotesBeforeRegexEvaluation() {
         assertEquals("", UpdateClient.sanitizeReleaseNotes(null))
         assertEquals("", UpdateClient.sanitizeReleaseNotes("   "))
         assertEquals(
             "Fixed bug in Viewer\nLine two",
             UpdateClient.sanitizeReleaseNotes("Fixed <b>bug</b> in [Viewer](https://example.test)\r\nLine two"),
         )
-        val longText = "a".repeat(200)
+        val longText = "[".repeat(10_000)
         val capped = UpdateClient.sanitizeReleaseNotes(longText, maxChars = 50)
         assertEquals(51, capped.length)
         assertTrue(capped.endsWith("…"))
     }
 
     @Test
-    fun downloadsApkReportsProgressAndCleansUpOnErrorOrCancellation() = runTest {
+    fun downloadsApkReportsProgressAndRejectsOversizedApk() = runTest {
         val payload = ByteArray(128 * 1024) { (it % 251).toByte() }
         MockWebServer().use { server ->
             server.enqueue(MockResponse.Builder().code(200).body(Buffer().write(payload)).build())
             server.enqueue(MockResponse.Builder().code(502).body("bad gateway").build())
+            // Oversized by Content-Length.
+            server.enqueue(MockResponse.Builder().code(200).body(Buffer().write(ByteArray(2048))).build())
+            // Oversized by streamed chunked body (no Content-Length).
+            server.enqueue(MockResponse.Builder().code(200).chunkedBody(Buffer().write(ByteArray(2048)), 256).build())
             server.start()
 
             val client = UpdateClient(createUpdateHttpClient(), "jtn0123/frigate", server.url("/").toString())
@@ -243,13 +485,30 @@ class UpdateHttpTest {
             assertEquals(payload.size.toLong(), destination.length())
             assertEquals(payload.size.toLong(), progress.last().first)
 
-            // Failed download deletes partial file.
             val failedDest = File(temp.root, "updates/failed.apk")
             try {
                 client.downloadApk(update, failedDest) { _, _ -> }
                 fail("Expected IOException")
             } catch (_: IOException) {
                 assertFalse(failedDest.exists())
+            }
+
+            // Cap at 1024 bytes and test both header and streamed enforcement.
+            val cappedClient = UpdateClient(
+                baseClient = createUpdateHttpClient(),
+                repo = "jtn0123/frigate",
+                apiBaseUrl = server.url("/").toString(),
+                maxApkBytes = 1024L,
+            )
+            val smallClaim = update.copy(apkSize = 512L)
+            for (name in listOf("oversized-header.apk", "oversized-stream.apk")) {
+                val dest = File(temp.root, "updates/$name")
+                try {
+                    cappedClient.downloadApk(smallClaim, dest) { _, _ -> }
+                    fail("Expected IOException for $name")
+                } catch (_: IOException) {
+                    assertFalse("$name must be deleted on size cap", dest.exists())
+                }
             }
         }
     }
@@ -263,7 +522,7 @@ class UpdateHttpTest {
             versionName = "0.10.0",
             minSdk = 29,
             apkName = "app.apk",
-            apkUrl = "http://insecure.example/app.apk",
+            apkUrl = "http://github.com/jtn0123/frigate/releases/download/android-v0.10.0/app.apk",
             apkSize = 100L,
             sha256 = "a".repeat(64),
             releaseNotes = "",

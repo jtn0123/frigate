@@ -86,11 +86,11 @@ class UpdateScreenshotTest {
 
                 override fun canRequestPackageInstalls(): Boolean = true
 
-                override fun install(apkFile: File): Int = 1
+                override fun install(apkFile: File, expectedSha256: String): Int = 1
 
                 override fun abandonSession(sessionId: Int) = Unit
 
-                override fun cleanupOldDownloads() = Unit
+                override fun cleanupOldDownloads(keep: File?) = Unit
             },
             enabled = true,
             currentVersionCode = 13,

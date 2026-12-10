@@ -17,8 +17,11 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -54,6 +57,7 @@ class AppUpdater internal constructor(
     var checkError by mutableStateOf<UiText?>(null)
         private set
 
+    @Volatile
     private var locked = false
     private var lastCheckMs: Long = 0L
     private var loadedFromStore = preferences == null
@@ -106,7 +110,7 @@ class AppUpdater internal constructor(
         installs.abortIfActive(markLockedError = true)
     }
 
-    /** Runs a quiet update check if at least 24 hours have passed since the last successful check. */
+    /** Runs a quiet update check if at least 24 hours have passed since the last automatic check attempt. */
     fun checkIfDue(): Job? {
         if (!enabled || locked || checkJob?.isActive == true) return null
         val seq = ++checkSequence
@@ -160,7 +164,14 @@ class AppUpdater internal constructor(
                 preferences?.saveCheck(now, null)
             }
             is UpdateCheckResult.Failed -> {
-                if (manual) checkError = result.reason.toUiText()
+                if (manual) {
+                    checkError = result.reason.toUiText()
+                } else {
+                    // Throttle failed automatic checks too so offline/403 states do not retry every foreground.
+                    val now = clock()
+                    lastCheckMs = now
+                    preferences?.saveAttemptTime(now)
+                }
             }
         }
     }
@@ -189,7 +200,10 @@ class AppUpdater internal constructor(
             return AppUpdater(
                 scope = scope,
                 preferences = store.updates,
-                client = UpdateClient(repo = BuildConfig.UPDATE_GITHUB_REPO),
+                client = UpdateClient(
+                    repo = BuildConfig.UPDATE_GITHUB_REPO,
+                    apiBaseUrl = BuildConfig.UPDATE_API_BASE_URL,
+                ),
                 verifier = ApkVerifier(AndroidApkInspector(appContext)),
                 installer = AndroidApkInstaller(appContext),
                 enabled = enabled,
@@ -218,6 +232,9 @@ internal class UpdateInstallRunner(
     private var downloadJob: Job? = null
     private var activeSessionId: Int? = null
 
+    @Volatile
+    private var activeApkFile: File? = null
+
     fun start(update: AvailableUpdate?): Job? {
         if (isLocked()) {
             state = UpdateInstallState.Error(uiText(R.string.update_locked_blocked))
@@ -235,29 +252,38 @@ internal class UpdateInstallRunner(
     }
 
     private suspend fun runPipeline(update: AvailableUpdate) {
-        val apkFile = File(installer.updatesDir, "${update.versionCode}-${update.apkName}")
+        var apkFile: File? = null
         var installingPhase = false
         try {
-            withContext(io) { installer.cleanupOldDownloads() }
+            apkFile = withContext(io) {
+                installer.updatesDir.mkdirs()
+                val file = File.createTempFile("update-${update.versionCode}-", ".apk", installer.updatesDir)
+                activeApkFile = file
+                installer.cleanupOldDownloads(keep = file)
+                file
+            }
             state = UpdateInstallState.Downloading(0L, update.apkSize)
             client.downloadApk(update, apkFile) { downloaded, total ->
                 if (!isLocked()) state = UpdateInstallState.Downloading(downloaded, total)
             }
-            if (verifyAndCommit(update, apkFile) { installingPhase = true }) {
-                withContext(io) { apkFile.delete() }
-            }
+            verifyAndCommit(update, apkFile) { installingPhase = true }
         } catch (cancelled: CancellationException) {
-            withContext(io) { apkFile.delete() }
+            withContext(NonCancellable + io) { apkFile?.delete() }
             throw cancelled
         } catch (_: IOException) {
-            withContext(io) { apkFile.delete() }
+            withContext(NonCancellable + io) { apkFile?.delete() }
             if (!isLocked()) {
                 val resId = if (installingPhase) R.string.update_error_install else R.string.update_error_download
                 state = UpdateInstallState.Error(uiText(resId))
             }
         } catch (_: SecurityException) {
-            withContext(io) { apkFile.delete() }
+            withContext(NonCancellable + io) { apkFile?.delete() }
             if (!isLocked()) state = UpdateInstallState.Error(uiText(R.string.update_error_install))
+        } catch (_: IllegalStateException) {
+            withContext(NonCancellable + io) { apkFile?.delete() }
+            if (!isLocked()) state = UpdateInstallState.Error(uiText(R.string.update_error_install))
+        } finally {
+            if (activeApkFile == apkFile) activeApkFile = null
         }
     }
 
@@ -265,35 +291,44 @@ internal class UpdateInstallRunner(
         update: AvailableUpdate,
         apkFile: File,
         onInstalling: () -> Unit,
-    ): Boolean {
+    ) {
         if (isLocked()) {
-            withContext(io) { apkFile.delete() }
+            withContext(NonCancellable + io) { apkFile.delete() }
             state = UpdateInstallState.Error(uiText(R.string.update_locked_blocked))
-            return false
+            return
         }
         state = UpdateInstallState.Verifying
         val verification = withContext(io) {
             verifier.verify(apkFile, update.sha256, expectedPackageName, currentVersionCode)
         }
         if (verification is ApkVerificationResult.Rejected || isLocked()) {
-            withContext(io) { apkFile.delete() }
+            withContext(NonCancellable + io) { apkFile.delete() }
             state = if (isLocked()) {
                 UpdateInstallState.Error(uiText(R.string.update_locked_blocked))
             } else {
                 UpdateInstallState.Error((verification as ApkVerificationResult.Rejected).reason.toUiText())
             }
-            return false
+            return
         }
         onInstalling()
         state = UpdateInstallState.Installing
-        val sessionId = withContext(io) { installer.install(apkFile) }
-        if (isLocked()) {
-            withContext(io) { installer.abandonSession(sessionId) }
+        // Keep session creation, commit, cleanup, and lock-triggered abandonment atomic across cancellation.
+        val parentJob = currentCoroutineContext().job
+        val committedId = withContext(NonCancellable + io) {
+            val id = installer.install(apkFile, update.sha256)
+            apkFile.delete()
+            if (isLocked() || !parentJob.isActive) {
+                installer.abandonSession(id)
+                null
+            } else {
+                id
+            }
+        }
+        if (committedId == null) {
             state = UpdateInstallState.Error(uiText(R.string.update_locked_blocked))
         } else {
-            activeSessionId = sessionId
+            activeSessionId = committedId
         }
-        return true
     }
 
     fun abortIfActive(markLockedError: Boolean) {
@@ -325,29 +360,33 @@ internal class UpdateInstallRunner(
     }
 
     fun handleEvent(event: InstallStatusEvent) {
-        val expected = activeSessionId
-        if (expected != null && event.sessionId() != expected) return
+        val eventSessionId = event.sessionId()
         if (isLocked()) {
+            if (eventSessionId >= 0) {
+                scope.launch(io) { installer.abandonSession(eventSessionId) }
+            }
             abort(markLockedError = true)
             return
         }
+        val expected = activeSessionId
+        if (expected == null || eventSessionId != expected) return
         when (event) {
             is InstallStatusEvent.PendingUserAction -> {
-                state = UpdateInstallState.PendingConfirmation(event.sessionId, event.confirmIntent)
+                state = UpdateInstallState.PendingConfirmation(eventSessionId, event.confirmIntent)
             }
             is InstallStatusEvent.Success -> {
                 activeSessionId = null
-                scope.launch(io) { installer.cleanupOldDownloads() }
+                scope.launch(io) { installer.cleanupOldDownloads(keep = activeApkFile) }
                 state = UpdateInstallState.Installed
             }
             is InstallStatusEvent.Aborted -> {
                 activeSessionId = null
-                scope.launch(io) { installer.cleanupOldDownloads() }
+                scope.launch(io) { installer.cleanupOldDownloads(keep = activeApkFile) }
                 state = UpdateInstallState.Idle
             }
             is InstallStatusEvent.Failed -> {
                 activeSessionId = null
-                scope.launch(io) { installer.cleanupOldDownloads() }
+                scope.launch(io) { installer.cleanupOldDownloads(keep = activeApkFile) }
                 state = UpdateInstallState.Error(event.message)
             }
         }
@@ -368,7 +407,7 @@ internal class UpdateInstallRunner(
         activeSessionId = null
         scope.launch(io) {
             if (sessionId != null) installer.abandonSession(sessionId)
-            installer.cleanupOldDownloads()
+            installer.cleanupOldDownloads(keep = activeApkFile)
         }
         state = if (markLockedError) UpdateInstallState.Error(uiText(R.string.update_locked_blocked)) else UpdateInstallState.Idle
     }

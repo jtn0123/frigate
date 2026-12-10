@@ -29,6 +29,7 @@ android {
         versionCode = 14
         versionName = "0.10.0"
         buildConfigField("String", "UPDATE_GITHUB_REPO", "\"jtn0123/frigate\"")
+        buildConfigField("String", "UPDATE_API_BASE_URL", "\"https://api.github.com\"")
         buildConfigField("boolean", "UPDATES_ENABLED", "false")
     }
 

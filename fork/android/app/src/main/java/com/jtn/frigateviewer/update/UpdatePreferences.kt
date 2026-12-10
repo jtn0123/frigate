@@ -35,6 +35,11 @@ internal class UpdatePreferences(
         }
     }
 
+    /** Records an automatic check attempt timestamp without altering any stored update. */
+    suspend fun saveAttemptTime(checkedAtMs: Long) {
+        dataStore.edit { p -> p[lastCheckKey] = checkedAtMs }
+    }
+
     suspend fun clearAvailable() {
         dataStore.edit { p -> p.remove(availableKey) }
     }

@@ -98,7 +98,7 @@ class UpdateSettingsTest {
 
         override fun canRequestPackageInstalls(): Boolean = permitted
 
-        override fun install(apkFile: File): Int {
+        override fun install(apkFile: File, expectedSha256: String): Int {
             installed += apkFile
             return 77
         }
@@ -107,8 +107,11 @@ class UpdateSettingsTest {
             abandoned += sessionId
         }
 
-        override fun cleanupOldDownloads() {
-            updatesDir.listFiles()?.forEach { it.delete() }
+        override fun cleanupOldDownloads(keep: File?) {
+            val keepPath = keep?.canonicalPath
+            updatesDir.listFiles()?.forEach { file ->
+                if (keepPath == null || file.canonicalPath != keepPath) file.delete()
+            }
         }
     }
 
@@ -329,6 +332,52 @@ class UpdateSettingsTest {
             runBlocking { events.emit(InstallStatusEvent.PendingUserAction(77, confirm)) }
             compose.awaitMain(what = "confirmation intent launched") { registry.launched.size == 1 }
             assertEquals("android.content.pm.action.CONFIRM_INSTALL", registry.launched.single().second.action)
+        }
+    }
+
+    @Test
+    fun pendingConfirmationWhileLockedDoesNotLaunchConfirmIntent() {
+        val cert = "d".repeat(64)
+        val events = MutableSharedFlow<InstallStatusEvent>(extraBufferCapacity = 4)
+        startGithubServer().use { server ->
+            val installer = FakeInstaller(File(temp.root, "locked-confirm-updates"), permitted = true)
+            val updater = AppUpdater(
+                scope = scope,
+                preferences = null,
+                client = UpdateClient(createUpdateHttpClient(), "jtn0123/frigate", server.url("/").toString()),
+                verifier = ApkVerifier(
+                    object : ApkInspector {
+                        override fun inspectArchive(apkFile: File) = ApkMetadata("com.jtn.frigateviewer", 14L, setOf(cert))
+
+                        override fun inspectInstalled() = ApkMetadata("com.jtn.frigateviewer", 13L, setOf(cert))
+                    },
+                ),
+                installer = installer,
+                enabled = true,
+                currentVersionCode = 13,
+                currentVersionName = "0.9.0",
+                deviceSdk = 34,
+                installEvents = events,
+            )
+            runBlocking {
+                updater.checkNow()?.join()
+                updater.startInstall()?.join()
+                // Deliver PendingUserAction while unlocked so PendingConfirmation is queued, before mounting UI while locked.
+                events.emit(InstallStatusEvent.PendingUserAction(77, Intent("android.content.pm.action.CONFIRM_INSTALL")))
+            }
+            val deadline = System.nanoTime() + 5_000_000_000L
+            while (updater.installState !is UpdateInstallState.PendingConfirmation && System.nanoTime() < deadline) {
+                Thread.sleep(10)
+            }
+            assertTrue(updater.installState is UpdateInstallState.PendingConfirmation)
+
+            val registry = CapturingRegistry()
+            val owner = FakeLifecycleOwner()
+            mountLockAwareUpdateSettings(updater, registry, owner) { true }
+            compose.waitForIdle()
+
+            assertTrue("Locked UI must not launch confirmation intent", registry.launched.isEmpty())
+            assertTrue("Locked UI must abandon session 77", installer.abandoned.contains(77))
         }
     }
 

@@ -184,6 +184,16 @@ class ApkVerifierTest {
             setOf(sha256Hex(sigBytes), sha256Hex(certTwo.encoded)),
             AndroidApkInspector.extractCertDigests(multiInfo),
         )
+        // Fallback to signingCertificateHistory when apkContentsSigners is empty/null.
+        val historyOnlyInfo = SigningInfo().also { info ->
+            val shadow = Shadow.extract<ShadowSigningInfo>(info)
+            shadow.setSignatures(emptyArray())
+            shadow.setPastSigningCertificates(arrayOf(sig, Signature(certTwo.encoded)))
+        }
+        assertEquals(
+            setOf(sha256Hex(sigBytes), sha256Hex(certTwo.encoded)),
+            AndroidApkInspector.extractCertDigests(historyOnlyInfo),
+        )
         assertNull(AndroidApkInspector.extractCertDigests(null))
     }
 

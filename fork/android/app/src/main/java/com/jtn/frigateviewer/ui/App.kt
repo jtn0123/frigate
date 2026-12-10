@@ -80,6 +80,10 @@ import okhttp3.OkHttpClient
 fun App(vm: AppViewModel, updater: AppUpdater? = null) {
     // The 12/24-hour setting can change while the app is away, so it is read again on each return.
     val context = LocalContext.current
+    val appLocked = LocalLocked.current || vm.locked || (vm.session != null && !vm.authState.allowsViewer)
+    LaunchedEffect(updater, appLocked) {
+        updater?.onLockChanged(appLocked)
+    }
     LifecycleStartEffect(context) {
         use24HourClock = DateFormat.is24HourFormat(context)
         vm.foreground(true)
@@ -179,9 +183,6 @@ private fun SignedIn(vm: AppViewModel, session: Session, updater: AppUpdater?) {
         if (reportCameraOutage) vm.remoteAccess?.outage?.reportUnreachable()
     }
     val locked = LocalLocked.current
-    LaunchedEffect(updater, locked) {
-        updater?.onLockChanged(locked)
-    }
     LaunchedEffect(updater, locked) {
         if (updater != null && !locked) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
