@@ -184,6 +184,96 @@ class SystemBarInsetsTest {
         )
     }
 
+    @Test
+    @Config(qualifiers = "w891dp-h411dp-land-xxhdpi")
+    fun pillarboxedLandscapeLiveControlsAreNotDoublePaddedBySystemBars() {
+        // Standard 16:9 camera on a 20:9 landscape screen has ~80 dp pillarboxes on each side.
+        val standardConfig =
+            """{"cameras":{"driveway":{"friendly_name":"Driveway","detect":{"width":1920,"height":1080}}},"go2rtc":{"streams":{}}}"""
+        val vm = compose.showApp(serverRule.server, temp.root, scope, content = { Phone(true) { FrigateTheme { App(it) } } }) { request ->
+            when (request.url.encodedPath) {
+                "/api/fork/app/config" -> json(standardConfig)
+                "/api/driveway/latest.jpg" -> drivewayResponse()
+                else -> null
+            }
+        }
+        compose.runOnIdle { vm.nav.openCamera("driveway") }
+        compose.onNodeWithContentDescription("Exit fullscreen").assertIsDisplayed()
+
+        val navRight = 108
+        val navBottom = 96
+        val statusTop = 72
+        dispatchInsets(statusTop = statusTop, navBottom = navBottom, navRight = navRight)
+
+        val window = compose.onRoot().fetchSemanticsNode().boundsInRoot
+        val videoBounds = compose.onNodeWithContentDescription("Snapshot of Driveway").fetchSemanticsNode().boundsInRoot
+        val exitBounds = compose.onNodeWithContentDescription("Exit fullscreen").fetchSemanticsNode().boundsInRoot
+        val statusBounds = compose.onNodeWithText("Snapshot · No live stream configured").fetchSemanticsNode().boundsInRoot
+        val density = compose.density.density
+
+        // Controls sit on the full-screen layer padded once from the window edge, not pushed inward from the pillarboxed video edge.
+        assertTrue("16:9 video must be pillarboxed in 20:9 landscape", videoBounds.right < window.right - navRight)
+        val expectedMaxRight = window.right - navRight
+        val expectedMinRight = maxOf(videoBounds.right, expectedMaxRight - 24f * density)
+        assertTrue(
+            "Exit fullscreen (${exitBounds.right}) must clear right bar ($expectedMaxRight) without double-padding past $expectedMinRight",
+            exitBounds.right in expectedMinRight..expectedMaxRight,
+        )
+        assertTrue(
+            "Exit fullscreen (${exitBounds.bottom}) must clear bottom bar (${window.bottom - navBottom})",
+            exitBounds.bottom <= window.bottom - navBottom,
+        )
+        assertTrue(
+            "Status pill (${statusBounds.right}) must clear right bar ($expectedMaxRight) without double-padding past $expectedMinRight",
+            statusBounds.right in expectedMinRight..expectedMaxRight,
+        )
+        assertTrue(
+            "Status pill (${statusBounds.top}) must clear top bar ($statusTop)",
+            statusBounds.top >= statusTop,
+        )
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-xxhdpi")
+    fun letterboxedExpandedPortraitControlsStayAtScreenSafeEdgesInsteadOfInsideVideoBand() {
+        // 16:9 camera expanded in portrait leaves large black letterboxes above and below the video.
+        val standardConfig =
+            """{"cameras":{"driveway":{"friendly_name":"Driveway","detect":{"width":1920,"height":1080}}},"go2rtc":{"streams":{}}}"""
+        val vm = compose.showApp(serverRule.server, temp.root, scope, content = { Phone(false) { FrigateTheme { App(it) } } }) { request ->
+            when (request.url.encodedPath) {
+                "/api/fork/app/config" -> json(standardConfig)
+                "/api/driveway/latest.jpg" -> drivewayResponse()
+                else -> null
+            }
+        }
+        compose.runOnIdle { vm.nav.openCamera("driveway") }
+        compose.onNodeWithContentDescription("Snapshot of Driveway").performClick()
+        compose.onNodeWithContentDescription("Close").assertIsDisplayed()
+
+        val statusTop = 90
+        val navBottom = 110
+        dispatchInsets(statusTop = statusTop, navBottom = navBottom)
+
+        val window = compose.onRoot().fetchSemanticsNode().boundsInRoot
+        val videoBounds = compose.onNodeWithContentDescription("Snapshot of Driveway").fetchSemanticsNode().boundsInRoot
+        val statusBounds = compose.onNodeWithText("Snapshot · No live stream configured").fetchSemanticsNode().boundsInRoot
+        val fullscreenBounds = compose.onNodeWithContentDescription("Fullscreen").fetchSemanticsNode().boundsInRoot
+
+        assertTrue("Status pill (${statusBounds.top}) must clear status bar ($statusTop)", statusBounds.top >= statusTop)
+        assertTrue(
+            "Status pill (${statusBounds.bottom}) must sit in top letterbox above video (${videoBounds.top}), not pushed inside video",
+            statusBounds.bottom <= videoBounds.top,
+        )
+        assertTrue(
+            "Bottom controls (${fullscreenBounds.bottom}) must clear navigation bar (${window.bottom - navBottom})",
+            fullscreenBounds.bottom <= window.bottom - navBottom,
+        )
+        assertTrue(
+            "Bottom controls (${fullscreenBounds.top}) must sit in bottom letterbox below video (${videoBounds.bottom})",
+            fullscreenBounds.top >= videoBounds.bottom,
+        )
+    }
+
     private fun dispatchInsets(
         statusTop: Int = 0,
         navBottom: Int = 0,

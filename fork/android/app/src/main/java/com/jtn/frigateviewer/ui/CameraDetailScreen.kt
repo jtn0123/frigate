@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -130,6 +131,63 @@ fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, image
         onDispose { pip?.offer(null) }
     }
 
+    val fullControls = (landscape || expanded) && !inPip
+    val statusOverlay: @Composable BoxScope.(Boolean) -> Unit = { fullscreen ->
+        val status = if (hasLive) liveState.label else R.string.status_stream_missing
+        // Fullscreen puts Back or Close top-left, so the status moves out of its way and clears system bars.
+        val place = Modifier
+            .align(if (fullscreen) Alignment.TopEnd else Alignment.TopStart)
+            .then(
+                if (fullscreen) {
+                    Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
+                } else {
+                    Modifier
+                },
+            )
+        // TalkBack reads out each change of status, which otherwise only shows.
+        if (hasLive && liveState.fallback && !inPip) {
+            RetryLivePill(stringResource(status), place.padding(4.dp)) { liveRetries++ }
+        } else {
+            LivePill(stringResource(status), live = status == R.string.cam_status_live, place.padding(10.dp), announce = announceStatus)
+        }
+    }
+    val bottomControls: @Composable BoxScope.(Boolean) -> Unit = { fullscreen ->
+        Row(
+            Modifier
+                .align(Alignment.BottomEnd)
+                .then(
+                    if (fullscreen) {
+                        Modifier.windowInsetsPadding(
+                            WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
+                        )
+                    } else {
+                        Modifier
+                    },
+                )
+                .padding(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (hasLive) {
+                OverlayIconButton(
+                    if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                    stringResource(if (muted) R.string.cam_unmute else R.string.cam_mute),
+                    state = stringResource(if (muted) R.string.cam_muted else R.string.cam_sound_on),
+                ) { muted = !muted }
+            }
+            // Fullscreen has no header, so its settings and the motor are here.
+            if (landscape && hasSettings) {
+                OverlayIconButton(Icons.Outlined.Tune, stringResource(R.string.cam_settings)) { showSettings = true }
+            }
+            pip?.takeIf { canFloat && it.supported }?.let { window ->
+                OverlayIconButton(Icons.Filled.PictureInPictureAlt, stringResource(R.string.cam_picture_in_picture)) { window.enter() }
+            }
+            OverlayIconButton(
+                if (landscape) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                stringResource(if (landscape) R.string.cam_exit_fullscreen else R.string.cam_fullscreen),
+            ) { setFullscreen(!landscape) }
+        }
+    }
+
     val videoContent: @Composable (Modifier) -> Unit = { modifier ->
         Box(
             modifier
@@ -174,58 +232,10 @@ fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, image
             }
             // The floating window is too small for controls; it has its own.
             if (inPip && canFloat && liveState == LiveState.PLAYING) return@Box
-            val status = if (hasLive) liveState.label else R.string.status_stream_missing
-            val fullControls = (landscape || expanded) && !inPip
-            // Fullscreen puts Back or Close top-left, so the status moves out of its way and clears system bars.
-            val place = Modifier
-                .align(if (fullControls) Alignment.TopEnd else Alignment.TopStart)
-                .then(
-                    if (fullControls) {
-                        Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
-                    } else {
-                        Modifier
-                    },
-                )
-            // TalkBack reads out each change of status, which otherwise only shows.
-            if (hasLive && liveState.fallback && !inPip) {
-                RetryLivePill(stringResource(status), place.padding(4.dp)) { liveRetries++ }
-            } else {
-                LivePill(stringResource(status), live = status == R.string.cam_status_live, place.padding(10.dp), announce = announceStatus)
-            }
-            if (inPip) return@Box
-            Row(
-                Modifier
-                    .align(Alignment.BottomEnd)
-                    .then(
-                        if (fullControls) {
-                            Modifier.windowInsetsPadding(
-                                WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom),
-                            )
-                        } else {
-                            Modifier
-                        },
-                    )
-                    .padding(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (hasLive) {
-                    OverlayIconButton(
-                        if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-                        stringResource(if (muted) R.string.cam_unmute else R.string.cam_mute),
-                        state = stringResource(if (muted) R.string.cam_muted else R.string.cam_sound_on),
-                    ) { muted = !muted }
-                }
-                // Fullscreen has no header, so its settings and the motor are here.
-                if (landscape && hasSettings) {
-                    OverlayIconButton(Icons.Outlined.Tune, stringResource(R.string.cam_settings)) { showSettings = true }
-                }
-                pip?.takeIf { canFloat && it.supported }?.let { window ->
-                    OverlayIconButton(Icons.Filled.PictureInPictureAlt, stringResource(R.string.cam_picture_in_picture)) { window.enter() }
-                }
-                OverlayIconButton(
-                    if (landscape) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
-                    stringResource(if (landscape) R.string.cam_exit_fullscreen else R.string.cam_fullscreen),
-                ) { setFullscreen(!landscape) }
+            // Fullscreen controls live on the full-screen BoxWithConstraints layer so insets are never double-applied.
+            if (!fullControls) {
+                statusOverlay(false)
+                if (!inPip) bottomControls(false)
             }
         }
     }
@@ -283,6 +293,10 @@ fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, image
                 Box(Modifier.align(Alignment.TopStart).safeDrawingPadding().padding(4.dp)) {
                     OverlayIconButton(Icons.Filled.Close, stringResource(R.string.cam_close)) { expanded = false }
                 }
+            }
+            if (fullControls) {
+                statusOverlay(true)
+                bottomControls(true)
             }
         }
         if (!full) {
