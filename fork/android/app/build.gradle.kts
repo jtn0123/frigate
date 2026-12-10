@@ -26,8 +26,11 @@ android {
         applicationId = "com.jtn.frigateviewer"
         minSdk = 29
         targetSdk = 36
-        versionCode = 13
-        versionName = "0.9.0"
+        versionCode = 14
+        versionName = "0.10.0"
+        buildConfigField("String", "UPDATE_GITHUB_REPO", "\"jtn0123/frigate\"")
+        buildConfigField("String", "UPDATE_API_BASE_URL", "\"https://api.github.com\"")
+        buildConfigField("boolean", "UPDATES_ENABLED", "false")
     }
 
     // The device tests in src/androidTest run against the debug build unless
@@ -65,6 +68,7 @@ android {
 
     buildTypes {
         release {
+            buildConfigField("boolean", "UPDATES_ENABLED", "true")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -77,6 +81,7 @@ android {
         }
         debug {
             applicationIdSuffix = ".debug"
+            buildConfigField("boolean", "UPDATES_ENABLED", "false")
         }
         // The release build as R8 shrinks it, but always signed with the debug key
         // and installed beside the other two, so the device tests can run on what
@@ -84,6 +89,7 @@ android {
         create("minified") {
             initWith(getByName("release"))
             applicationIdSuffix = ".minified"
+            buildConfigField("boolean", "UPDATES_ENABLED", "false")
             signingConfig = signingConfigs.getByName("debug")
             // What the device tests call, which the app alone may not need; it is
             // otherwise shrunk as for release (scripts/device-test-keep-rules.sh).

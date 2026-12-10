@@ -34,6 +34,9 @@ internal enum class AppPattern(val source: String, private vararg val options: R
     CAMEL("""([a-z])([A-Z])"""),
     HEIGHT("""(?<![0-9])\p{Nd}{3,4}x(\p{Nd}{3,4})(?![0-9])|(?<![0-9])(\p{Nd}{3,4})p(?![a-z])"""),
     RELEASE("""v?(\p{Nd}{1,9})\.(\p{Nd}{1,9})\.\p{Nd}+(?:[-+][A-Za-z0-9][A-Za-z0-9.+-]*)?"""),
+    SHA256_HEX("""^[0-9a-fA-F]{64}$"""),
+    HTML_TAG("""<[^>]+>"""),
+    MARKDOWN_LINK("""\[([^\]]+)\]\(([^)]+)\)"""),
     ;
 
     val regex: Regex by lazy { Regex(source, options.toSet()) }

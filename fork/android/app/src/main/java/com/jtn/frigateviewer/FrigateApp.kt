@@ -15,6 +15,7 @@ import com.jtn.frigateviewer.tunnel.RemoteAccess
 import com.jtn.frigateviewer.tunnel.TunnelLog
 import com.jtn.frigateviewer.tunnel.WireGuardBackend
 import com.jtn.frigateviewer.ui.AUTH_HISTORY_ENTRIES
+import com.jtn.frigateviewer.update.AppUpdater
 import com.jtn.frigateviewer.widget.WidgetUpdates
 import com.jtn.frigateviewer.widget.refreshWidgetCaptions
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -62,16 +63,22 @@ class FrigateApp : Application() {
             CoroutineExceptionHandler { _, error -> Log.w("FrigateWidget", "Privacy observer failed: ${error.javaClass.simpleName}") }
         MainScope().launch(Dispatchers.IO + privacyErrors) { WidgetUpdates(this@FrigateApp).observePrivacy(store.settings) }
         AlertWork.start(MainScope(), this, store.settings)
-        return AppContainer(store, AndroidMediaFiles(this), remoteAccess = {
-            RemoteAccess(
-                MainScope(),
-                store,
-                backend,
-                AndroidDirectRoute(this),
-                packageName,
-                log = tunnelLog(),
-            ).also { it.start() }
-        })
+        return AppContainer(
+            store,
+            AndroidMediaFiles(this),
+            remoteAccess = {
+                RemoteAccess(
+                    MainScope(),
+                    store,
+                    backend,
+                    AndroidDirectRoute(this),
+                    packageName,
+                    log = tunnelLog(),
+                ).also { it.start() }
+            },
+        ).also { container ->
+            container.updaterFactory = { AppUpdater.create(this, MainScope(), store) }
+        }
     }
 
     companion object {

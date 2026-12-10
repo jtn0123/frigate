@@ -19,6 +19,7 @@ import com.jtn.frigateviewer.alerts.AlertPreferences
 import com.jtn.frigateviewer.alerts.cameraAlerts
 import com.jtn.frigateviewer.alerts.writeAlerts
 import com.jtn.frigateviewer.tunnel.TunnelPreferences
+import com.jtn.frigateviewer.update.UpdatePreferences
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -370,6 +371,7 @@ class SettingsStore(
     }.flowOn(io)
 
     internal val tunnelPreferences = TunnelPreferences(dataStore, preferences)
+    internal val updates = UpdatePreferences(dataStore, preferences)
 
     /** Saves [tunnel] with its configuration, private key included, encrypted; null forgets it. */
     suspend fun saveTunnel(tunnel: TunnelSettings?): StorageState = try {

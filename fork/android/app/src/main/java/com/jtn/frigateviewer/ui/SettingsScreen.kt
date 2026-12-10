@@ -62,6 +62,8 @@ import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.tunnel.ObservedOutage
 import com.jtn.frigateviewer.tunnel.TunnelStatus
+import com.jtn.frigateviewer.update.AppUpdater
+import com.jtn.frigateviewer.update.UpdateSettings
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.delay
@@ -93,7 +95,7 @@ internal fun confirmedSessionExit(changesServer: Boolean, onExit: () -> Unit): E
 }
 
 @Composable
-fun SettingsScreen(vm: AppViewModel, session: Session) {
+fun SettingsScreen(vm: AppViewModel, session: Session, updater: AppUpdater? = null) {
     val settings by session.settingsFlow.collectAsState()
     var showCertificate by rememberSaveable { mutableStateOf(false) }
     val signOut = LocalSessionExit.current ?: confirmedSessionExit(settings.username.isEmpty(), vm::logout)
@@ -175,6 +177,7 @@ fun SettingsScreen(vm: AppViewModel, session: Session) {
                         stringResource(R.string.set_app_version),
                         stringResource(R.string.set_version_build, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
                     )
+                    if (updater != null) UpdateSettings(updater)
                     Text(
                         stringResource(R.string.set_live_video_detail),
                         Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
