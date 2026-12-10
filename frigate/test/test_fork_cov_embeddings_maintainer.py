@@ -172,7 +172,11 @@ class MaintainerMixin(unittest.TestCase):
             cls: stack.enter_context(patch.object(cls, "__init__", return_value=None))
             for cls in PROCESSOR_CLASSES
         }
-        self.metrics = SimpleNamespace(runtime_devices={})
+        self.metrics = SimpleNamespace(
+            runtime_devices={},
+            classification_speeds={},
+            classification_cps={},
+        )
         self.stop_event = threading.Event()
 
     def build(self, config: SimpleNamespace | None = None) -> EmbeddingMaintainer:
@@ -440,6 +444,8 @@ class TestCustomClassificationUpdates(MaintainerMixin):
         dog = self.existing(CustomObjectClassificationProcessor, "dog")
         other = MagicMock()
         self.m.realtime_processors = [door, dog, other]
+        self.metrics.classification_speeds.update({"door": 0.02, "dog": 0.01})
+        self.metrics.classification_cps.update({"door": 1.5, "dog": 0.5})
 
         with self.assertLogs(maintainer_module.logger, "INFO") as logs:
             self.m._handle_custom_classification_update(
@@ -448,6 +454,10 @@ class TestCustomClassificationUpdates(MaintainerMixin):
 
         door.shutdown.assert_called_once_with()
         self.assertEqual(self.m.realtime_processors, [dog, other])
+        self.assertNotIn("door", self.metrics.classification_speeds)
+        self.assertNotIn("door", self.metrics.classification_cps)
+        self.assertEqual(self.metrics.classification_speeds["dog"], 0.01)
+        self.assertEqual(self.metrics.classification_cps["dog"], 0.5)
         self.assertIn("Successfully removed", logs.output[0])
 
     def test_adds_state_processor(self) -> None:

@@ -367,7 +367,12 @@ class TestStreamingCompletion(ChatFlowTestCase):
         )
 
         self.assertEqual(len(client.calls), 1)
-        self.assertEqual([e["type"] for e in events][-2:], ["messages", "done"])
+        # Upstream #25147: hitting the tool iteration limit emits an error event
+        # before done so the client has a message to show the user.
+        self.assertEqual(
+            [e["type"] for e in events][-3:], ["messages", "error", "done"]
+        )
+        self.assertIn("maximum number of tool call iterations", events[-2]["error"])
 
     def test_disconnect_before_the_model_is_asked(self):
         client = StreamingClient([("message", _final("unused"))])

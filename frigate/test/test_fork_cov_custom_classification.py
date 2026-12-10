@@ -95,10 +95,10 @@ def _frigate_config() -> SimpleNamespace:
     return SimpleNamespace(cameras={CAMERA: SimpleNamespace(detect=detect)})
 
 
-def _metrics(name: str = MODEL) -> SimpleNamespace:
+def _metrics() -> SimpleNamespace:
     return SimpleNamespace(
-        classification_speeds={name: SimpleNamespace(value=0.0)},
-        classification_cps={name: SimpleNamespace(value=0.0)},
+        classification_speeds={},
+        classification_cps={},
     )
 
 
@@ -194,8 +194,9 @@ class TestStateProcessorInit(_ProcessorTestBase):
 
     def test_with_model_files_builds_interpreter_and_labels(self):
         self.write_model()
+        metrics = _metrics()
         proc = CustomStateClassificationProcessor(
-            _frigate_config(), self._model_config(), MagicMock(), _metrics()
+            _frigate_config(), self._model_config(), MagicMock(), metrics
         )
         self.assertIsInstance(proc.interpreter, FakeInterpreter)
         self.assertTrue(proc.interpreter.allocated)
@@ -203,7 +204,11 @@ class TestStateProcessorInit(_ProcessorTestBase):
         self.assertEqual(proc.tensor_input_details, [{"index": 3}])
         self.assertEqual(proc.tensor_output_details, [{"index": 7}])
         self.assertEqual(proc.labelmap, {0: "open", 1: "closed", 2: "none"})
-        self.assertIsNotNone(proc.inference_speed)
+        # Upstream #25155: inference_speed starts as None until first inference,
+        # while __init__ seeds plain-float metric keys to 0.0.
+        self.assertIsNone(proc.inference_speed)
+        self.assertEqual(metrics.classification_speeds[MODEL], 0.0)
+        self.assertEqual(metrics.classification_cps[MODEL], 0.0)
 
 
 class TestStateVerification(_ProcessorTestBase):
@@ -298,10 +303,10 @@ class TestStateProcessFrame(_ProcessorTestBase):
 
     def test_unknown_camera_is_ignored_but_cps_updated(self):
         proc = self._make()
-        self.metrics.classification_cps[MODEL].value = -1
+        self.metrics.classification_cps[MODEL] = -1.0
         proc.process_frame({"camera": "back"}, _frame())
         self.assertTrue(proc._task_queue.empty())
-        self.assertEqual(self.metrics.classification_cps[MODEL].value, 0.0)
+        self.assertEqual(self.metrics.classification_cps[MODEL], 0.0)
 
     def test_interval_elapsed_enqueues_classify_task(self):
         proc = self._make()
@@ -435,7 +440,8 @@ class TestStateClassify(_ProcessorTestBase):
         )
         # first sight and the two pending verifications save training images
         self.assertEqual(len(self.train_files()), 3)
-        self.assertNotEqual(self.metrics.classification_speeds[MODEL].value, 0.0)
+        self.assertIsNotNone(proc.inference_speed)
+        self.assertNotEqual(self.metrics.classification_speeds[MODEL], 0.0)
         # stable state at 100% no longer saves
         proc._process_task(self._task(4.0))
         self.assertEqual(len(self.train_files()), 3)
@@ -520,7 +526,11 @@ class TestObjectProcessor(_ProcessorTestBase):
         proc = self._make()
         self.assertIsInstance(proc.interpreter, FakeInterpreter)
         self.assertEqual(proc.labelmap[1], "closed")
-        self.assertIsNotNone(proc.inference_speed)
+        # Upstream #25155: inference_speed starts as None until first inference,
+        # while __init__ seeds plain-float metric keys to 0.0.
+        self.assertIsNone(proc.inference_speed)
+        self.assertEqual(self.metrics.classification_speeds[MODEL], 0.0)
+        self.assertEqual(self.metrics.classification_cps[MODEL], 0.0)
 
     def test_process_frame_gating(self):
         proc = self._make()
@@ -545,7 +555,7 @@ class TestObjectProcessor(_ProcessorTestBase):
 
     def test_process_frame_enqueues_crop(self):
         proc = self._make()
-        self.metrics.classification_cps[MODEL].value = -1
+        self.metrics.classification_cps[MODEL] = -1.0
         proc.process_frame(self._obj(), _frame())
         task = proc._task_queue.get_nowait()
         self.assertEqual(task[0], "classify")
@@ -553,7 +563,7 @@ class TestObjectProcessor(_ProcessorTestBase):
         self.assertEqual(task[2], CAMERA)
         self.assertEqual(task[4].shape, (224, 224, 3))
         self.assertEqual(task[5].ndim, 3)
-        self.assertEqual(self.metrics.classification_cps[MODEL].value, 0.0)
+        self.assertEqual(self.metrics.classification_cps[MODEL], 0.0)
 
     def test_process_frame_resize_failure(self):
         proc = self._make()
