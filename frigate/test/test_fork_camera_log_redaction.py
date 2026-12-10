@@ -291,3 +291,127 @@ class TestCameraLogRedaction(BaseTestHttp):
             clean_camera_user_pass(f"rtsp://admin:{LEAK_MARKER}@10.0.0.1:554/live"),
             "rtsp://*:*@10.0.0.1:554/live",
         )
+
+    def test_scrub_log_text_r2_r3_residuals_and_edge_cases(self) -> None:
+        secret2 = "Second-Secret-E63"
+        # (name, input, expected, forbidden_substrings)
+        cases: list[tuple[str, str, str, tuple[str, ...]]] = [
+            # R2 recheck examples: no password tail leaks after quote or bracket.
+            (
+                "r2_path_paren_no_at",
+                f"rtsp://h:554/user=a_password=abc){LEAK_MARKER}",
+                "rtsp://h:554/user=a_password=*",
+                (LEAK_MARKER, "abc"),
+            ),
+            (
+                "r2_path_paren_no_port_with_at",
+                f"rtsp://h/user=a_password=a)b@{LEAK_MARKER}",
+                "rtsp://h/user=a_password=*",
+                (LEAK_MARKER,),
+            ),
+            (
+                "r2_dotted_bracket",
+                f"rtsp://h:554/live?cameras.front.onvif.password=ab]{LEAK_MARKER}",
+                "rtsp://h:554/live?cameras.front.onvif.password=*",
+                (LEAK_MARKER,),
+            ),
+            (
+                "r2_hyphen_api_key_quote",
+                f'rtsp://h:554/live?api-key=ab"{LEAK_MARKER}',
+                "rtsp://h:554/live?api-key=*",
+                (LEAK_MARKER,),
+            ),
+            (
+                "r2_trailing_bracket_before_amp",
+                f"rtsp://h:554/live?api-key=ab{LEAK_MARKER}]&ok=1",
+                "rtsp://h:554/live?api-key=*&ok=1",
+                (LEAK_MARKER, "]"),
+            ),
+            # R3 recheck examples: surrounding punctuation survives where safe.
+            (
+                "r3_argv_list_comma",
+                f"['ffmpeg', '-i', 'rtsp://h:554/user=a_password=ab@{LEAK_MARKER}', '-c', 'copy']",
+                "['ffmpeg', '-i', 'rtsp://*:*@', '-c', 'copy']",
+                (LEAK_MARKER,),
+            ),
+            (
+                "r3_parens_colon",
+                f"(rtsp://h:554/user=a_password=ab@{LEAK_MARKER}): refused",
+                "(rtsp://*:*@): refused",
+                (LEAK_MARKER,),
+            ),
+            (
+                "r3_compact_json_prefers_overmasking",
+                f'{{"url":"rtsp://h:554/user=a_password=ab@{LEAK_MARKER}","camera":"front","error":"timeout"}}',
+                '{"url":"rtsp://*:*@"}',
+                (LEAK_MARKER,),
+            ),
+            (
+                "r3_spaced_json_preserves_fields",
+                f'{{"url": "rtsp://h:554/user=a_password=ab@{LEAK_MARKER}", "camera": "front", "error": "timeout"}}',
+                '{"url": "rtsp://*:*@", "camera": "front", "error": "timeout"}',
+                (LEAK_MARKER,),
+            ),
+            (
+                "r3_quoted_r2_path",
+                f"Opening 'rtsp://h:554/user=a_password=abc){LEAK_MARKER}' failed",
+                "Opening 'rtsp://h:554/user=a_password=*' failed",
+                (LEAK_MARKER,),
+            ),
+            (
+                "r3_parens_colon_dotted",
+                f"(rtsp://h:554/live?cameras.front.onvif.password=ab]{LEAK_MARKER}): refused",
+                "(rtsp://h:554/live?cameras.front.onvif.password=*): refused",
+                (LEAK_MARKER,),
+            ),
+            # Ports, IPv6, user:pass@ vs path-style, query strings, multi-URL, no creds.
+            (
+                "ipv6_port_userinfo",
+                f"rtsp://admin:{LEAK_MARKER}@[::1]:554/live",
+                "rtsp://*:*@[::1]:554/live",
+                (LEAK_MARKER,),
+            ),
+            (
+                "ipv6_port_path_style",
+                f"rtsp://[::1]:554/user=a_password=a)b@{LEAK_MARKER}",
+                "rtsp://[::1]:554/user=a_password=*",
+                (LEAK_MARKER,),
+            ),
+            (
+                "ipv6_no_port_hyphen_api_key",
+                f'rtsp://[::1]/live?api-key=ab"{LEAK_MARKER}',
+                "rtsp://[::1]/live?api-key=*",
+                (LEAK_MARKER,),
+            ),
+            (
+                "userinfo_and_query_combined",
+                f'rtsp://admin:{LEAK_MARKER}@10.0.0.1:554/live?api-key=ab"{secret2}',
+                "rtsp://*:*@10.0.0.1:554/live?api-key=*",
+                (LEAK_MARKER, secret2),
+            ),
+            (
+                "multi_url_quoted_line",
+                f"Opening 'rtsp://h:554/user=a_password=ab@{LEAK_MARKER}' and 'rtsp://h:554/live?api-key=ab\"{secret2}' failed",
+                "Opening 'rtsp://*:*@' and 'rtsp://h:554/live?api-key=*' failed",
+                (LEAK_MARKER, secret2),
+            ),
+            (
+                "no_creds_ipv6_and_argv",
+                "['ffmpeg', '-i', 'rtsp://[::1]:554/live', '-c', 'copy']",
+                "['ffmpeg', '-i', 'rtsp://[::1]:554/live', '-c', 'copy']",
+                (),
+            ),
+            (
+                "no_creds_email_query",
+                "(http://10.0.0.1/snap.jpg?email=me@example.com): ok",
+                "(http://10.0.0.1/snap.jpg?email=me@example.com): ok",
+                (),
+            ),
+        ]
+        for name, raw, expected, forbidden in cases:
+            with self.subTest(case=name):
+                masked = scrub_log_text(raw)
+                self.assertEqual(masked, expected)
+                for secret in forbidden:
+                    self.assertNotIn(secret, masked)
+                self.assertEqual(scrub_log_text(masked), masked)
