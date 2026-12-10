@@ -581,6 +581,26 @@ class PublishReleaseTest(unittest.TestCase):
         self.assertEqual(2, res_missing.returncode)
         self.assertIn("sdkVersion", res_missing.stderr)
 
+    def test_refuses_when_neither_aapt2_nor_apkanalyzer_is_found(self) -> None:
+        release_dir = self.make_release_dir()
+        (self.sdk / "build-tools/37.0.0/aapt2").unlink()
+        git_bin = shutil.which("git")
+        self.assertIsNotNone(git_bin)
+        assert git_bin is not None
+        minimal_path = os.pathsep.join(
+            dict.fromkeys(
+                [str(self.root / "bin"), str(Path(git_bin).parent), "/usr/bin", "/bin"]
+            )
+        )
+
+        result = self.run_publish(
+            str(release_dir),
+            FAKE_CERT="pinned_debug",
+            PATH=minimal_path,
+        )
+        self.assertEqual(2, result.returncode)
+        self.assertIn("aapt2 or apkanalyzer", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
