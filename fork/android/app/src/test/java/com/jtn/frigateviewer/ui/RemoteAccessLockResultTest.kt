@@ -14,6 +14,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -24,13 +25,16 @@ import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.TunnelSettings
+import com.jtn.frigateviewer.tunnel.DirectRoute
 import com.jtn.frigateviewer.tunnel.FakeBackend
 import com.jtn.frigateviewer.tunnel.FakeRoute
+import com.jtn.frigateviewer.tunnel.Probe
 import com.jtn.frigateviewer.tunnel.Reach
 import com.jtn.frigateviewer.tunnel.RemoteAccess
 import com.jtn.frigateviewer.tunnel.TunnelStatus
 import com.jtn.frigateviewer.tunnel.tunnelFile
 import java.io.File
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -87,16 +91,26 @@ class RemoteAccessLockResultTest {
         override val lifecycle: Lifecycle get() = registry
     }
 
+    private class GatedRoute(private val delegate: FakeRoute) : DirectRoute by delegate {
+        @Volatile var holdCheck: CompletableDeferred<Unit>? = null
+
+        override suspend fun check(baseUrl: String, ownTunnelUp: Boolean, fingerprint: String?): Probe {
+            holdCheck?.await()
+            return delegate.check(baseUrl, ownTunnelUp, fingerprint)
+        }
+    }
+
     private fun startRemote(
         tunnel: TunnelSettings?,
         backend: FakeBackend = FakeBackend(),
         reach: Reach = Reach.NOT_DIRECT,
+        route: DirectRoute = FakeRoute(reach),
     ): RemoteAccess {
         runBlocking {
             store.save(ServerSettings(baseUrl = "http://192.168.1.20:5000/"))
             store.saveTunnel(tunnel)
         }
-        return RemoteAccess(main, store, backend, FakeRoute(reach), "com.jtn.frigateviewer", handshakeMs = 100)
+        return RemoteAccess(main, store, backend, route, "com.jtn.frigateviewer", handshakeMs = 100)
             .also {
                 it.start()
                 it.foreground()
@@ -186,7 +200,9 @@ class RemoteAccessLockResultTest {
         val retryCode = requireNotNull(registry.lastRequestCode)
         compose.runOnIdle { registry.dispatchResult(retryCode, Uri.fromFile(conf)) }
         compose.awaitMain(what = "unlocked retry imports tunnel") { remote.tunnel != null }
-        compose.onNodeWithText(IMPORT_LOCKED_MESSAGE).assertDoesNotExist()
+        compose.awaitMain(what = "import locked notice clears after retry") {
+            compose.onAllNodes(hasText(IMPORT_LOCKED_MESSAGE)).fetchSemanticsNodes().isEmpty()
+        }
     }
 
     @Test
@@ -254,6 +270,125 @@ class RemoteAccessLockResultTest {
         compose.onNodeWithText("Allow the VPN connection").performClick()
         val thirdCode = requireNotNull(registry.lastRequestCode)
         compose.runOnIdle { registry.dispatchResult(thirdCode, ActivityResult(Activity.RESULT_OK, null)) }
+        compose.awaitText("Away from home, connected through the tunnel.")
+        compose.onNodeWithText(CONSENT_LOCKED_MESSAGE).assertDoesNotExist()
+        assertEquals(1, backend.ups.size)
+    }
+
+    @Test
+    fun droppedVpnConsentNoticeClearsWhenTunnelConnectsViaForegroundCheck() {
+        ShadowVpnService.setPrepareResult(Intent("android.net.vpn.PREPARE"))
+        val backend = FakeBackend().apply { permitted = false }
+        val remote = startRemote(TunnelSettings(tunnelFile(), "home", enabled = true), backend)
+        val registry = CapturingRegistry()
+        val owner = FakeLifecycleOwner()
+        var locked by mutableStateOf(false)
+        mountSettings(remote, registry, owner) { locked }
+
+        compose.awaitText("Allow the VPN connection")
+        compose.onNodeWithText("Allow the VPN connection").performClick()
+        val requestCode = requireNotNull(registry.lastRequestCode)
+
+        // OS permission was granted, but the app locked before the result applied.
+        backend.permitted = true
+        compose.runOnIdle { locked = true }
+        compose.waitForIdle()
+        compose.runOnIdle { registry.dispatchResult(requestCode, ActivityResult(Activity.RESULT_OK, null)) }
+        compose.waitForIdle()
+        assertEquals(TunnelStatus.NeedsPermission, remote.status)
+
+        // Unlocking while permission is still needed shows the drop notice.
+        compose.runOnIdle { locked = false }
+        compose.awaitText(CONSENT_LOCKED_MESSAGE)
+
+        // A foreground/route check finds the OS permission and connects the tunnel; the stale notice must clear.
+        compose.runOnIdle { remote.check() }
+        compose.awaitText("Away from home, connected through the tunnel.")
+        compose.onNodeWithText(CONSENT_LOCKED_MESSAGE).assertDoesNotExist()
+        assertEquals(1, backend.ups.size)
+
+        // Losing permission later must not revive the cleared notice.
+        backend.permitted = false
+        compose.runOnIdle { remote.check() }
+        compose.awaitText("Allow the VPN connection")
+        compose.onNodeWithText(CONSENT_LOCKED_MESSAGE).assertDoesNotExist()
+    }
+
+    @Test
+    fun droppedVpnConsentDenialSurvivesBackgroundAndForegroundProbe() {
+        ShadowVpnService.setPrepareResult(Intent("android.net.vpn.PREPARE"))
+        val backend = FakeBackend().apply { permitted = false }
+        val route = GatedRoute(FakeRoute(Reach.NOT_DIRECT))
+        val remote = startRemote(TunnelSettings(tunnelFile(), "home", enabled = true), backend, route = route)
+        val registry = CapturingRegistry()
+        val owner = FakeLifecycleOwner()
+        var locked by mutableStateOf(false)
+        mountSettings(remote, registry, owner) { locked }
+
+        compose.awaitText("Allow the VPN connection")
+        compose.onNodeWithText("Allow the VPN connection").performClick()
+        val requestCode = requireNotNull(registry.lastRequestCode)
+
+        // Activity stops while the consent dialog is open, moving RemoteAccess to Inactive.
+        compose.runOnIdle { remote.background() }
+        compose.waitForIdle()
+        assertEquals(TunnelStatus.Inactive, remote.status)
+
+        // Returning after the lock grace period locks the app and starts a foreground check (Checking).
+        val releaseProbe = CompletableDeferred<Unit>()
+        route.holdCheck = releaseProbe
+        compose.runOnIdle {
+            locked = true
+            remote.foreground()
+        }
+        compose.awaitMain(what = "foreground check enters Checking") { remote.status == TunnelStatus.Checking }
+
+        // Consent denial is dropped while locked during the transient Checking status.
+        compose.runOnIdle { registry.dispatchResult(requestCode, ActivityResult(Activity.RESULT_CANCELED, null)) }
+        compose.waitForIdle()
+
+        // Probe finishes and settles back on NeedsPermission; unlocking must still show the drop notice.
+        releaseProbe.complete(Unit)
+        compose.awaitMain(what = "foreground check settles on NeedsPermission") {
+            remote.status == TunnelStatus.NeedsPermission
+        }
+        compose.runOnIdle { locked = false }
+        compose.awaitText(CONSENT_LOCKED_MESSAGE)
+        assertTrue(backend.ups.isEmpty())
+    }
+
+    @Test
+    fun droppedManualStartConsentAtHomeShowsNoticeAfterUnlock() {
+        ShadowVpnService.setPrepareResult(Intent("android.net.vpn.PREPARE"))
+        val backend = FakeBackend().apply { permitted = false }
+        val remote = startRemote(TunnelSettings(tunnelFile(), "home", enabled = true), backend, reach = Reach.DIRECT)
+        val registry = CapturingRegistry()
+        val owner = FakeLifecycleOwner()
+        var locked by mutableStateOf(false)
+        mountSettings(remote, registry, owner) { locked }
+
+        compose.awaitMain(what = "remote access settles on Home") { remote.status == TunnelStatus.Home }
+        compose.awaitText("Start the tunnel anyway")
+        compose.onNodeWithText("Start the tunnel anyway").performClick()
+        val requestCode = requireNotNull(registry.lastRequestCode)
+
+        // App locks while the manual-start consent dialog is open; result is dropped and status stays Home.
+        backend.permitted = true
+        compose.runOnIdle { locked = true }
+        compose.waitForIdle()
+        compose.runOnIdle { registry.dispatchResult(requestCode, ActivityResult(Activity.RESULT_OK, null)) }
+        compose.waitForIdle()
+        assertTrue("Dropped manual-start consent must not start the tunnel", backend.ups.isEmpty())
+        assertEquals(TunnelStatus.Home, remote.status)
+
+        // Unlocking must explain why "Start the tunnel anyway" did not run.
+        compose.runOnIdle { locked = false }
+        compose.awaitText(CONSENT_LOCKED_MESSAGE)
+
+        // Retrying while unlocked connects the tunnel and clears the notice.
+        compose.onNodeWithText("Start the tunnel anyway").performClick()
+        val retryCode = requireNotNull(registry.lastRequestCode)
+        compose.runOnIdle { registry.dispatchResult(retryCode, ActivityResult(Activity.RESULT_OK, null)) }
         compose.awaitText("Away from home, connected through the tunnel.")
         compose.onNodeWithText(CONSENT_LOCKED_MESSAGE).assertDoesNotExist()
         assertEquals(1, backend.ups.size)

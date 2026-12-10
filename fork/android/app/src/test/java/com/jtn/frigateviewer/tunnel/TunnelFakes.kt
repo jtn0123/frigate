@@ -61,7 +61,7 @@ internal class FakeBackend(@Volatile var handshakeClock: () -> Long = System::cu
     /** Whether the VPN server answers the tunnel's handshake. */
     @Volatile var answers = true
 
-    /** Explicit handshake timestamp when a test needs a stale handshake; null means recent ([handshakeClock]). */
+    /** Explicit handshake timestamp when a test needs a stale handshake; null means recent ([handshakeClock] minus 1 s). */
     @Volatile var handshakeTime: Long? = null
 
     override fun hasPermission(): Boolean {
@@ -102,7 +102,7 @@ internal class FakeBackend(@Volatile var handshakeClock: () -> Long = System::cu
         return TunnelStats(
             sentBytes = if (up) 148 else 0,
             receivedBytes = if (answered) 92 else 0,
-            lastHandshakeMs = if (answered) (handshakeTime ?: handshakeClock()) else null,
+            lastHandshakeMs = if (answered) (handshakeTime ?: (handshakeClock() - DEFAULT_HANDSHAKE_AGE_MS)) else null,
         )
     }
 }
@@ -163,4 +163,5 @@ internal fun TestScope.advanceUntil(withinMs: Long = 120_000, condition: () -> B
     }
 }
 
+private const val DEFAULT_HANDSHAKE_AGE_MS = 1_000L
 private const val STEP_MS = 10L

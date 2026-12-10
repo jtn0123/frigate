@@ -147,7 +147,18 @@ class UpdateInstallReceiverAndInstallerTest {
             }
         }
         pmInstaller.registerSessionCallback(callback, Handler(Looper.getMainLooper()))
-        val sessionId = installer.install(apk, sha256Hex(payload))
+        var callbackSessionId: Int? = null
+        val sessionId = installer.install(apk, sha256Hex(payload)) { createdId ->
+            callbackSessionId = createdId
+            // Robolectric's ShadowSession.commit() posts onFinished() immediately; draining the looper here
+            // proves onSessionCreated runs before commit() rather than after it.
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(
+                "onSessionCreated must run before session.commit()",
+                finishedSessions.none { (id, _) -> id == createdId },
+            )
+        }
+        assertEquals("onSessionCreated must receive the created session id", sessionId, callbackSessionId)
         assertTrue("Expected non-negative PackageInstaller session id", sessionId >= 0)
         val sessionInfo = pmInstaller.getSessionInfo(sessionId)
         assertNotNull("Session must be registered with PackageInstaller", sessionInfo)
