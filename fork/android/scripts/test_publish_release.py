@@ -27,23 +27,26 @@ GIT_ENV = {
     "GIT_CONFIG_GLOBAL": os.devnull,
     "GIT_CONFIG_NOSYSTEM": "1",
 }
-RELEASE_CERT_SHA256 = "a" * 64
-OTHER_CERT_SHA256 = "c" * 64
-DEBUG_CERT_SHA256 = "b" * 64
+PINNED_DEBUG_CERT_SHA256 = "a" * 64
+UNPINNED_DEBUG_CERT_SHA256 = "b" * 64
+UNPINNED_RELEASE_CERT_SHA256 = "c" * 64
 
 APKSIGNER_STUB = f"""#!/bin/sh
 echo "$@" >> "$APKSIGNER_LOG"
 [ "$FAKE_APKSIGNER" = fail ] && {{ echo "signature invalid" >&2; exit 1; }}
-cert="${{FAKE_CERT:-release}}"
-if [ "$cert" = debug ]; then
+cert="${{FAKE_CERT:-pinned_debug}}"
+if [ "$cert" = pinned_debug ]; then
   dn="C=US, O=Android, CN=Android Debug"
-  digest="{DEBUG_CERT_SHA256}"
-elif [ "$cert" = other ]; then
-  dn="CN=Other Key"
-  digest="{OTHER_CERT_SHA256}"
+  digest="{PINNED_DEBUG_CERT_SHA256.upper()}"
+elif [ "$cert" = other_debug ]; then
+  dn="C=US, O=Android, CN=Android Debug"
+  digest="{UNPINNED_DEBUG_CERT_SHA256}"
+elif [ "$cert" = other_release ]; then
+  dn="CN=Frigate Viewer"
+  digest="{UNPINNED_RELEASE_CERT_SHA256}"
 else
   dn="CN=Frigate Viewer"
-  digest="{RELEASE_CERT_SHA256.upper()}"
+  digest="{PINNED_DEBUG_CERT_SHA256.upper()}"
 fi
 echo "V2 Signer: certificate DN: $dn"
 echo "V2 Signer: certificate SHA-256 digest: $digest"
@@ -52,6 +55,10 @@ echo "V2 Signer: certificate SHA-256 digest: $digest"
 GH_STUB = """#!/bin/sh
 echo "$@" >> "$GH_LOG"
 if [ "$1" = "release" ] && [ "$2" = "view" ]; then
+  if [ "$FAKE_GH_AUTH_ERROR" = "1" ]; then
+    echo "HTTP 401: Bad credentials" >&2
+    exit 1
+  fi
   if [ "$FAKE_REMOTE_EXISTS" = "1" ]; then
     echo "release found"
     exit 0
@@ -60,12 +67,24 @@ if [ "$1" = "release" ] && [ "$2" = "view" ]; then
   exit 1
 fi
 if [ "$1" = "api" ]; then
-  if [ "$FAKE_REMOTE_TAG_EXISTS" = "1" ]; then
-    echo '{"ref":"refs/tags/android-v0.10.0"}'
-    exit 0
-  fi
-  echo "Not Found" >&2
-  exit 1
+  case "$2" in
+    repos/*/commits/*)
+      if [ "$FAKE_COMMIT_MISSING" = "1" ]; then
+        echo "HTTP 404: No commit found for SHA" >&2
+        exit 1
+      fi
+      echo '{"sha":"ok"}'
+      exit 0
+      ;;
+    repos/*/git/ref/tags/*)
+      if [ "$FAKE_REMOTE_TAG_EXISTS" = "1" ]; then
+        echo '{"ref":"refs/tags/android-v0.10.0"}'
+        exit 0
+      fi
+      echo "HTTP 404: Not Found" >&2
+      exit 1
+      ;;
+  esac
 fi
 if [ "$1" = "release" ] && [ "$2" = "create" ]; then
   prev=""
@@ -105,7 +124,9 @@ class PublishReleaseTest(unittest.TestCase):
         shutil.copy(SCRIPTS / "publish-release.py", script_dst)
         script_dst.chmod(0o755)
 
-        (self.android / "release-cert.sha256").write_text(f"{RELEASE_CERT_SHA256}\n")
+        (self.android / "release-cert.sha256").write_text(
+            f"{PINNED_DEBUG_CERT_SHA256}\n"
+        )
         (self.android / "app/build.gradle.kts").write_text(
             'defaultConfig {\n    minSdk = 29\n    versionCode = 14\n    versionName = "0.10.0"\n}\n'
         )
@@ -134,6 +155,8 @@ class PublishReleaseTest(unittest.TestCase):
             "FAKE_CERT",
             "FAKE_REMOTE_EXISTS",
             "FAKE_REMOTE_TAG_EXISTS",
+            "FAKE_COMMIT_MISSING",
+            "FAKE_GH_AUTH_ERROR",
             "FAKE_GH_CREATE",
         ):
             self.env.pop(var, None)
@@ -177,10 +200,12 @@ class PublishReleaseTest(unittest.TestCase):
         version_code: int = 14,
         version_name: str = "0.10.0",
         dirty: bool = False,
-        signing: str = "release",
+        signing: str = "debug",
+        commit: str | None = None,
         apk_bytes: bytes = b"signed-release-apk-bytes",
     ) -> Path:
-        dir_name = name or f"{version_code}-{self.commit[:12]}"
+        sha = commit if commit is not None else self.commit
+        dir_name = name or f"{version_code}-{sha[:12]}"
         folder = self.releases / dir_name
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "app-release.apk").write_bytes(apk_bytes)
@@ -188,11 +213,11 @@ class PublishReleaseTest(unittest.TestCase):
         (folder / "metadata.properties").write_text(
             f"versionName={version_name}\n"
             f"versionCode={version_code}\n"
-            f"commit={self.commit}\n"
+            f"commit={sha}\n"
             f"dirty={'true' if dirty else 'false'}\n"
             f"buildTime=2026-12-09T20:00:00Z\n"
             f"signing={signing}\n"
-            f"signingCertSha256={RELEASE_CERT_SHA256}\n"
+            f"signingCertSha256={PINNED_DEBUG_CERT_SHA256}\n"
         )
         return folder
 
@@ -206,25 +231,27 @@ class PublishReleaseTest(unittest.TestCase):
             text=True,
         )
 
-    def test_dry_run_is_default_picks_newest_by_version_code_and_never_creates_release(
+    def test_pinned_debug_cert_dry_run_is_accepted_and_never_creates_release(
         self,
     ) -> None:
-        self.make_release_dir(version_code=13, version_name="0.9.1")
-        newest = self.make_release_dir(version_code=14, version_name="0.10.0")
+        self.make_release_dir(version_code=13, version_name="0.9.1", signing="debug")
+        newest = self.make_release_dir(
+            version_code=14, version_name="0.10.0", signing="debug"
+        )
         expected_sha = hashlib.sha256(b"signed-release-apk-bytes").hexdigest()
 
-        result = self.run_publish()
+        result = self.run_publish(FAKE_CERT="pinned_debug")
 
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertIn("DRY RUN", result.stdout)
         self.assertIn(str(newest), result.stdout)
         self.assertIn("android-v0.10.0", result.stdout)
+        self.assertIn(f"--target {self.commit}", result.stdout)
         self.assertIn("--latest=false", result.stdout)
         self.assertIn(expected_sha, result.stdout)
         self.assertIn("AN76: In-app GitHub updates", result.stdout)
         self.assertIn("AN77: Release publish script", result.stdout)
         self.assertNotIn("AN75:", result.stdout)
-        # Dry run must not mutate the release directory or call `gh release create`.
         self.assertFalse((newest / "release.json").exists())
         self.assertFalse((newest / "frigate-viewer-0.10.0.apk").exists())
         gh_log = (
@@ -234,13 +261,15 @@ class PublishReleaseTest(unittest.TestCase):
         )
         self.assertNotIn("release create", gh_log)
 
-    def test_publish_writes_assets_invokes_gh_without_mapping_and_sets_latest_false(
+    def test_publish_writes_assets_passes_target_commit_and_excludes_mapping(
         self,
     ) -> None:
-        release_dir = self.make_release_dir()
+        release_dir = self.make_release_dir(signing="debug")
         expected_sha = hashlib.sha256(b"signed-release-apk-bytes").hexdigest()
 
-        result = self.run_publish(str(release_dir), "--publish")
+        result = self.run_publish(
+            str(release_dir), "--publish", FAKE_CERT="pinned_debug"
+        )
 
         self.assertEqual(0, result.returncode, result.stderr)
         apk_copy = release_dir / "frigate-viewer-0.10.0.apk"
@@ -265,6 +294,7 @@ class PublishReleaseTest(unittest.TestCase):
         create_cmd = create_calls[0]
         self.assertIn("android-v0.10.0", create_cmd)
         self.assertIn("--repo jtn0123/frigate", create_cmd)
+        self.assertIn(f"--target {self.commit}", create_cmd)
         self.assertIn("--title Frigate Viewer 0.10.0 (Android)", create_cmd)
         self.assertIn("--latest=false", create_cmd)
         self.assertIn(str(apk_copy), create_cmd)
@@ -304,21 +334,30 @@ class PublishReleaseTest(unittest.TestCase):
         self.assertEqual(2, res_meta.returncode)
         self.assertIn("dirty", res_meta.stderr.lower())
 
-    def test_refuses_debug_signed_apk(self) -> None:
-        release_dir = self.make_release_dir(signing="release")
-        result = self.run_publish(str(release_dir), FAKE_CERT="debug")
+    def test_refuses_unpinned_debug_cert(self) -> None:
+        release_dir = self.make_release_dir(signing="debug")
+        result = self.run_publish(str(release_dir), FAKE_CERT="other_debug")
 
         self.assertEqual(2, result.returncode)
-        self.assertIn("debug-signed", result.stderr)
+        self.assertIn("unpinned debug-signed", result.stderr)
 
-    def test_refuses_certificate_fingerprint_mismatch(self) -> None:
-        release_dir = self.make_release_dir()
-        result = self.run_publish(str(release_dir), FAKE_CERT="other")
+    def test_refuses_unpinned_release_cert(self) -> None:
+        release_dir = self.make_release_dir(signing="release")
+        result = self.run_publish(str(release_dir), FAKE_CERT="other_release")
 
         self.assertEqual(2, result.returncode)
         self.assertIn("SHA-256 mismatch", result.stderr)
 
-    def test_refuses_existing_local_or_remote_tag(self) -> None:
+    def test_refuses_commit_missing_on_remote(self) -> None:
+        release_dir = self.make_release_dir()
+        result = self.run_publish(str(release_dir), FAKE_COMMIT_MISSING="1")
+
+        self.assertEqual(2, result.returncode)
+        self.assertIn("not present on", result.stderr)
+
+    def test_refuses_existing_local_or_remote_tag_and_fails_closed_on_gh_error(
+        self,
+    ) -> None:
         existing_local = self.make_release_dir(version_code=13, version_name="0.9.0")
         res_local = self.run_publish(str(existing_local))
         self.assertEqual(2, res_local.returncode)
@@ -332,6 +371,21 @@ class PublishReleaseTest(unittest.TestCase):
         res_remote_tag = self.run_publish(str(fresh), FAKE_REMOTE_TAG_EXISTS="1")
         self.assertEqual(2, res_remote_tag.returncode)
         self.assertIn("already exists", res_remote_tag.stderr)
+
+        res_auth = self.run_publish(str(fresh), FAKE_GH_AUTH_ERROR="1")
+        self.assertEqual(2, res_auth.returncode)
+        self.assertIn("Could not check whether release", res_auth.stderr)
+
+    def test_refuses_invalid_version_name_or_commit_sha(self) -> None:
+        bad_version = self.make_release_dir(name="14-badver", version_name="../evil")
+        res_ver = self.run_publish(str(bad_version))
+        self.assertEqual(2, res_ver.returncode)
+        self.assertIn("Invalid versionName", res_ver.stderr)
+
+        bad_commit = self.make_release_dir(name="14-badsha", commit="not-a-sha")
+        res_sha = self.run_publish(str(bad_commit))
+        self.assertEqual(2, res_sha.returncode)
+        self.assertIn("40-char commit SHA", res_sha.stderr)
 
     def test_refuses_apksigner_failure(self) -> None:
         release_dir = self.make_release_dir()

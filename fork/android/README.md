@@ -38,9 +38,10 @@ Release builds (`com.jtn.frigateviewer`) check public GitHub releases on
 `release.json` manifest:
 
 - **One-time manual install**: the first release that includes the built-in updater
-  (version 0.10.0) must be installed manually once (by opening the signed release APK on
-  the phone or installing over `adb`). After that, later releases signed with the same
-  release key can be downloaded and installed from inside the app.
+  (version 0.10.0) must be installed manually once (by opening the release APK signed
+  with the pinned update key on the phone or installing over `adb`). After that, later
+  releases signed with the same pinned key can be downloaded and installed from inside
+  the app.
 - **Quiet daily check**: at most once every 24 hours when the app comes to the
   foreground, using a separate system-trust HTTP client with no Frigate cookies, auth
   headers, custom certificates, or WireGuard tunnel routing. Automatic check errors fail
@@ -507,11 +508,16 @@ release build signed with the release key installs over it. Back up the keystore
 and its password: losing them means another uninstall.
 
 `fork/android/release-cert.sha256` records the public SHA-256 digest of the expected
-release signing certificate (from `apksigner verify --print-certs`; it is a public
-certificate fingerprint, never secret key material). `scripts/publish-release.py` checks
-every APK against that file before publishing to GitHub releases. Update
-`release-cert.sha256` once if you move from the debug keystore to a dedicated release
-keystore.
+update signing certificate (from `apksigner verify --print-certs`; it is a public
+certificate fingerprint, never secret key material). By owner choice, the build
+machine's debug keystore (`~/.android/debug.keystore`) is the pinned update key because
+every release so far and the app installed on the owner's phone already use it. Back up
+`~/.android/debug.keystore` yourself outside the repository (scripts never copy or print
+it): losing that keystore breaks in-app updates, and switching to a different signing
+key later requires uninstalling and reinstalling the app (which signs you out and drops
+its saved settings and tunnel file). `scripts/publish-release.py` accepts a debug-signed
+APK only when its signing certificate SHA-256 equals `fork/android/release-cert.sha256`,
+and refuses any other certificate (debug or release).
 
 ## Releasing
 
@@ -528,25 +534,26 @@ Cut a new Android release from a clean checkout once the changes for it are read
    [local CI](../LOCAL-CI.md)). This runs `scripts/check.sh` plus the debug and
    R8-minified instrumented tests in `app/src/androidTest`.
 3. **Build, sign, and keep the release artifacts** from a clean checkout of the
-   merged commit. With the release key set up (see
-   [Release signing](#release-signing)), run
-   `scripts/release.sh --require-release-key` from `fork/android` (or
-   `scripts/install.sh <host:port>` for a local install over wireless debugging,
-   which still works without a release key). As described in
-   [Release signing](#release-signing), `scripts/release.sh` runs signed
-   `:app:assembleRelease` and saves `app-release.apk`, R8's `mapping.txt`, and
-   `metadata.properties` (including `signing` and `signingCertSha256`) outside the
-   repository under
+   merged commit. Run `scripts/release.sh` from `fork/android` (using the pinned build
+   machine debug key, or pass `--require-release-key` if you have moved to a dedicated
+   release keystore; `scripts/install.sh <host:port>` also builds through it for a local
+   install over wireless debugging). As described in [Release signing](#release-signing),
+   `scripts/release.sh` runs `:app:assembleRelease` and saves `app-release.apk`, R8's
+   `mapping.txt`, and `metadata.properties` (including `commit`, `signing`, and
+   `signingCertSha256`) outside the repository under
    `${XDG_DATA_HOME:-$HOME/.local/share}/frigate-android/releases/<versionCode>-<commit>/`
    (or `$FRIGATE_ANDROID_RELEASE_DIR`).
 4. **Publish the GitHub release (owner only)**: from `fork/android`, preview with
    `scripts/publish-release.py` (which defaults to `--dry-run` and selects the newest
    kept release directory by `versionCode`, or pass a specific directory). The script
-   refuses dirty builds (`-dirty-`), debug-signed APKs (`CN=Android Debug`), APKs whose
-   signing certificate SHA-256 does not match `fork/android/release-cert.sha256`, and
+   refuses dirty builds (`-dirty-` or `dirty=true`), APKs whose signing certificate
+   SHA-256 does not equal `fork/android/release-cert.sha256` (accepting a debug-signed
+   APK only when it matches that pin), commits not yet on `jtn0123/frigate`, and
    existing `android-v<versionName>` tags. When ready, pass `--publish` (with an optional
    `--notes-file`; otherwise notes list the Android ledger rows added since the previous
-   `android-v*` tag). It writes `release.json` and `frigate-viewer-<versionName>.apk` and
-   runs `gh release create android-v<versionName> --repo jtn0123/frigate --title "Frigate Viewer <versionName> (Android)" --latest=false`
-   so the server `fork/*` release remains marked Latest. `mapping.txt` is never uploaded.
-   Only the owner creates or publishes releases and tags.
+   `android-v*` tag). It writes `release.json` and `frigate-viewer-<versionName>.apk`
+   (re-hashing the copy before upload) and runs
+   `gh release create android-v<versionName> --repo jtn0123/frigate --target <commit> --title "Frigate Viewer <versionName> (Android)" --latest=false`
+   so the tag lands on the exact built commit and the server `fork/*` release remains
+   marked Latest. `mapping.txt` is never uploaded. Only the owner creates or publishes
+   releases and tags.

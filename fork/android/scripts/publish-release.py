@@ -29,6 +29,8 @@ APK_SOURCE_NAME = "app-release.apk"
 METADATA_NAME = "metadata.properties"
 MANIFEST_NAME = "release.json"
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+VERSION_NAME_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)+(?:-[A-Za-z0-9.+_-]+)?$")
 SIGNER_PREFIX = r"^(?:Signer #1|V\d+ Signer:?) certificate "
 DIR_VERSION_RE = re.compile(r"^(\d+)-")
 MIN_SDK_RE = re.compile(r"\bminSdk\s*=\s*(\d+)")
@@ -119,12 +121,17 @@ def load_metadata(release_dir: Path) -> ReleaseMetadata:
     raw = read_properties(meta_path)
     version_name = raw.get("versionName", "").strip()
     version_code_raw = raw.get("versionCode", "").strip()
-    if not version_name or not version_code_raw.isdigit() or int(version_code_raw) <= 0:
-        raise PublishError(f"Invalid versionName/versionCode in {meta_path}")
+    commit = raw.get("commit", "").strip().lower()
+    if not version_name or not VERSION_NAME_RE.match(version_name):
+        raise PublishError(f"Invalid versionName in {meta_path}: {version_name!r}")
+    if not version_code_raw.isdigit() or int(version_code_raw) <= 0:
+        raise PublishError(f"Invalid versionCode in {meta_path}: {version_code_raw!r}")
+    if not COMMIT_SHA_RE.match(commit):
+        raise PublishError(f"Invalid or missing 40-char commit SHA in {meta_path}")
     return ReleaseMetadata(
         version_name=version_name,
         version_code=int(version_code_raw),
-        commit=raw.get("commit", "").strip(),
+        commit=commit,
         dirty=raw.get("dirty", "").strip().lower() == "true",
         signing=raw.get("signing", "").strip().lower(),
         build_time=raw.get("buildTime", "").strip(),
@@ -244,7 +251,35 @@ def git_repo_root(start: Path) -> Path:
     return Path(proc.stdout.strip())
 
 
-def tag_exists(tag: str, repo: str, repo_root: Path, publish: bool) -> bool:
+def is_gh_not_found(proc: subprocess.CompletedProcess[str]) -> bool:
+    combined = f"{proc.stderr}\n{proc.stdout}".lower()
+    return "not found" in combined or "http 404" in combined or "404" in combined
+
+
+def require_gh() -> str:
+    gh = shutil.which("gh")
+    if not gh:
+        raise PublishError("gh CLI is required on PATH")
+    return gh
+
+
+def verify_commit_on_remote(commit: str, repo: str, repo_root: Path) -> None:
+    gh = require_gh()
+    proc = subprocess.run(
+        [gh, "api", f"repos/{repo}/commits/{commit}"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        detail = proc.stderr.strip() or proc.stdout.strip() or "commit not found"
+        raise PublishError(
+            f"Built commit {commit} is not present on {repo} (push/merge it first): {detail}"
+        )
+
+
+def tag_exists(tag: str, repo: str, repo_root: Path) -> bool:
     local = subprocess.run(
         ["git", "rev-parse", "--verify", "--quiet", f"refs/tags/{tag}"],
         cwd=repo_root,
@@ -255,12 +290,7 @@ def tag_exists(tag: str, repo: str, repo_root: Path, publish: bool) -> bool:
     if local.returncode == 0:
         return True
 
-    gh = shutil.which("gh")
-    if not gh:
-        if publish:
-            raise PublishError("gh CLI is required for --publish")
-        return False
-
+    gh = require_gh()
     remote_release = subprocess.run(
         [gh, "release", "view", tag, "--repo", repo],
         cwd=repo_root,
@@ -270,6 +300,11 @@ def tag_exists(tag: str, repo: str, repo_root: Path, publish: bool) -> bool:
     )
     if remote_release.returncode == 0:
         return True
+    if not is_gh_not_found(remote_release):
+        detail = remote_release.stderr.strip() or remote_release.stdout.strip()
+        raise PublishError(
+            f"Could not check whether release {tag} exists on {repo}: {detail}"
+        )
 
     remote_tag = subprocess.run(
         [gh, "api", f"repos/{repo}/git/ref/tags/{tag}"],
@@ -278,7 +313,14 @@ def tag_exists(tag: str, repo: str, repo_root: Path, publish: bool) -> bool:
         text=True,
         check=False,
     )
-    return remote_tag.returncode == 0
+    if remote_tag.returncode == 0:
+        return True
+    if not is_gh_not_found(remote_tag):
+        detail = remote_tag.stderr.strip() or remote_tag.stdout.strip()
+        raise PublishError(
+            f"Could not check whether tag {tag} exists on {repo}: {detail}"
+        )
+    return False
 
 
 def parse_ledger_row(path: Path) -> tuple[str, str] | None:
@@ -320,16 +362,15 @@ def generate_default_notes(
         None,
     )
     target_ref = "HEAD"
-    if meta.commit:
-        verify_commit = subprocess.run(
-            ["git", "cat-file", "-e", f"{meta.commit}^{{commit}}"],
-            cwd=repo_root,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        if verify_commit.returncode == 0:
-            target_ref = meta.commit
+    verify_commit = subprocess.run(
+        ["git", "cat-file", "-e", f"{meta.commit}^{{commit}}"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if verify_commit.returncode == 0:
+        target_ref = meta.commit
 
     rows: list[tuple[str, str]] = []
     if previous_tag:
@@ -378,7 +419,6 @@ def validate_release(
     expected_cert_file: Path,
     repo: str,
     repo_root: Path,
-    publish: bool,
 ) -> tuple[ReleaseMetadata, SignerInfo, Path, str]:
     if "-dirty-" in release_dir.name:
         raise PublishError(f"Refusing dirty build directory: {release_dir.name}")
@@ -394,20 +434,22 @@ def validate_release(
         raise PublishError(f"Missing or empty {APK_SOURCE_NAME} in {release_dir}")
 
     signer = verify_apk_signature(apk_path)
-    if signer.is_debug or meta.signing == "debug":
-        raise PublishError(
-            f"Refusing debug-signed APK ({signer.dn}); build with scripts/release.sh --require-release-key"
-        )
-
     expected_sha = read_expected_cert_sha256(expected_cert_file)
     if signer.sha256 != expected_sha:
+        if signer.is_debug or meta.signing == "debug":
+            raise PublishError(
+                f"Refusing unpinned debug-signed APK ({signer.dn}): SHA-256 {signer.sha256} "
+                f"does not match expected {expected_sha} from {expected_cert_file}"
+            )
         raise PublishError(
             f"Signing certificate SHA-256 mismatch: APK has {signer.sha256}, "
             f"expected {expected_sha} from {expected_cert_file}"
         )
 
+    verify_commit_on_remote(meta.commit, repo, repo_root)
+
     tag = f"{TAG_PREFIX}{meta.version_name}"
-    if tag_exists(tag, repo, repo_root, publish):
+    if tag_exists(tag, repo, repo_root):
         raise PublishError(f"Tag or release already exists: {tag}")
 
     return meta, signer, apk_path, tag
@@ -476,7 +518,6 @@ def main(argv: list[str] | None = None) -> int:
             expected_cert_file=expected_cert_file,
             repo=args.repo,
             repo_root=repo_root,
-            publish=publish,
         )
 
         apk_sha256 = compute_sha256(apk_path)
@@ -507,6 +548,8 @@ def main(argv: list[str] | None = None) -> int:
             tag,
             "--repo",
             args.repo,
+            "--target",
+            meta.commit,
             "--title",
             title,
             "--latest=false",
@@ -520,6 +563,7 @@ def main(argv: list[str] | None = None) -> int:
             print("DRY RUN (pass --publish to upload):")
             print(f"Release dir:   {release_dir}")
             print(f"Tag:           {tag}")
+            print(f"Target commit: {meta.commit}")
             print(f"Title:         {title}")
             print(f"Repo:          {args.repo}")
             print(f"Signing cert:  {signer.sha256} ({signer.dn})")
@@ -534,13 +578,15 @@ def main(argv: list[str] | None = None) -> int:
             print(" ".join(shlex.quote(part) for part in cmd_base))
             return 0
 
-        gh = shutil.which("gh")
-        if not gh:
-            raise PublishError("gh CLI not found on PATH")
-
+        gh = require_gh()
         apk_copy = release_dir / apk_asset_name
         manifest_file = release_dir / MANIFEST_NAME
         shutil.copy2(apk_path, apk_copy)
+        if compute_sha256(apk_copy) != apk_sha256:
+            apk_copy.unlink(missing_ok=True)
+            raise PublishError(
+                f"Copied APK {apk_copy} did not match source SHA-256 {apk_sha256}"
+            )
         manifest_file.write_text(manifest_text, encoding="utf-8")
 
         temp_notes: Path | None = None
@@ -563,6 +609,8 @@ def main(argv: list[str] | None = None) -> int:
                 tag,
                 "--repo",
                 args.repo,
+                "--target",
+                meta.commit,
                 "--title",
                 title,
                 "--latest=false",
