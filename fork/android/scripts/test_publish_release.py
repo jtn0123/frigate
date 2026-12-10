@@ -52,6 +52,27 @@ echo "V2 Signer: certificate DN: $dn"
 echo "V2 Signer: certificate SHA-256 digest: $digest"
 """
 
+AAPT2_STUB = """#!/bin/sh
+echo "$@" >> "$AAPT2_LOG"
+[ "$FAKE_AAPT2" = fail ] && { echo "aapt2 dump failed" >&2; exit 1; }
+echo "package: name='com.jtn.frigateviewer' versionCode='14' versionName='0.10.0'"
+if [ "$FAKE_AAPT2" = legacy_sdk ]; then
+  echo "sdkVersion:'${FAKE_MIN_SDK:-29}'"
+elif [ "$FAKE_AAPT2" != missing_sdk ]; then
+  echo "minSdkVersion:'${FAKE_MIN_SDK:-29}'"
+fi
+echo "targetSdkVersion:'36'"
+"""
+
+APKANALYZER_STUB = """#!/bin/sh
+if [ "$1" = "manifest" ] && [ "$2" = "min-sdk" ]; then
+  [ "$FAKE_APKANALYZER" = fail ] && { echo "apkanalyzer failed" >&2; exit 1; }
+  echo "${FAKE_MIN_SDK:-29}"
+  exit 0
+fi
+exit 1
+"""
+
 GH_STUB = """#!/bin/sh
 echo "$@" >> "$GH_LOG"
 if [ "$1" = "release" ] && [ "$2" = "view" ]; then
@@ -135,6 +156,7 @@ class PublishReleaseTest(unittest.TestCase):
         )
 
         self.executable(self.sdk / "build-tools/37.0.0/apksigner", APKSIGNER_STUB)
+        self.executable(self.sdk / "build-tools/37.0.0/aapt2", AAPT2_STUB)
         self.executable(bin_dir / "gh", GH_STUB)
 
         self.env = {
@@ -145,6 +167,7 @@ class PublishReleaseTest(unittest.TestCase):
             "ANDROID_HOME": str(self.sdk),
             "FRIGATE_ANDROID_RELEASE_DIR": str(self.releases),
             "APKSIGNER_LOG": str(root / "apksigner-calls"),
+            "AAPT2_LOG": str(root / "aapt2-calls"),
             "GH_LOG": str(root / "gh-calls"),
             "GH_NOTES_CAPTURED": str(root / "gh-notes.md"),
         }
@@ -152,6 +175,9 @@ class PublishReleaseTest(unittest.TestCase):
             "ANDROID_SDK_ROOT",
             "XDG_DATA_HOME",
             "FAKE_APKSIGNER",
+            "FAKE_AAPT2",
+            "FAKE_APKANALYZER",
+            "FAKE_MIN_SDK",
             "FAKE_CERT",
             "FAKE_REMOTE_EXISTS",
             "FAKE_REMOTE_TAG_EXISTS",
@@ -508,6 +534,52 @@ class PublishReleaseTest(unittest.TestCase):
         self.assertEqual(2, result.returncode)
         self.assertIn("unrecognized arguments", result.stderr)
         self.assertIn("--expected-cert-file", result.stderr)
+
+    def test_reads_min_sdk_from_built_apk_instead_of_working_tree(self) -> None:
+        release_dir = self.make_release_dir()
+        # Mutate and even delete working-tree build.gradle.kts: minSdk must still come from the APK.
+        (self.android / "app/build.gradle.kts").write_text(
+            'defaultConfig {\n    minSdk = 21\n    versionCode = 14\n    versionName = "0.10.0"\n}\n'
+        )
+        res_diff = self.run_publish(
+            str(release_dir), FAKE_CERT="pinned_debug", FAKE_MIN_SDK="31"
+        )
+        self.assertEqual(0, res_diff.returncode, res_diff.stderr)
+        self.assertIn('"minSdk": 31', res_diff.stdout)
+
+        (self.android / "app/build.gradle.kts").unlink()
+        res_missing = self.run_publish(
+            str(release_dir),
+            FAKE_CERT="pinned_debug",
+            FAKE_AAPT2="legacy_sdk",
+            FAKE_MIN_SDK="30",
+        )
+        self.assertEqual(0, res_missing.returncode, res_missing.stderr)
+        self.assertIn('"minSdk": 30', res_missing.stdout)
+
+    def test_falls_back_to_apkanalyzer_when_aapt2_is_absent(self) -> None:
+        release_dir = self.make_release_dir()
+        (self.sdk / "build-tools/37.0.0/aapt2").unlink()
+        analyzer = self.sdk / "cmdline-tools/latest/bin/apkanalyzer"
+        analyzer.parent.mkdir(parents=True, exist_ok=True)
+        self.executable(analyzer, APKANALYZER_STUB)
+
+        result = self.run_publish(
+            str(release_dir), FAKE_CERT="pinned_debug", FAKE_MIN_SDK="32"
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn('"minSdk": 32', result.stdout)
+
+    def test_refuses_aapt2_failure_or_missing_sdk_version(self) -> None:
+        release_dir = self.make_release_dir()
+
+        res_fail = self.run_publish(str(release_dir), FAKE_AAPT2="fail")
+        self.assertEqual(2, res_fail.returncode)
+        self.assertIn("aapt2 failed", res_fail.stderr)
+
+        res_missing = self.run_publish(str(release_dir), FAKE_AAPT2="missing_sdk")
+        self.assertEqual(2, res_missing.returncode)
+        self.assertIn("sdkVersion", res_missing.stderr)
 
 
 if __name__ == "__main__":

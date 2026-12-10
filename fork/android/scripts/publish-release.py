@@ -34,7 +34,9 @@ COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 VERSION_NAME_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)+(?:-[A-Za-z0-9.+_-]+)?$")
 SIGNER_PREFIX = r"^(?:Signer #1|V\d+ Signer:?) certificate "
 DIR_VERSION_RE = re.compile(r"^(\d+)-")
-MIN_SDK_RE = re.compile(r"\bminSdk\s*=\s*(\d+)")
+SDK_VERSION_RE = re.compile(
+    r"^(?:minSdkVersion|sdkVersion):\s*'?(\d+)'?\s*$", re.MULTILINE
+)
 LEDGER_ID_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
 
 
@@ -154,43 +156,118 @@ def read_expected_cert_sha256(cert_file: Path) -> str:
     return lines[0].lower()
 
 
-def read_min_sdk(gradle_file: Path) -> int:
-    if not gradle_file.is_file():
-        raise PublishError(f"Could not find {gradle_file} to read minSdk")
-    match = MIN_SDK_RE.search(gradle_file.read_text(encoding="utf-8"))
-    if not match:
-        raise PublishError(f"Could not find minSdk in {gradle_file}")
-    return int(match.group(1))
-
-
-def find_apksigner() -> str:
+def find_sdk_dir() -> str:
     sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or ""
     if not sdk:
         mac_default = Path.home() / "Library/Android/sdk"
         if mac_default.is_dir():
             sdk = str(mac_default)
+    return sdk
+
+
+def _newest_tool(candidates: list[Path]) -> str:
+    best = max(
+        candidates,
+        key=lambda p: (
+            tuple(int(part) for part in re.findall(r"\d+", p.parent.name)),
+            p.parent.name,
+        ),
+    )
+    return str(best)
+
+
+def find_build_tool(tool_name: str) -> str | None:
+    sdk = find_sdk_dir()
     if sdk:
         build_tools = Path(sdk) / "build-tools"
         if build_tools.is_dir():
             candidates = [
                 p
-                for p in build_tools.glob("*/apksigner")
+                for p in build_tools.glob(f"*/{tool_name}")
+                if p.is_file() and os.access(p, os.X_OK)
+            ]
+            if candidates:
+                return _newest_tool(candidates)
+    return shutil.which(tool_name)
+
+
+def find_apkanalyzer() -> str | None:
+    sdk = find_sdk_dir()
+    if sdk:
+        cmdline_tools = Path(sdk) / "cmdline-tools"
+        if cmdline_tools.is_dir():
+            candidates = [
+                p
+                for p in cmdline_tools.glob("*/bin/apkanalyzer")
                 if p.is_file() and os.access(p, os.X_OK)
             ]
             if candidates:
                 best = max(
                     candidates,
                     key=lambda p: (
-                        tuple(int(part) for part in re.findall(r"\d+", p.parent.name)),
-                        p.parent.name,
+                        p.parent.parent.name == "latest",
+                        tuple(
+                            int(part)
+                            for part in re.findall(r"\d+", p.parent.parent.name)
+                        ),
+                        p.parent.parent.name,
                     ),
                 )
                 return str(best)
-    from_path = shutil.which("apksigner")
-    if from_path:
-        return from_path
+        legacy = Path(sdk) / "tools/bin/apkanalyzer"
+        if legacy.is_file() and os.access(legacy, os.X_OK):
+            return str(legacy)
+    return shutil.which("apkanalyzer")
+
+
+def find_apksigner() -> str:
+    found = find_build_tool("apksigner")
+    if found:
+        return found
     raise PublishError(
         "Could not find apksigner under ANDROID_HOME/build-tools or PATH"
+    )
+
+
+def read_apk_min_sdk(apk_path: Path) -> int:
+    aapt2 = find_build_tool("aapt2")
+    if aapt2:
+        proc = subprocess.run(
+            [aapt2, "dump", "badging", str(apk_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            detail = proc.stderr.strip() or proc.stdout.strip() or "aapt2 failed"
+            raise PublishError(f"aapt2 failed to inspect {apk_path}: {detail}")
+        match = SDK_VERSION_RE.search(proc.stdout)
+        if not match or int(match.group(1)) <= 0:
+            raise PublishError(
+                f"Could not parse sdkVersion from aapt2 output for {apk_path}"
+            )
+        return int(match.group(1))
+
+    apkanalyzer = find_apkanalyzer()
+    if apkanalyzer:
+        proc = subprocess.run(
+            [apkanalyzer, "manifest", "min-sdk", str(apk_path)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            detail = proc.stderr.strip() or proc.stdout.strip() or "apkanalyzer failed"
+            raise PublishError(f"apkanalyzer failed to inspect {apk_path}: {detail}")
+        raw = proc.stdout.strip()
+        if not raw.isdigit() or int(raw) <= 0:
+            raise PublishError(
+                f"Could not parse minSdk from apkanalyzer output for {apk_path}: {raw!r}"
+            )
+        return int(raw)
+
+    raise PublishError(
+        "Could not find aapt2 or apkanalyzer under ANDROID_HOME or PATH to read minSdk from APK"
     )
 
 
@@ -570,7 +647,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--min-sdk",
         type=int,
-        help="Override minSdk written to release.json (default: read from app/build.gradle.kts)",
+        help="Override minSdk written to release.json (default: read from the APK via aapt2 or apkanalyzer)",
     )
     return parser
 
@@ -591,11 +668,6 @@ def main(argv: list[str] | None = None) -> int:
         root = android_root()
         repo_root = git_repo_root(root)
         expected_cert_file = (root / "release-cert.sha256").resolve()
-        min_sdk = (
-            args.min_sdk
-            if args.min_sdk is not None
-            else read_min_sdk(root / "app/build.gradle.kts")
-        )
 
         meta, signer, apk_path, tag = validate_release(
             release_dir=release_dir,
@@ -603,6 +675,13 @@ def main(argv: list[str] | None = None) -> int:
             repo=args.repo,
             repo_root=repo_root,
         )
+
+        if args.min_sdk is not None:
+            if args.min_sdk <= 0:
+                raise PublishError(f"Invalid --min-sdk value: {args.min_sdk}")
+            min_sdk = args.min_sdk
+        else:
+            min_sdk = read_apk_min_sdk(apk_path)
 
         apk_sha256 = compute_sha256(apk_path)
         apk_asset_name = f"frigate-viewer-{meta.version_name}.apk"
