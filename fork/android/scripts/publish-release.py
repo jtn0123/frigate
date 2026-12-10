@@ -751,6 +751,9 @@ def main(argv: list[str] | None = None) -> int:
             print(" ".join(shlex.quote(part) for part in cmd_base))
             return 0
 
+        if notes_path is None:
+            raise PublishError("--publish requires --notes-file")
+
         gh = require_gh()
         apk_copy = release_dir / apk_asset_name
         manifest_file = release_dir / MANIFEST_NAME
@@ -762,7 +765,6 @@ def main(argv: list[str] | None = None) -> int:
             )
         manifest_file.write_text(manifest_text, encoding="utf-8")
 
-        assert notes_path is not None
         cmd = [
             gh,
             "release",
