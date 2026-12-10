@@ -31,6 +31,35 @@ For an update, use the owner's release APK signed with the same key as the insta
 app. Open that APK on the phone and choose **Update** to keep your settings. Check
 **Settings > About > App version** for the version and build number.
 
+### In-app updates from GitHub releases
+
+Release builds (`com.jtn.frigateviewer`) check public GitHub releases on
+`jtn0123/frigate` for non-draft, non-prerelease `android-v*` releases carrying a
+`release.json` manifest:
+
+- **One-time manual install**: the first release that includes the built-in updater
+  (version 0.10.0) must be installed manually once (by opening the signed release APK on
+  the phone or installing over `adb`). After that, later releases signed with the same
+  release key can be downloaded and installed from inside the app.
+- **Quiet daily check**: at most once every 24 hours when the app comes to the
+  foreground, using a separate system-trust HTTP client with no Frigate cookies, auth
+  headers, custom certificates, or WireGuard tunnel routing. Automatic check errors fail
+  quietly, and no notifications are sent.
+- **Settings UI**: when a newer compatible release (`versionCode` higher than installed
+  and `minSdk` supported by the device) is found, a small dot appears on the **Settings**
+  tab and **Settings > About > Updates** shows **Update available** with plain-text
+  release notes and a manual **Check now** button.
+- **Verification before install**: tapping the update downloads the APK to app-private
+  cache (`cacheDir/updates/`), verifies its SHA-256 digest against `release.json`, and
+  checks with Android's `PackageManager` that the package name matches, `versionCode` is
+  strictly higher, and the signing certificate set matches the installed app. Any failed
+  check deletes the file and refuses installation. Valid APKs are streamed into an Android
+  `PackageInstaller` session (prompting once for "Install unknown apps" permission if not
+  already allowed). No download or install runs while the app is locked, and results that
+  arrive while locked are dropped.
+- **Release build type only**: debug (`.debug`) and minified (`.minified`) builds keep
+  in-app updates disabled because they use different package IDs and signing keys.
+
 To build and install from this checkout with the release key already configured:
 
 1. From `fork/android`, run `scripts/release.sh --require-release-key`. The script
@@ -477,6 +506,13 @@ which signs you out and drops its settings and tunnel file. After that, every
 release build signed with the release key installs over it. Back up the keystore
 and its password: losing them means another uninstall.
 
+`fork/android/release-cert.sha256` records the public SHA-256 digest of the expected
+release signing certificate (from `apksigner verify --print-certs`; it is a public
+certificate fingerprint, never secret key material). `scripts/publish-release.py` checks
+every APK against that file before publishing to GitHub releases. Update
+`release-cert.sha256` once if you move from the debug keystore to a dedicated release
+keystore.
+
 ## Releasing
 
 Cut a new Android release from a clean checkout once the changes for it are ready:
@@ -503,6 +539,14 @@ Cut a new Android release from a clean checkout once the changes for it are read
    repository under
    `${XDG_DATA_HOME:-$HOME/.local/share}/frigate-android/releases/<versionCode>-<commit>/`
    (or `$FRIGATE_ANDROID_RELEASE_DIR`).
-4. **Tag the release (owner only)**: after the PR merges to `next`, the owner creates
-   and pushes the tag `android-v<versionName>` on that commit (for example
-   `android-v0.5.1`). Only the owner creates or pushes tags.
+4. **Publish the GitHub release (owner only)**: from `fork/android`, preview with
+   `scripts/publish-release.py` (which defaults to `--dry-run` and selects the newest
+   kept release directory by `versionCode`, or pass a specific directory). The script
+   refuses dirty builds (`-dirty-`), debug-signed APKs (`CN=Android Debug`), APKs whose
+   signing certificate SHA-256 does not match `fork/android/release-cert.sha256`, and
+   existing `android-v<versionName>` tags. When ready, pass `--publish` (with an optional
+   `--notes-file`; otherwise notes list the Android ledger rows added since the previous
+   `android-v*` tag). It writes `release.json` and `frigate-viewer-<versionName>.apk` and
+   runs `gh release create android-v<versionName> --repo jtn0123/frigate --title "Frigate Viewer <versionName> (Android)" --latest=false`
+   so the server `fork/*` release remains marked Latest. `mapping.txt` is never uploaded.
+   Only the owner creates or publishes releases and tags.
