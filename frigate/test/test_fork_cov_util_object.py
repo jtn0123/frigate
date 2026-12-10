@@ -159,9 +159,11 @@ class TestRegionFromGrid(unittest.TestCase):
 
     def test_small_region_grows_to_learned_size(self) -> None:
         grid = _grid_with_cell(0, 1, mean=0.25, std_dev=0.01)
+        # Upstream #25166: learned size (0.25 * 1280 = 320) is already a region
+        # width and uses multiplier=1, shifted into the frame without doubling.
         self.assertEqual(
             get_region_from_grid(FRAME_SHAPE, self.cluster, 100, grid),
-            (0, 0, 568, 568),
+            (0, 0, 320, 320),
         )
 
     def test_cluster_region_from_grid_uses_bounding_box(self) -> None:
