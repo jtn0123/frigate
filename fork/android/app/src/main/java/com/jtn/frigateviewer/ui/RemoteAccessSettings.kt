@@ -31,10 +31,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -45,6 +47,8 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.withStarted
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.StorageFailure
 import com.jtn.frigateviewer.tunnel.ObservedOutage
@@ -77,19 +81,32 @@ fun RemoteAccessSettings(remote: RemoteAccess, onShowLog: () -> Unit) {
     var managing by rememberSaveable { mutableStateOf(false) }
     var confirmRemove by rememberSaveable { mutableStateOf(false) }
 
+    val locked = LocalLocked.current
+    val latestLocked by rememberUpdatedState(locked)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val saveFailed = stringResource(R.string.set_wg_save_failed)
+    var pendingImport by remember { mutableStateOf<Uri?>(null) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            problem = when (val file = readTunnelFile(context, uri)) {
-                is PickedFile.Read -> try {
-                    remote.import(file.name, file.text)
-                } catch (_: StorageFailure) {
-                    saveFailed
-                }
-                is PickedFile.Unreadable -> file.problem
-            }
+        if (uri == null || latestLocked) return@rememberLauncherForActivityResult
+        pendingImport = uri
+    }
+    LaunchedEffect(pendingImport, locked) {
+        val uri = pendingImport ?: return@LaunchedEffect
+        if (locked) {
+            pendingImport = null
+            return@LaunchedEffect
         }
+        // Wait for STARTED so a result delivered before onStart() is dropped if the app locks on return.
+        lifecycle.withStarted {}
+        problem = when (val file = readTunnelFile(context, uri)) {
+            is PickedFile.Read -> try {
+                remote.import(file.name, file.text)
+            } catch (_: StorageFailure) {
+                saveFailed
+            }
+            is PickedFile.Unreadable -> file.problem
+        }
+        pendingImport = null
     }
     // WireGuard files have no registered type, so any file can be picked; the contents are checked.
     val chooseFile = { pick.launch(arrayOf("*/*")) }
@@ -206,14 +223,36 @@ fun RemoteAccessSettings(remote: RemoteAccess, onShowLog: () -> Unit) {
 @Composable
 internal fun ConsentAction(remote: RemoteAccess, offerManualStart: Boolean = false, compact: Boolean = false) {
     val context = LocalContext.current
+    val locked = LocalLocked.current
+    val latestLocked by rememberUpdatedState(locked)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var consentUnavailable by rememberSaveable { mutableStateOf(false) }
     var takeoverRequested by rememberSaveable { mutableStateOf(false) }
     var forceRequested by rememberSaveable { mutableStateOf(false) }
-    val allow = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        consentUnavailable = it.resultCode != Activity.RESULT_OK
-        remote.consentResult(!consentUnavailable, takeoverRequested, forceRequested)
+    var pendingConsent by remember { mutableStateOf<PendingVpnConsent?>(null) }
+    val allow = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val takeover = takeoverRequested
+        val force = forceRequested
         takeoverRequested = false
         forceRequested = false
+        if (latestLocked) return@rememberLauncherForActivityResult
+        pendingConsent = PendingVpnConsent(
+            granted = result.resultCode == Activity.RESULT_OK,
+            takeover = takeover,
+            force = force,
+        )
+    }
+    LaunchedEffect(pendingConsent, locked) {
+        val pending = pendingConsent ?: return@LaunchedEffect
+        if (locked) {
+            pendingConsent = null
+            return@LaunchedEffect
+        }
+        // Wait for STARTED so a result delivered before onStart() is dropped if the app locks on return.
+        lifecycle.withStarted {}
+        consentUnavailable = !pending.granted
+        remote.consentResult(pending.granted, pending.takeover, pending.force)
+        pendingConsent = null
     }
 
     fun askForPermission(takeOver: Boolean = false, force: Boolean = false) {
@@ -449,5 +488,11 @@ private fun InputStream.readAtMost(limit: Int): ByteArray {
     }
     return out.toByteArray()
 }
+
+private data class PendingVpnConsent(
+    val granted: Boolean,
+    val takeover: Boolean,
+    val force: Boolean,
+)
 
 private const val BUFFER_BYTES = 8 * 1024
