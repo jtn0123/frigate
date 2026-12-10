@@ -2,8 +2,9 @@
 
 import asyncio
 import logging
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import aiohttp
 from fastapi import APIRouter, Depends, Request
@@ -52,11 +53,14 @@ def dataset_classes(name: str) -> list[str]:
 
 
 def load_events(ids: list[str]) -> list[dict[str, Any]]:
-    return list(
+    # the peewee stubs type .dicts() rows as model instances
+    rows = cast(
+        Iterable[dict[str, Any]],
         Event.select(Event.id, Event.camera, Event.label, Event.sub_label, Event.data)
         .where(Event.id << ids)
-        .dicts()
+        .dicts(),
     )
+    return list(rows)
 
 
 def state(app: Any, config: FrigateConfig) -> tuple[Any, Any]:

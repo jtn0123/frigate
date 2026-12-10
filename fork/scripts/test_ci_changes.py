@@ -119,12 +119,44 @@ class TestCiChanges(unittest.TestCase):
         )
 
     def test_docs_only_skips_every_suite_and_sonar(self):
-        for path in ("fork/PLAN.md", "fork/GRADE-REPORT.md", "docs/docs/index.md"):
+        for path in (
+            "CONTRIBUTING.md",
+            "SECURITY.md",
+            "docs/static/img/branding/frigate.png",
+        ):
             with self.subTest(path=path):
                 self.assertEqual(
                     jobs_for(path),
                     outputs(web=False, python=False, backend=False, coverage=False),
                 )
+
+    def test_grade_report_guarded_docs_run_the_light_python_job(self):
+        # H17: test_grade_report_links.py checks these docs and archived reports,
+        # so edits must trigger the light python job (without Docker builds) and
+        # gate_scripts in make check-fast.
+        gate = check_pattern("scripts_gates")
+        for path, android in (
+            ("AGENTS.md", False),
+            ("README.md", False),
+            ("FORK.md", False),
+            ("fork/README.md", False),
+            ("fork/PLAN.md", False),
+            ("fork/archive/GRADE-REPORT-2026-09-18.md", False),
+            ("fork/android/README.md", True),
+            ("docs/docs/index.md", False),
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(
+                    jobs_for(path),
+                    outputs(
+                        web=False,
+                        python=True,
+                        backend=False,
+                        coverage=False,
+                        android=android,
+                    ),
+                )
+                self.assertTrue(matches(path, gate))
 
     def test_android_only_skips_the_backend_suite_and_sonar(self):
         # I69: PR #191 waited 18 minutes for "Checks passed" on python_tests,
@@ -386,10 +418,15 @@ class TestCiChanges(unittest.TestCase):
             "fork/sonar-token.env",
             "fork/requirements-dev.lock",
             "fork/audio_trial/requirements.txt",
+            "AGENTS.md",
+            "README.md",
+            "fork/README.md",
+            "fork/archive/GRADE-REPORT-2026-09-18.md",
+            "docs/docs/index.md",
         ):
             with self.subTest(path=path):
                 self.assertTrue(matches(path, gate))
-        self.assertFalse(matches("fork/README.md", gate))
+        self.assertFalse(matches("CONTRIBUTING.md", gate))
 
     def test_android_contract_files_run_the_backend_and_android_suites(self):
         # I184: Dockerfile.test copies fork/android/app/src/test/resources/contract/
