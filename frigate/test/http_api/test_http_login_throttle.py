@@ -15,16 +15,20 @@ class TestDefaultLoginThrottle(_AuthHttpTestCase):
 
     def test_default_login_is_throttled_after_repeated_failures(self):
         self.assertIsNotNone(AuthConfig().failed_login_rate_limit)
-        codes = [
+        responses = [
             self.client.post(
                 "/login",
                 json={"user": "missing", "password": "wrong"},
                 headers={"x-forwarded-for": "198.51.100.20"},
-            ).status_code
+            )
             for _ in range(11)
         ]
+        codes = [response.status_code for response in responses]
         self.assertEqual(codes[:10], [401] * 10)
         self.assertEqual(codes[10], 429)
+        body = responses[10].json()
+        self.assertTrue(body["message"].startswith("Rate limit exceeded:"))
+        self.assertEqual(body["error"], body["message"])
 
     def test_successful_logins_do_not_consume_the_failure_budget(self):
         self._add_user("bob")

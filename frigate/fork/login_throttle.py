@@ -19,7 +19,8 @@ def check_login_budget(
     operation = strategy.hit if failed else strategy.test
     for item in parse_many(limit):
         if not operation(item, client, "frigate.login.failed"):
+            reason = f"Rate limit exceeded: {item}"
             return JSONResponse(
-                content={"error": f"Rate limit exceeded: {item}"}, status_code=429
+                content={"error": reason, "message": reason}, status_code=429
             )
     return None

@@ -101,6 +101,7 @@
     <!-- Signing in (ui/AppViewModel.kt). -->
     <string name="login_needs_user">This server requires a login. Use port 8971 with a username.</string>
     <string name="login_wrong_password">Wrong username or password</string>
+    <string name="login_rate_limited">Too many attempts. Wait a moment and try again.</string>
     <string name="login_insecure_http">%1$s is not a local address, so plain HTTP would send your password unencrypted. Use https:// instead.</string>
     <string name="login_http_title">Send the password over plain HTTP?</string>
     <string name="login_http_detail">%1$s is a shared address, used by Tailscale and by some mobile carriers. Over Tailscale the connection is encrypted; anywhere else plain HTTP would send your password unencrypted.</string>

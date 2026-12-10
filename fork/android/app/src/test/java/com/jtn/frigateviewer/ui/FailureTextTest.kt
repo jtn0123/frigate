@@ -8,6 +8,7 @@ import com.jtn.frigateviewer.data.CertificateUntrustedException
 import com.jtn.frigateviewer.data.ExportIssue
 import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
+import com.jtn.frigateviewer.data.HttpException
 import com.jtn.frigateviewer.data.InvalidAddressException
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.RequestCancelled
@@ -111,6 +112,16 @@ class FailureTextTest {
         val sessionLost = mutableListOf<UiText?>()
         loadRemote({ sessionLost += it }) { throw AuthException("401") }
         assertEquals(listOf<UiText?>(null), sessionLost)
+    }
+
+    @Test
+    fun loginRateLimitShowsServerMessageOrTranslatedFallback() {
+        val withMessage = HttpException(429, "HTTP 429 for /api/login", "/api/login", "Rate limit exceeded: 5 per 1 minute")
+        assertEquals("Rate limit exceeded: 5 per 1 minute", describeLoginError(withMessage).english())
+
+        val withoutMessage = HttpException(429, "HTTP 429 for /api/login", "/api/login", null)
+        assertEquals(uiText(com.jtn.frigateviewer.R.string.login_rate_limited), describeLoginError(withoutMessage))
+        assertEquals("Too many attempts. Wait a moment and try again.", describeLoginError(withoutMessage).english())
     }
 
     @Test
