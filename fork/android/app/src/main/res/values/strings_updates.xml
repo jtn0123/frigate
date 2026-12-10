@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- In-app updates from GitHub releases (update/). -->
+    <string name="update_title">Updates</string>
+    <!-- %1$s is the installed versionName, such as "0.9.0". -->
+    <string name="update_up_to_date">Up to date (%1$s)</string>
+    <!-- %1$s is the available release versionName, such as "0.10.0". -->
+    <string name="update_available">Update available: %1$s</string>
+    <string name="update_checking">Checking…</string>
+    <string name="update_check_now">Check now</string>
+    <string name="update_available_dot">Update available</string>
+    <string name="update_open_details">View update details</string>
+    <!-- %1$s is the available release versionName. -->
+    <string name="update_dialog_title">Update %1$s</string>
+    <!-- %1$s is the current versionName and %2$s is the available versionName. -->
+    <string name="update_dialog_versions">Installed %1$s, available %2$s.</string>
+    <string name="update_release_notes_empty">No release notes provided.</string>
+    <string name="update_install">Download and install</string>
+    <string name="update_later">Later</string>
+    <string name="update_downloading">Downloading update…</string>
+    <!-- %1$d is the download percentage from 0 to 100. -->
+    <string name="update_downloading_percent">Downloading update… %1$d%%</string>
+    <string name="update_verifying">Verifying download…</string>
+    <string name="update_installing">Preparing installation…</string>
+    <string name="update_installed">Update installed.</string>
+    <string name="update_permission_title">Allow installing updates</string>
+    <string name="update_permission_detail">Android requires permission before Frigate Viewer can install updates from GitHub releases. Open Android settings, allow installs from this app, and return to install.</string>
+    <string name="update_permission_open_settings">Open settings</string>
+    <string name="update_locked_blocked">The app locked before the update could continue. Unlock and try again.</string>
+
+    <!-- Manual check errors. -->
+    <string name="update_error_network">Could not check for updates. Check your internet connection and try again.</string>
+    <string name="update_error_rate_limited">GitHub rate limit reached. Try checking again later.</string>
+    <string name="update_error_not_found">Could not find the update source on GitHub.</string>
+    <string name="update_error_invalid_response">GitHub returned an unexpected update response.</string>
+
+    <!-- Download, verification, and install errors. -->
+    <string name="update_error_download">Could not download the update. Check your connection and try again.</string>
+    <string name="update_error_sha256">The downloaded file did not match the expected checksum and was deleted.</string>
+    <string name="update_error_archive">The downloaded file could not be read as an Android package and was deleted.</string>
+    <string name="update_error_package">The downloaded package does not match this app and was deleted.</string>
+    <string name="update_error_version">The downloaded package is not newer than the installed app and was deleted.</string>
+    <string name="update_error_signature">The downloaded package signing certificate does not match the installed app and was deleted.</string>
+    <string name="update_error_install">Could not install the update.</string>
+    <string name="update_error_install_storage">Not enough storage space to install the update.</string>
+    <string name="update_error_install_conflict">The update conflicts with the installed app.</string>
+    <string name="update_error_install_incompatible">This update is not compatible with this device.</string>
+    <string name="update_error_install_blocked">Android blocked the update installation.</string>
+</resources>

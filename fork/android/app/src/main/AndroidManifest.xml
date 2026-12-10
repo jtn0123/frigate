@@ -16,6 +16,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- For the optional unlock prompt; granted at install, nothing is asked. -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <!-- For optional in-app updates in release builds (update/ApkInstaller.kt). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- Frigate usually runs on a LAN over plain HTTP (port 5000) or with a
          self-signed certificate (port 8971), so cleartext must be allowed. -->
@@ -72,6 +74,11 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/camera_widget_info" />
         </receiver>
+
+        <!-- Receives PackageInstaller session commit callbacks for in-app updates. -->
+        <receiver
+            android:name=".update.UpdateInstallReceiver"
+            android:exported="false" />
 
         <!-- WorkManager's foreground service, which saving a clip (work/ClipWorker.kt) runs in. -->
         <service

@@ -7,6 +7,7 @@ import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.data.SettingsStore
 import com.jtn.frigateviewer.tunnel.RemoteAccess
 import com.jtn.frigateviewer.ui.authenticate
+import com.jtn.frigateviewer.update.AppUpdater
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -24,6 +25,11 @@ class AppContainer(
 ) {
     /** The tunnel, started on first use; null where there is none, as in tests. */
     val remoteAccess: RemoteAccess? by lazy(remoteAccess)
+
+    internal var updaterFactory: () -> AppUpdater? = { null }
+
+    /** In-app GitHub release updater; active only in release builds. */
+    val updater: AppUpdater? by lazy { updaterFactory() }
 
     /**
      * A session for the saved [settings], or null when they cannot resume one.

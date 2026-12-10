@@ -54,6 +54,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -69,13 +70,14 @@ import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.Session
+import com.jtn.frigateviewer.update.AppUpdater
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 
 @Composable
-fun App(vm: AppViewModel) {
+fun App(vm: AppViewModel, updater: AppUpdater? = null) {
     // The 12/24-hour setting can change while the app is away, so it is read again on each return.
     val context = LocalContext.current
     LifecycleStartEffect(context) {
@@ -92,7 +94,7 @@ fun App(vm: AppViewModel) {
             else -> LockGate(isLocked = { !vm.authState.allowsViewer }, lock = { SessionProgress(vm) }) {
                 Column {
                     if (vm.unsavedSession) UnsavedSessionNotice()
-                    SignedIn(vm, session)
+                    SignedIn(vm, session, updater)
                 }
             }
         }
@@ -133,7 +135,7 @@ private fun SessionProgress(vm: AppViewModel) {
 }
 
 @Composable
-private fun SignedIn(vm: AppViewModel, session: Session) {
+private fun SignedIn(vm: AppViewModel, session: Session, updater: AppUpdater?) {
     val context = LocalContext.current
     // Thumbnails go through the session's client so they carry the login token; memory only, never on disk.
     val imageLoader = remember(vm, session.client) { vm.images.get(context, session.client) }
@@ -175,6 +177,17 @@ private fun SignedIn(vm: AppViewModel, session: Session) {
     val reportCameraOutage = vm.hasUnreachableCameraLoad && vm.allowAutomaticRouteChecks
     LaunchedEffect(vm, reportCameraOutage) {
         if (reportCameraOutage) vm.remoteAccess?.outage?.reportUnreachable()
+    }
+    val locked = LocalLocked.current
+    LaunchedEffect(updater, locked) {
+        updater?.onLockChanged(locked)
+    }
+    LaunchedEffect(updater, locked) {
+        if (updater != null && !locked) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                updater.checkIfDue()
+            }
+        }
     }
 
     val snackbar = remember { SnackbarHostState() }
@@ -230,7 +243,7 @@ private fun SignedIn(vm: AppViewModel, session: Session) {
             LocalObjectAttributes provides vm.reviewStore.objectAttributes,
             LocalReviewPeek provides remember(session) { ReviewPeek() },
         ) {
-            ProvideTickingNow { Screens(vm, session, imageLoader) }
+            ProvideTickingNow { Screens(vm, session, imageLoader, updater) }
         }
         AppSnackbarHost(
             snackbar,
@@ -260,7 +273,7 @@ internal fun AppSnackbarHost(state: SnackbarHostState, modifier: Modifier = Modi
 }
 
 @Composable
-private fun Screens(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
+private fun Screens(vm: AppViewModel, session: Session, imageLoader: ImageLoader, updater: AppUpdater?) {
     // Each screen keeps what it saves (its scroll position and folded days) while
     // others are pushed over it, and forgets it once closed, so opening it again starts afresh.
     val states = rememberSaveableStateHolder()
@@ -281,7 +294,11 @@ private fun Screens(vm: AppViewModel, session: Session, imageLoader: ImageLoader
                 states.SaveableStateProvider(screen) {
                     Layer(covered) {
                         val overlay = overlays.getOrNull(keys.indexOf(screen))
-                        if (overlay == null) Tabs(vm, session, imageLoader) else OverlayScreen(vm, session, imageLoader, overlay, covered)
+                        if (overlay == null) {
+                            Tabs(vm, session, imageLoader, updater)
+                        } else {
+                            OverlayScreen(vm, session, imageLoader, overlay, covered)
+                        }
                     }
                 }
             }
@@ -337,7 +354,7 @@ private fun OverlayScreen(vm: AppViewModel, session: Session, imageLoader: Image
 
 /** The tabs and the bar to switch between them; each tab keeps its state while another shows. */
 @Composable
-private fun Tabs(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
+private fun Tabs(vm: AppViewModel, session: Session, imageLoader: ImageLoader, updater: AppUpdater?) {
     val states = rememberSaveableStateHolder()
     Scaffold(
         bottomBar = {
@@ -349,11 +366,23 @@ private fun Tabs(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
                         onClick = { vm.nav.selectTab(tab) },
                         icon = {
                             val badge = if (tab == Tab.REVIEW && vm.trackReviews) vm.unreviewedAlerts else 0
+                            val showUpdateDot = tab == Tab.SETTINGS && updater?.hasUpdate == true
                             val badgeText = when {
                                 badge > 99 -> stringResource(R.string.rev_badge_more, 99)
                                 else -> vm.reviewStore.countLabel(badge)
                             }
-                            BadgedBox(badge = { if (badge > 0) Badge { Text(badgeText) } }) {
+                            val updateDotDescription = stringResource(R.string.update_available_dot)
+                            BadgedBox(
+                                badge = {
+                                    when {
+                                        badge > 0 -> Badge { Text(badgeText) }
+                                        showUpdateDot -> Badge(
+                                            containerColor = Palette.Accent,
+                                            modifier = Modifier.semantics { contentDescription = updateDotDescription },
+                                        )
+                                    }
+                                },
+                            ) {
                                 Icon(tab.icon(selected), contentDescription = null)
                             }
                         },
@@ -371,7 +400,7 @@ private fun Tabs(vm: AppViewModel, session: Session, imageLoader: ImageLoader) {
                 when (vm.nav.tab) {
                     Tab.CAMERAS -> CamerasScreen(vm, session)
                     Tab.REVIEW -> ReviewScreen(vm, session, imageLoader)
-                    Tab.SETTINGS -> SettingsScreen(vm, session)
+                    Tab.SETTINGS -> SettingsScreen(vm, session, updater)
                 }
             }
         }

@@ -1,0 +1,77 @@
+[
+  {
+    "tag_name": "fork/0.18.3-fork.5",
+    "name": "Frigate 0.18.3-fork.5",
+    "draft": false,
+    "prerelease": false,
+    "body": "Server release, should be ignored by Android updater.",
+    "assets": [
+      {
+        "name": "release.json",
+        "browser_download_url": "__BASE__/assets/server-release.json",
+        "size": 120
+      }
+    ]
+  },
+  {
+    "tag_name": "android-v0.11.0-draft",
+    "name": "Frigate Viewer 0.11.0 (Draft)",
+    "draft": true,
+    "prerelease": false,
+    "body": "Draft release.",
+    "assets": [
+      {
+        "name": "release.json",
+        "browser_download_url": "__BASE__/assets/draft-release.json",
+        "size": 120
+      }
+    ]
+  },
+  {
+    "tag_name": "android-v0.10.1-rc1",
+    "name": "Frigate Viewer 0.10.1-rc1 (Android)",
+    "draft": false,
+    "prerelease": true,
+    "body": "Prerelease build.",
+    "assets": [
+      {
+        "name": "release.json",
+        "browser_download_url": "__BASE__/assets/prerelease-release.json",
+        "size": 120
+      }
+    ]
+  },
+  {
+    "tag_name": "android-v0.10.0",
+    "name": "Frigate Viewer 0.10.0 (Android)",
+    "draft": false,
+    "prerelease": false,
+    "body": "Changes in <b>0.10.0</b>:\n- In-app update check from [GitHub](https://evil.example/click)\n- Playback polish",
+    "assets": [
+      {
+        "name": "release.json",
+        "browser_download_url": "__BASE__/assets/android-0.10.0-release.json",
+        "size": 180
+      },
+      {
+        "name": "frigate-viewer-0.10.0.apk",
+        "browser_download_url": "__BASE__/assets/frigate-viewer-0.10.0.apk",
+        "size": 1024
+      }
+    ]
+  },
+  {
+    "tag_name": "android-v0.2.3",
+    "name": "Frigate Viewer 0.2.3",
+    "draft": false,
+    "prerelease": false,
+    "body": "Old release without manifest.",
+    "assets": [
+      {
+        "name": "frigate-viewer-0.2.3.apk",
+        "browser_download_url": "__BASE__/assets/frigate-viewer-0.2.3.apk",
+        "size": 512
+      }
+    ]
+  }
+]

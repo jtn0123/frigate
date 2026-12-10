@@ -127,7 +127,7 @@ class MainActivity : ComponentActivity() {
                     },
                 ) { locked ->
                     // Leaving the app from the lock screen must not float a video window.
-                    CompositionLocalProvider(LocalPip provides pip.takeUnless { locked }) { App(vm) }
+                    CompositionLocalProvider(LocalPip provides pip.takeUnless { locked }) { App(vm, container.updater) }
                 }
             }
         }
