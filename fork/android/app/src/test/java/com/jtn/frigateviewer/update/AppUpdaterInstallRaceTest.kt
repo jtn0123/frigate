@@ -2,6 +2,7 @@ package com.jtn.frigateviewer.update
 
 import android.content.Intent
 import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.runWithDeadline
 import com.jtn.frigateviewer.ui.uiText
 import java.io.File
 import java.util.concurrent.Executors
@@ -98,7 +99,7 @@ class AppUpdaterInstallRaceTest {
                 onInstall = { sessionId ->
                     // Broadcast arrives and finishes handling before install() returns to verifyAndCommit().
                     assertTrue(events.tryEmit(InstallStatusEvent.PendingUserAction(sessionId, confirmIntent)))
-                    runBlocking { eventHandled.await() }
+                    runWithDeadline("early install broadcast to be handled") { eventHandled.await() }
                 },
             )
             val inspector = FakeUpdateInspector(
@@ -134,7 +135,7 @@ class AppUpdaterInstallRaceTest {
                 permitted = true,
                 onBeforeSessionCreated = {
                     enteredBeforeCallback.complete(Unit)
-                    runBlocking { releaseBeforeCallback.await() }
+                    runWithDeadline("pre-callback lock gate") { releaseBeforeCallback.await() }
                 },
             )
             val inspector = FakeUpdateInspector(
