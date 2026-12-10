@@ -474,6 +474,48 @@ class AppUpdaterInstallRaceTest {
     }
 
     @Test
+    fun cancelBeforeCommitSkipsCommitAndAbandonsSession() = runTest {
+        val apkBytes = "apk-pre-commit-cancel".toByteArray()
+        val cert = "7".repeat(64)
+        val enteredBeforeCallback = CompletableDeferred<Unit>()
+        val releaseBeforeCallback = CompletableDeferred<Unit>()
+        val events = MutableSharedFlow<InstallStatusEvent>(extraBufferCapacity = 4)
+        startTestReleaseServer(apkBytes = apkBytes).use { server ->
+            val updatesDir = File(temp.root, "pre-commit-cancel-updates")
+            val installer = FakeUpdateInstaller(
+                updatesDir = updatesDir,
+                permitted = true,
+                onBeforeSessionCreated = {
+                    enteredBeforeCallback.complete(Unit)
+                    runWithDeadline("pre-commit cancel gate") { releaseBeforeCallback.await() }
+                },
+            )
+            val inspector = FakeUpdateInspector(
+                archive = ApkMetadata("com.jtn.frigateviewer", 14L, setOf(cert)),
+                installed = ApkMetadata("com.jtn.frigateviewer", 13L, setOf(cert)),
+            )
+            val updater = newUpdater(server.url("/").toString(), installer, inspector, events = events)
+
+            events.subscriptionCount.first { it > 0 }
+            updater.checkNow()?.join()
+            val job = requireNotNull(updater.startInstall())
+            enteredBeforeCallback.await()
+            updater.cancelInstall()
+            releaseBeforeCallback.complete(Unit)
+            job.join()
+
+            assertTrue("Cancelled install must never commit", installer.installedFiles.isEmpty())
+            assertEquals("Uncommitted session must be abandoned", listOf(100), installer.abandonedSessions)
+            assertTrue("Temp APK must be deleted", updatesDir.listFiles().orEmpty().isEmpty())
+            assertEquals(UpdateInstallState.Idle, updater.installState)
+
+            // No activeSessionId was registered, so a stray broadcast for session 100 cannot trigger confirmation.
+            events.emit(InstallStatusEvent.PendingUserAction(100, Intent()))
+            assertEquals(UpdateInstallState.Idle, updater.installState)
+        }
+    }
+
+    @Test
     fun throwingCleanupAndAbandonNeverEscapeLaunchedCoroutines() = runTest {
         val apkBytes = "apk-cleanup-throw".toByteArray()
         val cert = "8".repeat(64)

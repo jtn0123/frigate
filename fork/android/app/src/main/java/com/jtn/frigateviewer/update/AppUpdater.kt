@@ -312,6 +312,7 @@ internal class UpdateInstallRunner(
             verifyAndCommit(update, apkFile) { installingPhase = true }
         } catch (cancelled: CancellationException) {
             withContext(NonCancellable + io) { apkFile?.delete() }
+            if (isLocked()) state = UpdateInstallState.Error(uiText(R.string.update_locked_blocked))
             throw cancelled
         } catch (_: IOException) {
             withContext(NonCancellable + io) { apkFile?.delete() }
@@ -360,11 +361,7 @@ internal class UpdateInstallRunner(
         }
         if (verification is ApkVerificationResult.Rejected || isLocked()) {
             withContext(NonCancellable + io) { apkFile.delete() }
-            state = if (isLocked()) {
-                UpdateInstallState.Error(uiText(R.string.update_locked_blocked))
-            } else {
-                UpdateInstallState.Error((verification as ApkVerificationResult.Rejected).reason.toUiText())
-            }
+            state = UpdateInstallState.Error(rejectionOrLockText(isLocked(), verification))
             return
         }
         onInstalling()
@@ -372,7 +369,7 @@ internal class UpdateInstallRunner(
         // Keep pre-commit lock check, session id registration, commit, cleanup, and abandonment atomic.
         val parentJob = currentCoroutineContext().job
         val committed = withContext(NonCancellable + io) {
-            if (isLocked() || !parentJob.isActive) {
+            if (isInstallAborted(parentJob, isLocked)) {
                 apkFile.delete()
                 return@withContext false
             }
@@ -380,11 +377,14 @@ internal class UpdateInstallRunner(
             var succeeded = false
             try {
                 val id = installer.install(apkFile, update.sha256) { createdId ->
+                    if (isInstallAborted(parentJob, isLocked)) {
+                        throw CancellationException("Install aborted before commit")
+                    }
                     recordedId = createdId
                     activeSessionId = createdId
                 }
                 apkFile.delete()
-                if (isLocked() || !parentJob.isActive) {
+                if (isInstallAborted(parentJob, isLocked)) {
                     runUpdateCleanupSafely("Abandon install session", logWarning) {
                         installer.abandonSession(id)
                     }
@@ -508,6 +508,16 @@ internal class UpdateInstallRunner(
         state = if (markLockedError) UpdateInstallState.Error(uiText(R.string.update_locked_blocked)) else UpdateInstallState.Idle
     }
 }
+
+private fun isInstallAborted(parentJob: Job, isLocked: () -> Boolean): Boolean =
+    !parentJob.isActive || isLocked()
+
+private fun rejectionOrLockText(locked: Boolean, verification: ApkVerificationResult): UiText =
+    if (locked) {
+        uiText(R.string.update_locked_blocked)
+    } else {
+        (verification as ApkVerificationResult.Rejected).reason.toUiText()
+    }
 
 private fun InstallStatusEvent.sessionId(): Int = when (this) {
     is InstallStatusEvent.PendingUserAction -> sessionId

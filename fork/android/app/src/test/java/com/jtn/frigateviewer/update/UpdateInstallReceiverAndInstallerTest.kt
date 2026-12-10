@@ -14,6 +14,7 @@ import com.jtn.frigateviewer.ui.uiText
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
@@ -175,6 +176,43 @@ class UpdateInstallReceiverAndInstallerTest {
             assertEquals("Tampered stream session must be abandoned", sessionsBefore, pmInstaller.allSessions.size)
         }
         pmInstaller.unregisterSessionCallback(callback)
+    }
+
+    @Test
+    fun androidApkInstallerAbandonsUncommittedSessionWhenCallbackCancels() {
+        val installer = AndroidApkInstaller(context)
+        val payload = "cancel-before-commit-payload".toByteArray()
+        val apk = File(context.cacheDir, "cancel-before-commit.apk").apply { writeBytes(payload) }
+        val pmInstaller = context.packageManager.packageInstaller
+        val finishedSessions = mutableListOf<Pair<Int, Boolean>>()
+        val callback = object : PackageInstaller.SessionCallback() {
+            override fun onCreated(sessionId: Int) = Unit
+
+            override fun onBadgingChanged(sessionId: Int) = Unit
+
+            override fun onActiveChanged(sessionId: Int, active: Boolean) = Unit
+
+            override fun onProgressChanged(sessionId: Int, progress: Float) = Unit
+
+            override fun onFinished(sessionId: Int, success: Boolean) {
+                finishedSessions += sessionId to success
+            }
+        }
+        pmInstaller.registerSessionCallback(callback, Handler(Looper.getMainLooper()))
+        val sessionsBefore = pmInstaller.allSessions.size
+        try {
+            installer.install(apk, sha256Hex(payload)) {
+                throw CancellationException("user cancelled before commit")
+            }
+            fail("Expected CancellationException when aborted inside onSessionCreated")
+        } catch (_: CancellationException) {
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals("Uncommitted cancelled session must be abandoned", sessionsBefore, pmInstaller.allSessions.size)
+            assertTrue("Cancelled session must never commit successfully", finishedSessions.none { (_, success) -> success })
+            assertTrue("Abandoning the uncommitted session must report failure", finishedSessions.any { (_, success) -> !success })
+        } finally {
+            pmInstaller.unregisterSessionCallback(callback)
+        }
     }
 
     @Test

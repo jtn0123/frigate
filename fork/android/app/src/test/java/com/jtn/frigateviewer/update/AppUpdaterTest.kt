@@ -68,11 +68,17 @@ internal class FakeUpdateInstaller(
     ): Int {
         onBeforeSessionCreated?.invoke()
         val sessionId = nextSession.getAndIncrement()
-        onSessionCreated(sessionId)
-        onInstall?.invoke(sessionId)
-        throwOnInstall?.let { throw it }
-        installedFiles += apkFile
-        return sessionId
+        var committed = false
+        try {
+            onSessionCreated(sessionId)
+            onInstall?.invoke(sessionId)
+            throwOnInstall?.let { throw it }
+            installedFiles += apkFile
+            committed = true
+            return sessionId
+        } finally {
+            if (!committed) abandonSession(sessionId)
+        }
     }
 
     override fun abandonSession(sessionId: Int) {
