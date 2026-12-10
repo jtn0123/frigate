@@ -26,8 +26,8 @@ android {
         applicationId = "com.jtn.frigateviewer"
         minSdk = 29
         targetSdk = 36
-        versionCode = 14
-        versionName = "0.10.0"
+        versionCode = 15
+        versionName = "0.11.0"
         buildConfigField("String", "UPDATE_GITHUB_REPO", "\"jtn0123/frigate\"")
         buildConfigField("String", "UPDATE_API_BASE_URL", "\"https://api.github.com\"")
         buildConfigField("boolean", "UPDATES_ENABLED", "false")

@@ -299,7 +299,8 @@ class UpdateClient(
             client.newCall(request).execute().use { response ->
                 when {
                     response.isSuccessful -> readBoundedResponse(response, maxBytes)
-                    response.code == HTTP_FORBIDDEN -> FetchTextResult.Failed(UpdateFailure.RATE_LIMITED)
+                    response.code == HTTP_FORBIDDEN || response.code == HTTP_TOO_MANY_REQUESTS ->
+                        FetchTextResult.Failed(UpdateFailure.RATE_LIMITED)
                     response.code == HTTP_NOT_FOUND -> FetchTextResult.Failed(UpdateFailure.NOT_FOUND)
                     else -> FetchTextResult.Failed(UpdateFailure.INVALID_RESPONSE)
                 }
@@ -359,6 +360,7 @@ class UpdateClient(
         val ALLOWED_API_HOSTS: Set<String> = setOf("api.github.com")
 
         private const val GITHUB_JSON_ACCEPT = "application/vnd.github+json"
+        private const val HTTP_TOO_MANY_REQUESTS = 429
         private const val RELEASES_PER_PAGE = 100
         private const val MAX_MANIFEST_CANDIDATES = 5
         private const val DOWNLOAD_BUFFER_BYTES = 8 * 1024

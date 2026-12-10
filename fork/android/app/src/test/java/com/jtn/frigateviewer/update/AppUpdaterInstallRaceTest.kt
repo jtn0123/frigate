@@ -5,12 +5,19 @@ import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.runWithDeadline
 import com.jtn.frigateviewer.ui.uiText
 import java.io.File
+import java.io.IOException
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
@@ -18,6 +25,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -46,8 +54,11 @@ class AppUpdaterInstallRaceTest {
         inspector: FakeUpdateInspector,
         events: Flow<InstallStatusEvent> = MutableSharedFlow(extraBufferCapacity = 4),
         io: CoroutineDispatcher = Dispatchers.IO,
+        main: CoroutineContext = EmptyCoroutineContext,
+        scope: CoroutineScope = updaterScope,
+        logWarning: (String) -> Unit = {},
     ): AppUpdater = AppUpdater(
-        scope = updaterScope,
+        scope = scope,
         preferences = null,
         client = UpdateClient(createUpdateHttpClient(), "jtn0123/frigate", baseUrl),
         verifier = ApkVerifier(inspector),
@@ -57,7 +68,9 @@ class AppUpdaterInstallRaceTest {
         currentVersionName = "0.9.0",
         deviceSdk = 34,
         io = io,
+        main = main,
         installEvents = events,
+        logWarning = logWarning,
     )
 
     @Test
@@ -333,6 +346,235 @@ class AppUpdaterInstallRaceTest {
 
             assertEquals(UpdateInstallState.Error(uiText(R.string.update_error_install)), updater.installState)
             assertTrue(updatesDir.listFiles().orEmpty().isEmpty())
+        }
+    }
+
+    private class ManualMainDispatcher : CoroutineDispatcher() {
+        private val queue = ConcurrentLinkedQueue<Runnable>()
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            queue.add(block)
+        }
+
+        fun drainAll() {
+            while (true) {
+                val next = queue.poll() ?: break
+                next.run()
+            }
+        }
+    }
+
+    private suspend fun assertProgressAfterAbortDoesNotOverwriteState(
+        dirName: String,
+        triggerAbort: (AppUpdater) -> Unit,
+        expectedState: UpdateInstallState,
+    ) {
+        val apkBytes = "apk-progress-race".toByteArray()
+        val cert = "a".repeat(64)
+        val downloadStarted = CompletableDeferred<Unit>()
+        val releaseDownload = CompletableDeferred<Unit>()
+        startTestReleaseServer(
+            apkBytes = apkBytes,
+            downloadGate = releaseDownload,
+            onDownloadRequest = { downloadStarted.complete(Unit) },
+        ).use { server ->
+            val manualMain = ManualMainDispatcher()
+            val installer = FakeUpdateInstaller(File(temp.root, dirName), permitted = true)
+            val inspector = FakeUpdateInspector(
+                archive = ApkMetadata("com.jtn.frigateviewer", 14L, setOf(cert)),
+                installed = ApkMetadata("com.jtn.frigateviewer", 13L, setOf(cert)),
+            )
+            val updater = newUpdater(server.url("/").toString(), installer, inspector, main = manualMain)
+
+            updater.checkNow()?.join()
+            val job = requireNotNull(updater.startInstall())
+            manualMain.drainAll()
+            awaitUpdaterState {
+                manualMain.drainAll()
+                downloadStarted.isCompleted && updater.installState is UpdateInstallState.Downloading
+            }
+
+            // Progress runs asynchronously on the main dispatcher rather than mutating state inline on the caller thread.
+            updater.installs.reportDownloadProgress(job, 512L, 1024L)
+            assertEquals(UpdateInstallState.Downloading(0L, apkBytes.size.toLong()), updater.installState)
+            manualMain.drainAll()
+            assertEquals(UpdateInstallState.Downloading(512L, 1024L), updater.installState)
+
+            // Queue another progress update, then abort before main drains: state must remain expectedState.
+            updater.installs.reportDownloadProgress(job, 768L, 1024L)
+            triggerAbort(updater)
+            assertEquals(expectedState, updater.installState)
+            manualMain.drainAll()
+            assertEquals(expectedState, updater.installState)
+
+            // Late progress fired after abort must also leave expectedState intact.
+            updater.installs.reportDownloadProgress(job, 1024L, 1024L)
+            manualMain.drainAll()
+            assertEquals(expectedState, updater.installState)
+            releaseDownload.complete(Unit)
+            awaitUpdaterState {
+                manualMain.drainAll()
+                job.isCompleted
+            }
+            assertEquals(expectedState, updater.installState)
+        }
+    }
+
+    @Test
+    fun downloadProgressAfterCancelLeavesStateIdle() = runTest {
+        assertProgressAfterAbortDoesNotOverwriteState(
+            dirName = "progress-cancel-updates",
+            triggerAbort = { it.cancelInstall() },
+            expectedState = UpdateInstallState.Idle,
+        )
+    }
+
+    @Test
+    fun downloadProgressAfterLockLeavesLockedError() = runTest {
+        assertProgressAfterAbortDoesNotOverwriteState(
+            dirName = "progress-lock-updates",
+            triggerAbort = { it.onLockChanged(true) },
+            expectedState = UpdateInstallState.Error(uiText(R.string.update_locked_blocked)),
+        )
+    }
+
+    @Test
+    fun cancelDuringSessionCommitAbandonsSessionAndLeavesIdle() = runTest {
+        val apkBytes = "apk-commit-cancel".toByteArray()
+        val cert = "7".repeat(64)
+        val enteredCommit = CompletableDeferred<Unit>()
+        val releaseCommit = CompletableDeferred<Unit>()
+        startTestReleaseServer(apkBytes = apkBytes).use { server ->
+            val updatesDir = File(temp.root, "commit-cancel-updates")
+            val installer = FakeUpdateInstaller(
+                updatesDir = updatesDir,
+                permitted = true,
+                onInstall = {
+                    enteredCommit.complete(Unit)
+                    runBlocking { releaseCommit.await() }
+                },
+            )
+            val inspector = FakeUpdateInspector(
+                archive = ApkMetadata("com.jtn.frigateviewer", 14L, setOf(cert)),
+                installed = ApkMetadata("com.jtn.frigateviewer", 13L, setOf(cert)),
+            )
+            val updater = newUpdater(server.url("/").toString(), installer, inspector)
+
+            updater.checkNow()?.join()
+            val job = requireNotNull(updater.startInstall())
+            enteredCommit.await()
+            updater.cancelInstall()
+            releaseCommit.complete(Unit)
+            job.join()
+
+            assertTrue("Cancelled commit session must be abandoned", installer.abandonedSessions.contains(100))
+            assertTrue("Temp APK must be deleted", updatesDir.listFiles().orEmpty().isEmpty())
+            assertEquals(UpdateInstallState.Idle, updater.installState)
+        }
+    }
+
+    @Test
+    fun cancelBeforeCommitSkipsCommitAndAbandonsSession() = runTest {
+        val apkBytes = "apk-pre-commit-cancel".toByteArray()
+        val cert = "7".repeat(64)
+        val enteredBeforeCallback = CompletableDeferred<Unit>()
+        val releaseBeforeCallback = CompletableDeferred<Unit>()
+        val events = MutableSharedFlow<InstallStatusEvent>(extraBufferCapacity = 4)
+        startTestReleaseServer(apkBytes = apkBytes).use { server ->
+            val updatesDir = File(temp.root, "pre-commit-cancel-updates")
+            val installer = FakeUpdateInstaller(
+                updatesDir = updatesDir,
+                permitted = true,
+                onBeforeSessionCreated = {
+                    enteredBeforeCallback.complete(Unit)
+                    runWithDeadline("pre-commit cancel gate") { releaseBeforeCallback.await() }
+                },
+            )
+            val inspector = FakeUpdateInspector(
+                archive = ApkMetadata("com.jtn.frigateviewer", 14L, setOf(cert)),
+                installed = ApkMetadata("com.jtn.frigateviewer", 13L, setOf(cert)),
+            )
+            val updater = newUpdater(server.url("/").toString(), installer, inspector, events = events)
+
+            events.subscriptionCount.first { it > 0 }
+            updater.checkNow()?.join()
+            val job = requireNotNull(updater.startInstall())
+            enteredBeforeCallback.await()
+            updater.cancelInstall()
+            releaseBeforeCallback.complete(Unit)
+            job.join()
+
+            assertTrue("Cancelled install must never commit", installer.installedFiles.isEmpty())
+            assertEquals("Uncommitted session must be abandoned", listOf(100), installer.abandonedSessions)
+            assertTrue("Temp APK must be deleted", updatesDir.listFiles().orEmpty().isEmpty())
+            assertEquals(UpdateInstallState.Idle, updater.installState)
+
+            // No activeSessionId was registered, so a stray broadcast for session 100 cannot trigger confirmation.
+            events.emit(InstallStatusEvent.PendingUserAction(100, Intent()))
+            assertEquals(UpdateInstallState.Idle, updater.installState)
+        }
+    }
+
+    @Test
+    fun throwingCleanupAndAbandonNeverEscapeLaunchedCoroutines() = runTest {
+        val apkBytes = "apk-cleanup-throw".toByteArray()
+        val cert = "8".repeat(64)
+        val events = MutableSharedFlow<InstallStatusEvent>(extraBufferCapacity = 4)
+        val uncaught = CopyOnWriteArrayList<Throwable>()
+        val warnings = CopyOnWriteArrayList<String>()
+        // Plain Job() (not SupervisorJob) so any uncaught exception cancels the scope too.
+        val unguardedScope = CoroutineScope(Dispatchers.Default + Job() + CoroutineExceptionHandler { _, e -> uncaught += e })
+        val abandonErrors = ArrayDeque<Throwable>(
+            listOf(
+                IllegalStateException("/data/user/0/session-secret"),
+                SecurityException("/data/user/0/locked-session-secret"),
+            ),
+        )
+        Executors.newSingleThreadExecutor().asCoroutineDispatcher().use { serialIo ->
+            try {
+                startTestReleaseServer(apkBytes = apkBytes).use { server ->
+                    val installer = FakeUpdateInstaller(
+                        updatesDir = File(temp.root, "throw-cleanup-updates"),
+                        permitted = true,
+                        throwOnAbandon = { abandonErrors.removeFirstOrNull() },
+                        throwOnCleanup = { IOException("/data/user/0/cache-secret.apk") },
+                    )
+                    val inspector = FakeUpdateInspector(
+                        archive = ApkMetadata("com.jtn.frigateviewer", 14L, setOf(cert)),
+                        installed = ApkMetadata("com.jtn.frigateviewer", 13L, setOf(cert)),
+                    )
+                    val updater = newUpdater(
+                        server.url("/").toString(),
+                        installer,
+                        inspector,
+                        events = events,
+                        io = serialIo,
+                        scope = unguardedScope,
+                        logWarning = { warnings += it },
+                    )
+
+                    events.subscriptionCount.first { it > 0 }
+                    updater.checkNow()?.join()
+                    requireNotNull(updater.startInstall()).join()
+                    updater.cancelInstall()
+                    withContext(serialIo) {}
+
+                    updater.onLockChanged(true)
+                    events.emit(InstallStatusEvent.PendingUserAction(555, Intent()))
+                    awaitUpdaterState { installer.abandonedSessions.contains(555) }
+                    withContext(serialIo) {}
+
+                    assertTrue("No exception may escape cleanup coroutines: $uncaught", uncaught.isEmpty())
+                    assertTrue("Scope must remain active after caught cleanup failures", unguardedScope.isActive)
+                    assertTrue("Cleanup must still run even after abandon throws", installer.cleanupCalls.get() >= 3)
+                    assertTrue(warnings.any { it.contains("IOException") })
+                    assertTrue(warnings.any { it.contains("IllegalStateException") })
+                    assertTrue(warnings.any { it.contains("SecurityException") })
+                    assertTrue("Warnings must not leak filesystem paths", warnings.none { it.contains("/data/user") })
+                }
+            } finally {
+                unguardedScope.cancel()
+            }
         }
     }
 }

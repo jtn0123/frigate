@@ -342,6 +342,92 @@ class UpdateSettingsTest {
     }
 
     @Test
+    fun installingDialogOffersCancelThatAbandonsSession() {
+        val cert = "e".repeat(64)
+        startGithubServer().use { server ->
+            val installer = FakeInstaller(File(temp.root, "cancel-installing-updates"), permitted = true)
+            val updater = AppUpdater(
+                scope = scope,
+                preferences = null,
+                client = UpdateClient(createUpdateHttpClient(), "jtn0123/frigate", server.url("/").toString()),
+                verifier = ApkVerifier(
+                    object : ApkInspector {
+                        override fun inspectArchive(apkFile: File) = ApkMetadata("com.jtn.frigateviewer", 14L, setOf(cert))
+
+                        override fun inspectInstalled() = ApkMetadata("com.jtn.frigateviewer", 13L, setOf(cert))
+                    },
+                ),
+                installer = installer,
+                enabled = true,
+                currentVersionCode = 13,
+                currentVersionName = "0.9.0",
+                deviceSdk = 34,
+            )
+            runBlocking { updater.checkNow()?.join() }
+
+            mountLockAwareUpdateSettings(updater, CapturingRegistry(), FakeLifecycleOwner()) { false }
+
+            compose.onNodeWithText("Update available: 0.10.0").performClick()
+            compose.awaitText("Download and install")
+            compose.onNodeWithText("Download and install").performClick()
+            compose.awaitText("Preparing installation…")
+
+            compose.onNodeWithText("Cancel").assertIsDisplayed().performClick()
+            compose.awaitMain(what = "session abandoned on cancel") {
+                installer.abandoned.contains(77) && updater.installState == UpdateInstallState.Idle
+            }
+            compose.awaitText("Later")
+        }
+    }
+
+    @Test
+    fun pendingConfirmationDialogOffersCancelThatAbandonsSession() {
+        val cert = "f".repeat(64)
+        val events = MutableSharedFlow<InstallStatusEvent>(extraBufferCapacity = 4)
+        startGithubServer().use { server ->
+            val installer = FakeInstaller(File(temp.root, "cancel-confirm-updates"), permitted = true)
+            val updater = AppUpdater(
+                scope = scope,
+                preferences = null,
+                client = UpdateClient(createUpdateHttpClient(), "jtn0123/frigate", server.url("/").toString()),
+                verifier = ApkVerifier(
+                    object : ApkInspector {
+                        override fun inspectArchive(apkFile: File) = ApkMetadata("com.jtn.frigateviewer", 14L, setOf(cert))
+
+                        override fun inspectInstalled() = ApkMetadata("com.jtn.frigateviewer", 13L, setOf(cert))
+                    },
+                ),
+                installer = installer,
+                enabled = true,
+                currentVersionCode = 13,
+                currentVersionName = "0.9.0",
+                deviceSdk = 34,
+                installEvents = events,
+            )
+            runBlocking {
+                events.subscriptionCount.first { it > 0 }
+                updater.checkNow()?.join()
+                updater.startInstall()?.join()
+                events.emit(InstallStatusEvent.PendingUserAction(77, Intent("android.content.pm.action.CONFIRM_INSTALL")))
+            }
+            awaitUpdaterState { updater.installState is UpdateInstallState.PendingConfirmation }
+
+            // Hold lifecycle at CREATED so LaunchedEffect waits before transitioning PendingConfirmation to Installing.
+            val owner = FakeLifecycleOwner(Lifecycle.State.CREATED)
+            mountLockAwareUpdateSettings(updater, CapturingRegistry(), owner) { false }
+
+            compose.onNodeWithText("Update available: 0.10.0").performClick()
+            compose.awaitText("Preparing installation…")
+            compose.onNodeWithText("Cancel").assertIsDisplayed().performClick()
+
+            compose.awaitMain(what = "pending confirmation session abandoned") {
+                installer.abandoned.contains(77) && updater.installState == UpdateInstallState.Idle
+            }
+            compose.awaitText("Later")
+        }
+    }
+
+    @Test
     fun pendingConfirmationWhileLockedDoesNotLaunchConfirmIntent() {
         val cert = "d".repeat(64)
         val events = MutableSharedFlow<InstallStatusEvent>(extraBufferCapacity = 4)

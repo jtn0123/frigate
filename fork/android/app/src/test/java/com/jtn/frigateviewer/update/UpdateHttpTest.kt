@@ -423,12 +423,14 @@ class UpdateHttpTest {
     fun mapsHttpErrorsAndMalformedResponses() = runTest {
         MockWebServer().use { server ->
             server.enqueue(MockResponse.Builder().code(403).body("rate limited").build())
+            server.enqueue(MockResponse.Builder().code(429).body("too many requests").build())
             server.enqueue(MockResponse.Builder().code(404).body("not found").build())
             server.enqueue(MockResponse.Builder().code(500).body("server error").build())
             server.enqueue(MockResponse.Builder().code(200).body("not json").build())
             server.start()
 
             val client = UpdateClient(createUpdateHttpClient(), "jtn0123/frigate", server.url("/").toString())
+            assertEquals(UpdateCheckResult.Failed(UpdateFailure.RATE_LIMITED), client.checkForUpdate(13, 34))
             assertEquals(UpdateCheckResult.Failed(UpdateFailure.RATE_LIMITED), client.checkForUpdate(13, 34))
             assertEquals(UpdateCheckResult.Failed(UpdateFailure.NOT_FOUND), client.checkForUpdate(13, 34))
             assertEquals(UpdateCheckResult.Failed(UpdateFailure.INVALID_RESPONSE), client.checkForUpdate(13, 34))

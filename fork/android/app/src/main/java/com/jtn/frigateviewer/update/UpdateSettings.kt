@@ -143,7 +143,8 @@ internal fun UpdateSettings(updater: AppUpdater) {
     val busy = updater.checking ||
         updater.installState is UpdateInstallState.Downloading ||
         updater.installState is UpdateInstallState.Verifying ||
-        updater.installState is UpdateInstallState.Installing
+        updater.installState is UpdateInstallState.Installing ||
+        updater.installState is UpdateInstallState.PendingConfirmation
     TextButton(
         onClick = { if (!locked) updater.checkNow() },
         enabled = !busy && !locked,
@@ -170,7 +171,7 @@ internal fun UpdateSettings(updater: AppUpdater) {
             state = updater.installState,
             locked = locked,
             onInstall = { if (!locked) updater.startInstall() },
-            onCancelDownload = { updater.cancelInstall() },
+            onCancelInstall = { updater.cancelInstall() },
             onOpenUnknownSources = {
                 if (!locked) {
                     val intent = Intent(
@@ -199,7 +200,7 @@ private fun UpdateInstallDialog(
     state: UpdateInstallState,
     locked: Boolean,
     onInstall: () -> Unit,
-    onCancelDownload: () -> Unit,
+    onCancelInstall: () -> Unit,
     onOpenUnknownSources: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -248,7 +249,10 @@ private fun UpdateInstallDialog(
         },
         dismissButton = {
             when (state) {
-                is UpdateInstallState.Downloading -> TextButton(onClick = onCancelDownload) {
+                is UpdateInstallState.Downloading,
+                UpdateInstallState.Installing,
+                is UpdateInstallState.PendingConfirmation,
+                -> TextButton(onClick = onCancelInstall) {
                     Text(stringResource(R.string.cancel))
                 }
                 UpdateInstallState.Idle,
