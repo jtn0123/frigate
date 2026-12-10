@@ -1,5 +1,6 @@
 package com.jtn.frigateviewer.ui
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
@@ -141,7 +142,9 @@ class OutageRecoveryTest {
         val vm = AppViewModel(SavedStateHandle(), store, remoteAccess = remote).also { model ->
             scope.coroutineContext.job.invokeOnCompletion { model.viewModelScope.cancel() }
         }
-        compose.setContent { FrigateTheme { App(vm) } }
+        compose.setContent {
+            CompositionLocalProvider(LocalClock provides { FIXED_TEST_NOW_MS }) { FrigateTheme { App(vm) } }
+        }
         compose.awaitText("Can't reach Frigate")
         compose.onAllNodesWithText("Can't reach Frigate", substring = true).assertCountEquals(1)
         compose.onNodeWithText("Check your VPN connection.").assertIsDisplayed()
@@ -190,7 +193,9 @@ class OutageRecoveryTest {
         val vm = AppViewModel(SavedStateHandle(), store, remoteAccess = remote).also { model ->
             scope.coroutineContext.job.invokeOnCompletion { model.viewModelScope.cancel() }
         }
-        compose.setContent { FrigateTheme { App(vm) } }
+        compose.setContent {
+            CompositionLocalProvider(LocalClock provides { FIXED_TEST_NOW_MS }) { FrigateTheme { App(vm) } }
+        }
         compose.awaitMain { vm.startup.confirmed != null && vm.snapshots["driveway"].frame != null }
 
         // Enter confirmed-grid route outage where compact RouteHelp + Retry shows.
@@ -227,7 +232,7 @@ class OutageRecoveryTest {
         server.server.dispatcher = object : mockwebserver3.Dispatcher() {
             override fun dispatch(request: mockwebserver3.RecordedRequest) = json("{}", 503)
         }
-        val twoMinutesAgo = System.currentTimeMillis() - 2 * 60_000L
+        val twoMinutesAgo = FIXED_TEST_NOW_MS - 2 * 60_000L
         val store = testSettingsStore(File(temp.root, "tunnel-outage.preferences_pb"), scope)
         runBlocking {
             val owner = store.save(ServerSettings(baseUrl = server.server.url("/").toString()))
@@ -239,7 +244,9 @@ class OutageRecoveryTest {
         val vm = AppViewModel(SavedStateHandle(), store, remoteAccess = remote).also { model ->
             scope.coroutineContext.job.invokeOnCompletion { model.viewModelScope.cancel() }
         }
-        compose.setContent { FrigateTheme { App(vm) } }
+        compose.setContent {
+            CompositionLocalProvider(LocalClock provides { FIXED_TEST_NOW_MS }) { FrigateTheme { App(vm) } }
+        }
         compose.awaitMain { vm.reviews is Remote.Failed && vm.cameraStatus.cachedAt != null }
         compose.awaitText("Can't reach Frigate · Last updated 2m ago")
         compose.onAllNodesWithText("Retry").assertCountEquals(1)
@@ -248,7 +255,7 @@ class OutageRecoveryTest {
 
     @Test
     fun reviewCachedOutageUsesUnifiedWordingInHeaderAndBanner() {
-        val now = System.currentTimeMillis() / 1000
+        val now = FIXED_TEST_NOW_SEC
         val alert = """[{"id":"r1","camera":"front","start_time":$now,"end_time":null,
             "has_been_reviewed":false,"severity":"alert","thumb_path":"/media/frigate/clips/review/r1.webp"}]"""
         val down = AtomicBoolean(false)
@@ -274,7 +281,7 @@ class OutageRecoveryTest {
 
     @Test
     fun showOlderDuringOutageShowsSingleNoticeDisablesRetryWhileRefreshingAndRecovers() {
-        val history = BusyReviewDay(System.currentTimeMillis() / 1000)
+        val history = BusyReviewDay(FIXED_TEST_NOW_SEC)
         val down = AtomicBoolean(false)
         val holdRetry = AtomicReference<CountDownLatch?>(null)
         val vm = compose.showApp(server.server, temp.root, scope) { req ->
@@ -332,7 +339,7 @@ class OutageRecoveryTest {
 
     @Test
     fun showOlderServerErrorAndHeadFailureKeepConsistentWordingAndSingleRetry() {
-        val history = BusyReviewDay(System.currentTimeMillis() / 1000)
+        val history = BusyReviewDay(FIXED_TEST_NOW_SEC)
         val fail500 = AtomicBoolean(false)
         val vm = compose.showApp(server.server, temp.root, scope) { req ->
             if (req.url.encodedPath == "/api/review") {
@@ -373,7 +380,7 @@ class OutageRecoveryTest {
 
     @Test
     fun refreshFailureAfterFailedShowOlderClearsOlderFailureAndShowsTopRetry() {
-        val history = BusyReviewDay(System.currentTimeMillis() / 1000)
+        val history = BusyReviewDay(FIXED_TEST_NOW_SEC)
         val status = AtomicInteger(200)
         val calls = AtomicInteger()
         val vm = compose.showApp(server.server, temp.root, scope) { req ->

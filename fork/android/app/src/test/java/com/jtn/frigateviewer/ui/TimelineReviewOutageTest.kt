@@ -66,7 +66,7 @@ class TimelineReviewOutageTest {
 
     @Test
     fun reviewNoticeAppearsPromptlyOnSharedOutageAndRecoversAutomatically() {
-        val now = System.currentTimeMillis() / 1000
+        val now = FIXED_TEST_NOW_SEC
         val down = AtomicBoolean(false)
         val socket = AtomicReference<WebSocket?>(null)
         val wsAttempts = AtomicInteger()
@@ -113,7 +113,7 @@ class TimelineReviewOutageTest {
 
     @Test
     fun reviewDoesNotShowNoticeOnSingleSlowRequestOrWsOnlyDrop() {
-        val now = System.currentTimeMillis() / 1000
+        val now = FIXED_TEST_NOW_SEC
         val wsDown = AtomicBoolean(false)
         val configCalls = AtomicInteger()
         val socket = AtomicReference<WebSocket?>(null)

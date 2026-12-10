@@ -404,8 +404,8 @@ class ClipsTest {
 
     @Test
     fun timelineSavesAroundItsCurrentPosition() {
-        val vm = show()
-        val at = System.currentTimeMillis() / 1000 - 900
+        val vm = show { model -> CompositionLocalProvider(LocalClock provides { FIXED_TEST_NOW_MS }) { App(model) } }
+        val at = FIXED_TEST_NOW_SEC - 900
         compose.runOnIdle { vm.nav.push(Overlay.Timeline("driveway", at)) }
         compose.awaitMain { compose.onAllNodes(hasContentDescription("Save clip") and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithContentDescription("Save clip").performClick()

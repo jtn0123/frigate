@@ -174,7 +174,7 @@ class OutageUiTest {
 
     @Test
     fun nonUnreachableCachedErrorsNeverSayCantReachFrigate() {
-        val now = System.currentTimeMillis() / 1000
+        val now = FIXED_TEST_NOW_SEC
         val alert = """[{"id":"r1","camera":"front","start_time":$now,"end_time":null,
             "has_been_reviewed":false,"severity":"alert","thumb_path":"/media/frigate/clips/review/r1.webp"}]"""
         val mode = AtomicReference("ok")
@@ -225,7 +225,7 @@ class OutageUiTest {
     @Test
     fun healthyColdStartWithSavedGridShowsNeutralUpdatingWithoutRetry() {
         val releaseConfig = CountDownLatch(1)
-        val fiveMinutesAgo = System.currentTimeMillis() - 5 * 60_000L
+        val fiveMinutesAgo = FIXED_TEST_NOW_MS - 5 * 60_000L
         server.server.dispatcher = object : mockwebserver3.Dispatcher() {
             override fun dispatch(request: mockwebserver3.RecordedRequest) = when (request.url.encodedPath) {
                 "/api/fork/app/config" -> {
@@ -247,7 +247,9 @@ class OutageUiTest {
             scope.coroutineContext.job.invokeOnCompletion { model.viewModelScope.cancel() }
         }
         try {
-            compose.setContent { FrigateTheme { App(vm) } }
+            compose.setContent {
+                CompositionLocalProvider(LocalClock provides { FIXED_TEST_NOW_MS }) { FrigateTheme { App(vm) } }
+            }
             compose.awaitText("Updating · Saved 5m ago")
             compose.onNode(hasContentDescription("Front", substring = true)).assertExists()
             compose.onNodeWithText("Can't reach Frigate", substring = true).assertDoesNotExist()

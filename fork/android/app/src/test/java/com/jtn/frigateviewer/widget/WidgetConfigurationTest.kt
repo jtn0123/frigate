@@ -16,6 +16,7 @@ import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
 import com.jtn.frigateviewer.FrigateApp
 import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.ui.FIXED_TEST_NOW_MS
 import java.util.Date
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -103,7 +104,7 @@ class WidgetConfigurationTest {
     @Test
     fun aRejectedCaptionUpdateLeavesThePictureAndStatusAlone() {
         val id = ids.first()
-        val picture = WidgetPicture(Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888), System.currentTimeMillis(), false)
+        val picture = WidgetPicture(Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888), FIXED_TEST_NOW_MS, false)
         bind(id, WidgetContent.Ready(picture))
         bind(ids.last())
         fun frame() = launcher.getViewFor(id).findViewById<ImageView>(R.id.widget_frame).drawable

@@ -421,7 +421,7 @@ class SettingsVpnReviewFixTest {
 
     @Test
     fun reviewHeaderOrderForFailedOlderPageAndUncappedOtherCameraAlerts() {
-        val history = BusyReviewDay(System.currentTimeMillis() / 1000)
+        val history = BusyReviewDay(FIXED_TEST_NOW_SEC)
         val fail500 = AtomicBoolean(false)
         val vm = compose.showApp(server.server, temp.root, scope) { req ->
             if (req.url.encodedPath == "/api/review") {
@@ -463,7 +463,7 @@ class SettingsVpnReviewFixTest {
             vm.cameraFilter = "driveway"
         }
         val uncappedStore = ReviewStore(scope, onSessionLost = {})
-        val nowEpoch = System.currentTimeMillis() / 1000.0
+        val nowEpoch = FIXED_TEST_NOW_SEC.toDouble()
         server.server.dispatcher = object : mockwebserver3.Dispatcher() {
             override fun dispatch(request: mockwebserver3.RecordedRequest) = when (request.url.encodedPath) {
                 "/api/review" -> json(

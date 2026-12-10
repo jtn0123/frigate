@@ -274,7 +274,7 @@ class StartupScreenshotTest {
                 }
                 if (restored) {
                     val camera = Camera("driveway", "Driveway", 1, true, emptyMap(), 16, 9)
-                    store.startup.save(owner, StartupGrid(owner.pictureOwner, System.currentTimeMillis(), listOf(camera)))
+                    store.startup.save(owner, StartupGrid(owner.pictureOwner, FIXED_TEST_NOW_MS, listOf(camera)))
                 }
             }
             val route = FakeRoute(if (restored) Reach.NOT_DIRECT else Reach.DIRECT)

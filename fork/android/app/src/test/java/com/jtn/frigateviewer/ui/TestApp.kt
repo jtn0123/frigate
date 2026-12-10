@@ -20,6 +20,8 @@ import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.runMainLooper
 import com.jtn.frigateviewer.waitUntil
 import java.io.File
+import java.time.LocalDate
+import java.time.ZoneId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.job
@@ -28,6 +30,12 @@ import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
+
+/** Fixed local noon used by test fixtures so review and age assertions never depend on wall-clock time. */
+internal val FIXED_TEST_NOW_SEC: Long =
+    LocalDate.of(2024, 3, 8).atTime(12, 0).atZone(ZoneId.systemDefault()).toEpochSecond()
+
+internal val FIXED_TEST_NOW_MS: Long = FIXED_TEST_NOW_SEC * 1_000L
 
 /** A JSON reply from the fake server. */
 fun json(body: String, code: Int = 200): MockResponse = MockResponse.Builder().code(code).body(body).build()
@@ -48,6 +56,7 @@ fun ComposeContentTestRule.showApp(
     content: @Composable (AppViewModel) -> Unit = { App(it) },
     restoration: StateRestorationTester? = null,
     waitForReviews: Boolean = true,
+    clock: () -> Long = System::currentTimeMillis,
     settingsStore: com.jtn.frigateviewer.data.SettingsStore = testSettingsStore(File(folder, "server.preferences_pb"), scope),
     routes: (RecordedRequest) -> MockResponse? = { null },
 ): AppViewModel {
@@ -61,7 +70,7 @@ fun ComposeContentTestRule.showApp(
     }
     useDefaultNetwork(networkCapabilities(metered = false))
     runBlocking { settingsStore.save(settings(ServerSettings(baseUrl = server.url("/").toString()))) }
-    val vm = AppViewModel(saved, settingsStore, media = media, snapshots = snapshots)
+    val vm = AppViewModel(saved, settingsStore, media = media, snapshots = snapshots).also { it.reviewStore.clock = clock }
     // These manually constructed models have no ViewModelStore to clear them when the test ends.
     scope.coroutineContext.job.invokeOnCompletion { vm.viewModelScope.cancel() }
     if (restoration == null) setContent { content(vm) } else restoration.setContent { content(vm) }

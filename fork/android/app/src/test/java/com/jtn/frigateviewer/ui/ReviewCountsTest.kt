@@ -86,7 +86,7 @@ class ReviewCountsTest {
     @Test
     fun markAllAndUndoChangeOnlyTheUnreviewedRowsInTheVisibleFilter() {
         val vm = compose.showApp(serverRule.server, temp.root, scope) { request ->
-            if (request.url.encodedPath == "/api/review") json(sample(System.currentTimeMillis() / 1000 - 60)) else null
+            if (request.url.encodedPath == "/api/review") json(sample(FIXED_TEST_NOW_SEC - 60)) else null
         }
         compose.runOnIdle { vm.nav.tab = Tab.REVIEW }
         compose.onNodeWithContentDescription("Mark all as reviewed").performClick()
@@ -145,7 +145,7 @@ class ReviewCountsTest {
 
     @Test
     fun segmentCountsAgreeWithHeaderAndBadgeWhenSomeItemsAreReviewed() {
-        val now = System.currentTimeMillis() / 1000
+        val now = FIXED_TEST_NOW_SEC
         val ongoing = """{"id":"a4","camera":"front","start_time":${now - 10},"end_time":null,
             "has_been_reviewed":false,"severity":"alert","thumb_path":"/t/a4.webp",
             "data":{"objects":["person"],"zones":[],"audio":[]}}"""

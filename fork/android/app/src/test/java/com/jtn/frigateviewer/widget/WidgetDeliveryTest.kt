@@ -37,6 +37,7 @@ import com.jtn.frigateviewer.tunnel.RemoteAccess
 import com.jtn.frigateviewer.tunnel.TunnelStatus
 import com.jtn.frigateviewer.tunnel.elapse
 import com.jtn.frigateviewer.tunnel.tunnelFile
+import com.jtn.frigateviewer.ui.FIXED_TEST_NOW_MS
 import com.jtn.frigateviewer.withinDeadline
 import com.jtn.frigateviewer.work.WidgetWorker
 import java.util.Date
@@ -139,7 +140,7 @@ class WidgetDeliveryTest {
         shadowOf(Looper.getMainLooper()).idle()
         val jobs = manager.getWorkInfosByTagFlow(WidgetWorker::class.java.name)
         val placed = withinDeadline("first placement") { jobs.first { it.isNotEmpty() }.single() }
-        WidgetChoices(context).markAttempt(1, System.currentTimeMillis() - TimeUnit.MINUTES.toMillis(10))
+        WidgetChoices(context).markAttempt(1, FIXED_TEST_NOW_MS - TimeUnit.MINUTES.toMillis(10))
         WorkManagerTestInitHelper.getTestDriver(context)!!.setAllConstraintsMet(placed.id)
         withinDeadline("first picture delivered") { jobs.first { it.single().state == WorkInfo.State.SUCCEEDED } }
 
@@ -229,7 +230,7 @@ class WidgetDeliveryTest {
         assertEquals(listOf(first.id), withinDeadline("duplicate update") { jobs.first() }.map { it.id })
         assertEquals(1, server.server.requestCount)
 
-        WidgetChoices(context).markAttempt(1, System.currentTimeMillis() - TimeUnit.MINUTES.toMillis(30))
+        WidgetChoices(context).markAttempt(1, FIXED_TEST_NOW_MS - TimeUnit.MINUTES.toMillis(30))
         CameraWidget.prepare(context, ids)
         val next = withinDeadline("scheduled attempt") { jobs.first().single { it.id != first.id } }
         driver.setAllConstraintsMet(next.id)
@@ -244,7 +245,7 @@ class WidgetDeliveryTest {
         val updates = WidgetUpdates(context)
         val ids = intArrayOf(1)
         updates.local(ids)
-        val saved = WidgetPicture(requireNotNull(decodeFrame(jpegBytes())), System.currentTimeMillis() - TimeUnit.HOURS.toMillis(1), false)
+        val saved = WidgetPicture(requireNotNull(decodeFrame(jpegBytes())), FIXED_TEST_NOW_MS - TimeUnit.HOURS.toMillis(1), false)
         val pictures = WidgetPictures(context)
         pictures.save(owner, "camera1", saved)
         server.server.dispatcher = object : Dispatcher() {
@@ -306,7 +307,7 @@ class WidgetDeliveryTest {
         }
         val name = WidgetWorker.enqueue(context, intArrayOf(1, 2))
         for (attempt in 0..2) {
-            WidgetChoices(context).markAttempt(1, System.currentTimeMillis() - TimeUnit.MINUTES.toMillis(10))
+            WidgetChoices(context).markAttempt(1, FIXED_TEST_NOW_MS - TimeUnit.MINUTES.toMillis(10))
             val worker = TestListenableWorkerBuilder<WidgetWorker>(context)
                 .setInputData(workDataOf(WidgetWorker.BATCH to name)).setRunAttemptCount(attempt).build()
             val expected = if (attempt < 2) ListenableWorker.Result.retry() else ListenableWorker.Result.success()

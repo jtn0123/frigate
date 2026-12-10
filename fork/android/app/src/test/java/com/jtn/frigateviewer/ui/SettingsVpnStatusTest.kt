@@ -293,7 +293,7 @@ class SettingsVpnStatusTest {
     @Test
     fun reviewHeaderKeepsOtherCameraAlertsDuringOutageAndWrapsWithoutEllipsis() {
         val down = AtomicBoolean(false)
-        val nowEpoch = System.currentTimeMillis() / 1000
+        val nowEpoch = FIXED_TEST_NOW_SEC
         val alerts = """[
             {"id":"a1","camera":"street","start_time":${nowEpoch - 30},"end_time":null,"has_been_reviewed":false,
              "severity":"alert","data":{"objects":["person"],"zones":[],"audio":[]},"thumb_path":"/media/frigate/clips/review/a1.webp"},

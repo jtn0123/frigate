@@ -64,7 +64,7 @@ class ReviewTabTest {
         scope.cancel()
     }
 
-    private val alert = """[{"id": "r1", "camera": "cam1", "start_time": ${System.currentTimeMillis() / 1000}, "end_time": null,
+    private val alert = """[{"id": "r1", "camera": "cam1", "start_time": $FIXED_TEST_NOW_SEC, "end_time": null,
         "has_been_reviewed": false, "severity": "alert", "thumb_path": "/media/frigate/clips/review/r1.webp"}]"""
 
     private fun show() {
@@ -214,7 +214,7 @@ class ReviewTabTest {
 
     @Test
     fun showOlderAtTheEndOfAnEmptyFilteredListRevealsTheOlderRow() {
-        val history = BusyReviewDay(System.currentTimeMillis() / 1000)
+        val history = BusyReviewDay(FIXED_TEST_NOW_SEC)
         val vm = compose.showApp(serverRule.server, temp.root, scope) { req ->
             if (req.url.encodedPath == "/api/review") history.page(req) else null
         }
@@ -234,7 +234,7 @@ class ReviewTabTest {
 
     @Test
     fun tappingTheActiveTabReturnsItsListToTheTop() {
-        val now = System.currentTimeMillis() / 1000
+        val now = FIXED_TEST_NOW_SEC
         val cameras = (1..40).joinToString { index -> """"cam$index":{"friendly_name":"Camera $index"}""" }
         val reviews = (1..40).joinToString { index ->
             """{"id":"r$index","camera":"cam1","start_time":${now - index},"severity":"alert","thumb_path":"t",

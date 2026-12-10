@@ -109,12 +109,12 @@ class ColdStartOutageTimeoutTest {
             val owner = store.save(ServerSettings(baseUrl = url, noLoginConfirmed = setOf(FrigateApi.normalizeBaseUrl(url))))
             store.tunnelPreferences.setExternalVpn(externalVpn)
             val front = Camera("front", "Front", 0, true, emptyMap(), 16, 9)
-            store.startup.save(owner, StartupGrid(owner.pictureOwner, System.currentTimeMillis() - 60_000L, listOf(front)))
+            store.startup.save(owner, StartupGrid(owner.pictureOwner, FIXED_TEST_NOW_MS - 60_000L, listOf(front)))
             val bitmap = BitmapFactory.decodeByteArray(ScreenshotTest.driveway, 0, ScreenshotTest.driveway.size)
             requireNotNull(store.startup.frames.pictures(owner)).save(
                 "front",
                 bitmap,
-                System.currentTimeMillis() - 60_000L,
+                FIXED_TEST_NOW_MS - 60_000L,
                 offline = false,
             )
         }

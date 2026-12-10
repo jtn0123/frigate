@@ -51,6 +51,7 @@ abstract class RemoteAccessFixture {
             reportMs,
             log = TunnelLog(clock = clock),
             clock = clock,
+            wallClock = { FIXED_HANDSHAKE_MS + testScheduler.currentTime },
         ).also { it.start() }
     }
 }

@@ -24,11 +24,12 @@ class FormatTest {
 
     @Test
     fun recentItemsShowMinutesAndOlderOnesTheClock() {
-        val now = System.currentTimeMillis() / 1000.0
+        val nowMs = FIXED_TEST_NOW_MS
+        val now = FIXED_TEST_NOW_SEC.toDouble()
 
-        assertEquals("now", shortTime(now - 5).english())
-        assertEquals("12m", shortTime(now - 12 * 60 - 5).english())
-        assertEquals(formatTime(now - 2 * 3600), shortTime(now - 2 * 3600).english())
+        assertEquals("now", shortTime(now - 5, nowMs).english())
+        assertEquals("12m", shortTime(now - 12 * 60 - 5, nowMs).english())
+        assertEquals(formatTime(now - 2 * 3600), shortTime(now - 2 * 3600, nowMs).english())
     }
 
     @Test
@@ -74,7 +75,7 @@ class FormatTest {
 
     @Test
     fun anItemSaysWhenAndHowLongOnOneLine() {
-        val start = System.currentTimeMillis() / 1000.0 - 600
+        val start = FIXED_TEST_NOW_SEC.toDouble() - 600
         val item =
             ReviewItem(id = "1", camera = "driveway", startTime = start, endTime = start + 42, severity = "alert", thumbPath = "/t.webp")
         // The item's own day, so a run in the first ten minutes after midnight still calls it today.

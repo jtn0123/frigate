@@ -82,7 +82,7 @@ class FailureStatesTest {
                 else -> null
             }
         }
-        compose.runOnIdle { vm.nav.push(Overlay.Timeline("driveway", System.currentTimeMillis() / 1000 - 600)) }
+        compose.runOnIdle { vm.nav.push(Overlay.Timeline("driveway", FIXED_TEST_NOW_SEC - 600)) }
         compose.awaitText("Motion unavailable")
 
         fail.set(false)

@@ -17,6 +17,8 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
 import org.junit.Assert.fail
 
+internal const val FIXED_HANDSHAKE_MS = 1_710_000_000_000L
+
 /** A tunnel file like UniFi's, with keys made for the test and documentation addresses. */
 internal fun tunnelFile(
     extraInterface: String = "IncludedApplications = com.example.other",
@@ -58,7 +60,7 @@ internal class FakeBackend : TunnelBackend {
 
     /** Whether the VPN server answers the tunnel's handshake. */
     @Volatile var answers = true
-    var handshakeTime = System.currentTimeMillis()
+    var handshakeTime = FIXED_HANDSHAKE_MS
 
     override fun hasPermission(): Boolean {
         permissionAsks.incrementAndGet()
