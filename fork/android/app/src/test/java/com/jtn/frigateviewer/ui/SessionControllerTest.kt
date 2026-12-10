@@ -4,6 +4,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import com.jtn.frigateviewer.R
+import com.jtn.frigateviewer.awaitIo
 import com.jtn.frigateviewer.awaitValue
 import com.jtn.frigateviewer.data.CleartextRoutes
 import com.jtn.frigateviewer.data.Failure
@@ -25,11 +26,15 @@ import javax.crypto.KeyGenerator
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runTest
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.RecordedRequest
@@ -177,10 +182,16 @@ class SessionControllerTest {
         return controller to callbacks
     }
 
+    private class InterruptibleFixture(
+        val store: SettingsStore,
+        val rawStore: SettingsStore,
+        val failWrites: AtomicBoolean,
+    )
+
     private fun interruptibleStore(
         name: String,
         beforeWrite: suspend () -> Unit = {},
-    ): Pair<SettingsStore, AtomicBoolean> {
+    ): InterruptibleFixture {
         val db = PreferenceDataStoreFactory.create(scope = storeScope) { File(temp.root, name) }
         val failWrites = AtomicBoolean(false)
         val wrapped = object : DataStore<Preferences> by db {
@@ -191,8 +202,10 @@ class SessionControllerTest {
             }
         }
         val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
-        val settingsStore = SettingsStore(wrapped, TokenCipher { key }, marker).also { it.routes = testRoutes }
-        return settingsStore to failWrites
+        val cipher = TokenCipher { key }
+        val settingsStore = SettingsStore(wrapped, cipher, marker).also { it.routes = testRoutes }
+        val rawStore = SettingsStore(db, cipher, marker).also { it.routes = testRoutes }
+        return InterruptibleFixture(settingsStore, rawStore, failWrites)
     }
 
     @Test
@@ -343,12 +356,28 @@ class SessionControllerTest {
         val blockWrite = AtomicBoolean(false)
         val writeEntered = CompletableDeferred<Unit>()
         val releaseWrite = CompletableDeferred<Unit>()
-        val (intermittent, failWrites) = interruptibleStore("pending-write.preferences_pb") {
-            if (blockWrite.getAndSet(false)) {
-                writeEntered.complete(Unit)
-                releaseWrite.await()
+        val blockedClearFinished = CompletableDeferred<Unit>()
+        val db = PreferenceDataStoreFactory.create(scope = storeScope) { File(temp.root, "pending-write.preferences_pb") }
+        val failWrites = AtomicBoolean(false)
+        val wrapped = object : DataStore<Preferences> by db {
+            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
+                val blockingThisCall = blockWrite.getAndSet(false)
+                if (blockingThisCall) {
+                    try {
+                        writeEntered.complete(Unit)
+                        releaseWrite.await()
+                        if (failWrites.get()) throw IOException("simulated write failure")
+                        return db.updateData(transform)
+                    } finally {
+                        blockedClearFinished.complete(Unit)
+                    }
+                }
+                if (failWrites.get()) throw IOException("simulated write failure")
+                return db.updateData(transform)
             }
         }
+        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val intermittent = SettingsStore(wrapped, TokenCipher { key }, marker).also { it.routes = testRoutes }
         runBlocking { intermittent.save(ServerSettings(baseUrl = url(), username = "admin", token = "jwt1")) }
 
         val (controller, callbacks) = newController(settingsStore = intermittent)
@@ -362,15 +391,22 @@ class SessionControllerTest {
         await("conditional clear started") { writeEntered.isCompleted }
         assertTrue(onMain { controller.signOut.hasPendingEnd })
 
+        // Leave while the conditional clear is still held: only the explicit clear runs and logs CLEAR_RETRY.
         onMain { controller.signOut.leaveReconnectingSession() }
-        releaseWrite.complete(Unit)
         await("explicit sign-out clears active session even when storage fails") {
             controller.session == null && controller.authState == AuthState.READY
         }
+
+        // Release the blocked gate and flush main: a cancelled conditional clear must neither
+        // overwrite READY with RECONNECT nor log a second CLEAR_RETRY.
+        releaseWrite.complete(Unit)
+        runBlocking { blockedClearFinished.await() }
+        onMain {}
+        assertEquals(AuthState.READY, onMain { controller.authState })
+        assertEquals(1, controller.authHistory.entries.count { "CLEAR_RETRY" in it.reportText })
         assertEquals(1, callbacks.ended.get())
         assertTrue(onMain { controller.signOut.clearOutstanding })
         assertFalse(onMain { controller.signOut.hasPendingEnd })
-        assertTrue(controller.authHistory.entries.any { "CLEAR_RETRY" in it.reportText })
 
         // Once storage succeeds again, returning to foreground finishes the outstanding clear.
         failWrites.set(false)
@@ -381,15 +417,30 @@ class SessionControllerTest {
 
     @Test
     fun loginWhileSignOutWriteIsPendingCancelsStaleClearAndPreservesNewSession() {
-        val blockNext = AtomicBoolean(false)
-        val writeEntered = CompletableDeferred<Unit>()
-        val releaseWrite = CompletableDeferred<Unit>()
-        val (intermittent, failWrites) = interruptibleStore("login-during-clear.preferences_pb") {
-            if (blockNext.getAndSet(false)) {
-                writeEntered.complete(Unit)
-                releaseWrite.await()
+        val blockClear = AtomicBoolean(false)
+        val clearEntered = CompletableDeferred<Unit>()
+        val releaseClear = CompletableDeferred<Unit>()
+        val clearFinished = CompletableDeferred<Unit>()
+        val db = PreferenceDataStoreFactory.create(scope = storeScope) { File(temp.root, "login-during-clear.preferences_pb") }
+        val failWrites = AtomicBoolean(false)
+        val wrapped = object : DataStore<Preferences> by db {
+            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
+                val blockingThisCall = blockClear.getAndSet(false)
+                if (blockingThisCall) {
+                    try {
+                        clearEntered.complete(Unit)
+                        releaseClear.await()
+                        return db.updateData(transform)
+                    } finally {
+                        clearFinished.complete(Unit)
+                    }
+                }
+                if (failWrites.get()) throw IOException("simulated write failure")
+                return db.updateData(transform)
             }
         }
+        val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        val intermittent = SettingsStore(wrapped, TokenCipher { key }, marker).also { it.routes = testRoutes }
         runBlocking { intermittent.save(ServerSettings(baseUrl = url(), username = "admin", token = "jwt1")) }
 
         val (controller, _) = newController(settingsStore = intermittent)
@@ -400,19 +451,135 @@ class SessionControllerTest {
         await("local sign-out finished") { controller.session == null }
         assertTrue(onMain { controller.signOut.clearOutstanding })
 
-        // Start a retry clear that blocks, then log in as another account while that clear is pending.
+        // Start a retry clear that blocks, then log in as another account while that clear is still held.
         failWrites.set(false)
-        blockNext.set(true)
+        blockClear.set(true)
         onMain { controller.foreground(true) }
-        await("retry clear blocked") { writeEntered.isCompleted }
+        await("retry clear blocked") { clearEntered.isCompleted }
 
         onMain { controller.form.login(url(), "other", "secret", selfSignedCert = false, consentKey = OWN_TUNNEL) }
-        releaseWrite.complete(Unit)
+        // Hold releaseClear until the new login is persisted; saveLogin's cancelAndJoin must cancel the blocked clear.
         await("new session saved") { controller.session?.settings?.username == "other" }
+        intermittent.settings.awaitValue("new login persisted") { it.username == "other" && it.canResume }
 
-        val persisted = intermittent.settings.awaitValue("new login persisted") { it.username == "other" }
-        assertTrue(persisted.canResume)
+        // Release the gate and wait for the clear coroutine to exit; if it was not cancelled, it clears the new login here.
+        releaseClear.complete(Unit)
+        runBlocking { clearFinished.await() }
+        val persisted = intermittent.settings.awaitValue("persisted settings after release")
+        assertEquals("other", persisted.username)
+        assertTrue("Stale clear must not wipe the new login", persisted.canResume)
+        assertFalse(persisted.signedOut)
         assertFalse(onMain { controller.signOut.clearOutstanding })
+    }
+
+    @Test
+    fun saveLoginReadsFreshSavedSettingsAfterFailedSave() {
+        val blockSave = AtomicBoolean(false)
+        val saveEntered = CompletableDeferred<Unit>()
+        val releaseSave = CompletableDeferred<Unit>()
+        val fixture = interruptibleStore("fresh-saved-settings.preferences_pb", beforeWrite = {
+            if (blockSave.getAndSet(false)) {
+                saveEntered.complete(Unit)
+                releaseSave.await()
+            }
+        })
+        runBlocking {
+            fixture.rawStore.save(ServerSettings(baseUrl = url(), username = "admin", token = "old", gridColumns = 1))
+            fixture.rawStore.clearSession()
+        }
+
+        val (controller, _) = newController(settingsStore = fixture.store)
+        await("signed-out settings loaded") { controller.loaded && controller.savedSettings.gridColumns == 1 }
+
+        blockSave.set(true)
+        fixture.failWrites.set(true)
+        onMain { controller.form.login(url(), "admin", "secret", selfSignedCert = false, consentKey = OWN_TUNNEL) }
+        await("saveLogin suspended in store.save") { saveEntered.isCompleted }
+
+        // Update stored preferences while store.save is suspended so viewerSettings.disconnected advances before the catch block runs.
+        runBlocking { fixture.rawStore.update { it.copy(gridColumns = 2) } }
+        await("fresh disconnected settings observed") { controller.savedSettings.gridColumns == 2 }
+
+        releaseSave.complete(Unit)
+        await("unsaved session started after IOException") { controller.unsavedSession && controller.session != null }
+        assertEquals(2, onMain { controller.savedSettings.gridColumns })
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun foregroundBackoffTimerDoublesResetsAndCancelsOnBackground() = runTest {
+        runBlocking { store.save(ServerSettings(baseUrl = url(), username = "admin", token = "jwt1")) }
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = CoroutineScope(dispatcher + SupervisorJob())
+        val callbacks = RecordingCallbacks()
+        val controller = SessionController(
+            scope = scope,
+            store = store,
+            trustedRoute = { _, _ -> true },
+            isMainThread = { false },
+            callbacks = callbacks,
+        )
+        try {
+            controller.start()
+            testScheduler.awaitIo("session restored") { controller.loaded && controller.session != null }
+
+            controller.foreground(true)
+            testScheduler.runCurrent()
+
+            failing["/api/profile"] = 503
+            controller.sessionLost(null)
+            testScheduler.awaitIo("reconnect after 503") { controller.authState == AuthState.RECONNECT }
+
+            // Initial backoff delay is 1000 ms; nothing fires at 999 ms.
+            testScheduler.advanceTimeBy(999)
+            testScheduler.runCurrent()
+            assertEquals(0, controller.authHistory.entries.count { "API BACKOFF" in it.reportText })
+
+            // At 1000 ms the first backoff retry runs, hits 503 again, and doubles the delay to 2000 ms.
+            testScheduler.advanceTimeBy(1)
+            testScheduler.runCurrent()
+            testScheduler.awaitIo("first backoff finished and returned to reconnect") {
+                controller.authHistory.entries.count { "API BACKOFF" in it.reportText } == 1 &&
+                    controller.authState == AuthState.RECONNECT
+            }
+
+            // Still waiting through 1999 ms of the doubled delay.
+            testScheduler.advanceTimeBy(1_999)
+            testScheduler.runCurrent()
+            assertEquals(1, controller.authHistory.entries.count { "API BACKOFF" in it.reportText })
+
+            // Server recovers; at 2000 ms the second backoff fires and restores READY without foreground() or retryAuth().
+            failing.remove("/api/profile")
+            testScheduler.advanceTimeBy(1)
+            testScheduler.runCurrent()
+            testScheduler.awaitIo("second backoff recovered session") {
+                controller.authState == AuthState.READY && callbacks.retryVerified.get() == 1
+            }
+            assertEquals(2, controller.authHistory.entries.count { "API BACKOFF" in it.reportText })
+
+            // After recovery the delay reset to 1000 ms (not 4000 ms).
+            failing["/api/profile"] = 503
+            controller.sessionLost(null)
+            testScheduler.awaitIo("second reconnect") { controller.authState == AuthState.RECONNECT }
+            testScheduler.advanceTimeBy(999)
+            testScheduler.runCurrent()
+            assertEquals(2, controller.authHistory.entries.count { "API BACKOFF" in it.reportText })
+            testScheduler.advanceTimeBy(1)
+            testScheduler.runCurrent()
+            testScheduler.awaitIo("reset delay fired at 1000 ms") {
+                controller.authHistory.entries.count { "API BACKOFF" in it.reportText } == 3 &&
+                    controller.authState == AuthState.RECONNECT
+            }
+
+            // Leaving foreground cancels the next scheduled backoff.
+            controller.foreground(false)
+            testScheduler.runCurrent()
+            testScheduler.advanceTimeBy(60_000)
+            testScheduler.runCurrent()
+            assertEquals(3, controller.authHistory.entries.count { "API BACKOFF" in it.reportText })
+        } finally {
+            scope.cancel()
+        }
     }
 
     @Test
@@ -482,19 +649,19 @@ class SessionControllerTest {
 
     @Test
     fun retryAuthFinishesPendingConditionalClearOnceStorageRecovers() {
-        val (intermittent, failWrites) = interruptibleStore("retry-pending-end.preferences_pb")
-        runBlocking { intermittent.save(ServerSettings(baseUrl = url(), username = "admin", token = "jwt1")) }
-        val (controller, callbacks) = newController(settingsStore = intermittent)
+        val fixture = interruptibleStore("retry-pending-end.preferences_pb")
+        runBlocking { fixture.store.save(ServerSettings(baseUrl = url(), username = "admin", token = "jwt1")) }
+        val (controller, callbacks) = newController(settingsStore = fixture.store)
         await("session restored") { controller.session != null }
 
         failing["/api/profile"] = 401
-        failWrites.set(true)
+        fixture.failWrites.set(true)
         onMain { controller.sessionLost(null) }
         await("conditional clear failed to reconnect") {
             controller.authState == AuthState.RECONNECT && controller.signOut.hasPendingEnd
         }
 
-        failWrites.set(false)
+        fixture.failWrites.set(false)
         onMain { controller.retryAuth() }
         await("pending end completed on retry") { controller.session == null && controller.authState == AuthState.READY }
         assertFalse(onMain { controller.signOut.hasPendingEnd })
@@ -504,11 +671,11 @@ class SessionControllerTest {
 
     @Test
     fun unsavedSessionUpdatesSettingsInMemoryAndSecondPlaybackRefusalSetsNotice() {
-        val (intermittent, failWrites) = interruptibleStore("unsaved-session.preferences_pb")
-        val (controller, callbacks) = newController(settingsStore = intermittent)
+        val fixture = interruptibleStore("unsaved-session.preferences_pb")
+        val (controller, callbacks) = newController(settingsStore = fixture.store)
         await("controller loaded") { controller.loaded }
 
-        failWrites.set(true)
+        fixture.failWrites.set(true)
         onMain { controller.form.login(url(), "admin", "secret", selfSignedCert = false, consentKey = OWN_TUNNEL) }
         await("unsaved session started") { controller.unsavedSession && controller.session != null }
 

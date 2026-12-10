@@ -193,7 +193,7 @@ internal class SessionController(
     )
 
     val form: ViewerLogin = ViewerLogin(scope, signIn, { savedSettings }, checks::route, remoteAccess) { result, route ->
-        startSession(signOut.saveLogin(result.settings, savedSettings), LoginConfig(result.config, route))
+        startSession(signOut.saveLogin(result.settings, ::savedSettings), LoginConfig(result.config, route))
     }
     val loginError get() = form.loginError
     val loggingIn get() = form.loggingIn
@@ -471,7 +471,7 @@ internal class SessionSignOut(
     private var pendingEnd: PendingEnd? = null
     val hasPendingEnd: Boolean get() = pendingEnd != null
 
-    suspend fun saveLogin(settings: ServerSettings, savedSettings: ServerSettings): ServerSettings {
+    suspend fun saveLogin(settings: ServerSettings, savedSettings: () -> ServerSettings): ServerSettings {
         // No delayed unconditional clear may join the DataStore queue behind this new login.
         val stillNeedsClear = clearOutstanding
         clearOutstanding = false
@@ -484,7 +484,7 @@ internal class SessionSignOut(
             if (clearOutstanding) host.scheduleRetry()
             settings.copy(
                 generation = UNSAVED_GENERATION,
-                gridColumns = settings.columnsForLogin(savedSettings),
+                gridColumns = settings.columnsForLogin(savedSettings()),
                 reason = SignOutReason.NONE,
                 storage = StorageState.READY,
             )
@@ -553,9 +553,8 @@ internal class SessionSignOut(
         endWrite = scope.launch {
             val cleared = try {
                 expected.generation == UNSAVED_GENERATION || store.clearSession(reason, expected) {
-                    val sameRouteAndToken = checkedRoute == null ||
-                        (host.route() == checkedRoute && host.session()?.token == expected.token)
-                    pendingEnd === ending && sameRouteAndToken
+                    pendingEnd === ending &&
+                        (checkedRoute == null || (host.route() == checkedRoute && host.session()?.token == expected.token))
                 }
             } catch (_: IOException) {
                 host.setAuthState(AuthState.RECONNECT)

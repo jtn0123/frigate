@@ -68,7 +68,7 @@ internal class SessionVerifier(
     private val scope: CoroutineScope,
     private val access: RemoteAccess?,
     private val session: () -> Session?,
-    private val trustedRoute: (Session, String) -> Boolean = Session::trustedRoute,
+    private val trustedRoute: (Session, String) -> Boolean,
     private val authEvent: (String) -> Unit,
     private val onFinished: (ProbeResult, RouteDecision?, String) -> Unit,
     private val onRenewalRetry: () -> Unit,
