@@ -367,7 +367,7 @@ private fun TimelinePlayback(
         windows.onPosition(ms, windowStart)
     }
     LaunchedEffect(playback, activeGap) {
-        val empty = activeGap != null
+        val empty = windows.snapshot.gap != null
         playback.noRecording = empty
         if (empty) {
             playback.error = null
@@ -391,7 +391,9 @@ private fun TimelinePlayback(
     }
     val readSpans = LocalRecordingSpans.current
     LaunchedEffect(session.api, camera.name, day, windowStart, windowEnd, windowState.prefetchTargetEnd) {
-        val target = windowState.prefetchTargetEnd ?: return@LaunchedEffect
+        val current = windows.snapshot
+        val target = current.prefetchTargetEnd ?: return@LaunchedEffect
+        if (current.windowStart != windowStart || current.windowEnd != windowEnd) return@LaunchedEffect
         val action = windows.prefetchNext(
             request = PrefetchRequest(windowStart, windowEnd, target),
             fetchSpans = { after, before -> loadRemote({ sessionLost() }) { readSpans(session.api, camera.name, after, before) } },
