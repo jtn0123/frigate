@@ -5,8 +5,11 @@ import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.runWithDeadline
 import com.jtn.frigateviewer.ui.uiText
 import java.io.File
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -46,6 +49,7 @@ class AppUpdaterInstallRaceTest {
         inspector: FakeUpdateInspector,
         events: Flow<InstallStatusEvent> = MutableSharedFlow(extraBufferCapacity = 4),
         io: CoroutineDispatcher = Dispatchers.IO,
+        main: CoroutineContext = EmptyCoroutineContext,
     ): AppUpdater = AppUpdater(
         scope = updaterScope,
         preferences = null,
@@ -57,6 +61,7 @@ class AppUpdaterInstallRaceTest {
         currentVersionName = "0.9.0",
         deviceSdk = 34,
         io = io,
+        main = main,
         installEvents = events,
     )
 
@@ -334,5 +339,94 @@ class AppUpdaterInstallRaceTest {
             assertEquals(UpdateInstallState.Error(uiText(R.string.update_error_install)), updater.installState)
             assertTrue(updatesDir.listFiles().orEmpty().isEmpty())
         }
+    }
+
+    private class ManualMainDispatcher : CoroutineDispatcher() {
+        private val queue = ConcurrentLinkedQueue<Runnable>()
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            queue.add(block)
+        }
+
+        fun drainAll() {
+            while (true) {
+                val next = queue.poll() ?: break
+                next.run()
+            }
+        }
+    }
+
+    private suspend fun assertProgressAfterAbortDoesNotOverwriteState(
+        dirName: String,
+        triggerAbort: (AppUpdater) -> Unit,
+        expectedState: UpdateInstallState,
+    ) {
+        val apkBytes = "apk-progress-race".toByteArray()
+        val cert = "a".repeat(64)
+        val downloadStarted = CompletableDeferred<Unit>()
+        val releaseDownload = CompletableDeferred<Unit>()
+        startTestReleaseServer(
+            apkBytes = apkBytes,
+            downloadGate = releaseDownload,
+            onDownloadRequest = { downloadStarted.complete(Unit) },
+        ).use { server ->
+            val manualMain = ManualMainDispatcher()
+            val installer = FakeUpdateInstaller(File(temp.root, dirName), permitted = true)
+            val inspector = FakeUpdateInspector(
+                archive = ApkMetadata("com.jtn.frigateviewer", 14L, setOf(cert)),
+                installed = ApkMetadata("com.jtn.frigateviewer", 13L, setOf(cert)),
+            )
+            val updater = newUpdater(server.url("/").toString(), installer, inspector, main = manualMain)
+
+            updater.checkNow()?.join()
+            val job = requireNotNull(updater.startInstall())
+            manualMain.drainAll()
+            awaitUpdaterState {
+                manualMain.drainAll()
+                downloadStarted.isCompleted && updater.installState is UpdateInstallState.Downloading
+            }
+
+            // Progress runs asynchronously on the main dispatcher rather than mutating state inline on the caller thread.
+            updater.installs.reportDownloadProgress(job, 512L, 1024L)
+            assertEquals(UpdateInstallState.Downloading(0L, apkBytes.size.toLong()), updater.installState)
+            manualMain.drainAll()
+            assertEquals(UpdateInstallState.Downloading(512L, 1024L), updater.installState)
+
+            // Queue another progress update, then abort before main drains: state must remain expectedState.
+            updater.installs.reportDownloadProgress(job, 768L, 1024L)
+            triggerAbort(updater)
+            assertEquals(expectedState, updater.installState)
+            manualMain.drainAll()
+            assertEquals(expectedState, updater.installState)
+
+            // Late progress fired after abort must also leave expectedState intact.
+            updater.installs.reportDownloadProgress(job, 1024L, 1024L)
+            manualMain.drainAll()
+            assertEquals(expectedState, updater.installState)
+            releaseDownload.complete(Unit)
+            awaitUpdaterState {
+                manualMain.drainAll()
+                job.isCompleted
+            }
+            assertEquals(expectedState, updater.installState)
+        }
+    }
+
+    @Test
+    fun downloadProgressAfterCancelLeavesStateIdle() = runTest {
+        assertProgressAfterAbortDoesNotOverwriteState(
+            dirName = "progress-cancel-updates",
+            triggerAbort = { it.cancelInstall() },
+            expectedState = UpdateInstallState.Idle,
+        )
+    }
+
+    @Test
+    fun downloadProgressAfterLockLeavesLockedError() = runTest {
+        assertProgressAfterAbortDoesNotOverwriteState(
+            dirName = "progress-lock-updates",
+            triggerAbort = { it.onLockChanged(true) },
+            expectedState = UpdateInstallState.Error(uiText(R.string.update_locked_blocked)),
+        )
     }
 }

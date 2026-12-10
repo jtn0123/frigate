@@ -12,9 +12,12 @@ import com.jtn.frigateviewer.ui.UiText
 import com.jtn.frigateviewer.ui.uiText
 import java.io.File
 import java.io.IOException
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -46,6 +49,7 @@ class AppUpdater internal constructor(
     private val deviceSdk: Int = Build.VERSION.SDK_INT,
     private val clock: () -> Long = System::currentTimeMillis,
     io: CoroutineDispatcher = Dispatchers.IO,
+    main: CoroutineContext = EmptyCoroutineContext,
     installEvents: Flow<InstallStatusEvent> = UpdateInstallBus.events,
 ) {
     var available by mutableStateOf<AvailableUpdate?>(null)
@@ -73,6 +77,7 @@ class AppUpdater internal constructor(
         currentVersionCode = currentVersionCode.toLong(),
         isLocked = { locked },
         io = io,
+        main = main,
     )
 
     val installState: UpdateInstallState
@@ -210,6 +215,7 @@ class AppUpdater internal constructor(
                 currentVersionCode = BuildConfig.VERSION_CODE,
                 currentVersionName = BuildConfig.VERSION_NAME,
                 expectedPackageName = appContext.packageName,
+                main = Dispatchers.Main.immediate,
             )
         }
     }
@@ -225,10 +231,12 @@ internal class UpdateInstallRunner(
     private val currentVersionCode: Long,
     private val isLocked: () -> Boolean,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val main: CoroutineContext = EmptyCoroutineContext,
 ) {
     var state by mutableStateOf<UpdateInstallState>(UpdateInstallState.Idle)
         private set
 
+    @Volatile
     private var downloadJob: Job? = null
 
     @Volatile
@@ -249,11 +257,17 @@ internal class UpdateInstallRunner(
                 state = UpdateInstallState.PermissionRequired
                 null
             }
-            else -> scope.launch { runPipeline(target) }.also { downloadJob = it }
+            else -> {
+                val job = scope.launch(main, start = CoroutineStart.LAZY) { runPipeline(target) }
+                downloadJob = job
+                job.start()
+                job
+            }
         }
     }
 
     private suspend fun runPipeline(update: AvailableUpdate) {
+        val job = currentCoroutineContext().job
         var apkFile: File? = null
         var installingPhase = false
         try {
@@ -266,7 +280,7 @@ internal class UpdateInstallRunner(
             }
             state = UpdateInstallState.Downloading(0L, update.apkSize)
             client.downloadApk(update, apkFile) { downloaded, total ->
-                if (!isLocked()) state = UpdateInstallState.Downloading(downloaded, total)
+                reportDownloadProgress(job, downloaded, total)
             }
             verifyAndCommit(update, apkFile) { installingPhase = true }
         } catch (cancelled: CancellationException) {
@@ -286,7 +300,21 @@ internal class UpdateInstallRunner(
             if (!isLocked()) state = UpdateInstallState.Error(uiText(R.string.update_error_install))
         } finally {
             if (activeApkFile == apkFile) activeApkFile = null
+            if (downloadJob === job) downloadJob = null
         }
+    }
+
+    internal fun reportDownloadProgress(job: Job, downloadedBytes: Long, totalBytes: Long) {
+        if (!isCurrentActiveDownload(job)) return
+        scope.launch(main) {
+            if (isCurrentActiveDownload(job) && state is UpdateInstallState.Downloading) {
+                state = UpdateInstallState.Downloading(downloadedBytes, totalBytes)
+            }
+        }
+    }
+
+    private val isCurrentActiveDownload: (Job) -> Boolean = { job ->
+        downloadJob === job && job.isActive && !isLocked()
     }
 
     private suspend fun verifyAndCommit(
@@ -348,11 +376,11 @@ internal class UpdateInstallRunner(
     }
 
     fun abortIfActive(markLockedError: Boolean) {
-        if (isActive()) abort(markLockedError)
+        if (active) abort(markLockedError)
     }
 
     fun dismiss() {
-        if (!isActive()) state = UpdateInstallState.Idle
+        if (!active) state = UpdateInstallState.Idle
     }
 
     fun confirmationLaunched(sessionId: Int) {
@@ -408,13 +436,14 @@ internal class UpdateInstallRunner(
         }
     }
 
-    private fun isActive(): Boolean = downloadJob?.isActive == true ||
-        activeSessionId != null ||
-        state is UpdateInstallState.Downloading ||
-        state is UpdateInstallState.Verifying ||
-        state is UpdateInstallState.Installing ||
-        state is UpdateInstallState.PendingConfirmation ||
-        state is UpdateInstallState.PermissionRequired
+    private val active: Boolean
+        get() = downloadJob?.isActive == true ||
+            activeSessionId != null ||
+            state is UpdateInstallState.Downloading ||
+            state is UpdateInstallState.Verifying ||
+            state is UpdateInstallState.Installing ||
+            state is UpdateInstallState.PendingConfirmation ||
+            state is UpdateInstallState.PermissionRequired
 
     fun abort(markLockedError: Boolean) {
         downloadJob?.cancel()
