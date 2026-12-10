@@ -295,6 +295,52 @@ class TestCredentialScrub(unittest.TestCase):
                 "rtsp://h:554/live?api-key=*&ok=1",
                 (secret1, "]"),
             ),
+            # B1 regression tests: scheme separators inside values must not cut
+            # masking early for path-style, dotted, hyphenated, or encoded forms.
+            (
+                "b1_path_scheme_sep",
+                f"rtsp://h:554/user=a_password=ab://c{secret1}",
+                "rtsp://h:554/user=a_password=*",
+                (secret1, "://c"),
+            ),
+            (
+                "b1_dotted_scheme_sep",
+                f"rtsp://10.0.0.1:554/live?cameras.front.onvif.password=ab://{secret1}",
+                "rtsp://10.0.0.1:554/live?cameras.front.onvif.password=*",
+                (secret1, "*://"),
+            ),
+            (
+                "b1_x_api_key_scheme_sep",
+                f"http://h/api?x-api-key=ab://{secret1}&a=1",
+                "http://h/api?x-api-key=*&a=1",
+                (secret1, "*://"),
+            ),
+            (
+                "b1_encoded_api_key_encoded_scheme_sep",
+                f"src=http%3A%2F%2Fh%2Fx%3Fapi-key%3Dab%3A%2F%2F{secret1}",
+                "src=http%3A%2F%2Fh%2Fx%3Fapi-key%3D*",
+                (secret1,),
+            ),
+            (
+                "b1_encoded_path_raw_scheme_sep",
+                f"src=rtsp%3A%2F%2Fh%3A554%2Fuser%3Da_password%3Dab://c{secret1}",
+                "src=rtsp%3A%2F%2Fh%3A554%2Fuser%3D*",
+                (secret1, "://c"),
+            ),
+            # S1 pinned trade-off: trailing punctuation on a bare password stays
+            # visible so sentence/list wrappers survive; body stays masked.
+            (
+                "s1_trailing_period_on_bare_password",
+                "rtsp://h:554/user=a_password=hunter2.",
+                "rtsp://h:554/user=a_password=*.",
+                ("hunter2",),
+            ),
+            (
+                "s1_trailing_semicolon_on_bare_password",
+                "rtsp://h:554/user=a_password=x.y:z;",
+                "rtsp://h:554/user=a_password=*;",
+                ("x.y:z",),
+            ),
             # R3 recheck examples: surrounding wrapper and sentence/list
             # punctuation survive while credentials stay masked.
             (

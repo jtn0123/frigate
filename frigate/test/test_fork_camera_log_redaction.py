@@ -327,6 +327,44 @@ class TestCameraLogRedaction(BaseTestHttp):
                 "rtsp://h:554/live?api-key=*&ok=1",
                 (LEAK_MARKER, "]"),
             ),
+            # B1 regression tests: scheme separators inside values stay masked.
+            (
+                "b1_path_scheme_sep",
+                f"rtsp://h:554/user=a_password=ab://c{LEAK_MARKER}",
+                "rtsp://h:554/user=a_password=*",
+                (LEAK_MARKER, "://c"),
+            ),
+            (
+                "b1_dotted_scheme_sep",
+                f"rtsp://10.0.0.1:554/live?cameras.front.onvif.password=ab://{LEAK_MARKER}",
+                "rtsp://10.0.0.1:554/live?cameras.front.onvif.password=*",
+                (LEAK_MARKER, "*://"),
+            ),
+            (
+                "b1_x_api_key_scheme_sep",
+                f"http://h/api?x-api-key=ab://{LEAK_MARKER}&a=1",
+                "http://h/api?x-api-key=*&a=1",
+                (LEAK_MARKER, "*://"),
+            ),
+            (
+                "b1_encoded_api_key_encoded_scheme_sep",
+                f"src=http%3A%2F%2Fh%2Fx%3Fapi-key%3Dab%3A%2F%2F{LEAK_MARKER}",
+                "src=http%3A%2F%2Fh%2Fx%3Fapi-key%3D*",
+                (LEAK_MARKER,),
+            ),
+            (
+                "b1_encoded_path_raw_scheme_sep",
+                f"src=rtsp%3A%2F%2Fh%3A554%2Fuser%3Da_password%3Dab://c{LEAK_MARKER}",
+                "src=rtsp%3A%2F%2Fh%3A554%2Fuser%3D*",
+                (LEAK_MARKER, "://c"),
+            ),
+            # S1 pinned trade-off: trailing punctuation on bare password stays visible.
+            (
+                "s1_trailing_period_on_bare_password",
+                "rtsp://h:554/user=a_password=hunter2.",
+                "rtsp://h:554/user=a_password=*.",
+                ("hunter2",),
+            ),
             # R3 recheck examples: surrounding punctuation survives where safe.
             (
                 "r3_argv_list_comma",

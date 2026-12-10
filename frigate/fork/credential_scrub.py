@@ -24,25 +24,35 @@ _LOG_CREDENTIAL_FIELDS = (
 _ENCODED_SCHEME_SEP = re.compile(
     r"(?i)(?:%3A(?:/|%2F)(?:/|%2F)|:(?:/%2F|%2F(?:/|%2F)))"
 )
-# Scan to whitespace, '&', or the next scheme separator rather than stopping at
-# quotes or brackets, so a quote/bracket inside a password cannot leak its tail
-# (S2/R2). Trailing wrapper and punctuation characters are restored only at
-# whitespace or end-of-line boundaries (R3).
+# Scan URL userinfo spans to whitespace, '&', or the next scheme separator
+# rather than stopping at quotes or brackets, so a quote/bracket inside a
+# password cannot leak its tail (S2/R2). Key=value parameter masks scan only to
+# whitespace or '&' (_PARAM_VALUE_END), matching upstream
+# REGEX_CREDENTIAL_QUERY_PARAM so a '://' or '%3A%2F%2F' inside a password
+# stays masked (B1). Trailing wrapper and punctuation characters are restored
+# only at whitespace or end-of-line boundaries (R3).
 _ENCODED_URL_END = re.compile(r"(?i)[\s&]|(?::|%3A)(?:/|%2F)(?:/|%2F)")
 _ENC_USERINFO_DELIM = re.compile(r"(?i)[\s/?#:\[\]&]|%2F|%3F|%23|%3A|%5B|%5D")
 _ENC_AUTHORITY_END = re.compile(r"(?i)[\s/?#&]|%2F|%3F|%23")
 _RAW_URL_END = re.compile(r"\s|://")
-_RAW_PARAM_VALUE_END = re.compile(r"[\s&]|://")
+_PARAM_VALUE_END = re.compile(r"[\s&]")
 # Trailing wrapper and sentence/list punctuation preserved when a masked URL or
 # credential ends at whitespace or end-of-line (R3).
-# Trade-off (preferring over-masking over leaking):
+# Trade-offs (preferring over-masking over leaking) and known limits:
 # 1. In whitespace-free compact JSON such as {"url":"rtsp://...","k":"v"},
 #    fields after the URL before the next whitespace are swallowed because an
 #    unescaped quote inside a password cannot be safely distinguished from a
-#    closing JSON quote.
-# 2. If a bare secret ends with characters from this set (for example ")))"),
-#    that trailing run remains visible; it reveals only trailing punctuation
-#    length, never secret body characters.
+#    closing JSON quote. This also applies to credential-free encoded URLs
+#    followed by '@' in a later JSON field (matching raw URLs upstream).
+# 2. If a bare secret ends with characters from this set (for example
+#    "hunter2." or ")))"), those exact trailing characters remain visible (and
+#    a value made solely of characters in this set is shown in full); no other
+#    secret body characters are exposed.
+# 3. Unchanged limits matching upstream clean_camera_user_pass: '&' and
+#    whitespace inside a credential value still end the mask (since '&' cannot
+#    be distinguished from a query-parameter separator and whitespace ends the
+#    log token), and '://' (or an encoded scheme separator) ends URL-level
+#    userinfo scans.
 _TRAILING_DELIMS = frozenset("\"'<>)]},;:.")
 _RAW_USERINFO_DELIM = re.compile(r"[\s/?#:\[\]]")
 _RAW_AUTHORITY_END = re.compile(r"[\s/?#]")
@@ -233,12 +243,12 @@ def scrub_encoded_credentials(line: str) -> str:
     if "%" in line:
         line = _mask_encoded_url_userinfo(line)
         line = _mask_key_value_params(
-            line, _ENCODED_CREDENTIAL_QUERY_KEY, _ENCODED_URL_END
+            line, _ENCODED_CREDENTIAL_QUERY_KEY, _PARAM_VALUE_END
         )
     if "=" in line:
-        line = _mask_key_value_params(line, _HYPHEN_API_KEY, _RAW_PARAM_VALUE_END)
+        line = _mask_key_value_params(line, _HYPHEN_API_KEY, _PARAM_VALUE_END)
         line = _mask_key_value_params(
-            line, _PATH_OR_DOTTED_CREDENTIAL_KEY, _RAW_PARAM_VALUE_END
+            line, _PATH_OR_DOTTED_CREDENTIAL_KEY, _PARAM_VALUE_END
         )
     return line
 
