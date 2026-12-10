@@ -151,7 +151,10 @@ What the log's messages usually mean:
 Release APKs carry native code for 64-bit devices only, arm64 and x86_64 (WireGuard's
 library is about 3.4 MB per ABI); debug APKs include every ABI.
 
-Requires JDK 21 and the Android SDK (compileSdk 37).
+Requires Android 10 or later (`minSdk 29`, `targetSdk 36`) on the device. Building requires
+JDK 21 and the Android SDK (`compileSdk 37`) with `platforms;android-37`, `build-tools`,
+`platform-tools`, and `cmdline-tools` (for `retrace`). Local CI defaults `ANDROID_HOME` to
+`~/Library/Android/sdk` on macOS when it is unset.
 
 ```bash
 ./gradlew :app:assembleDebug        # app/build/outputs/apk/debug/app-debug.apk
