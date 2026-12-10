@@ -25,6 +25,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -77,7 +78,6 @@ import com.jtn.frigateviewer.data.vodUrl
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
-import kotlinx.coroutines.delay
 
 internal val LocalRecordingSpans = staticCompositionLocalOf<suspend (FrigateApi, String, Long, Long) -> List<RecordingSpan>> {
     FrigateApi::recordingSpans
@@ -192,7 +192,7 @@ private fun TimelinePlayback(
     picker: @Composable (Boolean) -> Unit,
 ) {
     val latestWallClock by rememberUpdatedState(LocalClock.current)
-    val config = remember(day, zone, rolling, eventEnd) { TimelineWindowConfig(day, zone, rolling, eventEnd) }
+    val latestConfig by rememberUpdatedState(TimelineWindowConfig(day, zone, rolling, eventEnd))
     val windows = rememberSaveable(
         day,
         saver = listSaver<TimelineWindows, Any>(
@@ -202,11 +202,10 @@ private fun TimelinePlayback(
             },
             restore = { saved ->
                 TimelineWindows(
-                    config = config,
+                    config = { latestConfig },
                     start = start,
                     landAtEnd = landAtEnd,
                     wallClockMs = { latestWallClock() },
-                    backoffClockMs = null,
                     saved = TimelineWindowSaved(
                         extendedEnd = saved[0] as Long,
                         at = saved[1] as Long,
@@ -220,18 +219,19 @@ private fun TimelinePlayback(
         ),
     ) {
         TimelineWindows(
-            config = config,
+            config = { latestConfig },
             start = start,
             landAtEnd = landAtEnd,
             wallClockMs = { latestWallClock() },
-            backoffClockMs = null,
         )
     }
-    val source = remember(day) { mutableStateOf(session.api to camera.name) }
-    val currentSource = session.api to camera.name
-    if (source.value != currentSource) {
-        source.value = currentSource
-        windows.reload(resetSource = true)
+    val source = remember(windows) { mutableStateOf(session.api to camera.name) }
+    SideEffect {
+        val currentSource = session.api to camera.name
+        if (source.value != currentSource) {
+            source.value = currentSource
+            windows.reload(resetSource = true)
+        }
     }
     val windowState = remember(windows) {
         mutableStateOf(windows.snapshot).also { state -> windows.onStateChanged = { state.value = it } }
@@ -383,12 +383,11 @@ private fun TimelinePlayback(
         serverUnreachable = serverUnreachable,
         canPlayback = activeGap == null,
         apiUnreachable = apiUnreachable,
+        recoverOncePerOutage = true,
         onRecover = reloadTimelineData,
     )
     LaunchedEffect(session.api, camera.name, day, windowStart, windowEnd, windowState.prefetchFailedCount) {
-        val waitMs = windows.prefetchBackoffDelayMs ?: return@LaunchedEffect
-        delay(waitMs)
-        windows.onPrefetchBackoffElapsed()
+        windows.awaitPrefetchBackoff()
     }
     val readSpans = LocalRecordingSpans.current
     LaunchedEffect(session.api, camera.name, day, windowStart, windowEnd, windowState.prefetchTargetEnd) {

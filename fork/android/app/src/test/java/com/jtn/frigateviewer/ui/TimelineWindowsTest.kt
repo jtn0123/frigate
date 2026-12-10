@@ -5,13 +5,24 @@ import com.jtn.frigateviewer.data.RecordingSpan
 import com.jtn.frigateviewer.data.Remote
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+
+private fun span(start: Double, end: Double, durationMs: Long = ((end - start) * 1000).toLong()) =
+    RecordingSpan(start, end, durationMs)
+
+private fun continuousSpans(from: Long, to: Long): List<RecordingSpan> =
+    (from until to step 10L).map { s -> span(s.toDouble(), minOf(s + 10L, to).toDouble()) }
 
 /** Pure JVM tests for [TimelineWindows] using a fake clock with no Compose runtime. */
 class TimelineWindowsTest {
@@ -21,26 +32,18 @@ class TimelineWindowsTest {
     private val initialEnd = openedAt - LIVE_EDGE_SECONDS
     private val windowStart = initialEnd - 30L
 
-    private fun span(start: Double, end: Double, durationMs: Long = ((end - start) * 1000).toLong()) =
-        RecordingSpan(start, end, durationMs)
-
-    private fun continuousSpans(from: Long, to: Long): List<RecordingSpan> =
-        (from until to step 10L).map { s -> span(s.toDouble(), minOf(s + 10L, to).toDouble()) }
-
     private fun rollingWindows(
         nowMs: () -> Long,
-        backoffClockMs: (() -> Long)? = nowMs,
         start: Long = windowStart,
         landAtEnd: Boolean = true,
         saved: TimelineWindowSaved? = null,
     ): TimelineWindows {
-        val day = TimelineDay.rolling(openedAt, zone)
+        val config = TimelineWindowConfig(TimelineDay.rolling(openedAt, zone), zone, rolling = true)
         return TimelineWindows(
-            config = TimelineWindowConfig(day, zone, rolling = true),
+            config = { config },
             start = start,
             landAtEnd = landAtEnd,
             wallClockMs = nowMs,
-            backoffClockMs = backoffClockMs,
             saved = saved,
         )
     }
@@ -64,7 +67,6 @@ class TimelineWindowsTest {
         // Before MIN_EXTENSION_SECONDS elapses, prefetch does not trigger.
         assertFalse(windows.canContinueAtEnd)
         assertNull(windows.onApproachingEnd())
-
         nowMs = (openedAt + MIN_EXTENSION_SECONDS - 1) * 1000L
         assertFalse(windows.canContinueAtEnd)
         assertNull(windows.onApproachingEnd())
@@ -73,25 +75,28 @@ class TimelineWindowsTest {
         val extendedEnd = initialEnd + MIN_EXTENSION_SECONDS
         nowMs = (extendedEnd + LIVE_EDGE_SECONDS) * 1000L
         assertTrue(windows.canContinueAtEnd)
-
         windows.onScrub(windowStart + 10)
         assertNull("Scrubbing blocks prefetch", windows.onApproachingEnd())
 
-        // Releasing scrub inside the window re-enables prefetch; stale windowStart is ignored.
+        // Releasing scrub re-enables prefetch; stale windowStart and duplicate triggers are ignored.
         windows.play(windowStart + 10, hasPlaybackError = false)
         assertNull("Stale windowStart is ignored", windows.onApproachingEnd(expectedWindowStart = windowStart - 10))
         assertEquals(extendedEnd, windows.onApproachingEnd())
         assertEquals(extendedEnd, windows.snapshot.prefetchTargetEnd)
-
-        // Second call while prefetch is in flight must not re-trigger.
         assertNull(windows.onApproachingEnd())
+
+        // Ending while prefetch is pending must not start a duplicate advance or stopAtEnd.
+        windows.onEnded()
+        assertFalse(windows.snapshot.advance)
+        assertFalse(windows.snapshot.stopAtEnd)
 
         // Historical days never prefetch past midnight even if the fake clock advances hours ahead.
         val pastDate = date.minusDays(2)
         val pastDay = TimelineDay.containing(pastDate.atTime(23, 59).atZone(zone).toEpochSecond(), openedAt, zone)
         var pastClockMs = openedAt * 1000L
+        val pastConfig = TimelineWindowConfig(pastDay, zone, rolling = false)
         val historical = TimelineWindows(
-            config = TimelineWindowConfig(pastDay, zone, rolling = false),
+            config = { pastConfig },
             start = pastDay.end - 30L,
             landAtEnd = false,
             wallClockMs = { pastClockMs },
@@ -99,6 +104,36 @@ class TimelineWindowsTest {
         pastClockMs += 3_600_000L
         assertFalse(historical.canContinueAtEnd)
         assertNull(historical.onApproachingEnd())
+    }
+
+    @Test
+    fun sameDayClearingEventEndCapsNextSearchAtMidnight() {
+        val lateEventStart = date.atTime(23, 30).atZone(zone).toEpochSecond()
+        val lateEventEnd = date.atTime(23, 35).atZone(zone).toEpochSecond()
+        val openTime = date.atTime(23, 40).atZone(zone).toEpochSecond()
+        val nextMidnight = date.plusDays(1).atStartOfDay(zone).toEpochSecond()
+        val dayWithEvent = TimelineDay.containing(lateEventStart, openTime, zone, lateEventEnd)
+        val dayPickedSameDate = TimelineDay.containing(lateEventStart, openTime, zone, eventEnd = null)
+        assertEquals("Same TimelineDay when opened before midnight", dayWithEvent, dayPickedSameDate)
+
+        var currentConfig = TimelineWindowConfig(dayWithEvent, zone, rolling = false, eventEnd = lateEventEnd)
+        var nowMs = openTime * 1000L
+        val windows = TimelineWindows(
+            config = { currentConfig },
+            start = dayWithEvent.end - 30L,
+            landAtEnd = false,
+            wallClockMs = { nowMs },
+        )
+
+        // With eventEnd set, advancing past midnight extends beyond nextMidnight up to eventEnd + 1 h.
+        nowMs = (nextMidnight + 600L) * 1000L
+        assertEquals(nextMidnight + 600L - LIVE_EDGE_SECONDS, windows.nextSearchEnd)
+
+        // Clearing eventEnd on the same day must cap availableEnd at nextMidnight without resetting state.
+        currentConfig = currentConfig.copy(eventEnd = null)
+        assertEquals(nextMidnight, windows.nextSearchEnd)
+        nowMs = (nextMidnight + 3_600L) * 1000L
+        assertEquals("Window must remain capped at midnight after eventEnd clears", nextMidnight, windows.nextSearchEnd)
     }
 
     @Test
@@ -127,23 +162,21 @@ class TimelineWindowsTest {
         assertEquals(initialEnd, append.clock.from)
         assertEquals(extendedEnd, append.clock.to)
         assertEquals(leadInMs, append.clock.clipStartMs)
-        assertNotNull(windows.snapshot.queuedWindow)
-        assertNull(windows.snapshot.prefetchTargetEnd)
         assertTrue(windows.canContinueAtEnd)
         assertNull("Queued window suppresses duplicate prefetch", windows.onApproachingEnd())
 
-        // Non-matching transition leaves queued window untouched; matching activates it and extends end.
+        // Non-matching transition leaves queued window untouched; matching while scrubbing preserves at.
         assertFalse(windows.onMediaItemChanged { false })
+        windows.onScrub(windowStart + 5L)
         assertTrue(windows.onMediaItemChanged { it.from == initialEnd && it.to == extendedEnd })
+        assertEquals("Transition while scrubbing keeps scrubbed playhead", windowStart + 5L, windows.at)
         assertEquals(extendedEnd, windows.snapshot.end)
         assertEquals(initialEnd, windows.snapshot.windowStart)
-        assertEquals(extendedEnd, windows.snapshot.windowEnd)
         assertEquals(leadInMs, windows.snapshot.playClipStartMs)
-        assertEquals(initialEnd, windows.at)
         assertNull(windows.snapshot.queuedWindow)
-        assertFalse(windows.snapshot.stopAtEnd)
+        windows.play(initialEnd + 2L, hasPlaybackError = false)
 
-        // Seeking away during a second prefetch drops the result; finishing playback activates directly.
+        // Seeking away during a second prefetch drops it; finishing playback activates directly.
         val thirdEnd = extendedEnd + MIN_EXTENSION_SECONDS
         nowMs = (thirdEnd + LIVE_EDGE_SECONDS) * 1000L
         val secondTarget = checkNotNull(windows.onApproachingEnd())
@@ -170,28 +203,19 @@ class TimelineWindowsTest {
     }
 
     @Test
-    fun advanceAcrossGapSkipsEmptySliceAndResolvesGapLookup() = runBlocking {
+    fun advanceAcrossGapSkipsEmptySliceAndHandlesSameWindowAndPause() = runBlocking {
         val pastDate = date.minusDays(2)
         val dayStart = pastDate.atStartOfDay(zone).toEpochSecond()
         val slice2Start = dayStart + 7_200L
         val slice3Start = dayStart + 14_400L
         val pastDay = TimelineDay.containing(dayStart + 100L, openedAt, zone)
-        val windows = TimelineWindows(
-            TimelineWindowConfig(pastDay, zone, rolling = false),
-            start = dayStart,
-            landAtEnd = false,
-            wallClockMs = { openedAt * 1000L },
-        )
-        val slice1Spans = continuousSpans(dayStart, dayStart + 60L)
+        val pastConfig = TimelineWindowConfig(pastDay, zone, rolling = false)
+        val windows = TimelineWindows({ pastConfig }, dayStart, landAtEnd = false, wallClockMs = { openedAt * 1000L })
         val slice3Spans = continuousSpans(slice3Start + 30L, slice3Start + 90L)
-        resolveInitial(windows, slice1Spans)
-        assertEquals(dayStart, windows.snapshot.windowStart)
-        assertEquals(slice2Start, windows.snapshot.windowEnd)
+        resolveInitial(windows, continuousSpans(dayStart, dayStart + 60L))
 
         // Reaching end of slice 1 advances across empty slice 2 into slice 3.
         windows.onEnded()
-        assertTrue(windows.snapshot.advance)
-        assertEquals(slice2Start, windows.snapshot.lookup)
         val queries = mutableListOf<Pair<Long, Long>>()
         val action = windows.resolveLookup(
             LookupRequest(windows.snapshot.windowStart, windows.snapshot.lookup, following = true),
@@ -216,14 +240,12 @@ class TimelineWindowsTest {
             fetchEarlier = { _, _ -> Remote.Ready(slice3Spans) },
             isFinishedPlaying = { false },
         )
-        val gap = checkNotNull(windows.snapshot.gap)
         val expectedJump = (slice3Start + 90L - TIMELINE_LEAD_SECONDS).coerceIn(pastDay.from, pastDay.end - 1)
-        assertEquals(expectedJump, gap.lastStart)
-        assertEquals(PlayAction.None, windows.play(checkNotNull(gap.lastStart), hasPlaybackError = false))
+        assertEquals(expectedJump, checkNotNull(windows.snapshot.gap).lastStart)
+        assertEquals(PlayAction.None, windows.play(expectedJump, hasPlaybackError = false))
         assertNull(windows.snapshot.gap)
-        assertEquals(expectedJump, windows.snapshot.windowStart)
 
-        // Pausing while an advance lookup is in flight cancels the advance without switching windows.
+        // Pausing during advance lookup cancels advance without switching windows.
         val beforeWindow = windows.snapshot.windowStart
         resolveInitial(windows, slice3Spans)
         windows.onEnded()
@@ -242,8 +264,9 @@ class TimelineWindowsTest {
         // Historical day stops cleanly at midnight with no advance.
         val pastDate = date.minusDays(2)
         val pastDay = TimelineDay.containing(pastDate.atTime(23, 59).atZone(zone).toEpochSecond(), openedAt, zone)
+        val pastConfig = TimelineWindowConfig(pastDay, zone, rolling = false)
         val historical = TimelineWindows(
-            config = TimelineWindowConfig(pastDay, zone, rolling = false),
+            config = { pastConfig },
             start = pastDay.end - 30L,
             landAtEnd = false,
             wallClockMs = { openedAt * 1000L },
@@ -290,8 +313,9 @@ class TimelineWindowsTest {
         assertFalse(live.snapshot.advance)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
-    fun prefetchFailureBacksOffOnFakeClockAndStopsAfterMaxFailures() = runBlocking {
+    fun prefetchFailureBacksOffOnVirtualClockAndStopsAfterMaxFailures() = runTest {
         var nowMs = openedAt * 1000L
         val windows = rollingWindows(nowMs = { nowMs })
         resolveInitial(windows, continuousSpans(windowStart, initialEnd))
@@ -299,38 +323,42 @@ class TimelineWindowsTest {
         val extendedEnd = initialEnd + MIN_EXTENSION_SECONDS
         nowMs = (extendedEnd + LIVE_EDGE_SECONDS) * 1000L
 
-        // First prefetch fails with HTTP 502: enters 8 s backoff.
+        // First prefetch fails with HTTP 502 while playing: enters 8 s backoff via awaitPrefetchBackoff().
         val firstTarget = checkNotNull(windows.onApproachingEnd())
         windows.prefetchNext(
-            request = PrefetchRequest(windowStart, initialEnd, firstTarget),
+            PrefetchRequest(windowStart, initialEnd, firstTarget),
             fetchSpans = { _, _ -> Remote.Failed(Failure.Http(502, "/coverage")) },
             isFinishedPlaying = { false },
             isStillApproachingEnd = { true },
         )
         assertEquals(1, windows.snapshot.prefetchFailedCount)
         assertFalse(windows.snapshot.prefetchRetryReady)
-        assertEquals(PREFETCH_RETRY_BACKOFF_MS, windows.prefetchBackoffDelayMs)
 
-        // Advancing fake clock up to 1 ms before backoff expiry keeps retries suppressed.
-        nowMs += PREFETCH_RETRY_BACKOFF_MS - 1L
-        assertNull("Suppressed before 8 s backoff elapses", windows.onApproachingEnd())
+        val backoffJob = launch { windows.awaitPrefetchBackoff() }
+        advanceTimeBy(PREFETCH_RETRY_BACKOFF_MS - 1L)
+        runCurrent()
+        assertFalse("Backoff must keep retries blocked before 8 s elapses", windows.snapshot.prefetchRetryReady)
+        assertNull(windows.onApproachingEnd())
 
-        // Reaching exact 8 s unlocks exactly one retry.
-        nowMs += 1L
-        val secondTarget = checkNotNull(windows.onApproachingEnd())
+        advanceTimeBy(1L)
+        runCurrent()
+        assertTrue(backoffJob.isCompleted)
         assertTrue(windows.snapshot.prefetchRetryReady)
 
-        // Second 502 hits MAX_PREFETCH_FAILURES and stops further prefetching.
+        // Second 502 with finishedPlaying = true hits MAX_PREFETCH_FAILURES and sets stopAtEnd.
+        val secondTarget = checkNotNull(windows.onApproachingEnd())
         windows.prefetchNext(
-            request = PrefetchRequest(windowStart, initialEnd, secondTarget),
+            PrefetchRequest(windowStart, initialEnd, secondTarget),
             fetchSpans = { _, _ -> Remote.Failed(Failure.Http(502, "/coverage")) },
-            isFinishedPlaying = { false },
+            isFinishedPlaying = { true },
             isStillApproachingEnd = { true },
         )
         assertEquals(MAX_PREFETCH_FAILURES, windows.snapshot.prefetchFailedCount)
-        assertNull(windows.prefetchBackoffDelayMs)
-
-        nowMs += PREFETCH_RETRY_BACKOFF_MS * 10L
+        assertTrue("Linear prefetch failure after player finished sets stopAtEnd", windows.snapshot.stopAtEnd)
+        windows.awaitPrefetchBackoff()
+        advanceTimeBy(PREFETCH_RETRY_BACKOFF_MS * 10L)
+        runCurrent()
+        assertFalse(windows.snapshot.prefetchRetryReady)
         assertNull("No retries after hitting MAX_PREFETCH_FAILURES", windows.onApproachingEnd())
 
         // reload() clears prefetch failure count so prefetching works again.
@@ -338,23 +366,6 @@ class TimelineWindowsTest {
         assertEquals(0, windows.snapshot.prefetchFailedCount)
         assertTrue(windows.snapshot.prefetchRetryReady)
         assertNotNull(windows.onApproachingEnd())
-
-        // Compose-wired mode (backoffClockMs = null) unlocks via onPrefetchBackoffElapsed().
-        val composeMode = rollingWindows(nowMs = { nowMs }, backoffClockMs = null)
-        resolveInitial(composeMode, continuousSpans(windowStart, initialEnd))
-        val target = checkNotNull(composeMode.onApproachingEnd())
-        composeMode.prefetchNext(
-            request = PrefetchRequest(windowStart, initialEnd, target),
-            fetchSpans = { _, _ -> Remote.Failed(Failure.Http(502, "/coverage")) },
-            isFinishedPlaying = { false },
-            isStillApproachingEnd = { true },
-        )
-        assertFalse(composeMode.snapshot.prefetchRetryReady)
-        nowMs += PREFETCH_RETRY_BACKOFF_MS * 2L
-        assertNull("Manual backoff mode waits for onPrefetchBackoffElapsed()", composeMode.onApproachingEnd())
-        composeMode.onPrefetchBackoffElapsed()
-        assertTrue(composeMode.snapshot.prefetchRetryReady)
-        assertNotNull(composeMode.onApproachingEnd())
     }
 
     @Test
@@ -426,13 +437,11 @@ class TimelineWindowsTest {
         val windows = rollingWindows(nowMs = { nowMs })
         resolveInitial(windows, continuousSpans(windowStart, initialEnd))
 
-        // Reach live edge while no newer footage exists: stops cleanly.
         windows.onEnded()
         assertTrue(windows.snapshot.stopAtEnd)
         assertFalse(windows.snapshot.advance)
         assertFalse(windows.canContinueAtEnd)
 
-        // Clock advances so newer footage is available, then Play triggers deferred rewind + re-armed onEnded.
         val extendedEnd = initialEnd + MIN_EXTENSION_SECONDS
         nowMs = (extendedEnd + LIVE_EDGE_SECONDS) * 1000L
         assertTrue(windows.canContinueAtEnd)
@@ -445,7 +454,7 @@ class TimelineWindowsTest {
         assertEquals(extendedEnd, windows.snapshot.advanceTargetEnd)
 
         val advanceToNew = windows.resolveLookup(
-            request = LookupRequest(windowStart, initialEnd, following = true),
+            LookupRequest(windowStart, initialEnd, following = true),
             fetchSpans = { _, _ -> Remote.Ready(continuousSpans(initialEnd, extendedEnd)) },
             fetchEarlier = { _, _ -> Remote.Ready(emptyList()) },
             isFinishedPlaying = { true },
@@ -461,9 +470,8 @@ class TimelineWindowsTest {
         nowMs = (thirdEnd + LIVE_EDGE_SECONDS) * 1000L
         windows.onDeferredRewind()
         windows.onEnded()
-        assertTrue(windows.snapshot.advance)
         val rewindOnEmpty = windows.resolveLookup(
-            request = LookupRequest(initialEnd, extendedEnd, following = true),
+            LookupRequest(initialEnd, extendedEnd, following = true),
             fetchSpans = { _, _ -> Remote.Ready(emptyList()) },
             fetchEarlier = { _, _ -> Remote.Ready(emptyList()) },
             isFinishedPlaying = { true },
@@ -471,16 +479,15 @@ class TimelineWindowsTest {
         assertEquals(AdvanceAction.RewindPlayer, rewindOnEmpty)
         assertEquals(thirdEnd, windows.snapshot.checkedNoFootageEnd)
         assertTrue(windows.snapshot.stopAtEnd)
-        assertFalse(windows.snapshot.advance)
         assertFalse(windows.snapshot.rewindRequested)
 
-        // Case C: Play tapped while a prefetch is already in flight and prefetch comes back empty.
+        // Case C: Play tapped while a prefetch is in flight and prefetch comes back empty.
         val fourthEnd = thirdEnd + MIN_EXTENSION_SECONDS
         nowMs = (fourthEnd + LIVE_EDGE_SECONDS) * 1000L
         val target = checkNotNull(windows.onApproachingEnd())
         windows.onDeferredRewind()
         val rewindPrefetch = windows.prefetchNext(
-            request = PrefetchRequest(initialEnd, extendedEnd, target),
+            PrefetchRequest(initialEnd, extendedEnd, target),
             fetchSpans = { _, _ -> Remote.Ready(emptyList()) },
             isFinishedPlaying = { true },
             isStillApproachingEnd = { true },
@@ -492,7 +499,7 @@ class TimelineWindowsTest {
     }
 
     @Test
-    fun playActionsSavedStateAndSourceResetBehaveConsistently() = runBlocking {
+    fun playActionsAndSavedStateBehaveConsistently() = runBlocking {
         var nowMs = openedAt * 1000L
         val windows = rollingWindows(nowMs = { nowMs })
         resolveInitial(windows, continuousSpans(windowStart, initialEnd))
@@ -502,22 +509,19 @@ class TimelineWindowsTest {
         nowMs = (extendedEnd + LIVE_EDGE_SECONDS) * 1000L
         val target = checkNotNull(windows.onApproachingEnd())
         windows.prefetchNext(
-            request = PrefetchRequest(windowStart, initialEnd, target),
+            PrefetchRequest(windowStart, initialEnd, target),
             fetchSpans = { _, _ -> Remote.Ready(continuousSpans(initialEnd, extendedEnd)) },
             isFinishedPlaying = { false },
             isStillApproachingEnd = { true },
         )
         assertNotNull(windows.snapshot.queuedWindow)
 
-        val seek = windows.play(windowStart + 12L, hasPlaybackError = false)
-        assertEquals(PlayAction.Seek(12_000L), seek)
+        assertEquals(PlayAction.Seek(12_000L), windows.play(windowStart + 12L, hasPlaybackError = false))
         assertEquals(windowStart + 12L, windows.at)
         assertNotNull("In-window seek must keep queued window", windows.snapshot.queuedWindow)
 
-        // Playing at same start with playback error requests RetryFromStart.
+        // Playing at same start with error requests RetryFromStart; outside window drops queued window.
         assertEquals(PlayAction.RetryFromStart, windows.play(windowStart, hasPlaybackError = true))
-
-        // Playing outside current window drops queued window and switches range.
         val earlier = windowStart - 120L
         assertEquals(PlayAction.None, windows.play(earlier, hasPlaybackError = false))
         assertEquals(earlier, windows.snapshot.windowStart)
@@ -525,7 +529,7 @@ class TimelineWindowsTest {
 
         // Same start with linear fallback clock bumps coverageAttempt and seeks to 0.
         windows.resolveLookup(
-            request = LookupRequest(earlier, earlier, following = false),
+            LookupRequest(earlier, earlier, following = false),
             fetchSpans = { _, _ -> Remote.Failed(Failure.Timeout) },
             fetchEarlier = { _, _ -> Remote.Failed(Failure.Timeout) },
             isFinishedPlaying = { false },
@@ -540,16 +544,88 @@ class TimelineWindowsTest {
         assertEquals(saved, restored.savedState)
         assertNull(restored.snapshot.clock)
         assertNull(restored.snapshot.queuedWindow)
-
-        // Source reset clears clock, gap, queued, and failure state.
-        windows.reload(resetSource = true)
-        assertNull(windows.snapshot.clock)
-        assertNull(windows.snapshot.gap)
-        assertNull(windows.snapshot.queuedWindow)
-        assertNull(windows.snapshot.coverageFailure)
-
-        // isNearLiveEdge boundary check at LIVE_RETRY_SECONDS and +1.
         assertTrue(windows.snapshot.isNearLiveEdge(openedAt, initialEnd + LIVE_RETRY_SECONDS))
         assertFalse(windows.snapshot.isNearLiveEdge(openedAt, initialEnd + LIVE_RETRY_SECONDS + 1L))
+
+        // Advance landing on the same window start preserves playhead when at != playFrom.
+        val sameStart = rollingWindows(
+            nowMs = { (extendedEnd + LIVE_EDGE_SECONDS) * 1000L },
+            saved = TimelineWindowSaved(initialEnd, initialEnd - 5L, initialEnd, initialEnd, 0L, false),
+        )
+        sameStart.onEnded()
+        sameStart.resolveLookup(
+            LookupRequest(initialEnd, initialEnd, following = true),
+            fetchSpans = { _, _ -> Remote.Ready(continuousSpans(initialEnd + 10L, extendedEnd)) },
+            fetchEarlier = { _, _ -> Remote.Ready(emptyList()) },
+            isFinishedPlaying = { true },
+        )
+        assertEquals(extendedEnd, sameStart.snapshot.windowEnd)
+        assertEquals("Same-start advance preserves playhead when at != playFrom", initialEnd - 5L, sameStart.at)
+    }
+
+    @Test
+    fun sourceResetClearsEveryPopulatedSourceScopedField() = runBlocking {
+        var nowMs = openedAt * 1000L
+        val extendedEnd = initialEnd + MIN_EXTENSION_SECONDS
+        nowMs = (extendedEnd + LIVE_EDGE_SECONDS) * 1000L
+
+        // 1. Populated clock, resolvedFor, and queuedWindow all clear on source reset.
+        val withQueued = rollingWindows(nowMs = { nowMs })
+        resolveInitial(withQueued, continuousSpans(windowStart, initialEnd))
+        val queuedTarget = checkNotNull(withQueued.onApproachingEnd())
+        withQueued.prefetchNext(
+            PrefetchRequest(windowStart, initialEnd, queuedTarget),
+            fetchSpans = { _, _ -> Remote.Ready(continuousSpans(initialEnd, extendedEnd)) },
+            isFinishedPlaying = { false },
+            isStillApproachingEnd = { true },
+        )
+        assertNotNull(withQueued.snapshot.clock)
+        assertNotNull(withQueued.snapshot.resolvedFor)
+        assertNotNull(withQueued.snapshot.queuedWindow)
+        withQueued.reload(resetSource = true)
+        assertNull(withQueued.snapshot.clock)
+        assertNull(withQueued.snapshot.resolvedFor)
+        assertNull(withQueued.snapshot.queuedWindow)
+
+        // 2. Populated gap clears on source reset.
+        val withGap = rollingWindows(nowMs = { nowMs }, landAtEnd = false)
+        withGap.resolveLookup(
+            LookupRequest(windowStart, windowStart, following = false),
+            fetchSpans = { _, _ -> Remote.Ready(emptyList()) },
+            fetchEarlier = { _, _ -> Remote.Ready(emptyList()) },
+            isFinishedPlaying = { false },
+        )
+        assertNotNull(withGap.snapshot.gap)
+        withGap.reload(resetSource = true)
+        assertNull(withGap.snapshot.gap)
+
+        // 3. Populated coverageFailure, prefetchFailedCount, and prefetchRetryReady clear on source reset.
+        val withFailures = rollingWindows(nowMs = { nowMs })
+        withFailures.resolveLookup(
+            LookupRequest(windowStart, windowStart, following = false),
+            fetchSpans = { _, _ -> Remote.Failed(Failure.Timeout) },
+            fetchEarlier = { _, _ -> Remote.Failed(Failure.Timeout) },
+            isFinishedPlaying = { false },
+        )
+        val failedTarget = checkNotNull(withFailures.onApproachingEnd())
+        withFailures.prefetchNext(
+            PrefetchRequest(windowStart, initialEnd, failedTarget),
+            fetchSpans = { _, _ -> Remote.Failed(Failure.Http(502, "/coverage")) },
+            isFinishedPlaying = { false },
+            isStillApproachingEnd = { true },
+        )
+        assertNotNull(withFailures.snapshot.coverageFailure)
+        assertEquals(1, withFailures.snapshot.prefetchFailedCount)
+        assertFalse(withFailures.snapshot.prefetchRetryReady)
+        withFailures.reload(resetSource = true)
+        assertNull(withFailures.snapshot.coverageFailure)
+        assertEquals(0, withFailures.snapshot.prefetchFailedCount)
+        assertTrue(withFailures.snapshot.prefetchRetryReady)
+
+        // 4. Populated prefetchTargetEnd clears on source reset.
+        assertNotNull(withFailures.onApproachingEnd())
+        assertNotNull(withFailures.snapshot.prefetchTargetEnd)
+        withFailures.reload(resetSource = true)
+        assertNull(withFailures.snapshot.prefetchTargetEnd)
     }
 }

@@ -615,7 +615,7 @@ internal fun rememberSharedOutageControl(
     session: Session,
     onRetryStart: (() -> Unit)? = null,
 ): SharedOutageControl {
-    val raw = vm != null && (vm.remoteAccess?.unreachable == true || vm.hasUnreachableGridLoad)
+    val raw = vm != null && (vm.remoteAccess?.unreachable == true || vm.hasUnreachableCameraLoad)
     var dismissed by remember(vm) { mutableStateOf(false) }
     val retryJob = remember(vm) { ActiveJobHolder() }
     val retryScope = rememberCoroutineScope()

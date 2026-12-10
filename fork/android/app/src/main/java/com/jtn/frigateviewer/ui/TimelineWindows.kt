@@ -4,6 +4,7 @@ import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.RecordingSpan
 import com.jtn.frigateviewer.data.Remote
 import java.time.ZoneId
+import kotlinx.coroutines.delay
 
 internal const val TIMELINE_LEAD_SECONDS = 300L
 internal const val LIVE_RETRY_SECONDS = 120L
@@ -65,7 +66,6 @@ internal data class TimelineWindowState(
     val prefetchTargetEnd: Long? = null,
     val prefetchFailedCount: Int = 0,
     val prefetchRetryReady: Boolean = true,
-    val prefetchRetryAtMs: Long? = null,
     val clock: TimelineClock? = null,
     val gap: CoverageLookup.Gap? = null,
     val coverageAttempt: Int = 0,
@@ -108,21 +108,20 @@ internal data class TimelineWindowState(
  * Holds no Compose state so every transition can be driven with a fake clock on the JVM.
  */
 internal class TimelineWindows(
-    private val config: TimelineWindowConfig,
+    private val config: () -> TimelineWindowConfig,
     start: Long,
     landAtEnd: Boolean,
     private val wallClockMs: () -> Long,
-    private val backoffClockMs: (() -> Long)? = wallClockMs,
     saved: TimelineWindowSaved? = null,
 ) {
-    private val day: TimelineDay get() = config.day
-    private val initialExtendedEnd: Long = saved?.extendedEnd ?: day.end
-    private val initialEnd: Long = maxOf(day.end, initialExtendedEnd)
+    private val initialDay: TimelineDay = config().day
+    private val initialExtendedEnd: Long = saved?.extendedEnd ?: initialDay.end
+    private val initialEnd: Long = maxOf(initialDay.end, initialExtendedEnd)
 
     internal var onStateChanged: ((TimelineWindowState) -> Unit)? = null
     internal var onAtChanged: ((Long) -> Unit)? = null
 
-    var at: Long = saved?.at ?: start.coerceIn(day.from, initialEnd - 1)
+    var at: Long = saved?.at ?: start.coerceIn(initialDay.from, initialEnd - 1)
         private set(value) {
             if (field != value) {
                 field = value
@@ -133,8 +132,8 @@ internal class TimelineWindows(
     var snapshot: TimelineWindowState = run {
         val initialFrom = saved?.playFrom ?: at
         TimelineWindowState(
-            dayFrom = day.from,
-            dayEnd = day.end,
+            dayFrom = initialDay.from,
+            dayEnd = initialDay.end,
             extendedEnd = initialExtendedEnd,
             playFrom = initialFrom,
             playTo = saved?.playTo ?: playlistEnd(initialFrom, initialEnd),
@@ -160,31 +159,27 @@ internal class TimelineWindows(
         )
 
     val nextSearchEnd: Long?
-        get() = nextWindowSearchEnd(
-            windowEnd = snapshot.playTo,
-            loadedEnd = snapshot.end,
-            availableEnd = day.availableEnd(wallClockMs() / 1000, config.zone, config.rolling, config.eventEnd),
-            checkedNoFootageEnd = snapshot.checkedNoFootageEnd,
-        )
+        get() {
+            val active = config()
+            return nextWindowSearchEnd(
+                windowEnd = snapshot.playTo,
+                loadedEnd = snapshot.end,
+                availableEnd = active.day.availableEnd(wallClockMs() / 1000, active.zone, active.rolling, active.eventEnd),
+                checkedNoFootageEnd = snapshot.checkedNoFootageEnd,
+            )
+        }
 
     val canContinueAtEnd: Boolean get() = snapshot.queuedWindow != null || nextSearchEnd != null
 
-    val prefetchBackoffDelayMs: Long?
-        get() = if (snapshot.prefetchFailedCount in 1 until MAX_PREFETCH_FAILURES) PREFETCH_RETRY_BACKOFF_MS else null
-
-    fun onPrefetchBackoffElapsed() {
+    suspend fun awaitPrefetchBackoff() {
+        if (snapshot.prefetchFailedCount !in 1 until MAX_PREFETCH_FAILURES) return
+        delay(PREFETCH_RETRY_BACKOFF_MS)
         if (snapshot.prefetchFailedCount in 1 until MAX_PREFETCH_FAILURES) {
-            snapshot = snapshot.copy(prefetchRetryReady = true, prefetchRetryAtMs = null)
+            snapshot = snapshot.copy(prefetchRetryReady = true)
         }
     }
 
     fun onApproachingEnd(expectedWindowStart: Long = snapshot.playFrom): Long? {
-        val retryClock = backoffClockMs
-        val retryAt = snapshot.prefetchRetryAtMs
-        val backoffElapsed = retryClock != null && retryAt != null && retryClock() >= retryAt
-        if (!snapshot.prefetchRetryReady && backoffElapsed) {
-            snapshot = snapshot.copy(prefetchRetryReady = true, prefetchRetryAtMs = null)
-        }
         val current = snapshot
         val target = if (current.canStartPrefetch(expectedWindowStart)) nextSearchEnd else null
         if (target != null) {
@@ -252,7 +247,7 @@ internal class TimelineWindows(
 
     fun play(time: Long, hasPlaybackError: Boolean): PlayAction {
         val current = snapshot
-        val clamped = time.coerceIn(day.from, current.latest)
+        val clamped = time.coerceIn(current.dayFrom, current.latest)
         val outcome = current.applyPlay(clamped, hasPlaybackError)
         at = outcome.nextAt
         snapshot = outcome.state
@@ -262,6 +257,7 @@ internal class TimelineWindows(
     fun reload(resetSource: Boolean = false) {
         val current = snapshot
         snapshot = if (resetSource) {
+            // Mirrors remember(session.api, camera.name, day) and its child keys.
             current.copy(
                 clock = null,
                 gap = null,
@@ -269,12 +265,11 @@ internal class TimelineWindows(
                 prefetchTargetEnd = null,
                 prefetchFailedCount = 0,
                 prefetchRetryReady = true,
-                prefetchRetryAtMs = null,
                 coverageFailure = null,
                 resolvedFor = null,
             )
         } else {
-            val base = current.copy(prefetchFailedCount = 0, prefetchRetryReady = true, prefetchRetryAtMs = null)
+            val base = current.copy(prefetchFailedCount = 0, prefetchRetryReady = true)
             val active = base.clock
             val needsCoverage = base.gap == null && (active == null || active.from != base.playFrom || active.isLinear)
             if (needsCoverage) {
@@ -308,7 +303,6 @@ internal class TimelineWindows(
             searchEnd = searchEnd,
             finishedPlaying = isFinishedPlaying(),
             isStillApproachingEnd = isStillApproachingEnd,
-            nextBackoffAtMs = { backoffClockMs?.invoke()?.plus(PREFETCH_RETRY_BACKOFF_MS) },
         )
         outcome.nextAt?.let { at = it }
         snapshot = outcome.state
@@ -344,7 +338,7 @@ internal class TimelineWindows(
             val earlier = recordSpans(fetchEarlier) { lastFailure = it }
             val result = resolveTimelineWindow(
                 request.lookup,
-                day.from,
+                snapshot.dayFrom,
                 snapshot.end,
                 snapshot.preferLatest,
                 TIMELINE_LEAD_SECONDS,
@@ -384,6 +378,7 @@ private data class AdvanceOutcome(val state: TimelineWindowState, val nextAt: Lo
 
 private data class CoverageOutcome(val state: TimelineWindowState, val nextAt: Long?)
 
+/** Resets fields scoped to the active window range `(day, windowStart, windowEnd)`. */
 private fun TimelineWindowState.resetPerWindow(): TimelineWindowState = copy(
     advance = false,
     advanceTargetEnd = end,
@@ -394,9 +389,12 @@ private fun TimelineWindowState.resetPerWindow(): TimelineWindowState = copy(
     prefetchTargetEnd = null,
     prefetchFailedCount = 0,
     prefetchRetryReady = true,
-    prefetchRetryAtMs = null,
 )
 
+/**
+ * Updates active window bounds, resetting per-window `(windowStart, windowEnd)` fields whenever
+ * either bound changes and also resetting `(windowStart, coverageAttempt)` fields when `playFrom` changes.
+ */
 private fun TimelineWindowState.switchWindow(newFrom: Long, newTo: Long, clipStartMs: Long): TimelineWindowState {
     val fromChanged = newFrom != playFrom
     val windowChanged = fromChanged || newTo != playTo
@@ -440,7 +438,6 @@ private fun TimelineWindowState.applyPrefetchResult(
     searchEnd: Long,
     finishedPlaying: Boolean,
     isStillApproachingEnd: () -> Boolean,
-    nextBackoffAtMs: () -> Long?,
 ): PrefetchOutcome {
     val cleared = copy(prefetchTargetEnd = null)
     return when {
@@ -454,12 +451,9 @@ private fun TimelineWindowState.applyPrefetchResult(
             }
         }
         playTo >= end && next.isLinear -> {
-            val failures = prefetchFailedCount + 1
-            val retryAt = if (failures < MAX_PREFETCH_FAILURES) nextBackoffAtMs() else null
             val failed = cleared.copy(
                 prefetchRetryReady = false,
-                prefetchFailedCount = failures,
-                prefetchRetryAtMs = retryAt,
+                prefetchFailedCount = prefetchFailedCount + 1,
                 stopAtEnd = stopAtEnd || finishedPlaying,
             )
             PrefetchOutcome(failed, null, PrefetchAction.None)
