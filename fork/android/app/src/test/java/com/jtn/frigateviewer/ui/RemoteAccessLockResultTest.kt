@@ -14,6 +14,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -186,6 +187,9 @@ class RemoteAccessLockResultTest {
         val retryCode = requireNotNull(registry.lastRequestCode)
         compose.runOnIdle { registry.dispatchResult(retryCode, Uri.fromFile(conf)) }
         compose.awaitMain(what = "unlocked retry imports tunnel") { remote.tunnel != null }
+        compose.awaitMain(what = "import locked notice clears after retry") {
+            compose.onAllNodes(hasText(IMPORT_LOCKED_MESSAGE)).fetchSemanticsNodes().isEmpty()
+        }
         compose.onNodeWithText(IMPORT_LOCKED_MESSAGE).assertDoesNotExist()
     }
 
@@ -257,6 +261,45 @@ class RemoteAccessLockResultTest {
         compose.awaitText("Away from home, connected through the tunnel.")
         compose.onNodeWithText(CONSENT_LOCKED_MESSAGE).assertDoesNotExist()
         assertEquals(1, backend.ups.size)
+    }
+
+    @Test
+    fun droppedVpnConsentNoticeClearsWhenTunnelConnectsViaForegroundCheck() {
+        ShadowVpnService.setPrepareResult(Intent("android.net.vpn.PREPARE"))
+        val backend = FakeBackend().apply { permitted = false }
+        val remote = startRemote(TunnelSettings(tunnelFile(), "home", enabled = true), backend)
+        val registry = CapturingRegistry()
+        val owner = FakeLifecycleOwner()
+        var locked by mutableStateOf(false)
+        mountSettings(remote, registry, owner) { locked }
+
+        compose.awaitText("Allow the VPN connection")
+        compose.onNodeWithText("Allow the VPN connection").performClick()
+        val requestCode = requireNotNull(registry.lastRequestCode)
+
+        // OS permission was granted, but the app locked before the result applied.
+        backend.permitted = true
+        compose.runOnIdle { locked = true }
+        compose.waitForIdle()
+        compose.runOnIdle { registry.dispatchResult(requestCode, ActivityResult(Activity.RESULT_OK, null)) }
+        compose.waitForIdle()
+        assertEquals(TunnelStatus.NeedsPermission, remote.status)
+
+        // Unlocking while permission is still needed shows the drop notice.
+        compose.runOnIdle { locked = false }
+        compose.awaitText(CONSENT_LOCKED_MESSAGE)
+
+        // A foreground/route check finds the OS permission and connects the tunnel; the stale notice must clear.
+        compose.runOnIdle { remote.check() }
+        compose.awaitText("Away from home, connected through the tunnel.")
+        compose.onNodeWithText(CONSENT_LOCKED_MESSAGE).assertDoesNotExist()
+        assertEquals(1, backend.ups.size)
+
+        // Losing permission later must not revive the cleared notice.
+        backend.permitted = false
+        compose.runOnIdle { remote.check() }
+        compose.awaitText("Allow the VPN connection")
+        compose.onNodeWithText(CONSENT_LOCKED_MESSAGE).assertDoesNotExist()
     }
 
     private companion object {

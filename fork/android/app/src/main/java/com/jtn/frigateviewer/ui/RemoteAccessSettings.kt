@@ -270,6 +270,14 @@ internal fun ConsentAction(remote: RemoteAccess, offerManualStart: Boolean = fal
         pendingConsent = null
     }
 
+    val takeover = remote.status == TunnelStatus.OtherVpnInTheWay
+    val needsConsent = takeover || remote.status == TunnelStatus.NeedsPermission
+    LaunchedEffect(needsConsent, consentProblem) {
+        if (!needsConsent && consentProblem != null) {
+            consentProblem = null
+        }
+    }
+
     fun askForPermission(takeOver: Boolean = false, force: Boolean = false) {
         consentProblem = null
         if (remote.otherVpnOn && !takeOver) {
@@ -290,8 +298,7 @@ internal fun ConsentAction(remote: RemoteAccess, offerManualStart: Boolean = fal
         }
     }
 
-    val takeover = remote.status == TunnelStatus.OtherVpnInTheWay
-    if (takeover || remote.status == TunnelStatus.NeedsPermission) {
+    if (needsConsent) {
         val label = stringResource(if (takeover) R.string.set_wg_use_app_tunnel else R.string.set_wg_allow_vpn)
         val detail = stringResource(if (takeover) R.string.set_wg_use_app_tunnel_detail else R.string.set_wg_allow_vpn_detail)
         if (compact) {
@@ -335,7 +342,7 @@ internal fun ConsentAction(remote: RemoteAccess, offerManualStart: Boolean = fal
             actionLabel = stringResource(R.string.wg_start_anyway),
         )
     }
-    consentProblem?.let { ImportProblem(it) }
+    if (needsConsent) consentProblem?.let { ImportProblem(it) }
 }
 
 /** Why the picked file was not used. */
