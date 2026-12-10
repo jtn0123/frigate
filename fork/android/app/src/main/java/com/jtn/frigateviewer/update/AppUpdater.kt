@@ -370,7 +370,7 @@ internal class UpdateInstallRunner(
                 }
             }
         }
-        if (!committed) {
+        if (!committed && isLocked()) {
             state = UpdateInstallState.Error(uiText(R.string.update_locked_blocked))
         }
     }

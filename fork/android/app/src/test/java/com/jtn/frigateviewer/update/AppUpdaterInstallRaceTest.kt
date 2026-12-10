@@ -429,4 +429,39 @@ class AppUpdaterInstallRaceTest {
             expectedState = UpdateInstallState.Error(uiText(R.string.update_locked_blocked)),
         )
     }
+
+    @Test
+    fun cancelDuringSessionCommitAbandonsSessionAndLeavesIdle() = runTest {
+        val apkBytes = "apk-commit-cancel".toByteArray()
+        val cert = "7".repeat(64)
+        val enteredCommit = CompletableDeferred<Unit>()
+        val releaseCommit = CompletableDeferred<Unit>()
+        startTestReleaseServer(apkBytes = apkBytes).use { server ->
+            val updatesDir = File(temp.root, "commit-cancel-updates")
+            val installer = FakeUpdateInstaller(
+                updatesDir = updatesDir,
+                permitted = true,
+                onInstall = {
+                    enteredCommit.complete(Unit)
+                    runBlocking { releaseCommit.await() }
+                },
+            )
+            val inspector = FakeUpdateInspector(
+                archive = ApkMetadata("com.jtn.frigateviewer", 14L, setOf(cert)),
+                installed = ApkMetadata("com.jtn.frigateviewer", 13L, setOf(cert)),
+            )
+            val updater = newUpdater(server.url("/").toString(), installer, inspector)
+
+            updater.checkNow()?.join()
+            val job = requireNotNull(updater.startInstall())
+            enteredCommit.await()
+            updater.cancelInstall()
+            releaseCommit.complete(Unit)
+            job.join()
+
+            assertTrue("Cancelled commit session must be abandoned", installer.abandonedSessions.contains(100))
+            assertTrue("Temp APK must be deleted", updatesDir.listFiles().orEmpty().isEmpty())
+            assertEquals(UpdateInstallState.Idle, updater.installState)
+        }
+    }
 }
