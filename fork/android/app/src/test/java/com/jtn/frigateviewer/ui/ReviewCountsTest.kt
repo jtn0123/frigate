@@ -107,12 +107,13 @@ class ReviewCountsTest {
     @Test
     fun theMinutesTickLeavesTheCountsAlone() {
         // Two minutes before midnight, with alerts from the minute before that, so the tick shows on the day's label.
-        val midnight = LocalDate.now().plusDays(1).atStartOfDay(ZoneId.systemDefault()).toEpochSecond()
+        val midnight = LocalDate.of(2024, 3, 9).atStartOfDay(ZoneId.systemDefault()).toEpochSecond()
         clock = (midnight - 120) * 1_000
         val vm = compose.showApp(
             serverRule.server,
             temp.root,
             scope,
+            clock = { clock },
             content = { vm -> CompositionLocalProvider(LocalClock provides { clock }) { App(vm) } },
         ) { request ->
             when (request.url.encodedPath) {
