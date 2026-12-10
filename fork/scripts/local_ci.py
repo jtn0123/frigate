@@ -460,6 +460,10 @@ def web_install_digest(web_dir: Path) -> str:
     postinstall = ""
     if package_json.is_file():
         data = json.loads(package_json.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError(
+                f"{package_json} must contain a JSON object, got {type(data).__name__}"
+            )
         scripts = data.get("scripts")
         if isinstance(scripts, dict) and isinstance(scripts.get("postinstall"), str):
             postinstall = scripts["postinstall"]
