@@ -9,13 +9,21 @@ Tested server range: Frigate 0.18.x (fork base 0.18.3).
 - **Review** opens the last 24 hours. Choose a day, camera, or severity to narrow the list.
   Hold an event for a quick preview. Open it to play the recording, step through events,
   or see the footage before and after. Search supports descriptions when enabled on your server.
-- **Cameras** shows the latest pictures and activity. Open a camera for live video or
-  its recording timeline. Choose a recorded day and move along the strip to find a moment.
+- **Cameras** shows the latest pictures and activity. Open a camera for live video (with
+  Picture-in-Picture when you leave the app during live playback), open **Live grid** to
+  watch several cameras at once, or open its recording timeline. Choose a recorded day and
+  move along the strip to find a moment (seamless crossing between recording windows relies
+  on a server with `#364`).
 - **Save clip** on an event or timeline lets you adjust the start and end before saving.
   In **Settings > Saved clips**, play a finished clip from the server, download it, or share it.
+- **Health** in Settings shows server, detector, CPU/GPU, storage, and per-camera status.
 - **Camera alerts** are off until you turn on individual cameras in Settings. You can
   limit alerts to specific objects. A home-screen widget can show one camera and the
-  number of alerts left to review across all cameras. **Require unlock** hides its picture.
+  number of alerts left to review across all cameras. Long-press the launcher icon for
+  **launcher shortcuts** straight to Review, Search, or a camera.
+- **Require unlock** in Settings locks the viewer behind biometrics or the device screen
+  lock after 30 seconds away, pauses live video and feeds while locked, keeps the app out
+  of screenshots and Recents, and hides widget pictures.
 
 ## Install or update on your phone
 
@@ -151,7 +159,10 @@ What the log's messages usually mean:
 Release APKs carry native code for 64-bit devices only, arm64 and x86_64 (WireGuard's
 library is about 3.4 MB per ABI); debug APKs include every ABI.
 
-Requires JDK 21 and the Android SDK (compileSdk 37).
+Requires Android 10 or later (`minSdk 29`, `targetSdk 36`) on the device. Building requires
+JDK 21 and the Android SDK (`compileSdk 37`) with `platforms;android-37`, `build-tools`,
+`platform-tools`, and `cmdline-tools` (for `retrace`). Local CI defaults `ANDROID_HOME` to
+`~/Library/Android/sdk` on macOS when it is unset.
 
 ```bash
 ./gradlew :app:assembleDebug        # app/build/outputs/apk/debug/app-debug.apk
@@ -198,10 +209,12 @@ even when local CI does not run the device tests.
 
 ### Screenshot tests
 
-`ScreenshotTest` renders the sign-in screen, Settings, the review list and camera grid
-skeletons, and an empty state on a phone-sized screen under Robolectric, with
-[Roborazzi](https://github.com/takahirom/roborazzi). The golden images are committed in
-`app/src/test/screenshots`, and every unit test run (so `scripts/check.sh` and CI too)
+Roborazzi screenshot tests render key screens, states, landscape layouts, and large-text
+variants under Robolectric with [Roborazzi](https://github.com/takahirom/roborazzi). The
+suite spans `ScreenshotTest`, `StartupScreenshotTest`, `TextScaleTest`,
+`TimelineScreenshotTest`, `PlayerAndHeaderScreenshotTest`, `RemoteAccessScreenshotTest`,
+`PausedPlayerScreenshotTest`, and `ReviewOutageTest`, with about 60 golden PNGs committed
+in `app/src/test/screenshots`. Every unit test run (so `scripts/check.sh` and CI too)
 compares against them and fails on a difference, leaving the new image and a diff
 (`*_actual.png`, `*_compare.png`) in `app/build/outputs/roborazzi` in the checkout that ran the tests. After an intended
 visual change, re-record them, look at the new images, and commit them:
@@ -334,10 +347,23 @@ Messages are JSON objects with `topic` and `payload` fields (`data/EventFeed.kt`
 
 ## Code layout
 
+- Top-level (`com.jtn.frigateviewer`): `FrigateApp.kt` and `AppContainer.kt` form the
+  composition root (shared `SettingsStore`, `RemoteAccess`, `MediaFiles`, and base
+  `OkHttpClient`); `MainActivity.kt` hosts Compose, `LockGate`, and Picture-in-Picture;
+  `ShortcutActivity.kt`, `ViewerShortcuts.kt`, and `WidgetLaunch.kt` handle launcher
+  shortcuts and widget deep links; `AppPattern.kt` holds shared regular expressions.
 - `data/`: the HTTP client and auth (`Http.kt`), the Frigate API (`FrigateApi.kt`), the
   live stream (`MseDataSource.kt`), models and saved settings.
 - `tunnel/`: the app-only WireGuard tunnel (`RemoteAccess` decides when it is up,
   `DirectRoute` tries the server around it, `TunnelBackend` wraps WireGuard's library).
+- `alerts/`: opt-in per-camera alert notifications (`AlertWorker` periodic WorkManager
+  polling, `AlertCheck`, `AlertCursor`, `AlertNotifications`, `AlertSettings`, and
+  `ObjectFilter`).
+- `work/`: WorkManager background jobs (`ClipWorker` runs clip exports as an expedited
+  data-sync foreground service with progress and result notifications in
+  `ClipNotifications`/`ClipPermission`; `WidgetWorker` refreshes placed widgets in batches).
+- `widget/`: home-screen camera widgets (`CameraWidget`, `WidgetSetupActivity`,
+  `WidgetUpdates`, `WidgetPictures`, `WidgetChoices`, and `WidgetViews`).
 - `ui/`: Compose screens, `AppViewModel` for session and navigation, and `ReviewStore`
   for the review list. `data/` has no Compose dependencies, and `ReviewStore` and the
   core `data/` classes are tested on the JVM against MockWebServer. Compose components
@@ -348,6 +374,15 @@ Messages are JSON objects with `topic` and `payload` fields (`data/EventFeed.kt`
   the widget's status) returns a `UiText` (`ui/UiText.kt`), which is put into words
   where it is shown. Lint's `HardcodedText` and `SetTextI18n` are errors. The tunnel
   log stays in English in code, since it is copied into bug reports.
+
+**How a request picks its route.** On foreground, network changes, or outage checks,
+`RemoteAccess` asks `DirectRoute` to probe `/api/version` directly on the active network
+using the session's TLS trust. If the server answers directly or through another VPN app
+(such as Teleport), the built-in WireGuard tunnel stays off and requests go straight over
+the system network. When direct access fails and built-in WireGuard is enabled (or started
+manually), `RemoteAccess` brings up the app-scoped tunnel and verifies reachability over
+it, then publishes a settled `RouteDecision` and increments `routeChanges` so `Http.kt`
+sessions, `/ws` feeds, live video, and widgets reconnect on the active route.
 
 ## Security notes
 

@@ -22,6 +22,7 @@ import com.jtn.frigateviewer.data.SettingsStore
 import com.jtn.frigateviewer.data.TokenCipher
 import com.jtn.frigateviewer.installTestContainer
 import com.jtn.frigateviewer.nextRequest
+import com.jtn.frigateviewer.ui.FIXED_TEST_NOW_MS
 import com.jtn.frigateviewer.ui.testSessionMarker
 import com.jtn.frigateviewer.withinDeadline
 import java.io.File
@@ -113,7 +114,7 @@ class WidgetCacheTest {
 
     private fun image(id: Int = 7) = shadowOf(manager).getViewFor(id).findViewById<ImageView>(R.id.widget_frame).drawable
     private fun text(id: Int, field: Int) = shadowOf(manager).getViewFor(id).findViewById<TextView>(field).text.toString()
-    private fun picture() = WidgetPicture(requireNotNull(decodeFrame(jpegBytes())), System.currentTimeMillis() - 720_000, false)
+    private fun picture() = WidgetPicture(requireNotNull(decodeFrame(jpegBytes())), FIXED_TEST_NOW_MS - 720_000, false)
 
     private suspend fun withPrivacyObserver(settings: Flow<ServerSettings>, block: suspend () -> Unit) {
         val observer = scope.launch { updates.observePrivacy(settings) }

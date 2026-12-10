@@ -235,7 +235,7 @@ class LiveFeedOutageTest {
     }
 
     private fun timeoutClient(failTimeout: AtomicBoolean, onRequest: (String) -> Unit): OkHttpClient {
-        val nowSec = System.currentTimeMillis() / 1000
+        val nowSec = FIXED_TEST_NOW_SEC
         val review = """[{"id":"r1","camera":"front","start_time":$nowSec,"end_time":null,
             "has_been_reviewed":false,"severity":"alert","data":{"objects":["person"],"zones":[],"audio":[]},
             "thumb_path":"/media/frigate/clips/review/r1.webp"}]"""

@@ -72,8 +72,15 @@ val Failure.text: UiText
 /** At sign-in the user can choose to check a self-signed certificate. */
 fun describeLoginError(e: Exception): UiText = when (val failure = failureOf(e)) {
     Failure.CertificateRejected -> uiText(R.string.login_certificate_rejected)
+    is Failure.Http -> if (failure.code == HTTP_TOO_MANY_REQUESTS && failure.reason == null) {
+        uiText(R.string.login_rate_limited)
+    } else {
+        failure.text
+    }
     else -> failure.text
 }
+
+private const val HTTP_TOO_MANY_REQUESTS = 429
 
 internal val AuthResource.message: Int
     get() = when (this) {

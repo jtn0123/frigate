@@ -20,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
 import mockwebserver3.SocketEffect
@@ -250,15 +251,32 @@ class SessionOutageScreensTest {
         compose.setContent { LaunchedEffect(vm.session?.client) { if (vm.session != null) vm.feed.follow() } }
         compose.awaitMain { vm.startup.confirmed != null && activeRemote.status == TunnelStatus.Home && vm.feed.connected }
 
-        // Confirm an outage while backgrounded so handledSignal stays 0 until sign-out runs startup.onEnd.
+        // Background the ViewModel after foregrounding it so handledSignal stays 0 until sign-out runs startup.onEnd.
+        compose.runOnIdle {
+            vm.foreground(true)
+            vm.foreground(false)
+        }
         down.set(true)
         compose.confirmFeedOutage(vm, socket, wsAttempts, expectedSignal = 1)
-        assertEquals(1, vm.feed.confirmedOutageSignal)
+        assertEquals(1, vm.feed.confirmedOutageFlow.value)
+        assertEquals(0, vm.outageCollector.handledOutageSignal)
 
+        // Keep /ws failing through sign-out so confirmedOutageFlow stays 1 and only collector.reset() suppresses replay.
         val checksBeforeSignOut = activeRoute.checkedWithTunnel.size
-        down.set(false)
+        activeRoute.reach = Reach.NOT_DIRECT
         compose.runOnIdle { vm.logout() }
         compose.awaitMain(what = "sign-out completes and resets collector via startup.onEnd") { vm.session == null }
+        assertEquals(
+            "Precondition: confirmedOutageFlow must remain 1 after sign-out so a missing reset() would replay it",
+            1,
+            vm.feed.confirmedOutageFlow.value,
+        )
+        assertEquals(
+            "startup.onEnd must call collector.reset() so the collector adopts the old session's confirmed signal",
+            1,
+            vm.outageCollector.handledOutageSignal,
+        )
+        assertEquals(TunnelStatus.Home, activeRemote.status)
 
         // Starting the collector right after sign-out must not replay the old session's signal 1.
         compose.runOnIdle { vm.outageCollector.start(vm.viewModelScope) }
@@ -268,7 +286,15 @@ class SessionOutageScreensTest {
             checksBeforeSignOut,
             activeRoute.checkedWithTunnel.size,
         )
+        assertEquals(TunnelStatus.Home, activeRemote.status)
         compose.runOnIdle { vm.outageCollector.stop() }
+
+        // Positive control: prove a route check was genuinely runnable after sign-out (not blocked by reportUnreachable() == null).
+        compose.runOnIdle { vm.viewModelScope.launch { vm.outageCollector.confirmOutage() } }
+        compose.awaitMain(what = "direct confirmOutage runs a route check after sign-out") {
+            activeRoute.checkedWithTunnel.size == checksBeforeSignOut + 1 &&
+                activeRemote.status == TunnelStatus.ExternalUnavailable
+        }
     }
 
     private fun headlessViewModel(

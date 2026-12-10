@@ -236,6 +236,8 @@
     <string name="auth_refused_playback">Signed in, but the server refused this video.</string>
     <string name="auth_refused_command">Signed in, but the server refused this action.</string>
     <string name="set_wg_save_failed">Could not save the tunnel. Unlock your phone and try again.</string>
+    <string name="set_wg_import_locked">The app locked before the file was imported. Unlock and choose the file again.</string>
+    <string name="set_wg_consent_locked">The app locked before the VPN permission was applied. Unlock and try again.</string>
     <string name="widget_awaiting_storage">Unlock your phone to check the saved session</string>
     <string name="set_version_build">%1$s (build %2$d)</string>
 </resources>

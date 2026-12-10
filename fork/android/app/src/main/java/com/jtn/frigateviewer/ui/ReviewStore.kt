@@ -32,7 +32,7 @@ import kotlinx.coroutines.launch
 class ReviewStore(
     private val scope: CoroutineScope,
     private val limit: Int = FrigateApi.REVIEW_LIMIT,
-    private val clock: () -> Long = System::currentTimeMillis,
+    internal var clock: () -> Long = System::currentTimeMillis,
     private val recentLimit: Int = RECENT_LIMIT,
     internal val elapsed: () -> Long = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) },
     private val onMark: (Set<String>, Boolean) -> Unit = { _, _ -> },
@@ -51,7 +51,7 @@ class ReviewStore(
     private val all: List<ReviewItem>
         get() = (reviews as? Remote.Ready)?.value.orEmpty()
 
-    internal val calendar = ReviewCalendar(scope, limit, recentLimit, clock, elapsed, onSessionLost) { marking }
+    internal val calendar = ReviewCalendar(scope, limit, recentLimit, { clock() }, elapsed, onSessionLost) { marking }
     internal val recordingDays = ReviewRecordingDays(scope, elapsed, onSessionLost)
     internal val listFetches get() = if (!calendar.bounded) fetches else calendar.history
     val listReviews get() = if (!calendar.bounded) reviews else calendar.historical
@@ -117,7 +117,7 @@ class ReviewStore(
         scope,
         limit = limit,
         recentLimit = recentLimit,
-        clock = clock,
+        clock = { clock() },
         elapsed = elapsed,
         onSessionLost = onSessionLost,
         held = { reviews },

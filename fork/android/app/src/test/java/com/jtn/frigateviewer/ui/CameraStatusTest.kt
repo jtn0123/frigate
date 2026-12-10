@@ -247,7 +247,7 @@ class CameraStatusTest {
 
     @Test
     fun aCappedDayKeepsCameraAndReviewCountsWithoutOfferingRetry() {
-        val epoch = System.currentTimeMillis() / 1000
+        val epoch = FIXED_TEST_NOW_SEC
         val page = (1..1000).joinToString(",", "[", "]") { id ->
             val severity = if (id == 1) "alert" else "detection"
             """{"id":"$id","camera":"front","start_time":$epoch,"severity":"$severity","thumb_path":"/$id.webp"}"""

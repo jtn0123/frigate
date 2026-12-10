@@ -10,15 +10,19 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -64,6 +68,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -126,7 +131,9 @@ fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, image
         onDispose { pip?.offer(null) }
     }
 
-    val videoContent: @Composable (Modifier) -> Unit = { modifier ->
+    val fullControls = (landscape || expanded) && !inPip
+    val layoutDirection = LocalLayoutDirection.current
+    val videoContent: @Composable (Modifier, PaddingValues) -> Unit = { modifier, overlap ->
         Box(
             modifier
                 .background(Color.Black)
@@ -171,10 +178,12 @@ fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, image
             // The floating window is too small for controls; it has its own.
             if (inPip && canFloat && liveState == LiveState.PLAYING) return@Box
             val status = if (hasLive) liveState.label else R.string.status_stream_missing
-            // Landscape puts the back button top-left, so the status moves out of its way.
+            val overlapStart = overlap.calculateStartPadding(layoutDirection)
+            val overlapEnd = overlap.calculateEndPadding(layoutDirection)
+            // Fullscreen puts Back or Close top-left, so the status moves out of its way and clears overlapping bars.
             val place = Modifier
-                .align(if (landscape) Alignment.TopEnd else Alignment.TopStart)
-                .then(if (landscape) Modifier.safeDrawingPadding() else Modifier)
+                .align(if (fullControls) Alignment.TopEnd else Alignment.TopStart)
+                .padding(start = overlapStart, top = overlap.calculateTopPadding(), end = overlapEnd)
             // TalkBack reads out each change of status, which otherwise only shows.
             if (hasLive && liveState.fallback && !inPip) {
                 RetryLivePill(stringResource(status), place.padding(4.dp)) { liveRetries++ }
@@ -183,7 +192,10 @@ fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, image
             }
             if (inPip) return@Box
             Row(
-                Modifier.align(Alignment.BottomEnd).padding(6.dp),
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(start = overlapStart, end = overlapEnd, bottom = overlap.calculateBottomPadding())
+                    .padding(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (hasLive) {
@@ -249,7 +261,23 @@ fun CameraDetailScreen(vm: AppViewModel, session: Session, camera: Camera, image
                     .aspectRatio(camera.aspectRatio, matchHeightConstraintsFirst = heightFirst)
                     .then(if (expanded) Modifier else Modifier.clip(RoundedCornerShape(20.dp)))
             }
-            videoContent(fit)
+            // Pad only the portion of safeDrawing that overlaps the centered video box, never double-padding pillarboxes/letterboxes.
+            val overlap = if (fullControls) {
+                val safe = WindowInsets.safeDrawing.asPaddingValues()
+                val videoWidth = minOf(maxWidth, maxHeight * camera.aspectRatio)
+                val videoHeight = minOf(maxHeight, maxWidth / camera.aspectRatio)
+                val gapX = ((maxWidth - videoWidth) / 2).coerceAtLeast(0.dp)
+                val gapY = ((maxHeight - videoHeight) / 2).coerceAtLeast(0.dp)
+                PaddingValues(
+                    start = (safe.calculateStartPadding(layoutDirection) - gapX).coerceAtLeast(0.dp),
+                    top = (safe.calculateTopPadding() - gapY).coerceAtLeast(0.dp),
+                    end = (safe.calculateEndPadding(layoutDirection) - gapX).coerceAtLeast(0.dp),
+                    bottom = (safe.calculateBottomPadding() - gapY).coerceAtLeast(0.dp),
+                )
+            } else {
+                PaddingValues(0.dp)
+            }
+            videoContent(fit, overlap)
             if (landscape && !inPip) {
                 val dispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
                 Box(Modifier.align(Alignment.TopStart).safeDrawingPadding().padding(4.dp)) {

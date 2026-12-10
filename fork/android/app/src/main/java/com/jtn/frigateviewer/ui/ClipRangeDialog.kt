@@ -45,9 +45,10 @@ import com.jtn.frigateviewer.work.rememberClipPermissionRequest
 
 @Composable
 internal fun EventClipAction(vm: AppViewModel, session: Session, item: ReviewItem) {
+    val clock = LocalClock.current
     var openedAt by rememberSaveable(item.id) { mutableStateOf<Long?>(null) }
     val requestPermission = rememberClipPermissionRequest()
-    SaveClipButton(enabled = !vm.clips.states[item.id].busy) { openedAt = System.currentTimeMillis() / 1000 }
+    SaveClipButton(enabled = !vm.clips.states[item.id].busy) { openedAt = clock() / 1000 }
     openedAt?.let { now ->
         ClipRangeDialog(
             start = item.startTime.toLong(),
@@ -65,12 +66,13 @@ internal fun EventClipAction(vm: AppViewModel, session: Session, item: ReviewIte
 @Composable
 internal fun TimelineClipAction(vm: AppViewModel, session: Session, camera: Camera, positionReady: Boolean, position: () -> Long) {
     if (!vm.clips.available) return
+    val clock = LocalClock.current
     var anchor by rememberSaveable(camera.name) { mutableStateOf<Long?>(null) }
     var now by rememberSaveable { mutableStateOf(0L) }
     val requestPermission = rememberClipPermissionRequest()
     val key = timelineClipKey(camera.name)
     SaveClipButton(enabled = positionReady && !vm.clips.states[key].busy) {
-        now = System.currentTimeMillis() / 1000
+        now = clock() / 1000
         anchor = position()
     }
     anchor?.let { at ->

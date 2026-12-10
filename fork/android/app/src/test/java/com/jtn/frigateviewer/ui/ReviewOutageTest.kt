@@ -76,7 +76,7 @@ class ReviewOutageTest {
 
     @Test
     fun thumbnailLoadedBeforeOutageStaysVisibleAcrossTabSwitchAndRecreation() {
-        val now = System.currentTimeMillis() / 1000
+        val now = FIXED_TEST_NOW_SEC
         val alert = "[${reviewJson("r1", now - 30, camera = "street", severity = "alert")}]"
         val down = AtomicBoolean(false)
         val thumbRequests = AtomicInteger()
@@ -123,7 +123,7 @@ class ReviewOutageTest {
 
     @Test
     fun unloadedThumbnailShowsPlaceholderDuringOutageAndLoadsAfterRecovery() {
-        val now = System.currentTimeMillis() / 1000
+        val now = FIXED_TEST_NOW_SEC
         val alert = "[${reviewJson("r1", now - 30, camera = "street", severity = "alert")}]"
         val reviewDown = AtomicBoolean(false)
         val thumbDown = AtomicBoolean(true)
@@ -178,7 +178,7 @@ class ReviewOutageTest {
 
     @Test
     fun thumbnailStillLoadingAtRecoveryRetriesOnceAfterFailing() {
-        val now = System.currentTimeMillis() / 1000
+        val now = FIXED_TEST_NOW_SEC
         val alert = "[${reviewJson("r1", now - 30, camera = "street", severity = "alert")}]"
         val reviewDown = AtomicBoolean(false)
         val firstThumbStarted = CountDownLatch(1)
@@ -259,7 +259,7 @@ class ReviewOutageTest {
 
     @Test
     fun backgroundSignOutAndServerSwitchEmptyThumbnailCacheWithoutRecomposition() {
-        val now = System.currentTimeMillis() / 1000
+        val now = FIXED_TEST_NOW_SEC
         val alert = "[${reviewJson("r1", now - 30, camera = "street", severity = "alert")}]"
         var composed by mutableStateOf(true)
         val vm = compose.showApp(
@@ -379,7 +379,7 @@ class ReviewOutageTest {
 
     @Test
     fun headerReportsUnreviewedAlertsPlainlyAcrossEveryFilter() {
-        val now = System.currentTimeMillis() / 1000
+        val now = FIXED_TEST_NOW_SEC
         val singleUnreviewedWithReviewedLot = AtomicBoolean(false)
         val vm = compose.showApp(server.server, temp.root, scope) { request ->
             when (request.url.encodedPath) {
@@ -432,7 +432,7 @@ class ReviewOutageTest {
 
     @Test
     fun headerShowsEmptyFilterOrCaughtUpWhenNoUnreviewedAlertsRemain() {
-        val now = System.currentTimeMillis() / 1000
+        val now = FIXED_TEST_NOW_SEC
         val mode = AtomicInteger(0)
         val vm = compose.showApp(server.server, temp.root, scope) { request ->
             when (request.url.encodedPath) {

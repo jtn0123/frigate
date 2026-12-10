@@ -35,7 +35,7 @@ class TickingNowTest {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     /** The app's clock, which the test moves on by hand. */
-    @Volatile private var clock = System.currentTimeMillis()
+    @Volatile private var clock = FIXED_TEST_NOW_MS
 
     /** The server's one alert, by default from half a minute before the test started. */
     @Volatile private var review = alertAt(clock / 1000 - 30)
@@ -53,6 +53,7 @@ class TickingNowTest {
         serverRule.server,
         temp.root,
         scope,
+        clock = { clock },
         content = { vm -> CompositionLocalProvider(LocalClock provides { clock }) { App(vm) } },
     ) { request ->
         when (request.url.encodedPath) {
@@ -94,7 +95,7 @@ class TickingNowTest {
     @Test
     fun aFoldedDayStaysFoldedPastMidnight() {
         // A minute before midnight, with an alert from the minute before that.
-        val midnight = LocalDate.now().plusDays(1).atStartOfDay(ZoneId.systemDefault()).toEpochSecond()
+        val midnight = LocalDate.of(2024, 3, 9).atStartOfDay(ZoneId.systemDefault()).toEpochSecond()
         clock = (midnight - 60) * 1000
         review = alertAt(midnight - 120)
         val vm = show()

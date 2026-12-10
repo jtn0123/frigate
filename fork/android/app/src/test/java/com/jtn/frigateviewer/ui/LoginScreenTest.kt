@@ -302,5 +302,44 @@ class LoginScreenTest {
         compose.onNodeWithText("Connect without a login?").assertExists()
     }
 
+    @Test
+    fun loginRateLimitShowsServerMessageAndFallsBackWithoutOne() {
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(429)
+                    .addHeader("Content-Type", "application/json")
+                    .body("""{"error":"Rate limit exceeded: 5 per 1 minute","message":"Rate limit exceeded: 5 per 1 minute"}""")
+                    .build(),
+            )
+            server.enqueue(
+                MockResponse.Builder()
+                    .code(429)
+                    .addHeader("Content-Type", "application/json")
+                    .body("""{"error":"Rate limit exceeded: 5 per 1 minute"}""")
+                    .build(),
+            )
+            server.start()
+            val url = server.url("/").toString()
+            val store = testSettingsStore(File(temp.root, "rate-limit.preferences_pb"), storeScope)
+            val vm = AppViewModel(SavedStateHandle(), store)
+            compose.setContent { LoginScreen(vm) }
+            compose.awaitMain { vm.loaded }
+
+            compose.onNodeWithText("Server address").performTextReplacement(url)
+            compose.onNodeWithText("Username (optional)").performTextReplacement("admin")
+            compose.onNodeWithText("Password").performTextReplacement("wrong")
+            compose.onNodeWithText("Connect").performScrollTo().performClick()
+            compose.awaitText("Sign in anyway")
+            compose.onNodeWithText("Sign in anyway").performClick()
+            compose.awaitText("Rate limit exceeded: 5 per 1 minute")
+
+            compose.onNodeWithText("Connect").performScrollTo().performClick()
+            compose.awaitText("Sign in anyway")
+            compose.onNodeWithText("Sign in anyway").performClick()
+            compose.awaitText("Too many attempts. Wait a moment and try again.")
+        }
+    }
+
     private fun hasTextContaining(text: String) = androidx.compose.ui.test.hasText(text, substring = true)
 }

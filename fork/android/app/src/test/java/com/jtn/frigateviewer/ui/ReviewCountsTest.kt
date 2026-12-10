@@ -86,7 +86,7 @@ class ReviewCountsTest {
     @Test
     fun markAllAndUndoChangeOnlyTheUnreviewedRowsInTheVisibleFilter() {
         val vm = compose.showApp(serverRule.server, temp.root, scope) { request ->
-            if (request.url.encodedPath == "/api/review") json(sample(System.currentTimeMillis() / 1000 - 60)) else null
+            if (request.url.encodedPath == "/api/review") json(sample(FIXED_TEST_NOW_SEC - 60)) else null
         }
         compose.runOnIdle { vm.nav.tab = Tab.REVIEW }
         compose.onNodeWithContentDescription("Mark all as reviewed").performClick()
@@ -107,12 +107,13 @@ class ReviewCountsTest {
     @Test
     fun theMinutesTickLeavesTheCountsAlone() {
         // Two minutes before midnight, with alerts from the minute before that, so the tick shows on the day's label.
-        val midnight = LocalDate.now().plusDays(1).atStartOfDay(ZoneId.systemDefault()).toEpochSecond()
+        val midnight = LocalDate.of(2024, 3, 9).atStartOfDay(ZoneId.systemDefault()).toEpochSecond()
         clock = (midnight - 120) * 1_000
         val vm = compose.showApp(
             serverRule.server,
             temp.root,
             scope,
+            clock = { clock },
             content = { vm -> CompositionLocalProvider(LocalClock provides { clock }) { App(vm) } },
         ) { request ->
             when (request.url.encodedPath) {
@@ -145,7 +146,7 @@ class ReviewCountsTest {
 
     @Test
     fun segmentCountsAgreeWithHeaderAndBadgeWhenSomeItemsAreReviewed() {
-        val now = System.currentTimeMillis() / 1000
+        val now = FIXED_TEST_NOW_SEC
         val ongoing = """{"id":"a4","camera":"front","start_time":${now - 10},"end_time":null,
             "has_been_reviewed":false,"severity":"alert","thumb_path":"/t/a4.webp",
             "data":{"objects":["person"],"zones":[],"audio":[]}}"""

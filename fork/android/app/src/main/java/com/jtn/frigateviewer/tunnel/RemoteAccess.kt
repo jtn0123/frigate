@@ -128,6 +128,8 @@ class RemoteAccess(
     val log: TunnelLog = TunnelLog(),
     /** The time in milliseconds, for how long the server's answer has been awaited; tests pass virtual time. */
     private val clock: () -> Long = { java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) },
+    /** Wall-clock time in epoch milliseconds, used to judge whether a WireGuard handshake is recent. */
+    private val wallClock: () -> Long = System::currentTimeMillis,
 ) {
     var status by mutableStateOf<TunnelStatus>(TunnelStatus.Checking)
         private set
@@ -539,7 +541,7 @@ class RemoteAccess(
             status = TunnelStatus.Connecting
             // DDNS may have rotated on the working family. Only switch families if that fails too.
             try {
-                val recent = connection.hasRecentHandshake()
+                val recent = connection.hasRecentHandshake(wallClock())
                 val replaced = connection.setup(saved.config, otherFamily = false, mayStart, skipUnchanged = fresh || recent)
                 if (replaced) probe = probePeer()
                 val needsAlternate = (replaced || !recent) && probe.reach == Reach.NOT_DIRECT

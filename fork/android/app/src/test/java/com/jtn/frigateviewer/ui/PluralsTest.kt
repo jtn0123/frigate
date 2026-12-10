@@ -42,7 +42,7 @@ class PluralsTest {
         scope.cancel()
     }
 
-    private fun alert(id: String) = """{"id": "$id", "camera": "cam1", "start_time": ${System.currentTimeMillis() / 1000 - 60},
+    private fun alert(id: String) = """{"id": "$id", "camera": "cam1", "start_time": ${FIXED_TEST_NOW_SEC - 60},
         "end_time": null, "has_been_reviewed": false, "severity": "alert", "thumb_path": "/media/frigate/clips/review/$id.webp"}"""
 
     /** The Cameras tab with [cameras] cameras and [alerts] unreviewed alerts. */

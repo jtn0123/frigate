@@ -17,6 +17,8 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
 import org.junit.Assert.fail
 
+internal const val FIXED_HANDSHAKE_MS = 1_710_000_000_000L
+
 /** A tunnel file like UniFi's, with keys made for the test and documentation addresses. */
 internal fun tunnelFile(
     extraInterface: String = "IncludedApplications = com.example.other",
@@ -38,7 +40,7 @@ internal fun tunnelFile(
  * Records what the tunnel was asked to do. Volatile and atomic: tests change
  * and read these while RemoteAccess uses them on its own threads.
  */
-internal class FakeBackend : TunnelBackend {
+internal class FakeBackend(@Volatile var handshakeClock: () -> Long = System::currentTimeMillis) : TunnelBackend {
     @Volatile var permitted = true
 
     /** How often Android was asked for the VPN permission, which on a phone turns another app's VPN off. */
@@ -58,7 +60,9 @@ internal class FakeBackend : TunnelBackend {
 
     /** Whether the VPN server answers the tunnel's handshake. */
     @Volatile var answers = true
-    var handshakeTime = System.currentTimeMillis()
+
+    /** Explicit handshake timestamp when a test needs a stale handshake; null means recent ([handshakeClock]). */
+    @Volatile var handshakeTime: Long? = null
 
     override fun hasPermission(): Boolean {
         permissionAsks.incrementAndGet()
@@ -98,7 +102,7 @@ internal class FakeBackend : TunnelBackend {
         return TunnelStats(
             sentBytes = if (up) 148 else 0,
             receivedBytes = if (answered) 92 else 0,
-            lastHandshakeMs = if (answered) handshakeTime else null,
+            lastHandshakeMs = if (answered) (handshakeTime ?: handshakeClock()) else null,
         )
     }
 }

@@ -171,9 +171,8 @@ private suspend fun requireStartAllowed(mayStart: () -> Boolean) {
 }
 
 /** WireGuard exposes handshake timestamps as Unix time, independently of our monotonic retry clock. */
-internal suspend fun TunnelConnection.hasRecentHandshake(): Boolean = refresh()?.lastHandshakeMs?.let {
-    System.currentTimeMillis() - it in 0..RECENT_HANDSHAKE_MS
-} == true
+internal suspend fun TunnelConnection.hasRecentHandshake(nowMs: Long = System.currentTimeMillis()): Boolean =
+    refresh()?.lastHandshakeMs?.let { nowMs - it in 0..RECENT_HANDSHAKE_MS } == true
 
 private const val RECENT_HANDSHAKE_MS = 180_000L
 

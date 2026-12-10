@@ -40,6 +40,8 @@ abstract class RemoteAccessFixture {
         store.saveTunnel(tunnel)
         // The log and the wait for an answer both on virtual time.
         val clock = { testScheduler.currentTime }
+        val wallClock = { FIXED_HANDSHAKE_MS + testScheduler.currentTime }
+        backend.handshakeClock = wallClock
         return RemoteAccess(
             backgroundScope,
             store,
@@ -51,6 +53,7 @@ abstract class RemoteAccessFixture {
             reportMs,
             log = TunnelLog(clock = clock),
             clock = clock,
+            wallClock = wallClock,
         ).also { it.start() }
     }
 }

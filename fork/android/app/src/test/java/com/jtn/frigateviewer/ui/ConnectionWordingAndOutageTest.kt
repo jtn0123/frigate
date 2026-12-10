@@ -488,7 +488,7 @@ class ConnectionWordingAndOutageTest {
 
     @Test
     fun api503WhileRouteStaysHomeKeepsRouteCheckToOneAcrossTabsAndEvent() {
-        val now = System.currentTimeMillis() / 1000
+        val now = FIXED_TEST_NOW_SEC
         val alert = """[{"id":"r1","camera":"front","start_time":${now - 30},"end_time":${now - 10},
             "has_been_reviewed":false,"severity":"alert","thumb_path":"/media/frigate/clips/review/r1.webp",
             "data":{"objects":["person"],"zones":[],"audio":[]}}]"""
