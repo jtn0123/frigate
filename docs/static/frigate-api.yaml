@@ -7912,6 +7912,33 @@ paths:
       security:
         - frigateUserAuth: []
       x-required-role: any
+  /fork/app/health:
+    get:
+      tags:
+        - App
+      summary: App Health
+      description: |-
+        **Access:** Admin role required.
+
+        Return a compact, classified server health summary for Frigate Viewer.
+
+        Args:
+            request: Incoming request carrying the Frigate app state and headers.
+            allowed_cameras: Cameras the caller is permitted to view.
+
+        Returns:
+            Classified server health summary scoped and redacted for the caller.
+      operationId: app_health_fork_app_health_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppHealthResponse'
+      security:
+        - frigateAdminAuth: []
+      x-required-role: admin
   /fork/camera_history:
     get:
       tags:
@@ -8946,6 +8973,74 @@ components:
           title: Replace Paths
       type: object
       title: AppConfigSetBody
+    AppHealthResponse:
+      properties:
+        generated:
+          type: number
+          title: Generated
+          description: Unix timestamp when this summary was built
+        stats_age_seconds:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Stats Age Seconds
+          description: Seconds between generated and stats.service.last_updated
+        role:
+          type: string
+          enum:
+            - admin
+            - viewer
+          title: Role
+          description: Effective caller role
+        limited:
+          type: boolean
+          title: Limited
+          description: True when camera scoping or viewer redaction was applied
+        verdict:
+          $ref: '#/components/schemas/HealthVerdict'
+          description: Overall server health verdict
+        service:
+          $ref: '#/components/schemas/ServiceHealth'
+          description: Frigate service status and version
+        cameras:
+          additionalProperties:
+            $ref: '#/components/schemas/CameraHealth'
+          type: object
+          title: Cameras
+          description: Per-camera health, sorted with problems first
+        detectors:
+          anyOf:
+            - additionalProperties:
+                $ref: '#/components/schemas/DetectorHealth'
+              type: object
+            - type: 'null'
+          title: Detectors
+          description: Per-detector health, null when stats are unavailable
+        system:
+          $ref: '#/components/schemas/SystemHealth'
+          description: System CPU, memory, GPUs, and processes
+        storage:
+          $ref: '#/components/schemas/StorageHealth'
+          description: Recordings disk and /dev/shm status
+        unavailable:
+          items:
+            type: string
+          type: array
+          title: Unavailable
+          description: Names of sub-readers that failed while building this 
+            summary
+      type: object
+      required:
+        - generated
+        - role
+        - limited
+        - verdict
+        - service
+        - cameras
+        - system
+        - storage
+      title: AppHealthResponse
+      description: Compact server health summary for Frigate Viewer.
     AppPostLoginBody:
       properties:
         user:
@@ -9330,6 +9425,171 @@ components:
       required:
         - file
       title: Body_register_face_faces__name__register_post
+    CameraHealth:
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+            - warning
+            - problem
+            - starting
+            - disabled
+            - unknown
+          title: Status
+          description: Classified camera health state
+        reasons:
+          items:
+            type: string
+          type: array
+          title: Reasons
+          description: Machine-readable reason codes for warning or problem 
+            states
+        enabled:
+          type: boolean
+          title: Enabled
+          description: Whether the camera is enabled
+        camera_fps:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Camera Fps
+          description: Incoming camera fps
+        expected_fps:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Expected Fps
+          description: Configured expected detect fps
+        detection_fps:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Detection Fps
+          description: Frames per second sent to object detection
+        skipped_pct:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Skipped Pct
+          description: Percentage of frames skipped by detection
+        dropped_pct:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Dropped Pct
+          description: Percentage of frames dropped in processing
+        detect_enabled:
+          type: boolean
+          title: Detect Enabled
+          description: Whether object detection is enabled
+        record_enabled:
+          type: boolean
+          title: Record Enabled
+          description: Whether recording is enabled
+        audio_enabled:
+          type: boolean
+          title: Audio Enabled
+          description: Whether audio detection is enabled
+        connection_quality:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Connection Quality
+          description: excellent, fair, poor, or unusable
+        reconnects_last_hour:
+          anyOf:
+            - type: integer
+            - type: 'null'
+          title: Reconnects Last Hour
+          description: Stream reconnects in the last hour
+        stalls_last_hour:
+          anyOf:
+            - type: integer
+            - type: 'null'
+          title: Stalls Last Hour
+          description: Stream stalls in the last hour
+        outage_since:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Outage Since
+          description: Unix timestamp when the current outage began, or null
+        outages_24h:
+          anyOf:
+            - type: integer
+            - type: 'null'
+          title: Outages 24H
+          description: Count of outages in the last 24 hours
+        restarts_24h:
+          anyOf:
+            - type: integer
+            - type: 'null'
+          title: Restarts 24H
+          description: Count of ffmpeg restarts in the last 24 hours
+        uptime_24h_percent:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Uptime 24H Percent
+          description: Percentage of samples not offline over the last 24 hours
+        software_decoding:
+          type: boolean
+          title: Software Decoding
+          description: True when hardware decoding fell back to software 
+            decoding
+        recording:
+          anyOf:
+            - $ref: '#/components/schemas/CameraRecordingHealth'
+            - type: 'null'
+          description: 24-hour main recording coverage, or null
+        stream:
+          anyOf:
+            - $ref: '#/components/schemas/CameraStreamHealth'
+            - type: 'null'
+          description: Worst go2rtc stream state, or null
+        ping:
+          anyOf:
+            - $ref: '#/components/schemas/CameraPingHealth'
+            - type: 'null'
+          description: Last host ping state, or null
+        audio_dbfs:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Audio Dbfs
+          description: Current audio level in dBFS, null when audio is off
+        states_24h:
+          anyOf:
+            - items:
+                type: string
+              type: array
+            - type: 'null'
+          title: States 24H
+          description: 24 hourly cells of ok, degraded, offline, or none
+        cpu_percent:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Cpu Percent
+          description: Sum of ffmpeg, capture, and detect CPU percent (admin 
+            only)
+        storage:
+          anyOf:
+            - $ref: '#/components/schemas/CameraStorageHealth'
+            - type: 'null'
+          description: Per-camera recording usage and rate (admin only)
+      type: object
+      required:
+        - status
+        - reasons
+        - enabled
+        - detect_enabled
+        - record_enabled
+        - audio_enabled
+        - software_decoding
+      title: CameraHealth
+      description: Per-camera health classification and supporting metrics.
     CameraHistoryIncident:
       properties:
         kind:
@@ -9451,6 +9711,28 @@ components:
         - incidents
       title: CameraHistorySeries
       description: One camera's frame rate and health across the window's cells.
+    CameraPingHealth:
+      properties:
+        reachable:
+          type: boolean
+          title: Reachable
+          description: Whether any ping attempt was answered
+        ms:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Ms
+          description: Best round trip time in milliseconds (admin only)
+        loss:
+          type: number
+          title: Loss
+          description: Share of unanswered ping attempts, from 0.0 to 1.0
+      type: object
+      required:
+        - reachable
+        - loss
+      title: CameraPingHealth
+      description: Last network ping result for a camera's host.
     CameraPingState:
       properties:
         reachable:
@@ -9483,6 +9765,33 @@ components:
         - checked
       title: CameraPingState
       description: Whether the camera's host answered Frigate's last ping round.
+    CameraRecordingHealth:
+      properties:
+        status:
+          type: string
+          title: Status
+          description: ok, gaps, unknown, not_continuous, or disabled
+        coverage_percent:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Coverage Percent
+          description: Share of analyzed time with saved main recordings
+        missing_seconds:
+          type: number
+          title: Missing Seconds
+          description: Uncovered seconds in analyzed periods
+        longest_gap_seconds:
+          type: number
+          title: Longest Gap Seconds
+          description: Longest uncovered gap in analyzed periods
+      type: object
+      required:
+        - status
+        - missing_seconds
+        - longest_gap_seconds
+      title: CameraRecordingHealth
+      description: Saved main recording coverage over the last 24 hours.
     CameraRecordingHistory:
       properties:
         status:
@@ -9553,6 +9862,42 @@ components:
       required:
         - value
       title: CameraSetBody
+    CameraStorageHealth:
+      properties:
+        used_mb:
+          type: number
+          title: Used Mb
+          description: Recording storage used by this camera in MB
+        mb_per_hour:
+          type: number
+          title: Mb Per Hour
+          description: Estimated recording write rate in MB/hr
+      type: object
+      required:
+        - used_mb
+        - mb_per_hour
+      title: CameraStorageHealth
+      description: Per-camera recording storage usage and write rate (admin 
+        only).
+    CameraStreamHealth:
+      properties:
+        connected:
+          type: boolean
+          title: Connected
+          description: True when every configured go2rtc stream for the camera 
+            is connected
+        codecs:
+          items:
+            type: string
+          type: array
+          title: Codecs
+          description: Unique codec names reported by connected go2rtc producers
+      type: object
+      required:
+        - connected
+        - codecs
+      title: CameraStreamHealth
+      description: Worst state across a camera's go2rtc streams.
     ChaptersEnum:
       type: string
       enum:
@@ -10021,6 +10366,66 @@ components:
       title: DetectionHardware
       description: A kind of detection hardware, and every unit of it that was 
         found.
+    DetectorHealth:
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+            - warning
+            - problem
+            - starting
+            - unknown
+          title: Status
+          description: Classified detector health state
+        type:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Type
+          description: Detector backend type, such as openvino or edgetpu
+        inference_ms:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Inference Ms
+          description: Average inference time in milliseconds
+        baseline_ms:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Baseline Ms
+          description: 7-day median inference time in milliseconds, or null
+        load_percent:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Load Percent
+          description: Estimated detector utilization percentage across active 
+            detection fps
+        cpu_percent:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Cpu Percent
+          description: Detector process CPU percentage
+        mem_percent:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Mem Percent
+          description: Detector process memory percentage
+        temperature:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Temperature
+          description: Detector hardware temperature in degrees Celsius
+      type: object
+      required:
+        - status
+      title: DetectorHealth
+      description: Per-detector health classification and metrics.
     DisagreementModel:
       properties:
         time:
@@ -11063,6 +11468,17 @@ components:
         - streams
       title: Go2rtcCameraState
       description: The go2rtc streams of one camera.
+    Go2rtcHealth:
+      properties:
+        available:
+          type: boolean
+          title: Available
+          description: Whether go2rtc answered its streams API
+      type: object
+      required:
+        - available
+      title: Go2rtcHealth
+      description: go2rtc availability state.
     Go2rtcStateResponse:
       properties:
         available:
@@ -11145,6 +11561,29 @@ components:
       title: Go2rtcStreamState
       description: One go2rtc stream a camera depends on, without its source 
         URL.
+    GpuHealth:
+      properties:
+        gpu_percent:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Gpu Percent
+          description: GPU utilization percent
+        mem_percent:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Mem Percent
+          description: GPU memory utilization percent
+        temperature:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Temperature
+          description: GPU temperature in degrees Celsius
+      type: object
+      title: GpuHealth
+      description: Whole-GPU usage and temperature reading.
     HTTPValidationError:
       properties:
         detail:
@@ -11172,6 +11611,106 @@ components:
         - label
       title: HardwareUnit
       description: One physical piece of hardware.
+    HealthIssue:
+      properties:
+        code:
+          type: string
+          title: Code
+          description: Stable machine-readable issue code
+        severity:
+          type: string
+          enum:
+            - problem
+            - warning
+          title: Severity
+          description: Issue severity
+        kind:
+          type: string
+          title: Kind
+          description: 'Issue category: camera, detector, system, storage, or login'
+        scope:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Scope
+          description: Target camera, detector, or subsystem name, if applicable
+        since:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Since
+          description: Unix timestamp when the issue began, when known
+        value:
+          anyOf:
+            - type: number
+            - type: integer
+            - type: string
+            - type: 'null'
+          title: Value
+          description: Observed metric value that triggered the issue, when 
+            applicable
+        limit:
+          anyOf:
+            - type: number
+            - type: integer
+            - type: string
+            - type: 'null'
+          title: Limit
+          description: Threshold that was crossed, when applicable
+      type: object
+      required:
+        - code
+        - severity
+        - kind
+      title: HealthIssue
+      description: One active server health issue.
+    HealthVerdict:
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+            - warning
+            - problem
+            - starting
+            - unknown
+          title: Status
+          description: Overall server health state
+        counts:
+          $ref: '#/components/schemas/HealthVerdictCounts'
+          description: Counts of problems and warnings
+        issues:
+          items:
+            $ref: '#/components/schemas/HealthIssue'
+          type: array
+          title: Issues
+          description: Active issues, most severe first, capped at 20
+      type: object
+      required:
+        - status
+        - counts
+        - issues
+      title: HealthVerdict
+      description: Overall server health judgment and top issues.
+    HealthVerdictCounts:
+      properties:
+        problem:
+          type: integer
+          minimum: 0.0
+          title: Problem
+          description: Number of problem-severity issues
+        warning:
+          type: integer
+          minimum: 0.0
+          title: Warning
+          description: Number of warning-severity issues
+      type: object
+      required:
+        - problem
+        - warning
+      title: HealthVerdictCounts
+      description: Total visible problem and warning counts before capping the 
+        issue list.
     HwaccelFamily:
       properties:
         key:
@@ -11835,6 +12374,29 @@ components:
         - end
       title: PreviewModel
       description: Model representing a single preview clip.
+    ProcessHealth:
+      properties:
+        running:
+          type: boolean
+          title: Running
+          description: Whether the process is currently running
+        cpu_percent:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Cpu Percent
+          description: Process CPU percent
+        mem_percent:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Mem Percent
+          description: Process memory percent
+      type: object
+      required:
+        - running
+      title: ProcessHealth
+      description: Core Frigate process status and resource usage (admin only).
     ProfileListItem:
       properties:
         name:
@@ -11966,6 +12528,60 @@ components:
         - main
         - sub
       title: RecordingCoverageTimelinesResponse
+    RecordingsStorageHealth:
+      properties:
+        total_mb:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Total Mb
+          description: Volume size in MB
+        used_mb:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Used Mb
+          description: Volume used space in MB
+        free_mb:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Free Mb
+          description: Volume free space in MB
+        mb_per_hour:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Mb Per Hour
+          description: Combined camera recording rate in MB/hr
+        retention_unmet:
+          type: boolean
+          title: Retention Unmet
+          description: True when storage maintenance had to delete retained 
+            footage early
+        days_capacity:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Days Capacity
+          description: Estimated days of recordings that fit on disk
+        days_configured:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Days Configured
+          description: Longest configured recording retention in days
+        oldest_recording:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Oldest Recording
+          description: Unix timestamp of the oldest recording segment
+      type: object
+      required:
+        - retention_unmet
+      title: RecordingsStorageHealth
+      description: Recordings volume capacity and retention forecast.
     RegenerateDescriptionEnum:
       type: string
       enum:
@@ -12080,6 +12696,59 @@ components:
       type: object
       title: ReviewSummaryResponse
       description: Review counts for the last 24 hours and each date.
+    ServiceHealth:
+      properties:
+        uptime_seconds:
+          anyOf:
+            - type: integer
+            - type: 'null'
+          title: Uptime Seconds
+          description: Seconds since the Frigate process started
+        version:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Version
+          description: Version string of the running build
+        update:
+          anyOf:
+            - $ref: '#/components/schemas/ServiceUpdateHealth'
+            - type: 'null'
+          description: Fork update status, null when version_check is off or 
+            unavailable
+        restarts_24h:
+          anyOf:
+            - type: integer
+            - type: 'null'
+          title: Restarts 24H
+          description: Count of Frigate restarts in the last 24 hours, null when
+            unknown
+      type: object
+      title: ServiceHealth
+      description: Running Frigate service metadata.
+    ServiceUpdateHealth:
+      properties:
+        status:
+          type: string
+          title: Status
+          description: up-to-date, available, development, unknown, or disabled
+        latest_tag:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Latest Tag
+          description: Tag of the newest published fork release
+        newer_count:
+          type: integer
+          minimum: 0.0
+          title: Newer Count
+          description: Number of fork releases newer than the running build
+      type: object
+      required:
+        - status
+        - newer_count
+      title: ServiceUpdateHealth
+      description: Fork release comparison from the fork update checker.
     SessionListItem:
       properties:
         id:
@@ -12307,6 +12976,35 @@ components:
         - has_clip
       title: ShareLinkResponse
       description: A clip share link together with the event it points at.
+    ShmStorageHealth:
+      properties:
+        total_mb:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Total Mb
+          description: /dev/shm total size in MB
+        used_mb:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Used Mb
+          description: /dev/shm used space in MB
+        min_mb:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Min Mb
+          description: Recommended minimum /dev/shm size in MB
+        ok:
+          type: boolean
+          title: Ok
+          description: True when /dev/shm meets the recommended minimum
+      type: object
+      required:
+        - ok
+      title: ShmStorageHealth
+      description: Shared memory mount status.
     SoundResult:
       properties:
         label:
@@ -12409,6 +13107,21 @@ components:
         - message
       title: StartExportResponse
       description: Response model for starting an export.
+    StorageHealth:
+      properties:
+        recordings:
+          anyOf:
+            - $ref: '#/components/schemas/RecordingsStorageHealth'
+            - type: 'null'
+          description: Recordings volume health, or null
+        shm:
+          anyOf:
+            - $ref: '#/components/schemas/ShmStorageHealth'
+            - type: 'null'
+          description: /dev/shm health, or null
+      type: object
+      title: StorageHealth
+      description: Recordings disk and shared memory status.
     StreamDiagnosticsResponse:
       properties:
         id:
@@ -12639,6 +13352,44 @@ components:
         - model
       title: SuggestionReportResponse
       description: Acceptance of the drafts recorded for one model (fork I42).
+    SystemHealth:
+      properties:
+        cpu_percent:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Cpu Percent
+          description: Whole-system CPU usage percent
+        mem_percent:
+          anyOf:
+            - type: number
+            - type: 'null'
+          title: Mem Percent
+          description: Whole-system memory usage percent
+        gpus:
+          anyOf:
+            - additionalProperties:
+                $ref: '#/components/schemas/GpuHealth'
+              type: object
+            - type: 'null'
+          title: Gpus
+          description: Usage per detected GPU, null when stats unavailable
+        processes:
+          anyOf:
+            - additionalProperties:
+                $ref: '#/components/schemas/ProcessHealth'
+              type: object
+            - type: 'null'
+          title: Processes
+          description: Core Frigate processes (admin only)
+        go2rtc:
+          anyOf:
+            - $ref: '#/components/schemas/Go2rtcHealth'
+            - type: 'null'
+          description: go2rtc availability, null when reader failed
+      type: object
+      title: SystemHealth
+      description: Host and Frigate process resource metrics.
     ToolExecuteRequest:
       properties:
         tool_name:
