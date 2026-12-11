@@ -1037,7 +1037,9 @@ def build_app_health(
                 stuck_since=stuck_info[0] if stuck_info is not None else None,
                 has_stuck_notice=has_stuck,
                 uptime_seconds=uptime_seconds,
-                stuck_notice_id=stuck_info[1] if stuck_info is not None else None,
+                stuck_notice_id=(
+                    stuck_info[1] if (stuck_info is not None and is_admin) else None
+                ),
             )
             issues.extend(det_issues)
 
@@ -1062,7 +1064,7 @@ def build_app_health(
                         kind="detector",
                         scope=det_name,
                         since=since,
-                        notice_id=stuck_id,
+                        notice_id=stuck_id if is_admin else None,
                     )
                 )
     else:
@@ -1074,7 +1076,7 @@ def build_app_health(
                     kind="detector",
                     scope=det_name,
                     since=since,
-                    notice_id=stuck_id,
+                    notice_id=stuck_id if is_admin else None,
                 )
             )
 
@@ -1172,7 +1174,7 @@ def build_app_health(
                 scope=scope,
                 since=parse_float(notice.get("first_seen")),
                 value=parse_int(notice.get("count")),
-                notice_id=_string_or_none(notice.get("id")),
+                notice_id=_string_or_none(notice.get("id")) if is_admin else None,
             )
         )
 

@@ -563,9 +563,11 @@ async def app_health_history(
             )
         except Exception as err:
             tracker.record_failure(f"history:{window}", err)
-            return build_app_health_history(
+            payload = build_app_health_history(
                 window, now=time.time(), status="unavailable"
             )
+            cache.set(window, payload)
+            return payload
         tracker.record_success(f"history:{window}")
         payload = build_app_health_history(
             window, now=time.time(), samples=samples, status="ok"

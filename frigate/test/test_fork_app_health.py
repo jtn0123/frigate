@@ -19,6 +19,7 @@ from frigate.fork.app_health import (
     configured_retention_days,
     reduce_camera_stream,
 )
+from frigate.stats.system_history import bucket_seconds
 
 NOW = 1_700_000_000.0
 
@@ -1699,7 +1700,7 @@ class TestAppHealthHelpersAndEdgeCases(unittest.TestCase):
         # Non-notice issues have notice_id=None.
         self.assertIsNone(by_key[("system_cpu_high", None)]["notice_id"])
 
-        # Viewers get notice_id only for issues they are already allowed to see.
+        # Viewers never receive notice_id because /notices/acknowledge is admin only.
         viewer = build_app_health(
             now=NOW,
             role="viewer",
@@ -1714,17 +1715,16 @@ class TestAppHealthHelpersAndEdgeCases(unittest.TestCase):
             (i["code"], i["scope"]): i for i in viewer["verdict"]["issues"]
         }
         self.assertNotIn(("failed_login", "admin"), viewer_by_key)
-        self.assertEqual(
-            viewer_by_key[("detector_stuck", "openvino:GPU")]["notice_id"],
-            "detector_stuck:openvino:GPU",
+        self.assertIsNone(
+            viewer_by_key[("detector_stuck", "openvino:GPU")]["notice_id"]
         )
-        self.assertEqual(
-            viewer_by_key[("recording_video_integrity", "front")]["notice_id"],
-            "recording_video_integrity:front",
+        self.assertIsNone(
+            viewer_by_key[("recording_video_integrity", "front")]["notice_id"]
         )
+        self.assertIsNone(viewer_by_key[("model_download_failed", "yolo")]["notice_id"])
 
-        # Stats missing still carries notice_id on detector_stuck notices.
-        no_stats = build_app_health(
+        # Stats missing still carries notice_id for admin and None for viewer.
+        no_stats_admin = build_app_health(
             now=NOW,
             role="admin",
             cameras_config=_base_cameras_config(),
@@ -1732,12 +1732,36 @@ class TestAppHealthHelpersAndEdgeCases(unittest.TestCase):
             notices=[notices[0]],
         )
         stuck_issue = next(
-            i for i in no_stats["verdict"]["issues"] if i["code"] == "detector_stuck"
+            i
+            for i in no_stats_admin["verdict"]["issues"]
+            if i["code"] == "detector_stuck"
         )
         self.assertEqual(stuck_issue["notice_id"], "detector_stuck:openvino:GPU")
 
+        no_stats_viewer = build_app_health(
+            now=NOW,
+            role="viewer",
+            allowed_cameras=["front"],
+            cameras_config=_base_cameras_config(),
+            stats=None,
+            notices=[notices[0]],
+        )
+        stuck_viewer = next(
+            i
+            for i in no_stats_viewer["verdict"]["issues"]
+            if i["code"] == "detector_stuck"
+        )
+        self.assertIsNone(stuck_viewer["notice_id"])
+
 
 class TestBuildAppHealthHistory(unittest.TestCase):
+    def test_history_ranges_match_system_history_bucket_seconds(self):
+        for range_key, (window_s, cell_s) in HISTORY_RANGES.items():
+            with self.subTest(range_key=range_key):
+                self.assertEqual(bucket_seconds(window_s, HISTORY_MAX_POINTS), cell_s)
+                self.assertEqual(window_s % cell_s, 0)
+                self.assertLessEqual(window_s // cell_s, HISTORY_MAX_POINTS)
+
     def test_every_range_is_bounded_to_at_most_48_cells(self):
         # Unaligned timestamp ensures partial leading buckets never produce 49 cells.
         unaligned_now = 1_700_000_517.0

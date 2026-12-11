@@ -38,7 +38,7 @@ class HealthIssue(BaseModel):
     )
     notice_id: str | None = Field(
         default=None,
-        description="Backing notice id for POST /api/notices/acknowledge when this issue came from a notice",
+        description="Backing notice id for POST /api/notices/acknowledge when this issue came from a notice (admin only; null for non-admins)",
     )
 
 
@@ -422,5 +422,5 @@ class AppHealthHistoryResponse(BaseModel):
         gt=0, description="Duration of each bucket cell in seconds"
     )
     series: AppHealthHistorySeries = Field(
-        description="Metric series aligned to start + i * cell_seconds"
+        description="Metric series aligned to start + i * cell_seconds when status is ok; empty arrays and empty detectors map when status is disabled or unavailable"
     )

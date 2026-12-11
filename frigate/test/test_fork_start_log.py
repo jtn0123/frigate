@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from frigate.fork.start_log import (
+    CLOCK_SKEW_SECONDS,
     MAX_FILE_BYTES,
     RESTART_WINDOW_SECONDS,
     RETENTION_SECONDS,
@@ -41,6 +42,18 @@ class TestCountRestarts(unittest.TestCase):
         self.assertEqual(count_restarts([earlier, NOW - 86400 - 0.001], NOW), 0)
         # Just inside 24h is included.
         self.assertEqual(count_restarts([earlier, NOW - 86400 + 0.001], NOW), 1)
+
+    def test_future_entries_beyond_skew_are_ignored(self) -> None:
+        earlier = NOW - 2 * 86400
+        # Within small clock skew: still counted.
+        self.assertEqual(count_restarts([earlier, NOW + CLOCK_SKEW_SECONDS], NOW), 1)
+        # Beyond small clock skew: ignored, never counted as a restart.
+        self.assertEqual(
+            count_restarts([earlier, NOW + CLOCK_SKEW_SECONDS + 1.0], NOW), 0
+        )
+        self.assertEqual(
+            count_restarts([earlier, NOW + 400 * 86400], NOW + 10 * 86400), 0
+        )
 
     def test_unsorted_and_non_finite_inputs(self) -> None:
         starts = [NOW - 10, NOW - 1000, NOW - 500, float("nan"), float("inf")]
@@ -82,18 +95,76 @@ class TestStartLogFileStore(unittest.TestCase):
         self.assertEqual(read_starts(self.path), [on_boundary, recent, NOW])
         self.assertEqual(read_restarts_24h(self.path, now=NOW), 2)
 
-    def test_corrupt_file_starts_fresh_and_logs_once_at_warning(self) -> None:
+    def test_restart_after_more_than_30_days_uptime_counts_as_one(self) -> None:
+        # Single start 40 days ago, then restart now -> must count as 1.
+        old_boot = NOW - 40 * 86400
+        record_start(self.path, now=old_boot)
+        record_start(self.path, now=NOW - 60)
+        self.assertEqual(read_restarts_24h(self.path, now=NOW), 1)
+
+        # A second crash an hour later still keeps the anchor and counts as 2.
+        record_start(self.path, now=NOW + 3600)
+        self.assertEqual(read_restarts_24h(self.path, now=NOW + 3600), 2)
+
+        # Once the earlier in-retention boot is older than 24h, the 40d anchor prunes.
+        later = NOW + 3 * 86400
+        stored = record_start(self.path, now=later)
+        self.assertNotIn(old_boot, stored)
+        self.assertEqual(read_restarts_24h(self.path, now=later), 1)
+
+    def test_clock_ahead_at_boot_does_not_wipe_history_or_count_forever(self) -> None:
+        # Real history before bad-clock boot.
+        record_start(self.path, now=NOW - 5 * 86400)
+        record_start(self.path, now=NOW - 7200)
+        record_start(self.path, now=NOW - 3600)
+
+        # Host boots with clock 400 days ahead: must not wipe real history.
+        record_start(self.path, now=NOW + 400 * 86400)
+        self.assertEqual(read_restarts_24h(self.path, now=NOW), 2)
+        self.assertEqual(read_restarts_24h(self.path, now=NOW + 10 * 86400), 0)
+
+        # Once clock recovers and Frigate boots again, the future entry is dropped.
+        stored = record_start(self.path, now=NOW + 1800)
+        self.assertNotIn(NOW + 400 * 86400, stored)
+        self.assertEqual(read_restarts_24h(self.path, now=NOW + 1860), 3)
+        self.assertEqual(read_restarts_24h(self.path, now=NOW + 10 * 86400), 0)
+
+        # Single prior start + clock ahead + recovered boot scenario.
+        alt_path = Path(self.temp_dir.name) / ".alt_start_log.json"
+        record_start(alt_path, now=NOW - 5 * 86400)
+        record_start(alt_path, now=NOW + 400 * 86400)
+        record_start(alt_path, now=NOW)
+        self.assertEqual(read_restarts_24h(alt_path, now=NOW + 60), 1)
+        self.assertEqual(read_restarts_24h(alt_path, now=NOW + 10 * 86400), 0)
+
+    def test_clock_behind_at_boot_does_not_wipe_real_history(self) -> None:
+        record_start(self.path, now=NOW - 5 * 86400)
+        record_start(self.path, now=NOW - 3600)
+
+        # Host boots with RTC reset to 1970: existing entries stay intact.
+        stored = record_start(self.path, now=100.0)
+        self.assertIn(NOW - 5 * 86400, stored)
+        self.assertIn(NOW - 3600, stored)
+        self.assertEqual(read_restarts_24h(self.path, now=NOW), 1)
+
+        # Next normal boot prunes the bogus 1970 entry.
+        after = record_start(self.path, now=NOW + 1800)
+        self.assertNotIn(100.0, after)
+        self.assertEqual(read_restarts_24h(self.path, now=NOW + 1800), 2)
+
+    def test_corrupt_and_deeply_nested_files_start_fresh_without_crashing(self) -> None:
         bad_payloads = [
             "{not valid json",
             json.dumps({"version": 2, "starts": [NOW]}),
             json.dumps({"version": 1, "starts": "not-a-list"}),
             json.dumps({"version": 1, "starts": [True]}),
             json.dumps({"version": 1, "starts": ["bad"]}),
+            "[" * 200_000,
         ]
         for idx, raw in enumerate(bad_payloads):
             corrupt_path = Path(self.temp_dir.name) / f".bad_{idx}.json"
             corrupt_path.write_text(raw, encoding="utf-8")
-            with self.assertRaises(ValueError):
+            with self.assertRaises((ValueError, RecursionError)):
                 read_restarts_24h(corrupt_path, now=NOW)
 
             with patch("frigate.fork.start_log.logger") as mock_logger:
@@ -101,22 +172,16 @@ class TestStartLogFileStore(unittest.TestCase):
                 self.assertEqual(stored, [NOW])
                 self.assertEqual(mock_logger.warning.call_count, 1)
 
-        # Repeated corruption without a successful write logs warning only once.
-        stuck_path = Path(self.temp_dir.name) / ".stuck.json"
-        stuck_path.write_text("{corrupt", encoding="utf-8")
+        # Arbitrary unexpected read failure never propagates from record_start.
         with (
+            patch(
+                "frigate.fork.start_log.read_starts", side_effect=RuntimeError("boom")
+            ),
             patch("frigate.fork.start_log.logger") as mock_logger,
-            patch.object(Path, "replace", side_effect=OSError("read-only")),
         ):
-            record_start(stuck_path, now=NOW)
-            record_start(stuck_path, now=NOW + 10)
-            corrupt_warnings = [
-                call
-                for call in mock_logger.warning.call_args_list
-                if "corrupt" in str(call.args[0])
-            ]
-            self.assertEqual(len(corrupt_warnings), 1)
-            self.assertGreaterEqual(mock_logger.debug.call_count, 1)
+            stored = record_start(self.path, now=NOW)
+            self.assertEqual(stored, [NOW])
+            self.assertEqual(mock_logger.warning.call_count, 1)
 
     def test_oversized_file_treated_as_corrupt(self) -> None:
         self.path.write_bytes(b"x" * (MAX_FILE_BYTES + 1))
@@ -127,6 +192,14 @@ class TestStartLogFileStore(unittest.TestCase):
             stored = record_start(self.path, now=NOW)
             self.assertEqual(stored, [NOW])
             self.assertEqual(mock_logger.warning.call_count, 1)
+
+    def test_cleans_up_stale_temp_files_on_write(self) -> None:
+        stale_tmp = Path(self.temp_dir.name) / f"{self.path.name}leftover.tmp"
+        stale_tmp.write_text("partial", encoding="utf-8")
+
+        record_start(self.path, now=NOW)
+        self.assertFalse(stale_tmp.exists())
+        self.assertEqual(list(Path(self.temp_dir.name).iterdir()), [self.path])
 
     def test_unwritable_directory_does_not_raise_at_boot(self) -> None:
         with (

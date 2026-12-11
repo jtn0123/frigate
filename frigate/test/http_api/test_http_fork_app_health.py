@@ -28,6 +28,12 @@ from frigate.fork.start_log import read_restarts_24h, record_start
 from frigate.fork.updates import CHECK_INTERVAL_SECONDS, ForkUpdateChecker
 from frigate.models import Event, Notice, NoticeStats, Recordings, ReviewSegment
 from frigate.notices.registry import NoticeRegistry
+from frigate.stats.system_history import (
+    read_history as real_read_history,
+)
+from frigate.stats.system_history import (
+    save_sample,
+)
 from frigate.test.http_api.base_http_test import AuthTestClient, BaseTestHttp
 
 VIEWER = {"remote-user": "viewer", "remote-role": "viewer"}
@@ -769,11 +775,11 @@ class TestHttpForkAppHealth(BaseTestHttp):
 
             viewer_by_code = {i.code: i for i in viewer_parsed.verdict.issues}
             self.assertNotIn("failed_login", viewer_by_code)
-            self.assertEqual(
-                viewer_by_code["detector_stuck"].notice_id, "detector_stuck:cpu"
-            )
+            self.assertIn("detector_stuck", viewer_by_code)
+            # Viewers never get notice_id because /notices/acknowledge is admin only.
+            self.assertIsNone(viewer_by_code["detector_stuck"].notice_id)
 
-            # Confirm POST /notices/acknowledge accepts the returned notice_id.
+            # Confirm POST /notices/acknowledge accepts the returned notice_id for admin.
             ack = client.post(
                 "/notices/acknowledge",
                 json={"id": admin_by_code["detector_stuck"].notice_id},
@@ -860,15 +866,133 @@ class TestHttpForkAppHealth(BaseTestHttp):
         self.assertEqual(parsed.series.detectors, {})
         self.assertEqual(parsed.series.storage.free_mb, [])
 
-        # Reader error returns status="unavailable", never 500.
+        # Reader error returns status="unavailable", never 500, and caches for 5s.
+        self.read_history_mock.reset_mock()
         self.read_history_mock.side_effect = OSError("sqlite locked")
         with AuthTestClient(self.app) as client:
             err_resp = client.get("/fork/app/health/history?range=24h")
+            err_cached = client.get("/fork/app/health/history?range=24h")
         self.assertEqual(err_resp.status_code, 200)
+        self.assertEqual(err_cached.status_code, 200)
         err_parsed = AppHealthHistoryResponse.model_validate(err_resp.json())
         self.assertEqual(err_parsed.status, "unavailable")
         self.assertEqual(err_parsed.series.system.cpu, [])
         self.assertEqual(err_parsed.series.detectors, {})
+        # Second poll within 5s hits the cached unavailable payload without re-reading.
+        self.assertEqual(self.read_history_mock.call_count, 1)
+
+        # Advancing clock past 5s retries and recovers once the reader succeeds.
+        self.read_history_mock.side_effect = None
+        self.read_history_mock.return_value = ([], 1800)
+        self.history_cache_clock[0] += 5.1
+        with AuthTestClient(self.app) as client:
+            recovered = client.get("/fork/app/health/history?range=24h")
+        self.assertEqual(recovered.status_code, 200)
+        self.assertEqual(recovered.json()["status"], "ok")
+        self.assertEqual(self.read_history_mock.call_count, 2)
+
+    def test_history_end_to_end_against_real_sqlite_store(self):
+        db_path = Path(self.temp_dir.name) / "system-metrics-history.sqlite"
+        fixed_now = 1_700_000_517.0
+        cell_s = 120
+        end_bucket = int(fixed_now // cell_s)
+        start_bucket = end_bucket - 30 + 1
+
+        # Cell 0: pre-I192 row lacking derived system/storage fields.
+        save_sample(
+            {
+                "service": {"last_updated": start_bucket * cell_s},
+                "detectors": {"coral": {"inference_speed": 11.0}},
+            },
+            retain_days=30,
+            path=db_path,
+            now=start_bucket * cell_s,
+        )
+        # Cell 1: intentionally empty gap.
+        # Cell 2: two minute samples averaged into one 120s cell.
+        for offset, cpu, mem, free_mb, speed in (
+            (0, "20.0", "40.0", 500_000.0, 8.0),
+            (60, "30.0", "50.0", 400_000.0, 12.0),
+        ):
+            ts = (start_bucket + 2) * cell_s + offset
+            save_sample(
+                {
+                    "service": {
+                        "last_updated": ts,
+                        "storage": {RECORD_DIR: {"free": free_mb}},
+                    },
+                    "cpu_usages": {
+                        "frigate.full_system": {"cpu": cpu, "mem": mem},
+                        "42": {"cmdline": "ffmpeg -i rtsp://user:secret@cam"},
+                    },
+                    "detectors": {"coral": {"inference_speed": speed}},
+                },
+                retain_days=30,
+                path=db_path,
+                now=ts,
+            )
+        # Last cell (index 29): recent sample inside the current bucket.
+        last_ts = end_bucket * cell_s
+        save_sample(
+            {
+                "service": {
+                    "last_updated": last_ts,
+                    "storage": {RECORD_DIR: {"free": 350_000.5}},
+                },
+                "cpu_usages": {
+                    "frigate.full_system": {"cpu": "45.5", "mem": "61.25"},
+                },
+                "detectors": {"coral": {"inference_speed": 9.5}},
+            },
+            retain_days=30,
+            path=db_path,
+            now=last_ts,
+        )
+
+        with (
+            patch(
+                "frigate.api.fork_app_health.read_history",
+                side_effect=lambda window, points: real_read_history(
+                    window, points, path=db_path, now=fixed_now
+                ),
+            ),
+            patch("frigate.api.fork_app_health.time.time", return_value=fixed_now),
+            AuthTestClient(self.app) as client,
+        ):
+            resp = client.get("/fork/app/health/history?range=1h", headers=VIEWER)
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertNotIn("secret", resp.text)
+        parsed = AppHealthHistoryResponse.model_validate(resp.json())
+        self.assertEqual(parsed.status, "ok")
+        self.assertEqual(parsed.range, "1h")
+        self.assertEqual(parsed.cell_seconds, cell_s)
+        self.assertEqual(parsed.start, start_bucket * cell_s)
+        self.assertEqual(len(parsed.series.system.cpu), 30)
+
+        # Cell 0 (pre-I192 row): detector present, derived system/storage are null.
+        self.assertIsNone(parsed.series.system.cpu[0])
+        self.assertIsNone(parsed.series.system.mem[0])
+        self.assertIsNone(parsed.series.storage.free_mb[0])
+        self.assertEqual(parsed.series.detectors["coral"].inference_ms[0], 11.0)
+
+        # Cell 1 (gap): null across every series.
+        self.assertIsNone(parsed.series.system.cpu[1])
+        self.assertIsNone(parsed.series.system.mem[1])
+        self.assertIsNone(parsed.series.storage.free_mb[1])
+        self.assertIsNone(parsed.series.detectors["coral"].inference_ms[1])
+
+        # Cell 2: exact average of the two minute samples.
+        self.assertEqual(parsed.series.system.cpu[2], 25.0)
+        self.assertEqual(parsed.series.system.mem[2], 45.0)
+        self.assertEqual(parsed.series.storage.free_mb[2], 450_000.0)
+        self.assertEqual(parsed.series.detectors["coral"].inference_ms[2], 10.0)
+
+        # Last cell (index 29): exact reading.
+        self.assertEqual(parsed.series.system.cpu[-1], 45.5)
+        self.assertEqual(parsed.series.system.mem[-1], 61.25)
+        self.assertEqual(parsed.series.storage.free_mb[-1], 350_000.5)
+        self.assertEqual(parsed.series.detectors["coral"].inference_ms[-1], 9.5)
 
     def test_history_cache_5s_per_range_and_single_flight(self):
         self.read_history_mock.reset_mock()
