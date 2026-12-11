@@ -130,10 +130,20 @@ class AppViewModel(
 
     private val healthFallback = HealthFallback(elapsed)
 
+    /** Enabled map from the latest live `/api/config` before the `ui.dashboard` filter; null until confirmed. */
+    private var configCameraEnabled by mutableStateOf<Map<String, Boolean>?>(null)
+
     /** The server's health, refreshed while its screen is open. */
-    val health = Polled(sessionScope, onSessionLost = sessions::sessionLost) { api ->
-        val enabled = (cameras as? Remote.Ready)?.value?.associate { it.name to it.enabled }
-        api.health(cameraEnabled = enabled, endpointFallback = healthFallback)
+    val health = Polled(
+        sessionScope,
+        onSessionLost = sessions::sessionLost,
+        onManualRefresh = healthFallback::reset,
+    ) { api ->
+        api.health(
+            cameraEnabled = configCameraEnabled,
+            allowedCameras = controls.allowedCameras,
+            endpointFallback = healthFallback,
+        )
     }
 
     /** Each camera's motion for a timeline's day. */
@@ -284,6 +294,7 @@ class AppViewModel(
             if (config is Remote.Ready) {
                 sessions.checks.refreshWindow(config.value.refreshSeconds, sessions.isForeground)
                 liveStreams = config.value.liveStreams
+                configCameraEnabled = config.value.cameraEnabled
                 reviewStore.objectAttributes = config.value.objectAttributes
                 semanticSearch = config.value.semanticSearch
             }
@@ -374,6 +385,7 @@ class AppViewModel(
 
         override fun onSessionStarted(started: StartedSession) {
             historicalEvents.clear()
+            configCameraEnabled = null
             startup.begin(started.settings, started.cached, started.scope)
             outageCollector.onSessionStarted(started.foreground, started.scope)
             reviewStore.reset(started.settings.reviewSeverity)
@@ -400,6 +412,7 @@ class AppViewModel(
             search.reset()
             controls.reset()
             profiles.reset()
+            configCameraEnabled = null
             healthFallback.reset()
             health.reset()
             motion.reset()

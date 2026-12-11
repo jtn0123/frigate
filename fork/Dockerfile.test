@@ -30,6 +30,8 @@ COPY docker/main/requirements-wheels.txt docker/main/constraints-runtime-addons.
 COPY fork/audio_trial /opt/frigate/fork/audio_trial
 COPY fork/monitoring /opt/frigate/fork/monitoring
 COPY fork/android/app/src/test/resources/contract /opt/frigate/fork/android/app/src/test/resources/contract
+COPY fork/android/app/src/test/resources/health.json /opt/frigate/fork/android/app/src/test/resources/health.json
+COPY fork/android/app/src/test/java/com/jtn/frigateviewer/ui/HealthFormattingTest.kt /opt/frigate/fork/android/app/src/test/java/com/jtn/frigateviewer/ui/HealthFormattingTest.kt
 COPY fork/benchmarks /opt/frigate/fork/benchmarks
 # test_ledger.py validates the row files against the ledger's table
 COPY FORK.md /opt/frigate/FORK.md

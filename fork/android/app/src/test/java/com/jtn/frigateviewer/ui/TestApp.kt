@@ -57,6 +57,7 @@ fun ComposeContentTestRule.showApp(
     restoration: StateRestorationTester? = null,
     waitForReviews: Boolean = true,
     clock: () -> Long = System::currentTimeMillis,
+    elapsed: () -> Long = android.os.SystemClock::elapsedRealtime,
     settingsStore: com.jtn.frigateviewer.data.SettingsStore = testSettingsStore(File(folder, "server.preferences_pb"), scope),
     routes: (RecordedRequest) -> MockResponse? = { null },
 ): AppViewModel {
@@ -70,7 +71,9 @@ fun ComposeContentTestRule.showApp(
     }
     useDefaultNetwork(networkCapabilities(metered = false))
     runBlocking { settingsStore.save(settings(ServerSettings(baseUrl = server.url("/").toString()))) }
-    val vm = AppViewModel(saved, settingsStore, media = media, snapshots = snapshots).also { it.reviewStore.clock = clock }
+    val vm = AppViewModel(saved, settingsStore, media = media, snapshots = snapshots, elapsed = elapsed).also {
+        it.reviewStore.clock = clock
+    }
     // These manually constructed models have no ViewModelStore to clear them when the test ends.
     scope.coroutineContext.job.invokeOnCompletion { vm.viewModelScope.cancel() }
     if (restoration == null) setContent { content(vm) } else restoration.setContent { content(vm) }

@@ -18,12 +18,28 @@ internal fun sortCamerasForHealth(cameras: List<CameraHealth>, cameraLabel: (Str
         ),
     )
 
-/** Turns a technical config key like "intel-qsv" or "recording" into a localized readable title. */
+/** Turns a technical config key like "intel-qsv", "cpu1", or "recording" into a localized readable title. */
 internal fun friendlyHealthName(raw: String): UiText {
     val key = raw.lowercase(Locale.ROOT)
-    FRIENDLY_NAME_RESOURCES[key]?.let { return uiText(it) }
-    FRIENDLY_BRAND_NAMES[key]?.let { return UiText.Plain(it) }
-    return UiText.Plain(raw.replace('_', ' ').replace('-', ' ').replaceFirstChar { it.titlecase(Locale.getDefault()) })
+    val cpuLabel = if (key == "cpu") {
+        "CPU"
+    } else if (key.startsWith("cpu")) {
+        val rest = raw.drop("cpu".length)
+        when {
+            rest.all(Char::isDigit) -> "CPU $rest"
+            rest[0] == '_' || rest[0] == '-' || rest[0] == ' ' -> {
+                val tail = rest.drop(1).replace('_', ' ').replace('-', ' ').trim()
+                if (tail.isEmpty()) "CPU" else "CPU $tail"
+            }
+            else -> null
+        }
+    } else {
+        null
+    }
+    return FRIENDLY_NAME_RESOURCES[key]?.let(::uiText)
+        ?: FRIENDLY_BRAND_NAMES[key]?.let(UiText::Plain)
+        ?: cpuLabel?.let(UiText::Plain)
+        ?: UiText.Plain(raw.replace('_', ' ').replace('-', ' ').replaceFirstChar { it.titlecase(Locale.getDefault()) })
 }
 
 /** "3d 4h", "5h 12m", "8m", or "Just started" under one minute. */

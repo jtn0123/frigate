@@ -2,6 +2,7 @@
 <resources>
     <!-- Server health verdict header (ui/HealthVerdict.kt). -->
     <string name="health_verdict_ok">Everything is working</string>
+    <string name="health_verdict_partial_ok">Some details are missing</string>
     <string name="health_verdict_starting">Frigate is starting up</string>
     <string name="health_verdict_starting_detail">Checks begin in a minute or two.</string>
     <string name="health_verdict_unknown">Cannot tell right now</string>
@@ -127,8 +128,8 @@
         <item quantity="one">%1$s restarted %2$d time in 24 hours</item>
         <item quantity="other">%1$s restarted %2$d times in 24 hours</item>
     </plurals>
-    <string name="health_issue_model_download_failed">Failed to download a detection model</string>
-    <string name="health_issue_model_download_failed_scoped">Failed to download detection model %1$s</string>
+    <string name="health_issue_model_download_failed">A model file failed to download</string>
+    <string name="health_issue_model_download_failed_scoped">A model file failed to download (%1$s)</string>
     <string name="health_issue_object_processing_behind">Object detection is falling behind</string>
     <string name="health_issue_recording_video_integrity">%1$s has a video recording issue</string>
     <string name="health_issue_recording_video_integrity_generic">A camera has a video recording issue</string>

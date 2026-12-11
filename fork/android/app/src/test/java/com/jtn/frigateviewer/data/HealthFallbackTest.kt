@@ -1,5 +1,12 @@
 package com.jtn.frigateviewer.data
 
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.runBlocking
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -61,22 +68,97 @@ class HealthFallbackTest {
     }
 
     @Test
-    fun cameraAbsentFromConfigWithZeroFpsIsUnknownNotOffline() {
+    fun dashboardHiddenOfflineCameraRaisesProblemAndAllowedCamerasExcludesOthers() {
+        // Full config includes a ui.dashboard=false camera that the dashboard roster drops.
+        val parsedConfig = FrigateApi.parseConfig(
+            """
+            {
+              "cameras": {
+                "porch": {"enabled": true},
+                "hidden_rec": {"enabled": true, "ui": {"dashboard": false}}
+              }
+            }
+            """.trimIndent(),
+        )
+        assertEquals(listOf("porch"), parsedConfig.cameras.map { it.name })
+        assertEquals(mapOf("porch" to true, "hidden_rec" to true), parsedConfig.cameraEnabled)
+
+        val statsWithDashboardHidden = healthyStats().copy(
+            cameras = listOf(
+                CameraStats("porch", 5.0, 5.0, 0.0, 1.0, true),
+                CameraStats("hidden_rec", 0.0, 0.0, 0.0, 0.0, true),
+            ),
+        )
+        // Dashboard-hidden camera at 0 fps stays in the fallback verdict and raises offline.
+        val dashboardHidden = healthFromStats(
+            statsWithDashboardHidden,
+            cameraEnabled = parsedConfig.cameraEnabled,
+            allowedCameras = null,
+        )
+        assertEquals(VerdictStatus.PROBLEM, dashboardHidden.verdict.status)
+        assertEquals(listOf("offline"), dashboardHidden.verdict.issues.map { it.code })
+        assertEquals("hidden_rec", dashboardHidden.verdict.issues.single().scope)
+        assertEquals(CameraHealthStatus.PROBLEM, dashboardHidden.cameras.first { it.name == "hidden_rec" }.status)
+
+        // Restricted viewer: cameras excluded by allowedCameras are left out of cameras and verdict.
+        val restrictedStats = healthyStats().copy(
+            cameras = listOf(
+                CameraStats("porch", 5.0, 5.0, 0.0, 1.0, true),
+                CameraStats("secret_zero", 0.0, 0.0, 0.0, 0.0, false),
+                CameraStats("secret_skipping", 10.0, 4.0, 6.0, 1.0, true),
+            ),
+        )
+        val restricted = healthFromStats(
+            restrictedStats,
+            cameraEnabled = mapOf("porch" to true, "secret_zero" to true, "secret_skipping" to true),
+            allowedCameras = setOf("porch"),
+        )
+        assertEquals(VerdictStatus.OK, restricted.verdict.status)
+        assertTrue(restricted.verdict.issues.isEmpty())
+        assertEquals(listOf("porch"), restricted.cameras.map { it.name })
+    }
+
+    @Test
+    fun missingOrStaleConfigGivesUnknownVerdictUnlessHigherSeverityWins() {
         val stats = healthyStats().copy(
             cameras = listOf(
                 CameraStats("porch", 5.0, 5.0, 0.0, 1.0, true),
-                CameraStats("unknown_cam", 0.0, 0.0, 0.0, 0.0, false),
+                CameraStats("hidden_rec", 0.0, 0.0, 0.0, 0.0, true),
             ),
         )
-        val unloaded = healthFromStats(stats, cameraEnabled = null)
-        assertEquals(VerdictStatus.OK, unloaded.verdict.status)
-        assertTrue(unloaded.verdict.issues.isEmpty())
-        assertEquals(CameraHealthStatus.UNKNOWN, unloaded.cameras.first { it.name == "unknown_cam" }.status)
-        assertEquals(CameraHealthStatus.OK, unloaded.cameras.first { it.name == "porch" }.status)
+        val missingConfig = healthFromStats(stats, cameraEnabled = null, allowedCameras = null)
+        assertEquals(VerdictStatus.UNKNOWN, missingConfig.verdict.status)
+        assertTrue(missingConfig.verdict.issues.isEmpty())
+        assertEquals(CameraHealthStatus.UNKNOWN, missingConfig.cameras.first { it.name == "hidden_rec" }.status)
 
-        val partialConfig = healthFromStats(stats, cameraEnabled = mapOf("porch" to true))
-        assertEquals(VerdictStatus.OK, partialConfig.verdict.status)
-        assertEquals(CameraHealthStatus.UNKNOWN, partialConfig.cameras.first { it.name == "unknown_cam" }.status)
+        val staleConfig = healthFromStats(
+            stats,
+            cameraEnabled = mapOf("porch" to true),
+            allowedCameras = null,
+        )
+        assertEquals(VerdictStatus.UNKNOWN, staleConfig.verdict.status)
+        assertEquals(CameraHealthStatus.UNKNOWN, staleConfig.cameras.first { it.name == "hidden_rec" }.status)
+
+        val withWarning = healthFromStats(stats.copy(cpuPercent = 88.0), cameraEnabled = null)
+        assertEquals(VerdictStatus.WARNING, withWarning.verdict.status)
+
+        val withProblem = healthFromStats(stats.copy(cpuPercent = 96.0), cameraEnabled = null)
+        assertEquals(VerdictStatus.PROBLEM, withProblem.verdict.status)
+    }
+
+    @Test
+    fun startupGraceTakesPrecedenceOverUnknownCameraStatus() {
+        val stats = healthyStats().copy(
+            uptimeSeconds = 45L,
+            cameras = listOf(
+                CameraStats("unconfigured_cam", 0.0, 0.0, 0.0, 0.0, false),
+                CameraStats("disabled_cam", 0.0, 0.0, 0.0, 0.0, false),
+            ),
+        )
+        val health = healthFromStats(stats, cameraEnabled = mapOf("disabled_cam" to false), allowedCameras = null)
+        assertEquals(VerdictStatus.STARTING, health.verdict.status)
+        assertEquals(CameraHealthStatus.STARTING, health.cameras.first { it.name == "unconfigured_cam" }.status)
+        assertEquals(CameraHealthStatus.DISABLED, health.cameras.first { it.name == "disabled_cam" }.status)
     }
 
     @Test
@@ -164,5 +246,79 @@ class HealthFallbackTest {
         assertEquals(DetectorStatus.WARNING, health.detectors.single().status)
         assertEquals(listOf(IssueSeverity.PROBLEM, IssueSeverity.WARNING), health.verdict.issues.map { it.severity })
         assertEquals(listOf("system_cpu_high", "detector_high_load"), health.verdict.issues.map { it.code })
+    }
+
+    @Test
+    fun endpoint404CacheSkipsWithinTenMinutesReprobesAfterAndResets() = runBlocking {
+        val healthJson = javaClass.classLoader!!.getResource("health.json")!!.readText()
+        val statsJson = javaClass.classLoader!!.getResource("stats.json")!!.readText()
+        val healthProbes = AtomicInteger(0)
+        val statsCalls = AtomicInteger(0)
+        var endpointAvailable = false
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
+                "/api/fork/app/health" -> {
+                    healthProbes.incrementAndGet()
+                    if (endpointAvailable) {
+                        MockResponse.Builder().code(200).body(healthJson).build()
+                    } else {
+                        MockResponse.Builder().code(404).body("{}").build()
+                    }
+                }
+                "/api/stats" -> {
+                    statsCalls.incrementAndGet()
+                    MockResponse.Builder().code(200).body(statsJson).build()
+                }
+                else -> MockResponse.Builder().code(404).body("{}").build()
+            }
+        }
+        server.start()
+        try {
+            val now = AtomicLong(1_000L)
+            val fallback = HealthFallback(now::get)
+            val api = FrigateApi(buildHttpClient(null, pin = null), server.url("/").toString())
+
+            // Initial 404 falls back to /api/stats and arms the 10-minute skip.
+            val first = api.health(endpointFallback = fallback)
+            assertTrue(first.isFallback)
+            assertEquals(1, healthProbes.get())
+            assertEquals(1, statsCalls.get())
+            assertTrue(fallback.shouldSkipEndpoint())
+
+            // Within 10 minutes, /api/fork/app/health is skipped and /api/stats is used directly.
+            now.addAndGet(9 * 60 * 1_000L)
+            val second = api.health(endpointFallback = fallback)
+            assertTrue(second.isFallback)
+            assertEquals(1, healthProbes.get())
+            assertEquals(2, statsCalls.get())
+
+            // After 10 minutes, the endpoint is re-probed and adopts the full response if upgraded.
+            now.addAndGet(60 * 1_000L)
+            endpointAvailable = true
+            val upgraded = api.health(endpointFallback = fallback)
+            assertFalse(upgraded.isFallback)
+            assertEquals(2, healthProbes.get())
+            assertFalse(fallback.shouldSkipEndpoint())
+
+            // Another 404 re-arms the cache; reset() clears it immediately even within 10 minutes.
+            endpointAvailable = false
+            assertTrue(api.health(endpointFallback = fallback).isFallback)
+            assertEquals(3, healthProbes.get())
+            assertTrue(fallback.shouldSkipEndpoint())
+
+            now.addAndGet(30 * 1_000L)
+            assertTrue(api.health(endpointFallback = fallback).isFallback)
+            assertEquals(3, healthProbes.get())
+
+            fallback.reset()
+            assertFalse(fallback.shouldSkipEndpoint())
+            endpointAvailable = true
+            val afterReset = api.health(endpointFallback = fallback)
+            assertFalse(afterReset.isFallback)
+            assertEquals(4, healthProbes.get())
+        } finally {
+            server.close()
+        }
     }
 }

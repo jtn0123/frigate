@@ -77,18 +77,21 @@ internal fun VerdictCard(
 ) {
     var showAllIssues by rememberSaveable { mutableStateOf(false) }
     val verdict = health.verdict
-    val accent = when (verdict.status) {
-        VerdictStatus.OK -> healthOkColor()
-        VerdictStatus.WARNING -> healthWarnColor()
-        VerdictStatus.PROBLEM -> healthProblemColor()
-        VerdictStatus.STARTING, VerdictStatus.UNKNOWN -> Palette.TextSecondary
+    val partialOk = verdict.status == VerdictStatus.OK && health.unavailable.any { it in VERDICT_READERS }
+    val accent = when {
+        partialOk -> Palette.TextSecondary
+        verdict.status == VerdictStatus.OK -> healthOkColor()
+        verdict.status == VerdictStatus.WARNING -> healthWarnColor()
+        verdict.status == VerdictStatus.PROBLEM -> healthProblemColor()
+        else -> Palette.TextSecondary
     }
-    val icon = when (verdict.status) {
-        VerdictStatus.OK -> Icons.Outlined.CheckCircle
-        VerdictStatus.WARNING -> Icons.Outlined.WarningAmber
-        VerdictStatus.PROBLEM -> Icons.Outlined.ErrorOutline
-        VerdictStatus.STARTING -> Icons.Outlined.Schedule
-        VerdictStatus.UNKNOWN -> Icons.AutoMirrored.Outlined.HelpOutline
+    val icon = when {
+        partialOk -> Icons.Outlined.Info
+        verdict.status == VerdictStatus.OK -> Icons.Outlined.CheckCircle
+        verdict.status == VerdictStatus.WARNING -> Icons.Outlined.WarningAmber
+        verdict.status == VerdictStatus.PROBLEM -> Icons.Outlined.ErrorOutline
+        verdict.status == VerdictStatus.STARTING -> Icons.Outlined.Schedule
+        else -> Icons.AutoMirrored.Outlined.HelpOutline
     }
 
     val singleTopProblem = verdict.status == VerdictStatus.PROBLEM &&
@@ -100,7 +103,7 @@ internal fun VerdictCard(
     } else {
         null
     }
-    val headline = verdictHeadline(health, topProblemSentence)
+    val headline = verdictHeadline(health, topProblemSentence, partialOk)
     val subline = verdictSubline(health)
     val listedIssues = if (singleTopProblem) verdict.issues.drop(1) else verdict.issues
     val visibleIssues = if (showAllIssues) listedIssues else listedIssues.take(MAX_COLLAPSED_ISSUES)
@@ -221,17 +224,19 @@ internal fun VerdictCard(
         if (health.isFallback) {
             HealthBannerNote(stringResource(R.string.health_fallback_note))
         }
-        if (health.unavailable.isNotEmpty()) {
+        if (health.unavailable.isNotEmpty() && !partialOk) {
             HealthBannerNote(stringResource(R.string.health_unavailable_note))
         }
     }
 }
 
 @Composable
-private fun verdictHeadline(health: ServerHealth, singleTopProblemSentence: String?): String {
+private fun verdictHeadline(health: ServerHealth, singleTopProblemSentence: String?, partialOk: Boolean): String {
     val verdict = health.verdict
     return when (verdict.status) {
-        VerdictStatus.OK -> stringResource(R.string.health_verdict_ok)
+        VerdictStatus.OK -> stringResource(
+            if (partialOk) R.string.health_verdict_partial_ok else R.string.health_verdict_ok,
+        )
         VerdictStatus.STARTING -> stringResource(R.string.health_verdict_starting)
         VerdictStatus.UNKNOWN -> stringResource(R.string.health_verdict_unknown)
         VerdictStatus.PROBLEM -> when {
@@ -434,3 +439,13 @@ internal fun HealthSkeleton() {
 private const val MAX_COLLAPSED_ISSUES = 3
 private const val BADGE_TINT_ALPHA = 0.16f
 private const val CHEVRON_MUTED_ALPHA = 0.45f
+
+/** Sub-readers from `frigate/api/fork_app_health.py` whose failure can hide a verdict issue. */
+private val VERDICT_READERS = setOf(
+    "stats",
+    "system_history",
+    "recording_health",
+    "go2rtc",
+    "storage_usages",
+    "notices",
+)

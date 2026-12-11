@@ -37,6 +37,8 @@ data class ServerConfig(
     val semanticSearch: Boolean = false,
     val refreshSeconds: Int? = null,
     val objectAttributes: Set<String> = emptySet(),
+    /** Enabled flag for every configured camera before the `ui.dashboard` filter, for fallback health. */
+    val cameraEnabled: Map<String, Boolean> = cameras.associate { it.name to it.enabled },
 )
 
 @Serializable

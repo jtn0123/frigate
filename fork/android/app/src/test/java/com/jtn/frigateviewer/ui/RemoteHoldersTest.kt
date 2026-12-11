@@ -10,14 +10,19 @@ import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -160,6 +165,85 @@ class RemoteHoldersTest {
         assertEquals(Remote.Ready("updated"), health.value)
         assertFalse(health.manualRefreshing)
         following.cancelAndJoin()
+    }
+
+    @Test
+    fun manualRefreshAndRetryInvokeCallbackWhilePeriodicPollsDoNot() = runTest {
+        var manualTriggers = 0
+        val answers = Answers("one", "two", "three", "four")
+        val health = Polled(
+            backgroundScope,
+            { sessionLost += it },
+            onManualRefresh = { manualTriggers++ },
+        ) { answers.next() }
+        val following = launch { health.follow(api, intervalMs = 1_000) }
+        runCurrent()
+        assertEquals(0, manualTriggers)
+        advanceTimeBy(1_001)
+        assertEquals("Periodic polls do not trigger manual refresh hook", 0, manualTriggers)
+
+        health.refreshNow(api).join()
+        assertEquals(1, manualTriggers)
+        health.retry(api).join()
+        assertEquals(2, manualTriggers)
+        following.cancelAndJoin()
+    }
+
+    @Test
+    fun cancelledFirstRefreshCannotClearSecondRefreshStatusOrStoreStaleResult() = runTest {
+        var sessionJob = SupervisorJob(backgroundScope.coroutineContext.job)
+        val sessionScope = sessionCoroutineScope(backgroundScope) { sessionJob }
+        val firstStarted = CompletableDeferred<Unit>()
+        val firstUnwind = CompletableDeferred<Unit>()
+        val secondReply = CompletableDeferred<String>()
+        var calls = 0
+        var firstReturned = false
+        val health = Polled(sessionScope, { sessionLost += it }) {
+            when (++calls) {
+                1 -> {
+                    withContext(NonCancellable) {
+                        firstStarted.complete(Unit)
+                        firstUnwind.await()
+                    }
+                    firstReturned = true
+                    "stale"
+                }
+                else -> secondReply.await()
+            }
+        }
+
+        val first = health.retry(api)
+        runCurrent()
+        firstStarted.await()
+        assertTrue(health.status.refreshing)
+
+        // Cancel the first refresh's session job mid-flight without calling reset().
+        val previousSession = sessionJob
+        sessionJob = SupervisorJob(backgroundScope.coroutineContext.job)
+        previousSession.cancel()
+        runCurrent()
+
+        // Start a second refresh while the first is still unwinding.
+        val second = health.retry(api)
+        runCurrent()
+        assertEquals(2, calls)
+        assertTrue(health.status.refreshing)
+
+        // Let the cancelled first refresh return "stale" and verify it neither stores the
+        // stale value nor clears the second refresh's status.
+        firstUnwind.complete(Unit)
+        first.join()
+        runCurrent()
+        assertTrue("First load returned its stale value after cancellation", firstReturned)
+        assertTrue("Cancelled first refresh must not clear second refresh's status", health.status.refreshing)
+        assertNotEquals("Cancelled first refresh must not store Ready(\"stale\")", Remote.Ready("stale"), health.value)
+        assertEquals(Remote.Loading, health.value)
+
+        secondReply.complete("fresh")
+        second.join()
+        runCurrent()
+        assertEquals(Remote.Ready("fresh"), health.value)
+        assertFalse(health.status.refreshing)
     }
 
     private fun TestScope.cache(answers: Answers, capacity: Int = 16) =

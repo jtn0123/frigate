@@ -60,7 +60,7 @@ class HealthFormattingTest {
             HealthIssue("skipping", IssueSeverity.WARNING, "camera", "side_gate", value = 60.0),
             HealthIssue("unstable", IssueSeverity.WARNING, "camera", "side_gate"),
             HealthIssue("restarting", IssueSeverity.WARNING, "camera", "side_gate", value = 6.0),
-            HealthIssue("model_download_failed", IssueSeverity.PROBLEM, "system", "yolov9"),
+            HealthIssue("model_download_failed", IssueSeverity.PROBLEM, "system", "jinaai/jina-clip-v1/vision_model.onnx"),
             HealthIssue("object_processing_behind", IssueSeverity.WARNING, "system"),
             HealthIssue("recording_video_integrity", IssueSeverity.WARNING, "camera", "side_gate"),
             HealthIssue("recording_audio_integrity", IssueSeverity.WARNING, "camera", "side_gate"),
@@ -95,8 +95,24 @@ class HealthFormattingTest {
         )
         assertEquals("Frigate's working memory is too small", sentence(HealthIssue("shm_too_low", IssueSeverity.WARNING, "storage")))
         assertEquals(
-            "Failed to download detection model yolov9",
+            "A model file failed to download (yolov9)",
+            sentence(HealthIssue("model_download_failed", IssueSeverity.PROBLEM, "system", "yolov9/yolov9.onnx")),
+        )
+        assertEquals(
+            "A model file failed to download (jinaai/jina-clip-v1)",
+            sentence(HealthIssue("model_download_failed", IssueSeverity.PROBLEM, "system", "jinaai/jina-clip-v1/vision_model.onnx")),
+        )
+        assertEquals(
+            "A model file failed to download (yolov9)",
             sentence(HealthIssue("model_download_failed", IssueSeverity.PROBLEM, "system", "yolov9")),
+        )
+        assertEquals(
+            "A model file failed to download",
+            sentence(HealthIssue("model_download_failed", IssueSeverity.PROBLEM, "system", null)),
+        )
+        assertEquals(
+            "A model file failed to download",
+            sentence(HealthIssue("model_download_failed", IssueSeverity.PROBLEM, "system", "/vision_model.onnx")),
         )
         assertEquals(
             "Object detection is falling behind",
@@ -157,6 +173,9 @@ class HealthFormattingTest {
         assertEquals("Stopped responding", detectorDetailLine(stuckCoral, stuckIssue).english())
 
         assertEquals("Starting up", detectorDetailLine(DetectorHealth("coral", DetectorStatus.STARTING, inferenceMs = 0.0)).english())
+        val zeroOk = DetectorHealth("cpu", DetectorStatus.OK, inferenceMs = 0.0)
+        assertEquals("Speed not available", detectorDetailLine(zeroOk).english())
+        assertEquals("Speed not available", detectorDetailLine(DetectorHealth("cpu", DetectorStatus.OK, inferenceMs = null)).english())
         val zeroUnknown = DetectorHealth("coral", DetectorStatus.UNKNOWN, inferenceMs = 0.0)
         assertEquals("Speed not available", detectorDetailLine(zeroUnknown).english())
         assertEquals("12 ms per frame", detectorDetailLine(DetectorHealth("coral", DetectorStatus.UNKNOWN, inferenceMs = 12.0)).english())
@@ -176,6 +195,18 @@ class HealthFormattingTest {
         assertEquals("Recording", friendlyHealthName("recording").english())
         assertEquals("Embeddings", friendlyHealthName("embeddings").english())
         assertEquals("Audio detector", friendlyHealthName("audio_detector").english())
+        assertEquals("CPU", friendlyHealthName("cpu").english())
+        assertEquals("CPU 1", friendlyHealthName("cpu1").english())
+        assertEquals("CPU 2", friendlyHealthName("cpu_2").english())
+        assertEquals("CPU 3", friendlyHealthName("CPU-3").english())
+        assertEquals("CPU fallback", friendlyHealthName("cpu_fallback").english())
+        assertEquals("CPU a", friendlyHealthName("cpu-a").english())
+        assertEquals("CPU detector 1", friendlyHealthName("cpu_detector_1").english())
+        assertEquals("CPU", friendlyHealthName("cpu_").english())
+        assertEquals(
+            "CPU 1 detector is slow",
+            sentence(HealthIssue("detector_slow", IssueSeverity.WARNING, "detector", "cpu1")),
+        )
     }
 
     @Test

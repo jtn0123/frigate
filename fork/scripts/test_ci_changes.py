@@ -458,6 +458,36 @@ class TestCiChanges(unittest.TestCase):
             ),
         )
 
+    def test_android_health_contract_files_run_the_backend_and_android_suites(self):
+        # AN84: Dockerfile.test copies health.json and HealthFormattingTest.kt
+        # for test_fork_app_health_android_contract.py, so edits to either file
+        # must run the server suite as well as Android, in CI and check-fast.
+        gate = check_pattern("py_gates")
+        for path in (
+            "fork/android/app/src/test/resources/health.json",
+            "fork/android/app/src/test/java/com/jtn/frigateviewer/ui/HealthFormattingTest.kt",
+        ):
+            with self.subTest(path=path):
+                self.assertEqual(
+                    jobs_for(path),
+                    outputs(
+                        web=False,
+                        python=True,
+                        backend=True,
+                        coverage=True,
+                        android=True,
+                    ),
+                )
+                self.assertTrue(matches(path, gate))
+        other = "fork/android/app/src/test/java/com/jtn/frigateviewer/ui/HealthScreenTest.kt"
+        self.assertFalse(matches(other, gate))
+        self.assertEqual(
+            jobs_for(other),
+            outputs(
+                web=False, python=False, backend=False, coverage=False, android=True
+            ),
+        )
+
     def test_web_sources_run_the_web_suites_only(self):
         self.assertEqual(
             jobs_for("web/src/App.tsx"),

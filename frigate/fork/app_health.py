@@ -100,6 +100,10 @@ _SURFACED_NOTICES: dict[str, tuple[IssueSeverity, str]] = {
     "object_processing_behind": ("warning", "system"),
 }
 
+# Complete set of issue codes the server health builder can emit (classifier
+# codes plus surfaced notice kinds). Exported for cross-client contract tests.
+ISSUE_CODES: frozenset[str] = frozenset(_CODE_PRIORITY) | frozenset(_SURFACED_NOTICES)
+
 
 def parse_float(value: Any) -> float | None:
     """Parse a finite float from a number or string such as '12.5%' or '55 C'."""

@@ -29,17 +29,18 @@ class HealthFallback(private val nowMillis: () -> Long = System::currentTimeMill
 /** Ready-made server health summary, falling back to `/api/stats` on 404 for older or upstream servers. */
 suspend fun FrigateApi.health(
     cameraEnabled: Map<String, Boolean>? = null,
+    allowedCameras: Set<String>? = null,
     endpointFallback: HealthFallback? = null,
 ): ServerHealth {
     if (endpointFallback?.shouldSkipEndpoint() == true) {
-        return healthFromStats(stats(), cameraEnabled = cameraEnabled)
+        return healthFromStats(stats(), cameraEnabled = cameraEnabled, allowedCameras = allowedCameras)
     }
     return try {
         getBody(url("api/fork/app/health"), parse = ::parseHealth).also { endpointFallback?.noteAvailable() }
     } catch (e: HttpException) {
         if (e.code != HttpURLConnection.HTTP_NOT_FOUND) throw e
         endpointFallback?.noteNotFound()
-        healthFromStats(stats(), cameraEnabled = cameraEnabled)
+        healthFromStats(stats(), cameraEnabled = cameraEnabled, allowedCameras = allowedCameras)
     }
 }
 
@@ -52,11 +53,17 @@ suspend fun FrigateApi.health(
 fun healthFromStats(
     stats: ServerStats,
     cameraEnabled: Map<String, Boolean>? = null,
+    allowedCameras: Set<String>? = null,
 ): ServerHealth {
     val starting = stats.uptimeSeconds != null && stats.uptimeSeconds < STARTUP_GRACE_SECONDS
     val issues = mutableListOf<HealthIssue>()
 
-    val cameras = stats.cameras.map { cam ->
+    val visibleStatsCameras = if (allowedCameras != null) {
+        stats.cameras.filter { it.name in allowedCameras }
+    } else {
+        stats.cameras
+    }
+    val cameras = visibleStatsCameras.map { cam ->
         classifyFallbackCamera(cam, enabled = cameraEnabled?.get(cam.name), starting = starting, issues = issues)
     }
     val totalDetectionFps = stats.cameras.sumOf { it.detectionFps }
@@ -77,6 +84,7 @@ fun healthFromStats(
         problemCount > 0 -> VerdictStatus.PROBLEM
         starting -> VerdictStatus.STARTING
         warningCount > 0 -> VerdictStatus.WARNING
+        cameras.any { it.status == CameraHealthStatus.UNKNOWN } -> VerdictStatus.UNKNOWN
         else -> VerdictStatus.OK
     }
 
@@ -131,9 +139,9 @@ private fun classifyFallbackCamera(
     val reasons = mutableListOf<String>()
 
     when {
+        starting && (zeroFps || skipping) -> status = CameraHealthStatus.STARTING
         // Without config confirming the camera is enabled, never flag 0 fps as offline/red.
         enabled == null && zeroFps -> status = CameraHealthStatus.UNKNOWN
-        starting && (zeroFps || skipping) -> status = CameraHealthStatus.STARTING
         zeroFps -> {
             status = CameraHealthStatus.PROBLEM
             reasons += "offline"

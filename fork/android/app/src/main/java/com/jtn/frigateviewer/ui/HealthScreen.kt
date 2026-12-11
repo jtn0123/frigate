@@ -80,11 +80,12 @@ fun HealthScreen(
     refreshing: Boolean = false,
     updatedAt: Long? = null,
     cachedAt: Long? = null,
+    followKey: Any = Unit,
     follow: suspend () -> Unit = {},
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val currentFollow by rememberUpdatedState(follow)
-    LaunchedEffect(lifecycle) {
+    LaunchedEffect(lifecycle, followKey) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { currentFollow() }
     }
 
