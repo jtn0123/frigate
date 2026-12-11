@@ -1629,6 +1629,98 @@ class TestAppHealthHelpersAndEdgeCases(unittest.TestCase):
         codes = {i["code"] for i in result["verdict"]["issues"]}
         self.assertEqual(codes, {"storage_below_retention", "shm_too_low"})
 
+    def test_old_and_orphaned_notices_do_not_feed_the_summary(self):
+        day = 86400
+        notices = [
+            # Stuck notice for a detector no longer in the config.
+            {
+                "id": "detector_stuck:onnx",
+                "kind": "detector_stuck",
+                "scope": "onnx",
+                "first_seen": NOW - 50 * day,
+                "last_seen": NOW - 50 * day,
+            },
+            # Camera notice last seen a month ago.
+            {
+                "id": "recording_video_integrity:front",
+                "kind": "recording_video_integrity",
+                "scope": "front",
+                "first_seen": NOW - 35 * day,
+                "last_seen": NOW - 31 * day,
+                "count": 3,
+            },
+            # Camera notice still recurring: first seen long ago, seen today.
+            {
+                "id": "recording_audio_integrity:front",
+                "kind": "recording_audio_integrity",
+                "scope": "front",
+                "first_seen": NOW - 35 * day,
+                "last_seen": NOW - 600,
+                "count": 300,
+            },
+            # Fresh notice for a camera removed from the config.
+            {
+                "id": "recording_video_integrity:gone",
+                "kind": "recording_video_integrity",
+                "scope": "gone",
+                "first_seen": NOW - 600,
+                "last_seen": NOW - 60,
+            },
+            # System notice just past the window.
+            {
+                "id": "object_processing_behind",
+                "kind": "object_processing_behind",
+                "scope": None,
+                "first_seen": NOW - 2 * day,
+                "last_seen": NOW - day - 1,
+            },
+        ]
+        result = build_app_health(
+            now=NOW,
+            role="admin",
+            cameras_config=_base_cameras_config(),
+            stats=_base_stats(),
+            notices=notices,
+            detector_types={"openvino:GPU": "openvino"},
+        )
+        keys = [(i["code"], i["scope"]) for i in result["verdict"]["issues"]]
+        self.assertEqual(keys, [("recording_audio_integrity", "front")])
+        self.assertEqual(result["verdict"]["status"], "warning")
+        self.assertEqual(result["detectors"]["openvino:GPU"]["status"], "ok")
+
+        # Exactly at the window edge the notice still counts.
+        edge = build_app_health(
+            now=NOW,
+            role="admin",
+            cameras_config=_base_cameras_config(),
+            stats=_base_stats(),
+            notices=[{**notices[4], "last_seen": NOW - day}],
+        )
+        self.assertEqual(
+            [i["code"] for i in edge["verdict"]["issues"]],
+            ["object_processing_behind"],
+        )
+
+    def test_stuck_notice_for_configured_detector_ignores_age(self):
+        result = build_app_health(
+            now=NOW,
+            role="admin",
+            cameras_config=_base_cameras_config(),
+            stats=_base_stats(),
+            notices=[
+                {
+                    "id": "detector_stuck:openvino:GPU",
+                    "kind": "detector_stuck",
+                    "scope": "openvino:GPU",
+                    "first_seen": NOW - 3 * 86400,
+                    "last_seen": NOW - 3 * 86400,
+                }
+            ],
+            detector_types={"openvino:GPU": "openvino"},
+        )
+        self.assertEqual(result["verdict"]["status"], "problem")
+        self.assertEqual(result["detectors"]["openvino:GPU"]["status"], "problem")
+
     def test_service_restarts_24h_and_notice_ids(self):
         notices = [
             {

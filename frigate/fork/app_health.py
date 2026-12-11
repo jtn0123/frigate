@@ -20,6 +20,10 @@ LOW_FPS_RATIO = 0.5
 SKIPPED_PCT_WARNING = 50.0
 STALLS_PER_HOUR_WARNING = 5
 RESTARTS_24H_WARNING = 6
+# Notices stay active until someone acknowledges them, so one can describe a
+# fault that stopped weeks ago. Only notices seen within this window feed the
+# summary; the web System page keeps the full list.
+NOTICE_RECENT_SECONDS = 86400.0
 RECORDING_COVERAGE_PROBLEM = 90.0
 RECORDING_GAP_WARNING_SECONDS = 60.0
 RECORDING_GAP_WARNING_COUNT = 2
@@ -717,6 +721,17 @@ def build_verdict(
     }
 
 
+def _notice_is_recent(notice: Mapping[str, Any], now: float) -> bool:
+    """Whether a notice was last seen within NOTICE_RECENT_SECONDS.
+
+    Falls back to first_seen, and keeps a notice that carries neither time.
+    """
+    seen = parse_float(notice.get("last_seen"))
+    if seen is None:
+        seen = parse_float(notice.get("first_seen"))
+    return seen is None or seen >= now - NOTICE_RECENT_SECONDS
+
+
 def build_app_health(
     *,
     now: float,
@@ -802,9 +817,14 @@ def build_app_health(
         [n for n in notices if isinstance(n, Mapping)] if notices is not None else []
     )
     stuck_detectors: dict[str, tuple[float | None, str | None]] = {}
+    configured_detectors = set(detector_types or {})
     for notice in active_notices:
         if notice.get("kind") == "detector_stuck":
             scope = _string_or_none(notice.get("scope"))
+            # A detector removed from the config is never resolved by the
+            # watchdog, so its old notice would read as a stuck detector forever.
+            if configured_detectors and scope not in configured_detectors:
+                continue
             if scope:
                 stuck_detectors[scope] = (
                     parse_float(notice.get("first_seen")),
@@ -1157,12 +1177,16 @@ def build_app_health(
         kind_name = _string_or_none(notice.get("kind"))
         if kind_name is None or kind_name not in _SURFACED_NOTICES:
             continue
+        if not _notice_is_recent(notice, now):
+            continue
         severity, issue_kind = _SURFACED_NOTICES[kind_name]
         scope = _string_or_none(notice.get("scope"))
         if issue_kind == "login" and not is_admin:
             continue
         if issue_kind == "camera":
             if scope in disabled_cameras:
+                continue
+            if cfg_cameras and scope not in cfg_cameras:
                 continue
             if allowed_set is not None and scope not in allowed_set:
                 continue
