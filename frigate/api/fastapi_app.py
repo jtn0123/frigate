@@ -24,6 +24,7 @@ from frigate.api import (
     event,
     export,
     fork_app_config,
+    fork_app_health,
     fork_camera_history,
     fork_classification_suggestions,
     fork_go2rtc_state,
@@ -230,6 +231,7 @@ def create_fastapi_app(
     app.include_router(record.router)
     app.include_router(debug_replay.router)
     app.include_router(fork_app_config.router)
+    app.include_router(fork_app_health.router)
     app.include_router(fork_camera_history.router)
     app.include_router(fork_log_summary.router)
     app.include_router(fork_classification_suggestions.router)
