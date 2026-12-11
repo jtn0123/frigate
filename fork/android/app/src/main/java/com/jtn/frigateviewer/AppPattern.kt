@@ -45,7 +45,9 @@ internal enum class AppPattern(val source: String, private vararg val options: R
     ),
     REPORT_JWT("""(?<![$WORD_CHARS])(?:eyJ[A-Za-z0-9_-]{4,}|[A-Za-z0-9_-]{10,})\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}(?![$WORD_CHARS])"""),
     REPORT_IPV6(
-        """(?<![0-9A-Za-z:.])(?:(?:[0-9a-f]{1,4}:){3,7}[0-9a-f]{1,4}|[0-9a-f]{0,4}::[0-9a-f:]{0,30})(?![0-9A-Za-z:])""",
+        """(?<![0-9A-Za-z:.])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}""" +
+            """|(?:[0-9a-f]{1,4}:){1,6}:[0-9a-f:]{0,30}""" +
+            """|::[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})(?:%[A-Za-z0-9._-]+)?(?![0-9A-Za-z:%])""",
         RegexOption.IGNORE_CASE,
     ),
     ;

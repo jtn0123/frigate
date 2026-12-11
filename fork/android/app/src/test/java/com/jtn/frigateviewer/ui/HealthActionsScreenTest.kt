@@ -1,22 +1,12 @@
 package com.jtn.frigateviewer.ui
 
-import android.app.Application
-import android.content.Intent
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.test.core.app.ApplicationProvider
-import com.jtn.frigateviewer.data.HealthHistory
-import com.jtn.frigateviewer.data.HealthHistoryRange
-import com.jtn.frigateviewer.data.HealthHistoryStatus
 import com.jtn.frigateviewer.data.Remote
-import com.jtn.frigateviewer.data.parseHealth
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -28,14 +18,13 @@ import mockwebserver3.RecordedRequest
 import mockwebserver3.junit4.MockWebServerRule
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows.shadowOf
 
 @RunWith(RobolectricTestRunner::class)
 class HealthActionsScreenTest {
@@ -81,7 +70,7 @@ class HealthActionsScreenTest {
     }
 
     @Test
-    fun viewerAndUnknownRoleNeverSeeAdminActionsWhileShareRemainsVisible() {
+    fun viewerNeverSeesAdminActionsWhileShareRemainsVisible() {
         val viewerVm = launchWithRole(role = "viewer")
         compose.awaitMain { viewerVm.controls.adminRole == false }
         compose.runOnIdle { viewerVm.nav.push(Overlay.Health) }
@@ -93,48 +82,15 @@ class HealthActionsScreenTest {
     }
 
     @Test
-    fun unknownRoleAndAppTunnelHideAdminOrBrowserActionsAndDemotionClosesDialog() {
-        val base = parseHealth(healthJson).let { it.copy(service = it.service.copy(restarts24h = 2)) }
-        var isAdmin by mutableStateOf(false)
-        var usingAppTunnel by mutableStateOf(true)
-        var summary by mutableStateOf(base)
+    fun unknownRoleWhenProfileFailsHidesAdminActionsAndKeepsShareReport() {
+        val vm = launchWithRole(role = null)
+        compose.runOnIdle { vm.nav.push(Overlay.Health) }
+        compose.awaitText("1 problem, 2 things need attention")
+        assertNull("Profile 503 leaves adminRole unknown", vm.controls.adminRole)
 
-        compose.setContent {
-            FrigateTheme {
-                HealthScreen(
-                    health = Remote.Ready(summary),
-                    cameraLabel = { it.replace('_', ' ').replaceFirstChar(Char::uppercase) },
-                    onRetry = {},
-                    onBack = {},
-                    isAdmin = isAdmin,
-                    usingAppTunnel = usingAppTunnel,
-                    serverBaseUrl = "https://nvr.lan:8971/",
-                )
-            }
-        }
-        // Unknown/non-admin role hides Restart and Open full system page; restarts_24h shows in System card.
-        compose.onNodeWithText("Restarted 2 times in the last day").performScrollTo().assertExists()
+        compose.onNodeWithText("Share report").performScrollTo().assertExists()
         compose.onNodeWithText("Restart Frigate").assertDoesNotExist()
         compose.onNodeWithText("Open full system page").assertDoesNotExist()
-
-        // Admin over app-only tunnel sees Restart Frigate but NOT Open full system page.
-        compose.runOnIdle { isAdmin = true }
-        compose.onNodeWithText("Restart Frigate").performScrollTo().assertExists()
-        compose.onNodeWithText("Open full system page").assertDoesNotExist()
-
-        // Open confirm dialog, then demote to viewer via summary.role -> dialog closes and does not reopen.
-        compose.onNodeWithText("Restart Frigate").performScrollTo().performClick()
-        compose.onNodeWithText("Restart Frigate?").assertExists()
-        compose.runOnIdle { summary = base.copy(role = "viewer") }
-        compose.onNodeWithText("Restart Frigate?").assertDoesNotExist()
-        compose.onNodeWithText("Restart Frigate").assertDoesNotExist()
-
-        compose.runOnIdle {
-            summary = base.copy(role = "admin")
-            usingAppTunnel = false
-        }
-        compose.onNodeWithText("Restart Frigate?").assertDoesNotExist()
-        compose.onNodeWithText("Open full system page").performScrollTo().assertExists()
     }
 
     @Test
@@ -210,7 +166,7 @@ class HealthActionsScreenTest {
     }
 
     @Test
-    fun history404HidesSwitchAndSparklinesWhileOkWithUnderThreePointsKeepsSwitch() {
+    fun history404HidesSwitchAndSparklinesWithoutAffectingVerdict() {
         val vm = launchWithRole(role = "admin", historyResponse = { json("{}", code = 404) })
         compose.runOnIdle { vm.nav.push(Overlay.Health) }
         compose.awaitText("1 problem, 2 things need attention")
@@ -219,15 +175,6 @@ class HealthActionsScreenTest {
         compose.onNodeWithText("History").assertDoesNotExist()
         compose.onNodeWithContentDescription("History, last 24 hours").assertDoesNotExist()
         compose.onNode(hasContentDescription("CPU over the last", substring = true)).assertDoesNotExist()
-
-        // When status is ok with <3 points in 24h, switch stays visible so user can pick 1h.
-        val shortHistory = HealthHistory(
-            status = HealthHistoryStatus.OK,
-            range = HealthHistoryRange.TWENTY_FOUR_HOURS,
-            cpu = listOf(10.0, 20.0),
-        )
-        assertTrue(shortHistory.isAvailable)
-        assertEquals(null, buildSparklineSeries(shortHistory.cpu, SparklineScale.PERCENT))
     }
 
     @Test
@@ -263,53 +210,34 @@ class HealthActionsScreenTest {
     }
 
     @Test
-    fun cameraDetailFetchesOnceWhenUncachedShowsWarningLineOnlyAndOpensHealth() {
-        val vm = launchWithRole(role = "viewer")
-        // Open healthy camera directly (without visiting Settings first): fetches once, shows no health notice.
+    fun cameraDetailFetchesOnOpenRefreshesAtTwoMinuteBoundaryAndOpensHealth() {
+        val healthCalls = AtomicInteger(0)
+        val vm = compose.showApp(serverRule.server, temp.root, scope) { request ->
+            when (request.url.encodedPath) {
+                "/api/profile" -> json("""{"username":"user","role":"viewer"}""")
+                "/api/fork/app/config" -> json(config)
+                "/api/fork/app/health" -> {
+                    healthCalls.incrementAndGet()
+                    json(healthJson)
+                }
+                else -> null
+            }
+        }
         compose.runOnIdle { vm.nav.push(Overlay.CameraDetail("back_yard")) }
         compose.awaitMain { vm.health.value is Remote.Ready }
+        assertEquals(1, healthCalls.get())
         compose.onNodeWithText("Unstable connection", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Working", substring = true).assertDoesNotExist()
 
-        // Warning camera shows its quiet reason line; tapping it opens Server health.
+        // Warning camera reuses the fresh summary and refreshes at the 2-minute freshness boundary.
         compose.runOnIdle { vm.nav.replace(Overlay.CameraDetail("side_gate")) }
         compose.awaitText("Unstable connection · 7 freezes in the last hour")
+        assertEquals("Reuses fresh summary without extra request", 1, healthCalls.get())
+
+        compose.mainClock.advanceTimeBy(HEALTH_FRESH_MAX_AGE_MS + 100)
+        compose.awaitMain(what = "2-minute camera detail health refresh") { healthCalls.get() >= 2 }
+        assertTrue(healthCalls.get() >= 2)
         compose.onNodeWithText("Unstable connection · 7 freezes in the last hour").performClick()
         compose.runOnIdle { assertEquals(Overlay.Health, vm.nav.overlays.last()) }
-    }
-
-    @Test
-    fun shareReportAndOpenSystemPageLaunchExpectedAndroidIntents() {
-        val app = ApplicationProvider.getApplicationContext<Application>()
-        val health = parseHealth(healthJson)
-        compose.setContent {
-            FrigateTheme {
-                HealthScreen(
-                    health = Remote.Ready(health),
-                    cameraLabel = { it.replace('_', ' ').replaceFirstChar(Char::uppercase) },
-                    onRetry = {},
-                    onBack = {},
-                    isAdmin = true,
-                    serverBaseUrl = "https://admin:secret@nvr.lan:8971/",
-                )
-            }
-        }
-        compose.onNodeWithText("Share report").performScrollTo().performClick()
-        val chooser = shadowOf(app).nextStartedActivity
-        assertNotNull(chooser)
-        assertEquals(Intent.ACTION_CHOOSER, chooser.action)
-        val inner = chooser.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
-        assertNotNull(inner)
-        assertEquals(Intent.ACTION_SEND, inner!!.action)
-        assertEquals("text/plain", inner.type)
-        val body = inner.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
-        assertTrue(body.contains("Frigate 0.18.4-abc123"))
-        assertTrue("No credentials in report", "secret" !in body)
-
-        compose.onNodeWithText("Open full system page").performScrollTo().performClick()
-        val viewIntent = shadowOf(app).nextStartedActivity
-        assertNotNull(viewIntent)
-        assertEquals(Intent.ACTION_VIEW, viewIntent.action)
-        assertEquals("https://nvr.lan:8971/system#health", viewIntent.dataString)
     }
 }

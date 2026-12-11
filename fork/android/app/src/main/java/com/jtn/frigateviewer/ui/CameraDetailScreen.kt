@@ -82,6 +82,9 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import coil3.ImageLoader
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.Camera
@@ -328,9 +331,16 @@ private fun CameraActivity(vm: AppViewModel, session: Session, camera: Camera, i
     val pageLimit = vm.reviewStore.pageLimitNotice
     val now = LocalNow.current
     val latest = events.maxOfOrNull { it.startTime }
-    LaunchedEffect(vm.session, session.api, camera.name) {
-        if (vm.session === session && !isHealthFresh(vm.health.status, clock())) {
-            vm.health.fetchOnce(session.api)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, vm.session, session.api, camera.name) {
+        if (vm.session !== session) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                val waitMs = healthRefreshWaitMs(vm.health.status, clock())
+                if (waitMs > 0L) delay(waitMs)
+                vm.health.fetchOnce(session.api).join()
+                delay(HEALTH_FRESH_MAX_AGE_MS)
+            }
         }
     }
     val healthNotice = cameraHealthNotice(
@@ -338,7 +348,7 @@ private fun CameraActivity(vm: AppViewModel, session: Session, camera: Camera, i
         cameraName = camera.name,
         cachedAt = vm.health.status.cachedAt,
         updatedAt = vm.health.status.updatedAt,
-        nowMillis = clock(),
+        nowMillis = maxOf(clock(), now),
     )
     LazyColumn(Modifier.fillMaxSize(), contentPadding = WindowInsets.navigationBars.asPaddingValues()) {
         if (healthNotice != null) {

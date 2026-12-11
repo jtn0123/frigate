@@ -88,35 +88,73 @@ class HealthActionsTest {
     }
 
     @Test
+    fun sanitizeReportTextRedactsSensitiveValuesAndPreservesNormalText() {
+        val jwt = listOf("eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJhZG1pbiJ9", "sig123456789").joinToString(".")
+        val mustRedact = listOf(
+            "2001:db8::42",
+            "2001:db8:0:1::42",
+            "::1",
+            "fe80::1%wlan0",
+            "2001:0db8:85a3:0000:0000:8a2e:0370:7334",
+            "192.168.1.50",
+            "https://admin:hunter2@nvr.lan:8971/api",
+            "rtsp://camuser:campass@10.0.0.42:554/stream1",
+            "Bearer supersecrettoken99",
+            "frigate_token=rawcookieval",
+            jwt,
+        )
+        for (secret in mustRedact) {
+            val cleaned = sanitizeReportText("prefix $secret suffix")
+            assertFalse("Expected '$secret' to be redacted in '$cleaned'", secret in cleaned)
+            assertTrue("Expected [redacted] marker in '$cleaned'", "[redacted]" in cleaned)
+        }
+
+        val mustKeep = listOf(
+            "Frigate 0.18.4-abc123",
+            "12:30",
+            "12:30:45",
+            "10:40 AM",
+            "Dec 11, 2026",
+            "9.2 days",
+            "62.4 ms",
+        )
+        for (safe in mustKeep) {
+            assertEquals("Expected '$safe' to stay intact", safe, sanitizeReportText(safe))
+        }
+    }
+
+    @Test
     fun shareReportRedactsUrlsWithCredentialsIpsAndTokensFromEveryInputField() {
         val secretUrl = "https://admin:hunter2@192.168.1.50:8971/api"
         val rtspUrl = "rtsp://camuser:campass@10.0.0.42:554/stream1"
         val jwt = listOf("eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJhZG1pbiJ9", "sig123456789").joinToString(".")
         val ipv4 = "192.168.1.50"
         val ipv6 = "2001:db8::42"
+        val scopedIpv6 = "fe80::1%wlan0"
         val bearer = "Bearer supersecrettoken99"
         val cookie = "frigate_token=rawcookieval"
 
         val base = parseHealth(healthJson)
         val tainted = base.copy(
-            service = HealthService(version = "0.18.4 $secretUrl $jwt", uptimeSeconds = 3_600L),
+            service = HealthService(version = "0.18.4 $secretUrl $jwt $ipv6", uptimeSeconds = 3_600L),
             verdict = HealthVerdict(
                 status = VerdictStatus.PROBLEM,
                 problemCount = 2,
                 warningCount = 0,
                 issues = listOf(
                     HealthIssue("offline", IssueSeverity.PROBLEM, "camera", "tainted_cam"),
-                    HealthIssue("model_download_failed", IssueSeverity.PROBLEM, "system", "$rtspUrl $bearer $ipv6"),
+                    // Put secrets before the final '/' so model_download_failed passes them to the sanitizer.
+                    HealthIssue("model_download_failed", IssueSeverity.PROBLEM, "system", "$bearer $scopedIpv6 ::1/model.onnx"),
                 ),
             ),
-            detectors = listOf(DetectorHealth("det_$ipv4 $cookie", DetectorStatus.OK, inferenceMs = 8.0)),
+            detectors = listOf(DetectorHealth("det $rtspUrl $ipv4 $cookie", DetectorStatus.OK, inferenceMs = 8.0)),
             cameras = listOf(
                 CameraHealth("tainted_cam", CameraHealthStatus.PROBLEM, reasons = listOf("offline")),
             ),
         )
         val report = buildHealthReport(
             health = tainted,
-            cameraLabel = { "Cam $secretUrl $ipv4 $jwt" },
+            cameraLabel = { "Cam $secretUrl $ipv4 $ipv6 $bearer $jwt" },
             resolve = { it.english() },
             nowMillis = fixedNow,
             zone = zone,
@@ -131,6 +169,8 @@ class HealthActionsTest {
             ipv4,
             "10.0.0.42",
             ipv6,
+            scopedIpv6,
+            "::1",
             jwt,
             "supersecrettoken99",
             "rawcookieval",
@@ -261,5 +301,12 @@ class HealthActionsTest {
         assertNotNull(warning)
         assertEquals(CameraHealthStatus.WARNING, warning!!.status)
         assertEquals("Unstable connection · 7 freezes in the last hour", warning.text.english())
+
+        val status = RefreshStatus { fixedNow - 30_000L }
+        assertEquals(0L, healthRefreshWaitMs(status, fixedNow))
+        status.finish(Remote.Loading, Remote.Ready("ok"))
+        assertEquals(HEALTH_FRESH_MAX_AGE_MS - 30_000L, healthRefreshWaitMs(status, fixedNow))
+        status.finish(Remote.Ready("ok"), Remote.Failed(Failure.Offline))
+        assertEquals(0L, healthRefreshWaitMs(status, fixedNow))
     }
 }

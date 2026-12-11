@@ -174,6 +174,9 @@ class HealthHistoryHolder(
                 if (range == target) {
                     history = loaded
                 }
+            } else if (range == target) {
+                // Never leave another range's sparklines displayed under a failed selection.
+                history?.range?.let { range = it }
             }
         }
         activeFetch = job
@@ -249,13 +252,11 @@ class HealthRestartHolder(
 
     /** Updates restart state when a live health summary arrives. */
     fun onHealthUpdated(summary: ServerHealth) {
-        if (state is RestartState.Failed) {
+        if (state is RestartState.Failed || state is RestartState.TimedOut) {
             state = RestartState.Idle
             return
         }
-        val started = postStartedAtMs
-            ?.takeIf { state is RestartState.Restarting || state is RestartState.TimedOut }
-            ?: return
+        val started = postStartedAtMs?.takeIf { state is RestartState.Restarting } ?: return
 
         val now = nowMillis()
         val elapsedSincePostSec = ((now - started) / MILLIS_PER_SECOND).coerceAtLeast(0L)
@@ -265,7 +266,7 @@ class HealthRestartHolder(
         val sameGrowing = isSameGrowingProcess(summary.service.uptimeSeconds, elapsedSincePostSec)
         if (isConfirmedNewProcess(summary, elapsedSincePostSec, sameGrowing)) {
             clearTracking(RestartState.Idle)
-        } else if (state is RestartState.Restarting && sameGrowing) {
+        } else if (sameGrowing) {
             sawSameProcess = true
             if (elapsedSinceAcceptMs >= DID_NOT_RESTART_GRACE_MS) {
                 clearTracking(RestartState.DidNotRestart)
@@ -275,7 +276,7 @@ class HealthRestartHolder(
 
     private fun isSameGrowingProcess(uptime: Long?, elapsedSincePostSec: Long): Boolean {
         val prior = uptimeBeforeRestart
-        return !sawFailedPoll && prior != null && uptime != null && uptime >= prior && uptime >= elapsedSincePostSec
+        return prior != null && uptime != null && uptime >= prior && uptime >= elapsedSincePostSec
     }
 
     private fun isConfirmedNewProcess(summary: ServerHealth, elapsedSincePostSec: Long, sameGrowing: Boolean): Boolean {
@@ -324,20 +325,25 @@ class HealthRestartHolder(
     }
 
     private fun Failure.isTransportDrop(): Boolean =
-        this == Failure.Offline || this == Failure.Timeout || this == Failure.Other
+        this == Failure.Offline ||
+            this == Failure.Timeout ||
+            this == Failure.Other ||
+            (this is Failure.Http && code in GATEWAY_RESTART_CODES)
 
     companion object {
         const val RETURN_GRACE_MS = 6_000L
         const val DID_NOT_RESTART_GRACE_MS = 45_000L
         const val RESTART_TIMEOUT_MS = 3 * 60 * 1_000L
         private const val MILLIS_PER_SECOND = 1_000L
+        private val GATEWAY_RESTART_CODES = setOf(502, 503, 504)
     }
 }
 
-/** True when [status] holds a live (non-cached) health read within [HEALTH_FRESH_MAX_AGE_MS]. */
-internal fun isHealthFresh(status: RefreshStatus, nowMillis: Long = System.currentTimeMillis()): Boolean {
-    val updated = status.updatedAt ?: return false
-    return status.cachedAt == null && (nowMillis - updated) <= HEALTH_FRESH_MAX_AGE_MS
+/** Milliseconds until [status] crosses [HEALTH_FRESH_MAX_AGE_MS], or 0 when stale, cached, or missing. */
+internal fun healthRefreshWaitMs(status: RefreshStatus, nowMillis: Long = System.currentTimeMillis()): Long {
+    val updated = status.updatedAt ?: return 0L
+    if (status.cachedAt != null) return 0L
+    return (HEALTH_FRESH_MAX_AGE_MS - (nowMillis - updated)).coerceAtLeast(0L)
 }
 
 /**

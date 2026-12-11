@@ -134,6 +134,13 @@ class HealthHoldersTest {
         mode = "500"
         holder.refreshNow(api).join()
         assertEquals(HealthHistoryStatus.OK, holder.history!!.status)
+
+        // Failed fetch for a new range reverts selection so old range lines are never shown under the new pill.
+        holder.selectRange(HealthHistoryRange.ONE_HOUR, api)!!.join()
+        assertEquals(HealthHistoryRange.TWENTY_FOUR_HOURS, holder.range)
+        assertEquals(HealthHistoryRange.TWENTY_FOUR_HOURS, holder.history!!.range)
+        assertFalse(holder.loadingRange)
+
         mode = "bad_json"
         holder.refreshNow(api).join()
         assertEquals(HealthHistoryStatus.OK, holder.history!!.status)
@@ -212,7 +219,20 @@ class HealthHoldersTest {
         holder.onHealthUpdated(base.copy(service = HealthService(uptimeSeconds = 95L)))
         assertEquals(RestartState.DidNotRestart, holder.state)
 
-        // 2. Confirmed new process after failed poll clears Restarting.
+        // 2. Even after an unrelated failed poll, a growing same-process uptime still reports DidNotRestart (N2).
+        holder.restart(api, currentUptimeSeconds = 500L)!!.join()
+        clock.addAndGet(15_000L)
+        holder.onHealthPollFailed()
+        clock.addAndGet(15_000L)
+        holder.onHealthUpdated(
+            base.copy(verdict = HealthVerdict(VerdictStatus.STARTING, 0, 0, emptyList()), service = HealthService(uptimeSeconds = 530L)),
+        )
+        assertTrue("Same process after failed poll must not clear early", holder.state is RestartState.Restarting)
+        clock.addAndGet(HealthRestartHolder.DID_NOT_RESTART_GRACE_MS)
+        holder.onHealthUpdated(base.copy(service = HealthService(uptimeSeconds = 575L)))
+        assertEquals(RestartState.DidNotRestart, holder.state)
+
+        // 3. Confirmed new process after failed poll clears Restarting.
         holder.restart(api, currentUptimeSeconds = 40L)!!.join()
         clock.addAndGet(15_000L)
         holder.onHealthPollFailed()
@@ -222,13 +242,20 @@ class HealthHoldersTest {
         )
         assertEquals(RestartState.Idle, holder.state)
 
-        // 3. 3-minute timeout transitions to TimedOut when server never returns.
+        // 4. 3-minute timeout transitions to TimedOut, and a later good poll clears it back to Idle (N1).
         holder.restart(api, currentUptimeSeconds = 5_000L)!!.join()
         advanceTimeBy(HealthRestartHolder.RESTART_TIMEOUT_MS + 100L)
         runCurrent()
         assertEquals(RestartState.TimedOut, holder.state)
+        holder.onHealthUpdated(base.copy(service = HealthService(uptimeSeconds = 200L)))
+        assertEquals("Good poll after TimedOut clears back to Idle", RestartState.Idle, holder.state)
 
-        // 4. HTTP 500 sets Failed and clears on next successful poll.
+        // 5. Gateway 502 during shutdown enters Restarting(uncertainReply = true); 500 sets Failed and clears on good poll.
+        code = 502
+        holder.restart(api, currentUptimeSeconds = 5_000L)!!.join()
+        assertEquals(RestartState.Restarting(uncertainReply = true), holder.state)
+        holder.reset()
+
         code = 500
         holder.restart(api, currentUptimeSeconds = 5_000L)!!.join()
         assertTrue(holder.state is RestartState.Failed)
