@@ -10,12 +10,16 @@ import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -182,6 +186,59 @@ class RemoteHoldersTest {
         health.retry(api).join()
         assertEquals(2, manualTriggers)
         following.cancelAndJoin()
+    }
+
+    @Test
+    fun cancelledFirstRefreshCannotClearSecondRefreshStatusOrStoreStaleResult() = runTest {
+        var sessionJob = SupervisorJob(backgroundScope.coroutineContext.job)
+        val sessionScope = sessionCoroutineScope(backgroundScope) { sessionJob }
+        val firstStarted = CompletableDeferred<Unit>()
+        val firstGate = CompletableDeferred<Unit>()
+        val firstUnwind = CompletableDeferred<Unit>()
+        val secondReply = CompletableDeferred<String>()
+        var calls = 0
+        val health = Polled(sessionScope, { sessionLost += it }) {
+            when (++calls) {
+                1 -> try {
+                    firstStarted.complete(Unit)
+                    firstGate.await()
+                    "stale"
+                } finally {
+                    withContext(NonCancellable) { firstUnwind.await() }
+                }
+                else -> secondReply.await()
+            }
+        }
+
+        val first = health.retry(api)
+        runCurrent()
+        firstStarted.await()
+        assertTrue(health.status.refreshing)
+
+        // Cancel the first refresh's session job mid-flight without calling reset().
+        val previousSession = sessionJob
+        sessionJob = SupervisorJob(backgroundScope.coroutineContext.job)
+        previousSession.cancel()
+        runCurrent()
+
+        // Start a second refresh while the first is still unwinding.
+        val second = health.retry(api)
+        runCurrent()
+        assertEquals(2, calls)
+        assertTrue(health.status.refreshing)
+
+        // Let the cancelled first refresh unwind and verify it does not clobber the second.
+        firstUnwind.complete(Unit)
+        first.join()
+        runCurrent()
+        assertTrue("Cancelled first refresh must not clear second refresh's status", health.status.refreshing)
+        assertEquals("Cancelled first refresh must not store a result", Remote.Loading, health.value)
+
+        secondReply.complete("fresh")
+        second.join()
+        runCurrent()
+        assertEquals(Remote.Ready("fresh"), health.value)
+        assertFalse(health.status.refreshing)
     }
 
     private fun TestScope.cache(answers: Answers, capacity: Int = 16) =

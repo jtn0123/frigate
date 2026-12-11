@@ -187,6 +187,13 @@ class HealthScreenTest {
         compose.onNodeWithText("Updated 10 s ago · Up 3d 4h").assertExists()
 
         compose.runOnIdle {
+            current = okHealth.copy(unavailable = listOf("storage"))
+        }
+        compose.onNodeWithText("Some details are missing").assertExists()
+        compose.onNodeWithText("Everything is working").assertDoesNotExist()
+        compose.onNodeWithText("Some health details were unavailable from the server.").assertExists()
+
+        compose.runOnIdle {
             current = okHealth.copy(
                 verdict = HealthVerdict(VerdictStatus.STARTING, 0, 0, emptyList()),
                 service = HealthService(uptimeSeconds = 30L, version = "0.18.4"),

@@ -77,18 +77,21 @@ internal fun VerdictCard(
 ) {
     var showAllIssues by rememberSaveable { mutableStateOf(false) }
     val verdict = health.verdict
-    val accent = when (verdict.status) {
-        VerdictStatus.OK -> healthOkColor()
-        VerdictStatus.WARNING -> healthWarnColor()
-        VerdictStatus.PROBLEM -> healthProblemColor()
-        VerdictStatus.STARTING, VerdictStatus.UNKNOWN -> Palette.TextSecondary
+    val partialOk = verdict.status == VerdictStatus.OK && health.unavailable.isNotEmpty()
+    val accent = when {
+        partialOk -> Palette.TextSecondary
+        verdict.status == VerdictStatus.OK -> healthOkColor()
+        verdict.status == VerdictStatus.WARNING -> healthWarnColor()
+        verdict.status == VerdictStatus.PROBLEM -> healthProblemColor()
+        else -> Palette.TextSecondary
     }
-    val icon = when (verdict.status) {
-        VerdictStatus.OK -> Icons.Outlined.CheckCircle
-        VerdictStatus.WARNING -> Icons.Outlined.WarningAmber
-        VerdictStatus.PROBLEM -> Icons.Outlined.ErrorOutline
-        VerdictStatus.STARTING -> Icons.Outlined.Schedule
-        VerdictStatus.UNKNOWN -> Icons.AutoMirrored.Outlined.HelpOutline
+    val icon = when {
+        partialOk -> Icons.Outlined.Info
+        verdict.status == VerdictStatus.OK -> Icons.Outlined.CheckCircle
+        verdict.status == VerdictStatus.WARNING -> Icons.Outlined.WarningAmber
+        verdict.status == VerdictStatus.PROBLEM -> Icons.Outlined.ErrorOutline
+        verdict.status == VerdictStatus.STARTING -> Icons.Outlined.Schedule
+        else -> Icons.AutoMirrored.Outlined.HelpOutline
     }
 
     val singleTopProblem = verdict.status == VerdictStatus.PROBLEM &&
@@ -231,7 +234,9 @@ internal fun VerdictCard(
 private fun verdictHeadline(health: ServerHealth, singleTopProblemSentence: String?): String {
     val verdict = health.verdict
     return when (verdict.status) {
-        VerdictStatus.OK -> stringResource(R.string.health_verdict_ok)
+        VerdictStatus.OK -> stringResource(
+            if (health.unavailable.isNotEmpty()) R.string.health_verdict_partial_ok else R.string.health_verdict_ok,
+        )
         VerdictStatus.STARTING -> stringResource(R.string.health_verdict_starting)
         VerdictStatus.UNKNOWN -> stringResource(R.string.health_verdict_unknown)
         VerdictStatus.PROBLEM -> when {

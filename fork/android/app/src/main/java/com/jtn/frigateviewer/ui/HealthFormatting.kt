@@ -24,9 +24,15 @@ internal fun friendlyHealthName(raw: String): UiText {
     val cpuLabel = if (key == "cpu") {
         "CPU"
     } else if (key.startsWith("cpu")) {
-        val rest = key.removePrefix("cpu")
-        val digits = if (rest.startsWith('_') || rest.startsWith('-')) rest.drop(1) else rest
-        if (digits.isNotEmpty() && digits.all(Char::isDigit)) "CPU $digits" else null
+        val rest = raw.drop("cpu".length)
+        when {
+            rest.all(Char::isDigit) -> "CPU $rest"
+            rest[0] == '_' || rest[0] == '-' || rest[0] == ' ' -> {
+                val tail = rest.drop(1).replace('_', ' ').replace('-', ' ').trim()
+                if (tail.isEmpty()) "CPU" else "CPU $tail"
+            }
+            else -> null
+        }
     } else {
         null
     }

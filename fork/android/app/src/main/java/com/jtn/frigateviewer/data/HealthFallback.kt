@@ -56,7 +56,12 @@ fun healthFromStats(
     val starting = stats.uptimeSeconds != null && stats.uptimeSeconds < STARTUP_GRACE_SECONDS
     val issues = mutableListOf<HealthIssue>()
 
-    val cameras = stats.cameras.map { cam ->
+    val visibleStatsCameras = if (cameraEnabled != null) {
+        stats.cameras.filter { it.name in cameraEnabled }
+    } else {
+        stats.cameras
+    }
+    val cameras = visibleStatsCameras.map { cam ->
         classifyFallbackCamera(cam, enabled = cameraEnabled?.get(cam.name), starting = starting, issues = issues)
     }
     val totalDetectionFps = stats.cameras.sumOf { it.detectionFps }

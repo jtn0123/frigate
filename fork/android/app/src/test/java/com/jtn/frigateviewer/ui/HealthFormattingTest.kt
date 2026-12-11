@@ -199,6 +199,10 @@ class HealthFormattingTest {
         assertEquals("CPU 1", friendlyHealthName("cpu1").english())
         assertEquals("CPU 2", friendlyHealthName("cpu_2").english())
         assertEquals("CPU 3", friendlyHealthName("CPU-3").english())
+        assertEquals("CPU fallback", friendlyHealthName("cpu_fallback").english())
+        assertEquals("CPU a", friendlyHealthName("cpu-a").english())
+        assertEquals("CPU detector 1", friendlyHealthName("cpu_detector_1").english())
+        assertEquals("CPU", friendlyHealthName("cpu_").english())
         assertEquals(
             "CPU 1 detector is slow",
             sentence(HealthIssue("detector_slow", IssueSeverity.WARNING, "detector", "cpu1")),

@@ -68,28 +68,42 @@ class HealthFallbackTest {
     }
 
     @Test
-    fun cameraAbsentFromConfigWithZeroFpsIsUnknownAndVerdictIsNotOk() {
+    fun unloadedCameraListMarksZeroFpsUnknownAndNotOkWhileLoadedListOmitsAbsentCameras() {
         val stats = healthyStats().copy(
             cameras = listOf(
                 CameraStats("porch", 5.0, 5.0, 0.0, 1.0, true),
-                CameraStats("unknown_cam", 0.0, 0.0, 0.0, 0.0, false),
+                CameraStats("hidden_zero", 0.0, 0.0, 0.0, 0.0, false),
+                CameraStats("hidden_skipping", 10.0, 4.0, 6.0, 1.0, true),
             ),
         )
-        val unloaded = healthFromStats(stats, cameraEnabled = null)
+        // Camera list not loaded yet: 0-fps camera is UNKNOWN and verdict is UNKNOWN (not OK).
+        val unloaded = healthFromStats(
+            stats.copy(cameras = stats.cameras.take(2)),
+            cameraEnabled = null,
+        )
         assertEquals(VerdictStatus.UNKNOWN, unloaded.verdict.status)
         assertTrue(unloaded.verdict.issues.isEmpty())
-        assertEquals(CameraHealthStatus.UNKNOWN, unloaded.cameras.first { it.name == "unknown_cam" }.status)
+        assertEquals(CameraHealthStatus.UNKNOWN, unloaded.cameras.first { it.name == "hidden_zero" }.status)
         assertEquals(CameraHealthStatus.OK, unloaded.cameras.first { it.name == "porch" }.status)
 
-        val partialConfig = healthFromStats(stats, cameraEnabled = mapOf("porch" to true))
-        assertEquals(VerdictStatus.UNKNOWN, partialConfig.verdict.status)
-        assertEquals(CameraHealthStatus.UNKNOWN, partialConfig.cameras.first { it.name == "unknown_cam" }.status)
-
-        val withWarning = healthFromStats(stats.copy(cpuPercent = 88.0), cameraEnabled = null)
+        val withWarning = healthFromStats(
+            stats.copy(cameras = stats.cameras.take(2), cpuPercent = 88.0),
+            cameraEnabled = null,
+        )
         assertEquals(VerdictStatus.WARNING, withWarning.verdict.status)
 
-        val withProblem = healthFromStats(stats.copy(cpuPercent = 96.0), cameraEnabled = null)
+        val withProblem = healthFromStats(
+            stats.copy(cameras = stats.cameras.take(2), cpuPercent = 96.0),
+            cameraEnabled = null,
+        )
         assertEquals(VerdictStatus.PROBLEM, withProblem.verdict.status)
+
+        // Camera list loaded (for example a restricted viewer): cameras absent from it are omitted
+        // from both the camera list and the verdict.
+        val scoped = healthFromStats(stats, cameraEnabled = mapOf("porch" to true))
+        assertEquals(VerdictStatus.OK, scoped.verdict.status)
+        assertTrue(scoped.verdict.issues.isEmpty())
+        assertEquals(listOf("porch"), scoped.cameras.map { it.name })
     }
 
     @Test
@@ -101,10 +115,14 @@ class HealthFallbackTest {
                 CameraStats("disabled_cam", 0.0, 0.0, 0.0, 0.0, false),
             ),
         )
-        val health = healthFromStats(stats, cameraEnabled = mapOf("disabled_cam" to false))
-        assertEquals(VerdictStatus.STARTING, health.verdict.status)
-        assertEquals(CameraHealthStatus.STARTING, health.cameras.first { it.name == "unconfigured_cam" }.status)
-        assertEquals(CameraHealthStatus.DISABLED, health.cameras.first { it.name == "disabled_cam" }.status)
+        val unloaded = healthFromStats(stats, cameraEnabled = null)
+        assertEquals(VerdictStatus.STARTING, unloaded.verdict.status)
+        assertEquals(CameraHealthStatus.STARTING, unloaded.cameras.first { it.name == "unconfigured_cam" }.status)
+
+        val withDisabled = healthFromStats(stats, cameraEnabled = mapOf("disabled_cam" to false))
+        assertEquals(VerdictStatus.STARTING, withDisabled.verdict.status)
+        assertEquals(listOf("disabled_cam"), withDisabled.cameras.map { it.name })
+        assertEquals(CameraHealthStatus.DISABLED, withDisabled.cameras.single().status)
     }
 
     @Test

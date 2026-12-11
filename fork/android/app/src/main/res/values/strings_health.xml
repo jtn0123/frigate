@@ -2,6 +2,7 @@
 <resources>
     <!-- Server health verdict header (ui/HealthVerdict.kt). -->
     <string name="health_verdict_ok">Everything is working</string>
+    <string name="health_verdict_partial_ok">Some details are missing</string>
     <string name="health_verdict_starting">Frigate is starting up</string>
     <string name="health_verdict_starting_detail">Checks begin in a minute or two.</string>
     <string name="health_verdict_unknown">Cannot tell right now</string>

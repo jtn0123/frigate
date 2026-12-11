@@ -60,7 +60,7 @@ web_re="${shared}|^web/|^docs/static/frigate-api\.yaml$|^fork/(type-ratchet|bund
 # Everything fork/Dockerfile.test and fork/Dockerfile.rootless-test build from,
 # and every source .coveragerc measures. The fork/scripts tests run in the
 # image under coverage too, so a script change needs this suite for Sonar.
-backend_re="${shared}|^fork/(audio_trial|monitoring|benchmarks)/|^(frigate|migrations|docker|testing-scripts)/|^[^/]+\.py$|^(pyproject\.toml|Makefile|\.dockerignore)$|^fork/(Dockerfile\.(test|rootless-test)|runtime-base\.env|requirements-dev\.lock|requirements-runtime-[a-z0-9]+\.lock)$|^fork/scripts/[^/]+\.py$|^docs/static/frigate-api\.yaml$|^\.github/workflows/fork-(build|concurrency)-benchmark\.yml$|^fork/android/app/src/test/resources/contract/"
+backend_re="${shared}|^fork/(audio_trial|monitoring|benchmarks)/|^(frigate|migrations|docker|testing-scripts)/|^[^/]+\.py$|^(pyproject\.toml|Makefile|\.dockerignore)$|^fork/(Dockerfile\.(test|rootless-test)|runtime-base\.env|requirements-dev\.lock|requirements-runtime-[a-z0-9]+\.lock)$|^fork/scripts/[^/]+\.py$|^docs/static/frigate-api\.yaml$|^\.github/workflows/fork-(build|concurrency)-benchmark\.yml$|^fork/android/app/src/test/(resources/(contract/|health\.json$)|java/com/jtn/frigateviewer/ui/HealthFormattingTest\.kt$)"
 # The light job also runs fork/scripts/test_*.py: test_ledger.py validates the
 # ledger rows, FORK.md and fork/compat/, test_grade_report_links.py validates
 # archived grade reports and guarded docs (AGENTS.md, README.md, fork/**/*.md,
