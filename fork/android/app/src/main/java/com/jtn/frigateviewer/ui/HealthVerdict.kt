@@ -443,7 +443,7 @@ private const val CHEVRON_MUTED_ALPHA = 0.45f
 /** Sub-readers from `frigate/api/fork_app_health.py` whose failure can hide a verdict issue. */
 private val VERDICT_READERS = setOf(
     "stats",
-    "camera_history",
+    "system_history",
     "recording_health",
     "go2rtc",
     "storage_usages",

@@ -186,10 +186,10 @@ class HealthScreenTest {
         compose.onNodeWithText("Everything is working").assertExists()
         compose.onNodeWithText("Updated 10 s ago · Up 3d 4h").assertExists()
 
-        // Non-verdict readers (updates, ping, system_history, oldest_recording) keep the OK
-        // header and show the banner note beneath it.
+        // Non-verdict readers (updates, ping, camera_history, oldest_recording) keep the OK
+        // header and show the banner note beneath it. camera_history only feeds the 24 h strip.
         compose.runOnIdle {
-            current = okHealth.copy(unavailable = listOf("updates", "ping", "system_history", "oldest_recording"))
+            current = okHealth.copy(unavailable = listOf("updates", "ping", "camera_history", "oldest_recording"))
         }
         compose.onNodeWithText("Everything is working").assertExists()
         compose.onNodeWithText("Some details are missing").assertDoesNotExist()
@@ -202,6 +202,13 @@ class HealthScreenTest {
         compose.onNodeWithText("Some details are missing").assertExists()
         compose.onNodeWithText("Everything is working").assertDoesNotExist()
         compose.onNodeWithText("Some health details were unavailable from the server.").assertDoesNotExist()
+
+        // system_history supplies the detector baselines, so losing it can hide a slow detector.
+        compose.runOnIdle {
+            current = okHealth.copy(unavailable = listOf("system_history"))
+        }
+        compose.onNodeWithText("Some details are missing").assertExists()
+        compose.onNodeWithText("Everything is working").assertDoesNotExist()
 
         compose.runOnIdle {
             current = okHealth.copy(
