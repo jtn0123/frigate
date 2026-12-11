@@ -49,6 +49,7 @@ import com.jtn.frigateviewer.data.HealthIssue
 import com.jtn.frigateviewer.data.IssueSeverity
 import com.jtn.frigateviewer.data.ServerHealth
 import com.jtn.frigateviewer.data.VerdictStatus
+import java.time.ZoneId
 
 /** Contrast-safe healthy color for both dark and light surfaces. */
 @Composable
@@ -77,7 +78,7 @@ internal fun VerdictCard(
 ) {
     var showAllIssues by rememberSaveable { mutableStateOf(false) }
     val verdict = health.verdict
-    val partialOk = verdict.status == VerdictStatus.OK && health.unavailable.any { it in VERDICT_READERS }
+    val partialOk = health.partialOk
     val accent = when {
         partialOk -> Palette.TextSecondary
         verdict.status == VerdictStatus.OK -> healthOkColor()
@@ -94,17 +95,9 @@ internal fun VerdictCard(
         else -> Icons.AutoMirrored.Outlined.HelpOutline
     }
 
-    val singleTopProblem = verdict.status == VerdictStatus.PROBLEM &&
-        verdict.problemCount == 1 &&
-        verdict.warningCount == 0 &&
-        verdict.issues.isNotEmpty()
-    val topProblemSentence = if (singleTopProblem) {
-        issueSentence(verdict.issues.first(), cameraLabel, nowMillis).resolve()
-    } else {
-        null
-    }
-    val headline = verdictHeadline(health, topProblemSentence, partialOk)
-    val subline = verdictSubline(health)
+    val singleTopProblem = health.singleTopProblem
+    val headline = verdictHeadlineText(health, cameraLabel, nowMillis).resolve()
+    val subline = verdictSublineText(health)?.resolve()
     val listedIssues = if (singleTopProblem) verdict.issues.drop(1) else verdict.issues
     val visibleIssues = if (showAllIssues) listedIssues else listedIssues.take(MAX_COLLAPSED_ISSUES)
 
@@ -230,45 +223,54 @@ internal fun VerdictCard(
     }
 }
 
-@Composable
-private fun verdictHeadline(health: ServerHealth, singleTopProblemSentence: String?, partialOk: Boolean): String {
+/** True when an OK verdict cannot be trusted fully because a verdict-feeding reader failed. */
+internal val ServerHealth.partialOk: Boolean
+    get() = verdict.status == VerdictStatus.OK && unavailable.any { it in VERDICT_READERS }
+
+internal val ServerHealth.singleTopProblem: Boolean
+    get() = verdict.status == VerdictStatus.PROBLEM &&
+        verdict.problemCount == 1 &&
+        verdict.warningCount == 0 &&
+        verdict.issues.isNotEmpty()
+
+/** Plain-language headline for the verdict card and shareable health report. */
+internal fun verdictHeadlineText(
+    health: ServerHealth,
+    cameraLabel: (String) -> String,
+    nowMillis: Long = System.currentTimeMillis(),
+    zone: ZoneId = ZoneId.systemDefault(),
+): UiText {
     val verdict = health.verdict
     return when (verdict.status) {
-        VerdictStatus.OK -> stringResource(
-            if (partialOk) R.string.health_verdict_partial_ok else R.string.health_verdict_ok,
+        VerdictStatus.OK -> uiText(
+            if (health.partialOk) R.string.health_verdict_partial_ok else R.string.health_verdict_ok,
         )
-        VerdictStatus.STARTING -> stringResource(R.string.health_verdict_starting)
-        VerdictStatus.UNKNOWN -> stringResource(R.string.health_verdict_unknown)
+        VerdictStatus.STARTING -> uiText(R.string.health_verdict_starting)
+        VerdictStatus.UNKNOWN -> uiText(R.string.health_verdict_unknown)
         VerdictStatus.PROBLEM -> when {
-            singleTopProblemSentence != null -> stringResource(R.string.health_verdict_single_problem, singleTopProblemSentence)
-            verdict.problemCount > 0 && verdict.warningCount > 0 -> stringResource(
-                R.string.health_verdict_problems_and_warnings,
-                pluralStringResource(R.plurals.health_verdict_problems, verdict.problemCount, verdict.problemCount),
-                pluralStringResource(R.plurals.health_verdict_warnings, verdict.warningCount, verdict.warningCount),
+            health.singleTopProblem -> uiText(
+                R.string.health_verdict_single_problem,
+                issueSentence(verdict.issues.first(), cameraLabel, nowMillis, zone),
             )
-            else -> {
-                val count = verdict.problemCount.coerceAtLeast(1)
-                pluralStringResource(R.plurals.health_verdict_problems, count, count)
-            }
+            verdict.problemCount > 0 && verdict.warningCount > 0 -> uiText(
+                R.string.health_verdict_problems_and_warnings,
+                uiPlural(R.plurals.health_verdict_problems, verdict.problemCount),
+                uiPlural(R.plurals.health_verdict_warnings, verdict.warningCount),
+            )
+            else -> uiPlural(R.plurals.health_verdict_problems, verdict.problemCount.coerceAtLeast(1))
         }
-        VerdictStatus.WARNING -> {
-            val count = verdict.warningCount.coerceAtLeast(1)
-            pluralStringResource(R.plurals.health_verdict_warnings, count, count)
-        }
+        VerdictStatus.WARNING -> uiPlural(R.plurals.health_verdict_warnings, verdict.warningCount.coerceAtLeast(1))
     }
 }
 
-@Composable
-private fun verdictSubline(health: ServerHealth): String? = when (health.verdict.status) {
-    VerdictStatus.STARTING -> stringResource(R.string.health_verdict_starting_detail)
+/** Optional supporting sentence beneath the verdict headline (starting grace or stale stats). */
+internal fun verdictSublineText(health: ServerHealth): UiText? = when (health.verdict.status) {
+    VerdictStatus.STARTING -> uiText(R.string.health_verdict_starting_detail)
     VerdictStatus.UNKNOWN -> {
         val age = health.statsAgeSeconds
         when {
-            age != null && age >= 120L -> {
-                val mins = (age / 60L).toInt().coerceAtLeast(2)
-                pluralStringResource(R.plurals.health_verdict_stale_minutes, mins, mins)
-            }
-            age != null && age > 60L -> stringResource(R.string.health_verdict_stale_just_over)
+            age != null && age >= 120L -> uiPlural(R.plurals.health_verdict_stale_minutes, (age / 60L).toInt().coerceAtLeast(2))
+            age != null && age > 60L -> uiText(R.string.health_verdict_stale_just_over)
             else -> null
         }
     }

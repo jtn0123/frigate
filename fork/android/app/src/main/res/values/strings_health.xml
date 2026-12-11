@@ -294,4 +294,59 @@
         <item quantity="other">%d updates available</item>
     </plurals>
     <string name="health_version_update_combined">Frigate %1$s · %2$s</string>
+
+    <!-- History sparklines and range switch (ui/Sparkline.kt). -->
+    <string name="health_history_range_1h">1h</string>
+    <string name="health_history_range_24h">24h</string>
+    <string name="health_history_range_7d">7d</string>
+    <string name="health_history_range_1h_desc">Last hour</string>
+    <string name="health_history_range_24h_desc">Last 24 hours</string>
+    <string name="health_history_range_7d_desc">Last 7 days</string>
+    <plurals name="health_sparkline_range_hours">
+        <item quantity="one">the last hour</item>
+        <item quantity="other">the last %d hours</item>
+    </plurals>
+    <plurals name="health_sparkline_range_days">
+        <item quantity="one">the last day</item>
+        <item quantity="other">the last %d days</item>
+    </plurals>
+    <plurals name="health_sparkline_percent">
+        <item quantity="one">%d percent</item>
+        <item quantity="other">%d percent</item>
+    </plurals>
+    <plurals name="health_sparkline_milliseconds">
+        <item quantity="one">%1$s millisecond</item>
+        <item quantity="other">%1$s milliseconds</item>
+    </plurals>
+    <string name="health_sparkline_desc_range">%1$s over %2$s, %3$s to %4$s, now %5$s</string>
+
+    <!-- Actions, restart flow, and report sharing (ui/HealthActions.kt). -->
+    <string name="health_actions_section">Actions</string>
+    <string name="health_share_report">Share report</string>
+    <string name="health_share_report_detail">Plain-text summary without addresses or logins</string>
+    <string name="health_open_system_page">Open full system page</string>
+    <string name="health_open_system_page_detail">Open Frigate\'s system view in your browser</string>
+    <string name="health_restart_frigate">Restart Frigate</string>
+    <string name="health_restart_frigate_detail">Stops live view and recording for about a minute</string>
+    <string name="health_restart_confirm_title">Restart Frigate?</string>
+    <string name="health_restart_confirm_body">Restart Frigate on %1$s? Live view and recording stop for about a minute.</string>
+    <string name="health_restart_confirm_action">Restart</string>
+    <string name="health_restart_sending">Sending restart request…</string>
+    <string name="health_restarting_title">Restarting Frigate</string>
+    <string name="health_restarting_detail">Live view and recording will resume in about a minute.</string>
+    <string name="health_restart_failed">Could not restart Frigate: %1$s</string>
+    <string name="health_server_fallback_name">this server</string>
+    <string name="health_report_title">Frigate Server health</string>
+    <string name="health_report_verdict">Status: %1$s</string>
+    <string name="health_report_issues_heading">Issues:</string>
+    <string name="health_report_cameras_heading">Cameras:</string>
+    <string name="health_report_bullet">- %1$s</string>
+    <string name="health_report_camera_line">- %1$s: %2$s</string>
+
+    <!-- Entry points (ui/SettingsScreen.kt, ui/CameraDetailScreen.kt). -->
+    <plurals name="health_settings_warnings">
+        <item quantity="one">%d warning</item>
+        <item quantity="other">%d warnings</item>
+    </plurals>
+    <string name="health_open_server_health">Open Server health</string>
 </resources>

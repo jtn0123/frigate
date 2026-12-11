@@ -483,6 +483,9 @@ class Polled<T>(
         return ensureRefresh(api)
     }
 
+    /** Fetches once without starting a polling loop, for passive entry points like Settings. */
+    fun fetchOnce(api: FrigateApi): Job = ensureRefresh(api)
+
     /** Forgets the value, for a new session. */
     fun reset() {
         activeRefresh?.cancel()

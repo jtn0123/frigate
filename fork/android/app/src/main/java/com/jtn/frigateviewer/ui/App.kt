@@ -345,11 +345,26 @@ private fun OverlayScreen(vm: AppViewModel, session: Session, imageLoader: Image
             cachedAt = vm.health.status.cachedAt,
             cameraLabel = vm::cameraLabel,
             onOpenCamera = { vm.nav.push(Overlay.CameraDetail(it)) },
-            onRefresh = { vm.health.refreshNow(session.api) },
+            onRefresh = {
+                vm.health.refreshNow(session.api)
+                vm.healthHistory.refreshNow(session.api)
+            },
             onRetry = { vm.health.retry(session.api) },
             onBack = vm.nav::back,
             followKey = session.client,
             follow = { vm.health.follow(session.api, HEALTH_REFRESH_MS) },
+            history = vm.healthHistory.history,
+            historyRange = vm.healthHistory.range,
+            hasUsableHistory = vm.healthHistory.hasUsableHistory,
+            onSelectHistoryRange = { vm.healthHistory.selectRange(it, session.api) },
+            followHistory = { vm.healthHistory.follow(session.api) },
+            isAdmin = vm.controls.isAdmin,
+            serverBaseUrl = session.settings.baseUrl,
+            restartState = vm.healthRestart.state,
+            onRestart = {
+                val uptime = (vm.health.value as? Remote.Ready)?.value?.service?.uptimeSeconds
+                vm.healthRestart.restart(session.api, uptime)
+            },
         )
         Overlay.TunnelLog -> vm.remoteAccess?.let { TunnelLogScreen(it, vm.savedSettings.baseUrl, onBack = vm.nav::back) }
             ?: Unavailable(vm, source = null)

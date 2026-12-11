@@ -1,11 +1,14 @@
 package com.jtn.frigateviewer.ui
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -40,11 +43,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -52,6 +58,8 @@ import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.DetectorHealth
 import com.jtn.frigateviewer.data.DetectorStatus
 import com.jtn.frigateviewer.data.GpuHealth
+import com.jtn.frigateviewer.data.HealthHistory
+import com.jtn.frigateviewer.data.HealthHistoryRange
 import com.jtn.frigateviewer.data.HealthIssue
 import com.jtn.frigateviewer.data.IssueSeverity
 import com.jtn.frigateviewer.data.ProcessHealth
@@ -82,11 +90,28 @@ fun HealthScreen(
     cachedAt: Long? = null,
     followKey: Any = Unit,
     follow: suspend () -> Unit = {},
+    history: HealthHistory? = null,
+    historyRange: HealthHistoryRange = HealthHistoryRange.TWENTY_FOUR_HOURS,
+    hasUsableHistory: Boolean = false,
+    onSelectHistoryRange: (HealthHistoryRange) -> Unit = {},
+    followHistory: suspend () -> Unit = {},
+    isAdmin: Boolean = false,
+    serverBaseUrl: String = "",
+    restartState: RestartState = RestartState.Idle,
+    onRestart: () -> Unit = {},
+    onShareReport: ((String) -> Unit)? = null,
+    onOpenSystemPage: ((String) -> Unit)? = null,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val context = LocalContext.current
+    val resources = LocalResources.current
     val currentFollow by rememberUpdatedState(follow)
+    val currentFollowHistory by rememberUpdatedState(followHistory)
     LaunchedEffect(lifecycle, followKey) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { currentFollow() }
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            launch { currentFollow() }
+            launch { currentFollowHistory() }
+        }
     }
 
     val clock = LocalClock.current
@@ -105,6 +130,9 @@ fun HealthScreen(
         TabSheet {
             cachedAt?.let { CachedUpdateLine(R.string.status_health_cached, it, onRetry) }
             RemoteContent(health, onRetry = onRetry, placeholder = { HealthSkeleton() }) { summary ->
+                val canAdmin = isAdmin && (summary.role == null || summary.role.equals("admin", ignoreCase = true))
+                val systemUrl = remember(serverBaseUrl) { systemPageUrl(serverBaseUrl) }
+                val serverHost = remember(serverBaseUrl) { serverDisplayHost(serverBaseUrl) }
                 PullToRefreshBox(
                     isRefreshing = refreshing,
                     onRefresh = onRefresh,
@@ -115,7 +143,49 @@ fun HealthScreen(
                         cameraLabel = cameraLabel,
                         updatedAtMillis = updatedAt,
                         nowMillis = nowMillis,
+                        history = history,
+                        historyRange = historyRange,
+                        hasUsableHistory = hasUsableHistory,
+                        onSelectHistoryRange = onSelectHistoryRange,
+                        canAdmin = canAdmin,
+                        serverHost = serverHost,
+                        hasSystemPage = systemUrl != null,
+                        restartState = restartState,
                         onOpenCamera = onOpenCamera,
+                        onShareReport = {
+                            val report = buildHealthReport(
+                                health = summary,
+                                cameraLabel = cameraLabel,
+                                resolve = { it.resolve(resources) },
+                                nowMillis = nowMillis,
+                            )
+                            if (onShareReport != null) {
+                                onShareReport(report)
+                            } else {
+                                val send = Intent(Intent.ACTION_SEND)
+                                    .setType("text/plain")
+                                    .putExtra(Intent.EXTRA_SUBJECT, resources.getString(R.string.health_report_title))
+                                    .putExtra(Intent.EXTRA_TEXT, report)
+                                try {
+                                    context.startActivity(Intent.createChooser(send, null))
+                                } catch (_: ActivityNotFoundException) {
+                                    // No share target available on this device.
+                                }
+                            }
+                        },
+                        onOpenSystemPage = {
+                            val target = systemUrl ?: return@HealthContent
+                            if (onOpenSystemPage != null) {
+                                onOpenSystemPage(target)
+                            } else {
+                                try {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, target.toUri()))
+                                } catch (_: ActivityNotFoundException) {
+                                    // No browser available on this device.
+                                }
+                            }
+                        },
+                        onRestart = onRestart,
                     )
                 }
             }
@@ -129,7 +199,18 @@ private fun HealthContent(
     cameraLabel: (String) -> String,
     updatedAtMillis: Long?,
     nowMillis: Long,
+    history: HealthHistory?,
+    historyRange: HealthHistoryRange,
+    hasUsableHistory: Boolean,
+    onSelectHistoryRange: (HealthHistoryRange) -> Unit,
+    canAdmin: Boolean,
+    serverHost: String,
+    hasSystemPage: Boolean,
+    restartState: RestartState,
     onOpenCamera: (String) -> Unit,
+    onShareReport: () -> Unit,
+    onOpenSystemPage: () -> Unit,
+    onRestart: () -> Unit,
 ) {
     val scroll = rememberScrollState()
     val coroutineScope = rememberCoroutineScope()
@@ -143,6 +224,25 @@ private fun HealthContent(
         if (hasSystem) add("system")
     }
 
+    val historyActive = history?.isAvailable == true
+    val cpuSparkline = remember(history) {
+        if (historyActive) buildSparklineSeries(history.cpu, SparklineScale.PERCENT) else null
+    }
+    val memSparkline = remember(history) {
+        if (historyActive) buildSparklineSeries(history.mem, SparklineScale.PERCENT) else null
+    }
+    val detectorSparklines = remember(history, health.detectors) {
+        if (!historyActive) {
+            emptyMap()
+        } else {
+            health.detectors.associate { det ->
+                det.name to buildSparklineSeries(history.detectorInferenceMs[det.name].orEmpty(), SparklineScale.ZERO_TO_MAX)
+            }
+        }
+    }
+    val hasAnySparkline = cpuSparkline != null || memSparkline != null || detectorSparklines.values.any { it != null }
+    val showRangeSwitch = hasAnySparkline || (hasUsableHistory && (history == null || historyActive))
+
     Column(
         Modifier
             .fillMaxSize()
@@ -150,6 +250,10 @@ private fun HealthContent(
             .navigationBarsPadding()
             .padding(bottom = 20.dp),
     ) {
+        if (restartState == RestartState.Restarting) {
+            RestartingBanner()
+        }
+
         VerdictCard(
             health = health,
             cameraLabel = cameraLabel,
@@ -179,10 +283,20 @@ private fun HealthContent(
             modifier = Modifier.onGloballyPositioned { sectionOffsets["storage"] = it.positionInParent().y.roundToInt() },
         )
 
+        if (showRangeSwitch && (health.detectors.isNotEmpty() || hasSystem)) {
+            HistoryRangeSwitch(
+                selected = historyRange,
+                onSelect = onSelectHistoryRange,
+                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 20.dp),
+            )
+        }
+
         if (health.detectors.isNotEmpty()) {
             DetectorsSection(
                 detectors = health.detectors,
                 issues = health.verdict.issues,
+                sparklines = detectorSparklines,
+                historyRange = historyRange,
                 modifier = Modifier.onGloballyPositioned { sectionOffsets["detector"] = it.positionInParent().y.roundToInt() },
             )
         }
@@ -190,9 +304,22 @@ private fun HealthContent(
         if (hasSystem) {
             SystemSection(
                 health = health,
+                cpuSparkline = cpuSparkline,
+                memSparkline = memSparkline,
+                historyRange = historyRange,
                 modifier = Modifier.onGloballyPositioned { sectionOffsets["system"] = it.positionInParent().y.roundToInt() },
             )
         }
+
+        HealthActionsSection(
+            canAdmin = canAdmin,
+            serverHost = serverHost,
+            hasSystemPage = hasSystemPage,
+            restartState = restartState,
+            onShareReport = onShareReport,
+            onOpenSystemPage = onOpenSystemPage,
+            onRestart = onRestart,
+        )
     }
 }
 
@@ -200,6 +327,8 @@ private fun HealthContent(
 private fun DetectorsSection(
     detectors: List<DetectorHealth>,
     issues: List<HealthIssue>,
+    sparklines: Map<String, SparklineSeries?>,
+    historyRange: HealthHistoryRange,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier.padding(start = 12.dp, end = 12.dp, top = 20.dp)) {
@@ -226,20 +355,52 @@ private fun DetectorsSection(
                     DetectorStatus.WARNING -> healthWarnColor()
                     else -> Palette.TextSecondary
                 }
-                HealthRow(
-                    icon = icon,
-                    title = friendlyHealthName(detector.name).resolve(),
-                    detail = detectorDetailLine(detector, issues).resolve(),
-                    tint = tint,
-                    detailColor = detailColor,
-                )
+                val sparklineColor = when (detector.status) {
+                    DetectorStatus.PROBLEM -> healthProblemColor()
+                    DetectorStatus.WARNING -> healthWarnColor()
+                    else -> Palette.AccentText
+                }
+                val friendlyName = friendlyHealthName(detector.name)
+                val series = sparklines[detector.name]
+                Column(Modifier.fillMaxWidth()) {
+                    HealthRow(
+                        icon = icon,
+                        title = friendlyName.resolve(),
+                        detail = detectorDetailLine(detector, issues).resolve(),
+                        tint = tint,
+                        detailColor = detailColor,
+                    )
+                    if (series != null) {
+                        val description = sparklineDescription(
+                            metricName = friendlyName,
+                            range = historyRange,
+                            stats = series.stats,
+                            scale = SparklineScale.ZERO_TO_MAX,
+                        ).resolve()
+                        Sparkline(
+                            series = series,
+                            color = sparklineColor,
+                            contentDescription = description,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 52.dp, end = 16.dp, bottom = 12.dp)
+                                .height(24.dp),
+                        )
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun SystemSection(health: ServerHealth, modifier: Modifier = Modifier) {
+private fun SystemSection(
+    health: ServerHealth,
+    cpuSparkline: SparklineSeries?,
+    memSparkline: SparklineSeries?,
+    historyRange: HealthHistoryRange,
+    modifier: Modifier = Modifier,
+) {
     val system = health.system
     val issues = health.verdict.issues
     val versionLine = serviceVersionLine(health.service)?.resolve()
@@ -259,6 +420,9 @@ private fun SystemSection(health: ServerHealth, modifier: Modifier = Modifier) {
                 starting = health.verdict.status == VerdictStatus.STARTING,
                 cpuSeverity = worstSeverity(issues, CPU_ISSUE_CODES),
                 memSeverity = worstSeverity(issues, MEMORY_ISSUE_CODES),
+                cpuSparkline = cpuSparkline,
+                memSparkline = memSparkline,
+                historyRange = historyRange,
             )
         }
         val hasCardContent = (system?.gpus?.isNotEmpty() == true) ||
@@ -332,6 +496,9 @@ private fun SystemTilesRow(
     starting: Boolean,
     cpuSeverity: IssueSeverity?,
     memSeverity: IssueSeverity?,
+    cpuSparkline: SparklineSeries?,
+    memSparkline: SparklineSeries?,
+    historyRange: HealthHistoryRange,
 ) {
     val uptimeName = stringResource(R.string.set_health_uptime)
     val cpuName = stringResource(R.string.set_health_cpu)
@@ -363,10 +530,49 @@ private fun SystemTilesRow(
         pluralStringResource(R.plurals.health_system_metric_spoken, rounded, memName, rounded, memLevel.orEmpty())
     } ?: stringResource(R.string.health_system_metric_unavailable, memName)
 
+    val cpuSparklineColor = sparklineSeverityColor(cpuSeverity)
+    val memSparklineColor = sparklineSeverityColor(memSeverity)
+    val cpuSparklineDesc = cpuSparkline?.let { series ->
+        sparklineDescription(uiText(R.string.set_health_cpu), historyRange, series.stats, SparklineScale.PERCENT).resolve()
+    }
+    val memSparklineDesc = memSparkline?.let { series ->
+        sparklineDescription(uiText(R.string.set_health_memory), historyRange, series.stats, SparklineScale.PERCENT).resolve()
+    }
+
     StatRow(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
         Stat(uptimeName, uptimeValue, Palette.TextPrimary, spokenValue = uptimeSpoken)
-        Stat(cpuLabel, cpuValue, severityColor(system?.cpuPercent != null, cpuSeverity), spokenValue = cpuSpoken)
-        Stat(memLabel, memValue, severityColor(system?.memPercent != null, memSeverity), spokenValue = memSpoken)
+        Stat(
+            label = cpuLabel,
+            value = cpuValue,
+            color = severityColor(system?.cpuPercent != null, cpuSeverity),
+            spokenValue = cpuSpoken,
+            footer = cpuSparkline?.let { series ->
+                {
+                    Sparkline(
+                        series = series,
+                        color = cpuSparklineColor,
+                        contentDescription = cpuSparklineDesc.orEmpty(),
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp).height(20.dp),
+                    )
+                }
+            },
+        )
+        Stat(
+            label = memLabel,
+            value = memValue,
+            color = severityColor(system?.memPercent != null, memSeverity),
+            spokenValue = memSpoken,
+            footer = memSparkline?.let { series ->
+                {
+                    Sparkline(
+                        series = series,
+                        color = memSparklineColor,
+                        contentDescription = memSparklineDesc.orEmpty(),
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp).height(20.dp),
+                    )
+                }
+            },
+        )
     }
 }
 

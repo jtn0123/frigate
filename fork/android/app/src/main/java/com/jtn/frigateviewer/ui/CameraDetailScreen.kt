@@ -40,10 +40,13 @@ import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.PictureInPictureAlt
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.NightsStay
 import androidx.compose.material.icons.outlined.Timeline
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Icon
@@ -82,6 +85,7 @@ import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.Camera
+import com.jtn.frigateviewer.data.CameraHealthStatus
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.data.Severity
@@ -324,7 +328,22 @@ private fun CameraActivity(vm: AppViewModel, session: Session, camera: Camera, i
     val pageLimit = vm.reviewStore.pageLimitNotice
     val now = LocalNow.current
     val latest = events.maxOfOrNull { it.startTime }
+    val healthNotice = cameraHealthNotice(vm.health.value, camera.name, clock())
     LazyColumn(Modifier.fillMaxSize(), contentPadding = WindowInsets.navigationBars.asPaddingValues()) {
+        if (healthNotice != null) {
+            item {
+                CameraHealthNoticeLine(
+                    notice = healthNotice,
+                    onClick = {
+                        if (vm.nav.overlays.dropLast(1).lastOrNull() == Overlay.Health) {
+                            vm.nav.back()
+                        } else {
+                            vm.nav.push(Overlay.Health)
+                        }
+                    },
+                )
+            }
+        }
         if (vm.reviewStore.activityNotice == null) {
             item {
                 StatRow(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 18.dp, bottom = 6.dp)) {
@@ -414,6 +433,40 @@ private fun CameraActivity(vm: AppViewModel, session: Session, camera: Camera, i
     }
 }
 
+/** Quiet one-line health notice shown on camera detail when the cached summary flags a problem or warning. */
+@Composable
+private fun CameraHealthNoticeLine(notice: CameraHealthNotice, onClick: () -> Unit) {
+    val isProblem = notice.status == CameraHealthStatus.PROBLEM
+    val tint = if (isProblem) healthProblemColor() else healthWarnColor()
+    val icon = if (isProblem) Icons.Outlined.ErrorOutline else Icons.Outlined.WarningAmber
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClickLabel = stringResource(R.string.health_open_server_health), onClick = onClick)
+            .semantics(mergeDescendants = true) {}
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
+        Text(
+            notice.text.resolve(),
+            style = MaterialTheme.typography.bodyMedium,
+            color = Palette.TextSecondary,
+            modifier = Modifier.weight(1f),
+        )
+        Icon(
+            Icons.Outlined.ChevronRight,
+            contentDescription = null,
+            tint = Palette.TextSecondary.copy(alpha = HEALTH_NOTICE_CHEVRON_ALPHA),
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
+private const val HEALTH_NOTICE_CHEVRON_ALPHA = 0.42f
+
 /** A figure for the last 24 hours; tapping one with [onClick] lists its items. */
 @Composable
 internal fun Stat(
@@ -422,6 +475,7 @@ internal fun Stat(
     color: Color,
     modifier: Modifier = Modifier,
     spokenValue: String? = null,
+    footer: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null,
 ) {
     val showLabel = stringResource(R.string.cam_stat_show, label)
@@ -442,6 +496,7 @@ internal fun Stat(
             modifier = if (spokenValue == null) Modifier else Modifier.clearAndSetSemantics { contentDescription = spokenValue },
         )
         Text(label, style = MaterialTheme.typography.bodySmall, color = Palette.TextSecondary)
+        footer?.invoke()
     }
 }
 

@@ -15,6 +15,8 @@ import androidx.compose.ui.unit.Density
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.jtn.frigateviewer.data.CameraHealthStatus
 import com.jtn.frigateviewer.data.DetectorStatus
+import com.jtn.frigateviewer.data.HealthHistory
+import com.jtn.frigateviewer.data.HealthHistoryRange
 import com.jtn.frigateviewer.data.HealthIssue
 import com.jtn.frigateviewer.data.HealthService
 import com.jtn.frigateviewer.data.HealthStorage
@@ -27,6 +29,7 @@ import com.jtn.frigateviewer.data.ShmStorageHealth
 import com.jtn.frigateviewer.data.VerdictStatus
 import com.jtn.frigateviewer.data.healthFromStats
 import com.jtn.frigateviewer.data.parseHealth
+import com.jtn.frigateviewer.data.parseHealthHistory
 import com.jtn.frigateviewer.data.parseStats
 import org.junit.Rule
 import org.junit.Test
@@ -44,6 +47,9 @@ class HealthScreenshotTest {
 
     private val fixedNow = 1730140805_000L
     private val fixture by lazy { parseHealth(javaClass.classLoader!!.getResource("health.json")!!.readText()) }
+    private val historyFixture by lazy {
+        parseHealthHistory(javaClass.classLoader!!.getResource("health_history.json")!!.readText())
+    }
     private val statsFixture by lazy { parseStats(javaClass.classLoader!!.getResource("stats.json")!!.readText()) }
 
     private fun label(name: String): String = when (name) {
@@ -79,6 +85,9 @@ class HealthScreenshotTest {
         health: ServerHealth,
         fontScale: Float = 1f,
         lightTheme: Boolean = false,
+        history: HealthHistory? = null,
+        isAdmin: Boolean = false,
+        serverBaseUrl: String = "",
     ) {
         compose.mainClock.autoAdvance = false
         compose.setContent {
@@ -95,6 +104,11 @@ class HealthScreenshotTest {
                             onRetry = {},
                             onBack = {},
                             updatedAt = fixedNow - 5_000L,
+                            history = history,
+                            historyRange = history?.range ?: HealthHistoryRange.TWENTY_FOUR_HOURS,
+                            hasUsableHistory = history?.isAvailable == true,
+                            isAdmin = isAdmin,
+                            serverBaseUrl = serverBaseUrl,
                         )
                     }
                 }
@@ -162,6 +176,30 @@ class HealthScreenshotTest {
             unavailable = listOf("storage_usages", "ping"),
             storage = HealthStorage(recordings = null, shm = null),
         ),
+    )
+
+    @Test
+    @Config(qualifiers = "w411dp-h1400dp-xxhdpi")
+    fun serverHealthWithSparklines() = captureHealth(
+        health = healthySample().copy(
+            cameras = listOf(healthySample().cameras.first { it.name == "back_yard" }),
+            storage = null,
+            system = fixture.system?.copy(gpus = emptyList(), processes = emptyList(), go2rtc = null),
+        ),
+        history = historyFixture,
+    )
+
+    @Test
+    @Config(qualifiers = "w411dp-h1400dp-xxhdpi")
+    fun serverHealthWithAdminActions() = captureHealth(
+        health = healthySample().copy(
+            cameras = listOf(healthySample().cameras.first { it.name == "back_yard" }),
+            storage = null,
+            system = fixture.system?.copy(gpus = emptyList(), processes = emptyList(), go2rtc = null),
+        ),
+        history = historyFixture,
+        isAdmin = true,
+        serverBaseUrl = "https://nvr.lan:8971/",
     )
 
     private companion object {
