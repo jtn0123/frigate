@@ -29,6 +29,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -92,13 +93,15 @@ fun HealthScreen(
     follow: suspend () -> Unit = {},
     history: HealthHistory? = null,
     historyRange: HealthHistoryRange = HealthHistoryRange.TWENTY_FOUR_HOURS,
-    hasUsableHistory: Boolean = false,
+    historyLoading: Boolean = false,
     onSelectHistoryRange: (HealthHistoryRange) -> Unit = {},
     followHistory: suspend () -> Unit = {},
     isAdmin: Boolean = false,
+    usingAppTunnel: Boolean = false,
     serverBaseUrl: String = "",
     restartState: RestartState = RestartState.Idle,
     onRestart: () -> Unit = {},
+    onClearRestartTransient: () -> Unit = {},
     onShareReport: ((String) -> Unit)? = null,
     onOpenSystemPage: ((String) -> Unit)? = null,
 ) {
@@ -107,11 +110,15 @@ fun HealthScreen(
     val resources = LocalResources.current
     val currentFollow by rememberUpdatedState(follow)
     val currentFollowHistory by rememberUpdatedState(followHistory)
+    val currentClearTransient by rememberUpdatedState(onClearRestartTransient)
     LaunchedEffect(lifecycle, followKey) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             launch { currentFollow() }
             launch { currentFollowHistory() }
         }
+    }
+    DisposableEffect(followKey) {
+        onDispose { currentClearTransient() }
     }
 
     val clock = LocalClock.current
@@ -145,12 +152,13 @@ fun HealthScreen(
                         nowMillis = nowMillis,
                         history = history,
                         historyRange = historyRange,
-                        hasUsableHistory = hasUsableHistory,
+                        historyLoading = historyLoading,
                         onSelectHistoryRange = onSelectHistoryRange,
                         canAdmin = canAdmin,
                         serverHost = serverHost,
-                        hasSystemPage = systemUrl != null,
+                        hasSystemPage = systemUrl != null && !usingAppTunnel,
                         restartState = restartState,
+                        sessionKey = followKey,
                         onOpenCamera = onOpenCamera,
                         onShareReport = {
                             val report = buildHealthReport(
@@ -158,6 +166,7 @@ fun HealthScreen(
                                 cameraLabel = cameraLabel,
                                 resolve = { it.resolve(resources) },
                                 nowMillis = nowMillis,
+                                cachedAtMillis = cachedAt,
                             )
                             if (onShareReport != null) {
                                 onShareReport(report)
@@ -201,12 +210,13 @@ private fun HealthContent(
     nowMillis: Long,
     history: HealthHistory?,
     historyRange: HealthHistoryRange,
-    hasUsableHistory: Boolean,
+    historyLoading: Boolean,
     onSelectHistoryRange: (HealthHistoryRange) -> Unit,
     canAdmin: Boolean,
     serverHost: String,
     hasSystemPage: Boolean,
     restartState: RestartState,
+    sessionKey: Any,
     onOpenCamera: (String) -> Unit,
     onShareReport: () -> Unit,
     onOpenSystemPage: () -> Unit,
@@ -217,6 +227,7 @@ private fun HealthContent(
     val sectionOffsets = remember { mutableStateMapOf<String, Int>() }
     val hasSystem = health.service.uptimeSeconds != null ||
         health.service.version != null ||
+        (health.service.restarts24h ?: 0) >= 1 ||
         health.system != null
     val availableSections = buildSet {
         add("storage")
@@ -240,8 +251,9 @@ private fun HealthContent(
             }
         }
     }
-    val hasAnySparkline = cpuSparkline != null || memSparkline != null || detectorSparklines.values.any { it != null }
-    val showRangeSwitch = hasAnySparkline || (hasUsableHistory && (history == null || historyActive))
+    // Show range switch whenever history is enabled on the server, even if the current range has <3 points.
+    val showRangeSwitch = historyActive || (historyLoading && history != null)
+    val displayedRange = history?.range ?: historyRange
 
     Column(
         Modifier
@@ -250,9 +262,7 @@ private fun HealthContent(
             .navigationBarsPadding()
             .padding(bottom = 20.dp),
     ) {
-        if (restartState == RestartState.Restarting) {
-            RestartingBanner()
-        }
+        RestartStatusBanner(restartState)
 
         VerdictCard(
             health = health,
@@ -296,7 +306,9 @@ private fun HealthContent(
                 detectors = health.detectors,
                 issues = health.verdict.issues,
                 sparklines = detectorSparklines,
-                historyRange = historyRange,
+                historyRange = displayedRange,
+                cellSeconds = history?.cellSeconds,
+                dimmed = historyLoading,
                 modifier = Modifier.onGloballyPositioned { sectionOffsets["detector"] = it.positionInParent().y.roundToInt() },
             )
         }
@@ -306,7 +318,9 @@ private fun HealthContent(
                 health = health,
                 cpuSparkline = cpuSparkline,
                 memSparkline = memSparkline,
-                historyRange = historyRange,
+                historyRange = displayedRange,
+                cellSeconds = history?.cellSeconds,
+                dimmed = historyLoading,
                 modifier = Modifier.onGloballyPositioned { sectionOffsets["system"] = it.positionInParent().y.roundToInt() },
             )
         }
@@ -316,6 +330,7 @@ private fun HealthContent(
             serverHost = serverHost,
             hasSystemPage = hasSystemPage,
             restartState = restartState,
+            sessionKey = sessionKey,
             onShareReport = onShareReport,
             onOpenSystemPage = onOpenSystemPage,
             onRestart = onRestart,
@@ -329,6 +344,8 @@ private fun DetectorsSection(
     issues: List<HealthIssue>,
     sparklines: Map<String, SparklineSeries?>,
     historyRange: HealthHistoryRange,
+    cellSeconds: Int?,
+    dimmed: Boolean,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier.padding(start = 12.dp, end = 12.dp, top = 20.dp)) {
@@ -376,11 +393,13 @@ private fun DetectorsSection(
                             range = historyRange,
                             stats = series.stats,
                             scale = SparklineScale.ZERO_TO_MAX,
+                            cellSeconds = cellSeconds,
                         ).resolve()
                         Sparkline(
                             series = series,
                             color = sparklineColor,
                             contentDescription = description,
+                            dimmed = dimmed,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(start = 52.dp, end = 16.dp, bottom = 12.dp)
@@ -399,11 +418,14 @@ private fun SystemSection(
     cpuSparkline: SparklineSeries?,
     memSparkline: SparklineSeries?,
     historyRange: HealthHistoryRange,
+    cellSeconds: Int?,
+    dimmed: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val system = health.system
     val issues = health.verdict.issues
     val versionLine = serviceVersionLine(health.service)?.resolve()
+    val restarts24h = health.service.restarts24h?.takeIf { it >= 1 }
     val hasTiles = health.service.uptimeSeconds != null || system?.cpuPercent != null || system?.memPercent != null
 
     Column(modifier.padding(start = 12.dp, end = 12.dp, top = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -423,11 +445,14 @@ private fun SystemSection(
                 cpuSparkline = cpuSparkline,
                 memSparkline = memSparkline,
                 historyRange = historyRange,
+                cellSeconds = cellSeconds,
+                dimmed = dimmed,
             )
         }
         val hasCardContent = (system?.gpus?.isNotEmpty() == true) ||
             (system?.processes?.isNotEmpty() == true) ||
             (system?.go2rtc != null) ||
+            restarts24h != null ||
             versionLine != null
         if (hasCardContent) {
             Group(title = null) {
@@ -474,6 +499,16 @@ private fun SystemSection(
                     system.processes.forEach { proc -> ProcessRow(proc) }
                     needsDivider = true
                 }
+                if (restarts24h != null) {
+                    if (needsDivider) HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Palette.Outline)
+                    Text(
+                        pluralStringResource(R.plurals.health_system_restarts_last_day, restarts24h, restarts24h),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Palette.TextSecondary,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    )
+                    needsDivider = true
+                }
                 if (versionLine != null) {
                     if (needsDivider) HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Palette.Outline)
                     val hasUpdate = health.service.update?.hasUpdate == true
@@ -499,6 +534,8 @@ private fun SystemTilesRow(
     cpuSparkline: SparklineSeries?,
     memSparkline: SparklineSeries?,
     historyRange: HealthHistoryRange,
+    cellSeconds: Int?,
+    dimmed: Boolean,
 ) {
     val uptimeName = stringResource(R.string.set_health_uptime)
     val cpuName = stringResource(R.string.set_health_cpu)
@@ -533,10 +570,10 @@ private fun SystemTilesRow(
     val cpuSparklineColor = sparklineSeverityColor(cpuSeverity)
     val memSparklineColor = sparklineSeverityColor(memSeverity)
     val cpuSparklineDesc = cpuSparkline?.let { series ->
-        sparklineDescription(uiText(R.string.set_health_cpu), historyRange, series.stats, SparklineScale.PERCENT).resolve()
+        sparklineDescription(uiText(R.string.set_health_cpu), historyRange, series.stats, SparklineScale.PERCENT, cellSeconds).resolve()
     }
     val memSparklineDesc = memSparkline?.let { series ->
-        sparklineDescription(uiText(R.string.set_health_memory), historyRange, series.stats, SparklineScale.PERCENT).resolve()
+        sparklineDescription(uiText(R.string.set_health_memory), historyRange, series.stats, SparklineScale.PERCENT, cellSeconds).resolve()
     }
 
     StatRow(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
@@ -552,6 +589,7 @@ private fun SystemTilesRow(
                         series = series,
                         color = cpuSparklineColor,
                         contentDescription = cpuSparklineDesc.orEmpty(),
+                        dimmed = dimmed,
                         modifier = Modifier.fillMaxWidth().padding(top = 6.dp).height(20.dp),
                     )
                 }
@@ -568,6 +606,7 @@ private fun SystemTilesRow(
                         series = series,
                         color = memSparklineColor,
                         contentDescription = memSparklineDesc.orEmpty(),
+                        dimmed = dimmed,
                         modifier = Modifier.fillMaxWidth().padding(top = 6.dp).height(20.dp),
                     )
                 }

@@ -127,10 +127,16 @@ fun SettingsScreen(vm: AppViewModel, session: Session, updater: AppUpdater? = nu
                     )
                     ServerVersionNotice(session.client, vm.serverVersion)
                     Info(Icons.Outlined.Storage, stringResource(R.string.set_frigate_version), versionText(vm.serverVersion).resolve())
+                    val healthClock = LocalClock.current
                     Info(
                         Icons.Outlined.MonitorHeart,
                         stringResource(R.string.set_server_health),
-                        settingsHealthSummaryText(vm.health.value).resolve(),
+                        settingsHealthSummaryText(
+                            health = vm.health.value,
+                            cachedAt = vm.health.status.cachedAt,
+                            updatedAt = vm.health.status.updatedAt,
+                            nowMillis = healthClock(),
+                        ).resolve(),
                         onClick = { vm.nav.push(Overlay.Health) },
                     )
                     if (settings.certificatePin.isNotEmpty()) {

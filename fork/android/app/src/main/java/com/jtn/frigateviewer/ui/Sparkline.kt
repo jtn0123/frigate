@@ -1,7 +1,10 @@
 package com.jtn.frigateviewer.ui
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -17,6 +20,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.jtn.frigateviewer.R
@@ -27,7 +31,7 @@ import kotlin.math.roundToInt
 
 /** How raw values are mapped onto the sparkline's vertical axis. */
 enum class SparklineScale {
-    /** Fixed 0 to 100 range, for CPU and memory percentages. */
+    /** Auto-scaled within 0..100 with a minimum 10-point vertical span so small changes stay visible. */
     PERCENT,
 
     /** Dynamic 0 to max range, for detector inference milliseconds. */
@@ -43,6 +47,7 @@ data class SparklineStats(
     val max: Double,
     val latest: Double,
     val count: Int,
+    val trailingNulls: Int = 0,
 )
 
 /** Contiguous non-null segments ready to draw, separated wherever input cells were null. */
@@ -66,10 +71,10 @@ internal fun buildSparklineSeries(
     val minVal = valid.min()
     val maxVal = valid.max()
     val latestVal = valid.last()
-    val upperBound = when (scale) {
-        SparklineScale.PERCENT -> PERCENT_UPPER_BOUND
-        SparklineScale.ZERO_TO_MAX -> maxVal
-    }
+    val lastValidIndex = values.indexOfLast { it != null && it.isFinite() }
+    val trailingNulls = (values.size - 1 - lastValidIndex).coerceAtLeast(0)
+    val (lowerBound, upperBound) = verticalBounds(minVal, maxVal, scale)
+    val span = upperBound - lowerBound
     val denom = (values.size - 1).coerceAtLeast(1).toFloat()
 
     val segments = mutableListOf<List<SparklinePoint>>()
@@ -82,8 +87,12 @@ internal fun buildSparklineSeries(
                 current = mutableListOf()
             }
         } else {
-            val y = if (upperBound > 0.0) {
-                (finite.coerceAtLeast(0.0) / upperBound).toFloat().coerceIn(0f, 1f)
+            val clamped = when (scale) {
+                SparklineScale.PERCENT -> finite.coerceIn(0.0, PERCENT_UPPER_BOUND)
+                SparklineScale.ZERO_TO_MAX -> finite.coerceAtLeast(0.0)
+            }
+            val y = if (span > 0.0) {
+                ((clamped - lowerBound) / span).toFloat().coerceIn(0f, 1f)
             } else {
                 0f
             }
@@ -94,45 +103,79 @@ internal fun buildSparklineSeries(
 
     return SparklineSeries(
         segments = segments,
-        stats = SparklineStats(min = minVal, max = maxVal, latest = latestVal, count = valid.size),
+        stats = SparklineStats(
+            min = minVal,
+            max = maxVal,
+            latest = latestVal,
+            count = valid.size,
+            trailingNulls = trailingNulls,
+        ),
     )
 }
 
-/** TalkBack description such as "CPU over the last 24 hours, 12 to 48 percent, now 20 percent". */
+/**
+ * TalkBack description such as "CPU over the last 24 hours, 12 to 48 percent, now 20 percent",
+ * or "latest 20 percent, 1 hour ago" when trailing cells are null.
+ */
 internal fun sparklineDescription(
     metricName: UiText,
     range: HealthHistoryRange,
     stats: SparklineStats,
     scale: SparklineScale,
+    cellSeconds: Int? = null,
 ): UiText {
     val rangeText = when (range) {
         HealthHistoryRange.ONE_HOUR -> uiPlural(R.plurals.health_sparkline_range_hours, 1)
         HealthHistoryRange.TWENTY_FOUR_HOURS -> uiPlural(R.plurals.health_sparkline_range_hours, HOURS_PER_DAY)
         HealthHistoryRange.SEVEN_DAYS -> uiPlural(R.plurals.health_sparkline_range_days, DAYS_PER_WEEK)
     }
-    return when (scale) {
-        SparklineScale.PERCENT -> uiText(
-            R.string.health_sparkline_desc_range,
-            metricName,
-            rangeText,
-            stats.min.roundToInt().toString(),
-            uiPlural(R.plurals.health_sparkline_percent, stats.max.roundToInt()),
-            uiPlural(R.plurals.health_sparkline_percent, stats.latest.roundToInt()),
-        )
+    val minText: Any
+    val maxText: UiText
+    val latestText: UiText
+    when (scale) {
+        SparklineScale.PERCENT -> {
+            minText = stats.min.roundToInt().toString()
+            maxText = uiPlural(R.plurals.health_sparkline_percent, stats.max.roundToInt())
+            latestText = uiPlural(R.plurals.health_sparkline_percent, stats.latest.roundToInt())
+        }
         SparklineScale.ZERO_TO_MAX -> {
-            val minText = decimal(stats.min)
-            val maxText = UiText.Plural(
+            minText = decimal(stats.min)
+            maxText = UiText.Plural(
                 R.plurals.health_sparkline_milliseconds,
                 pluralQuantityForDecimal(stats.max),
                 listOf(decimal(stats.max)),
             )
-            val latestText = UiText.Plural(
+            latestText = UiText.Plural(
                 R.plurals.health_sparkline_milliseconds,
                 pluralQuantityForDecimal(stats.latest),
                 listOf(decimal(stats.latest)),
             )
-            uiText(R.string.health_sparkline_desc_range, metricName, rangeText, minText, maxText, latestText)
         }
+    }
+    val ageSeconds = if (stats.trailingNulls > 0 && cellSeconds != null && cellSeconds > 0) {
+        stats.trailingNulls.toLong() * cellSeconds.toLong()
+    } else {
+        null
+    }
+    return when {
+        ageSeconds != null && ageSeconds >= SECONDS_PER_MINUTE -> uiText(
+            R.string.health_sparkline_desc_range_ago,
+            metricName,
+            rangeText,
+            minText,
+            maxText,
+            latestText,
+            formatSpokenUptime(ageSeconds),
+        )
+        stats.trailingNulls > 0 -> uiText(
+            R.string.health_sparkline_desc_range_latest,
+            metricName,
+            rangeText,
+            minText,
+            maxText,
+            latestText,
+        )
+        else -> uiText(R.string.health_sparkline_desc_range, metricName, rangeText, minText, maxText, latestText)
     }
 }
 
@@ -143,7 +186,9 @@ internal fun Sparkline(
     color: Color,
     contentDescription: String,
     modifier: Modifier = Modifier,
+    dimmed: Boolean = false,
 ) {
+    val drawColor = if (dimmed) color.copy(alpha = DIMMED_ALPHA) else color
     Canvas(
         modifier.semantics { this.contentDescription = contentDescription },
     ) {
@@ -157,7 +202,7 @@ internal fun Sparkline(
             if (segment.size == 1) {
                 val pt = segment.first()
                 drawCircle(
-                    color = color,
+                    color = drawColor,
                     radius = strokePx * 0.75f,
                     center = Offset(
                         x = inset + pt.x * plotWidth,
@@ -171,13 +216,13 @@ internal fun Sparkline(
                     val py = inset + (1f - pt.y) * plotHeight
                     if (idx == 0) path.moveTo(px, py) else path.lineTo(px, py)
                 }
-                drawPath(path = path, color = color, style = stroke)
+                drawPath(path = path, color = drawColor, style = stroke)
             }
         }
     }
 }
 
-/** Segmented 1h / 24h / 7d range switch for Server health sparklines. */
+/** Labeled 1h / 24h / 7d range switch for Server health sparklines. */
 @Composable
 internal fun HistoryRangeSwitch(
     selected: HealthHistoryRange,
@@ -185,37 +230,45 @@ internal fun HistoryRangeSwitch(
     modifier: Modifier = Modifier,
 ) {
     val ranges = HealthHistoryRange.entries
-    SingleChoiceSegmentedButtonRow(modifier.fillMaxWidth()) {
-        ranges.forEachIndexed { index, range ->
-            val isSelected = range == selected
-            val labelRes = when (range) {
-                HealthHistoryRange.ONE_HOUR -> R.string.health_history_range_1h
-                HealthHistoryRange.TWENTY_FOUR_HOURS -> R.string.health_history_range_24h
-                HealthHistoryRange.SEVEN_DAYS -> R.string.health_history_range_7d
-            }
-            val descRes = when (range) {
-                HealthHistoryRange.ONE_HOUR -> R.string.health_history_range_1h_desc
-                HealthHistoryRange.TWENTY_FOUR_HOURS -> R.string.health_history_range_24h_desc
-                HealthHistoryRange.SEVEN_DAYS -> R.string.health_history_range_7d_desc
-            }
-            val desc = stringResource(descRes)
-            SegmentedButton(
-                selected = isSelected,
-                onClick = { onSelect(range) },
-                shape = SegmentedButtonDefaults.itemShape(index, ranges.size),
-                colors = SegmentedButtonDefaults.colors(
-                    activeContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                    activeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    inactiveContainerColor = Color.Transparent,
-                    inactiveContentColor = Palette.TextSecondary,
-                ),
-                border = SegmentedButtonDefaults.borderStroke(
-                    if (isSelected) Palette.AccentText else Palette.Outline,
-                ),
-                icon = {},
-                modifier = Modifier.semantics { contentDescription = desc },
-            ) {
-                Text(stringResource(labelRes), style = MaterialTheme.typography.labelLarge)
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            stringResource(R.string.health_history_section),
+            style = MaterialTheme.typography.titleSmall,
+            color = Palette.TextSecondary,
+            modifier = Modifier.padding(start = 16.dp).semantics { heading() },
+        )
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            ranges.forEachIndexed { index, range ->
+                val isSelected = range == selected
+                val labelRes = when (range) {
+                    HealthHistoryRange.ONE_HOUR -> R.string.health_history_range_1h
+                    HealthHistoryRange.TWENTY_FOUR_HOURS -> R.string.health_history_range_24h
+                    HealthHistoryRange.SEVEN_DAYS -> R.string.health_history_range_7d
+                }
+                val descRes = when (range) {
+                    HealthHistoryRange.ONE_HOUR -> R.string.health_history_range_1h_desc
+                    HealthHistoryRange.TWENTY_FOUR_HOURS -> R.string.health_history_range_24h_desc
+                    HealthHistoryRange.SEVEN_DAYS -> R.string.health_history_range_7d_desc
+                }
+                val desc = stringResource(descRes)
+                SegmentedButton(
+                    selected = isSelected,
+                    onClick = { onSelect(range) },
+                    shape = SegmentedButtonDefaults.itemShape(index, ranges.size),
+                    colors = SegmentedButtonDefaults.colors(
+                        activeContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                        activeContentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        inactiveContainerColor = Color.Transparent,
+                        inactiveContentColor = Palette.TextSecondary,
+                    ),
+                    border = SegmentedButtonDefaults.borderStroke(
+                        if (isSelected) Palette.AccentText else Palette.Outline,
+                    ),
+                    icon = {},
+                    modifier = Modifier.semantics { contentDescription = desc },
+                ) {
+                    Text(stringResource(labelRes), style = MaterialTheme.typography.labelLarge)
+                }
             }
         }
     }
@@ -228,8 +281,27 @@ internal fun sparklineSeverityColor(severity: IssueSeverity?): Color = when (sev
     null -> Palette.AccentText
 }
 
+private fun verticalBounds(minVal: Double, maxVal: Double, scale: SparklineScale): Pair<Double, Double> = when (scale) {
+    SparklineScale.ZERO_TO_MAX -> 0.0 to maxVal.coerceAtLeast(0.0)
+    SparklineScale.PERCENT -> {
+        val lo = minVal.coerceIn(0.0, PERCENT_UPPER_BOUND)
+        val hi = maxVal.coerceIn(0.0, PERCENT_UPPER_BOUND)
+        if (hi - lo >= MIN_PERCENT_SPAN) {
+            lo to hi
+        } else {
+            val mid = (lo + hi) / 2.0
+            val upper = (mid + MIN_PERCENT_SPAN / 2.0).coerceIn(MIN_PERCENT_SPAN, PERCENT_UPPER_BOUND)
+            val lower = (upper - MIN_PERCENT_SPAN).coerceAtLeast(0.0)
+            lower to upper
+        }
+    }
+}
+
 private fun pluralQuantityForDecimal(value: Double): Int = if (decimal(value) == "1") 1 else 2
 
 private const val PERCENT_UPPER_BOUND = 100.0
+private const val MIN_PERCENT_SPAN = 10.0
 private const val HOURS_PER_DAY = 24
 private const val DAYS_PER_WEEK = 7
+private const val SECONDS_PER_MINUTE = 60L
+private const val DIMMED_ALPHA = 0.35f

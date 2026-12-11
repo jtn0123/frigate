@@ -37,6 +37,17 @@ internal enum class AppPattern(val source: String, private vararg val options: R
     SHA256_HEX("""^[0-9a-fA-F]{64}$"""),
     HTML_TAG("""<[^>]+>"""),
     MARKDOWN_LINK("""\[([^\]]+)\]\(([^)]+)\)"""),
+    REPORT_URL("""[a-zA-Z][a-zA-Z0-9+.-]*://\P{IsWhite_Space}+"""),
+    REPORT_BEARER("""(?<![$WORD_CHARS])Bearer$SPACE+[A-Za-z0-9._~+/=-]+""", RegexOption.IGNORE_CASE),
+    REPORT_SECRET_KV(
+        """(?<![$WORD_CHARS])(?:frigate_token|token|password|passwd|secret|apikey|api_key)$SPACE*[:=]$SPACE*\P{IsWhite_Space}+""",
+        RegexOption.IGNORE_CASE,
+    ),
+    REPORT_JWT("""(?<![$WORD_CHARS])(?:eyJ[A-Za-z0-9_-]{4,}|[A-Za-z0-9_-]{10,})\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}(?![$WORD_CHARS])"""),
+    REPORT_IPV6(
+        """(?<![0-9A-Za-z:.])(?:(?:[0-9a-f]{1,4}:){3,7}[0-9a-f]{1,4}|[0-9a-f]{0,4}::[0-9a-f:]{0,30})(?![0-9A-Za-z:])""",
+        RegexOption.IGNORE_CASE,
+    ),
     ;
 
     val regex: Regex by lazy { Regex(source, options.toSet()) }

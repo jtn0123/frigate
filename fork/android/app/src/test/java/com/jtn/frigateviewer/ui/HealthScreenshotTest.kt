@@ -106,7 +106,6 @@ class HealthScreenshotTest {
                             updatedAt = fixedNow - 5_000L,
                             history = history,
                             historyRange = history?.range ?: HealthHistoryRange.TWENTY_FOUR_HOURS,
-                            hasUsableHistory = history?.isAvailable == true,
                             isAdmin = isAdmin,
                             serverBaseUrl = serverBaseUrl,
                         )
@@ -193,6 +192,7 @@ class HealthScreenshotTest {
     @Config(qualifiers = "w411dp-h1400dp-xxhdpi")
     fun serverHealthWithAdminActions() = captureHealth(
         health = healthySample().copy(
+            service = fixture.service.copy(restarts24h = 2),
             cameras = listOf(healthySample().cameras.first { it.name == "back_yard" }),
             storage = null,
             system = fixture.system?.copy(gpus = emptyList(), processes = emptyList(), go2rtc = null),

@@ -15,6 +15,7 @@ import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -22,6 +23,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -37,6 +39,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.CameraHealthStatus
+import com.jtn.frigateviewer.data.Failure
 import com.jtn.frigateviewer.data.FrigateApi
 import com.jtn.frigateviewer.data.HealthHistory
 import com.jtn.frigateviewer.data.HealthHistoryRange
@@ -60,7 +63,9 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 sealed interface RestartState {
     data object Idle : RestartState
     data object Sending : RestartState
-    data object Restarting : RestartState
+    data class Restarting(val uncertainReply: Boolean = false) : RestartState
+    data object TimedOut : RestartState
+    data object DidNotRestart : RestartState
     data class Failed(val message: UiText) : RestartState
 }
 
@@ -81,8 +86,8 @@ class HealthHistoryHolder(
     var history by mutableStateOf<HealthHistory?>(null)
         private set
 
-    /** True once any range in this session returned a usable series, keeping the switch visible. */
-    var hasUsableHistory by mutableStateOf(false)
+    /** True while fetching a newly selected uncached range, so existing sparklines stay dimmed in place. */
+    var loadingRange by mutableStateOf(false)
         private set
 
     private val cache = mutableMapOf<HealthHistoryRange, CachedEntry>()
@@ -90,13 +95,17 @@ class HealthHistoryHolder(
     private var activeFetch: Job? = null
     private var activeRange: HealthHistoryRange? = null
 
-    /** Switches to [newRange], showing cached data immediately and fetching if stale or missing. */
+    /** Switches to [newRange], keeping previous sparklines visible while an uncached range loads. */
     fun selectRange(newRange: HealthHistoryRange, api: FrigateApi): Job? {
         range = newRange
         val cached = cache[newRange]
-        history = cached?.history
-        val fresh = cached != null && (nowMillis() - cached.fetchedAtMs) < HISTORY_REFRESH_MS
-        return if (fresh) null else fetch(api, newRange, force = false)
+        if (cached != null) {
+            history = cached.history
+            loadingRange = false
+            val fresh = (nowMillis() - cached.fetchedAtMs) < HISTORY_REFRESH_MS
+            return if (fresh) null else fetch(api, newRange, force = false, markLoading = false)
+        }
+        return fetch(api, newRange, force = false, markLoading = history != null)
     }
 
     /** Polls history at most every [HISTORY_REFRESH_MS] while Server health is visible. */
@@ -106,7 +115,7 @@ class HealthHistoryHolder(
                 val target = range
                 val elapsed = lastAttemptMs[target]?.let { nowMillis() - it }
                 if (elapsed == null || elapsed >= HISTORY_REFRESH_MS) {
-                    fetch(api, target, force = false).join()
+                    fetch(api, target, force = false, markLoading = false).join()
                 }
                 val nextWait = lastAttemptMs[range]
                     ?.let { HISTORY_REFRESH_MS - (nowMillis() - it) }
@@ -124,7 +133,7 @@ class HealthHistoryHolder(
     /** Forces a refresh of the currently selected range, for pull to refresh. */
     fun refreshNow(api: FrigateApi): Job {
         lastAttemptMs.remove(range)
-        return fetch(api, range, force = true)
+        return fetch(api, range, force = true, markLoading = false)
     }
 
     /** Clears cached series and selected range, for a new session. */
@@ -136,14 +145,15 @@ class HealthHistoryHolder(
         lastAttemptMs.clear()
         range = HealthHistoryRange.TWENTY_FOUR_HOURS
         history = null
-        hasUsableHistory = false
+        loadingRange = false
     }
 
-    private fun fetch(api: FrigateApi, target: HealthHistoryRange, force: Boolean): Job {
+    private fun fetch(api: FrigateApi, target: HealthHistoryRange, force: Boolean, markLoading: Boolean): Job {
         if (!force && activeRange == target) {
             activeFetch?.takeIf { it.isActive }?.let { return it }
         }
         activeFetch?.cancel()
+        loadingRange = markLoading
         val job = scope.launch(start = CoroutineStart.LAZY) {
             lastAttemptMs[target] = nowMillis()
             val loaded = try {
@@ -158,11 +168,9 @@ class HealthHistoryHolder(
             if (activeFetch !== coroutineContext[Job]) return@launch
             activeFetch = null
             activeRange = null
+            loadingRange = false
             if (loaded != null) {
                 cache[target] = CachedEntry(loaded, nowMillis())
-                if (loaded.hasAnySparkline(loaded.detectorInferenceMs.keys)) {
-                    hasUsableHistory = true
-                }
                 if (range == target) {
                     history = loaded
                 }
@@ -182,7 +190,9 @@ class HealthHistoryHolder(
 
 /**
  * Coordinates admin-initiated `POST /api/restart` on Server health with no auto-retry.
- * Moves to [RestartState.Restarting] on acceptance and clears once the server returns.
+ * Transitions to [RestartState.Restarting] on acceptance or a lost transport reply during
+ * shutdown, bounds the wait to 3 minutes, detects when Frigate never restarted, and requires
+ * evidence of a new process before clearing.
  */
 class HealthRestartHolder(
     private val scope: CoroutineScope,
@@ -193,25 +203,36 @@ class HealthRestartHolder(
         private set
 
     private var activeJob: Job? = null
+    private var timeoutJob: Job? = null
     private var uptimeBeforeRestart: Long? = null
-    private var restartedAtMs: Long? = null
+    private var postStartedAtMs: Long? = null
+    private var acceptedAtMs: Long? = null
+    private var sawFailedPoll = false
+    private var sawSameProcess = false
 
     /** Sends one `POST /api/restart` request. Ignored while a restart is already active. */
     fun restart(api: FrigateApi, currentUptimeSeconds: Long?): Job? {
         if (state is RestartState.Sending || state is RestartState.Restarting) return null
+        timeoutJob?.cancel()
+        timeoutJob = null
+        uptimeBeforeRestart = currentUptimeSeconds
+        postStartedAtMs = nowMillis()
+        acceptedAtMs = null
+        sawFailedPoll = false
+        sawSameProcess = false
         state = RestartState.Sending
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val result = loadRemote(onSessionLost) { api.restart() }
             if (activeJob !== coroutineContext[Job]) return@launch
             activeJob = null
-            state = when (result) {
-                is Remote.Ready -> {
-                    uptimeBeforeRestart = currentUptimeSeconds
-                    restartedAtMs = nowMillis()
-                    RestartState.Restarting
+            when (result) {
+                is Remote.Ready -> enterRestarting(uncertainReply = false)
+                is Remote.Failed -> if (result.failure.isTransportDrop()) {
+                    enterRestarting(uncertainReply = true)
+                } else {
+                    state = RestartState.Failed(result.text)
                 }
-                is Remote.Failed -> RestartState.Failed(result.text)
-                Remote.Loading -> RestartState.Idle
+                Remote.Loading -> state = RestartState.Idle
             }
         }
         activeJob = job
@@ -219,40 +240,119 @@ class HealthRestartHolder(
         return job
     }
 
-    /** Clears [RestartState.Restarting] once a post-restart health poll confirms Frigate is coming back. */
+    /** Records a failed health poll while restarting, evidencing that the old server went down. */
+    fun onHealthPollFailed() {
+        if (state is RestartState.Restarting) {
+            sawFailedPoll = true
+        }
+    }
+
+    /** Updates restart state when a live health summary arrives. */
     fun onHealthUpdated(summary: ServerHealth) {
-        val startedAt = restartedAtMs ?: return
-        if (state != RestartState.Restarting) return
-        val now = nowMillis()
-        val uptimeReset = uptimeBeforeRestart != null &&
-            summary.service.uptimeSeconds != null &&
-            summary.service.uptimeSeconds < uptimeBeforeRestart!!
-        val returned = summary.verdict.status == VerdictStatus.STARTING ||
-            uptimeReset ||
-            (now - startedAt) >= RESTART_SETTLE_TIMEOUT_MS
-        if (returned) {
+        if (state is RestartState.Failed) {
             state = RestartState.Idle
-            uptimeBeforeRestart = null
-            restartedAtMs = null
+            return
+        }
+        val started = postStartedAtMs
+            ?.takeIf { state is RestartState.Restarting || state is RestartState.TimedOut }
+            ?: return
+
+        val now = nowMillis()
+        val elapsedSincePostSec = ((now - started) / MILLIS_PER_SECOND).coerceAtLeast(0L)
+        val elapsedSinceAcceptMs = (now - (acceptedAtMs ?: started)).coerceAtLeast(0L)
+        if (!sawFailedPoll && elapsedSinceAcceptMs < RETURN_GRACE_MS) return
+
+        val sameGrowing = isSameGrowingProcess(summary.service.uptimeSeconds, elapsedSincePostSec)
+        if (isConfirmedNewProcess(summary, elapsedSincePostSec, sameGrowing)) {
+            clearTracking(RestartState.Idle)
+        } else if (state is RestartState.Restarting && sameGrowing) {
+            sawSameProcess = true
+            if (elapsedSinceAcceptMs >= DID_NOT_RESTART_GRACE_MS) {
+                clearTracking(RestartState.DidNotRestart)
+            }
+        }
+    }
+
+    private fun isSameGrowingProcess(uptime: Long?, elapsedSincePostSec: Long): Boolean {
+        val prior = uptimeBeforeRestart
+        return !sawFailedPoll && prior != null && uptime != null && uptime >= prior && uptime >= elapsedSincePostSec
+    }
+
+    private fun isConfirmedNewProcess(summary: ServerHealth, elapsedSincePostSec: Long, sameGrowing: Boolean): Boolean {
+        val uptime = summary.service.uptimeSeconds
+        val prior = uptimeBeforeRestart
+        return (uptime != null && uptime < elapsedSincePostSec) ||
+            (prior != null && uptime != null && uptime < prior) ||
+            (summary.verdict.status == VerdictStatus.STARTING && !sameGrowing)
+    }
+
+    /** Clears transient error/status banners when leaving the screen. */
+    fun clearTransient() {
+        if (state is RestartState.Failed || state is RestartState.TimedOut || state is RestartState.DidNotRestart) {
+            state = RestartState.Idle
         }
     }
 
     fun reset() {
         activeJob?.cancel()
         activeJob = null
-        uptimeBeforeRestart = null
-        restartedAtMs = null
-        state = RestartState.Idle
+        clearTracking(RestartState.Idle)
     }
 
+    private fun enterRestarting(uncertainReply: Boolean) {
+        acceptedAtMs = nowMillis()
+        state = RestartState.Restarting(uncertainReply = uncertainReply)
+        timeoutJob?.cancel()
+        timeoutJob = scope.launch {
+            delay(RESTART_TIMEOUT_MS)
+            if (state is RestartState.Restarting) {
+                val next = if (sawSameProcess) RestartState.DidNotRestart else RestartState.TimedOut
+                clearTracking(next)
+            }
+        }
+    }
+
+    private fun clearTracking(next: RestartState) {
+        timeoutJob?.cancel()
+        timeoutJob = null
+        uptimeBeforeRestart = null
+        postStartedAtMs = null
+        acceptedAtMs = null
+        sawFailedPoll = false
+        sawSameProcess = false
+        state = next
+    }
+
+    private fun Failure.isTransportDrop(): Boolean =
+        this == Failure.Offline || this == Failure.Timeout || this == Failure.Other
+
     companion object {
-        private const val RESTART_SETTLE_TIMEOUT_MS = 3 * 60 * 1_000L
+        const val RETURN_GRACE_MS = 6_000L
+        const val DID_NOT_RESTART_GRACE_MS = 45_000L
+        const val RESTART_TIMEOUT_MS = 3 * 60 * 1_000L
+        private const val MILLIS_PER_SECOND = 1_000L
     }
 }
 
-/** Short verdict line for the Settings Server health row, or the fixed default when nothing is cached. */
-internal fun settingsHealthSummaryText(health: Remote<ServerHealth>): UiText {
-    val summary = (health as? Remote.Ready)?.value ?: return uiText(R.string.set_server_health_detail)
+/** True when [status] holds a live (non-cached) health read within [HEALTH_FRESH_MAX_AGE_MS]. */
+internal fun isHealthFresh(status: RefreshStatus, nowMillis: Long = System.currentTimeMillis()): Boolean {
+    val updated = status.updatedAt ?: return false
+    return status.cachedAt == null && (nowMillis - updated) <= HEALTH_FRESH_MAX_AGE_MS
+}
+
+/**
+ * Short verdict line for the Settings Server health row, falling back to the neutral fixed
+ * description when nothing is cached, the latest check failed, or the summary is stale.
+ */
+internal fun settingsHealthSummaryText(
+    health: Remote<ServerHealth>,
+    cachedAt: Long? = null,
+    updatedAt: Long? = null,
+    nowMillis: Long = System.currentTimeMillis(),
+): UiText {
+    val stale = updatedAt != null && (nowMillis - updatedAt) > HEALTH_FRESH_MAX_AGE_MS
+    val summary = (health as? Remote.Ready)?.value?.takeIf { cachedAt == null && !stale }
+        ?: return uiText(R.string.set_server_health_detail)
     val verdict = summary.verdict
     return when (verdict.status) {
         VerdictStatus.OK -> uiText(
@@ -273,7 +373,7 @@ internal fun settingsHealthSummaryText(health: Remote<ServerHealth>): UiText {
     }
 }
 
-/** Quiet camera-detail notice shown only when the cached summary flags a problem or warning for this camera. */
+/** Quiet camera-detail notice shown only when a fresh summary flags a problem or warning for this camera. */
 internal data class CameraHealthNotice(
     val status: CameraHealthStatus,
     val text: UiText,
@@ -282,13 +382,19 @@ internal data class CameraHealthNotice(
 internal fun cameraHealthNotice(
     health: Remote<ServerHealth>,
     cameraName: String,
+    cachedAt: Long? = null,
+    updatedAt: Long? = null,
     nowMillis: Long = System.currentTimeMillis(),
     zone: ZoneId = ZoneId.systemDefault(),
-): CameraHealthNotice? = (health as? Remote.Ready)?.value
-    ?.cameras
-    ?.firstOrNull { it.name == cameraName }
-    ?.takeIf { it.status == CameraHealthStatus.PROBLEM || it.status == CameraHealthStatus.WARNING }
-    ?.let { CameraHealthNotice(it.status, cameraSummaryLine(it, nowMillis, zone)) }
+): CameraHealthNotice? {
+    val fresh = cachedAt == null && updatedAt != null && (nowMillis - updatedAt) <= HEALTH_FRESH_MAX_AGE_MS
+    return (health as? Remote.Ready)?.value
+        ?.takeIf { fresh }
+        ?.cameras
+        ?.firstOrNull { it.name == cameraName }
+        ?.takeIf { it.status == CameraHealthStatus.PROBLEM || it.status == CameraHealthStatus.WARNING }
+        ?.let { CameraHealthNotice(it.status, cameraSummaryLine(it, nowMillis, zone)) }
+}
 
 /**
  * Extracts a safe display host name from [baseUrl], never returning embedded credentials,
@@ -306,8 +412,8 @@ internal fun serverDisplayHost(baseUrl: String): String {
 }
 
 /**
- * Builds `<server base URL>/system` for opening Frigate's web System page in the browser,
- * stripping any embedded username, password, query parameters, or fragment.
+ * Builds `<server base URL>/system#health` for opening Frigate's web System Health tab in
+ * the browser, stripping any embedded username, password, query parameters, or old fragment.
  */
 internal fun systemPageUrl(baseUrl: String): String? {
     val trimmed = baseUrl.trim()
@@ -326,56 +432,36 @@ internal fun systemPageUrl(baseUrl: String): String? {
         .query(null)
         .fragment(null)
     baseSegments.forEach { builder.addPathSegment(it) }
-    builder.addPathSegment("system")
+    builder.addPathSegment("system").fragment("health")
     return builder.build().toString()
 }
 
-/**
- * Builds a plain-text Server health summary suitable for the Android share sheet:
- * server version, verdict sentence, issue sentences, and one line per camera with
- * its status sentence. Never includes URLs, IPs, command lines, or tokens.
- */
-internal fun buildHealthReport(
-    health: ServerHealth,
-    cameraLabel: (String) -> String,
-    resolve: (UiText) -> String,
-    nowMillis: Long = System.currentTimeMillis(),
-    zone: ZoneId = ZoneId.systemDefault(),
-): String {
-    val lines = mutableListOf<String>()
-    lines += resolve(uiText(R.string.health_report_title))
-    health.service.version?.takeIf { it.isNotBlank() }?.let { version ->
-        lines += resolve(uiText(R.string.set_health_version, version))
-    }
-    val verdictText = resolve(verdictHeadlineText(health, cameraLabel, nowMillis, zone))
-    lines += resolve(uiText(R.string.health_report_verdict, verdictText))
-    verdictSublineText(health)?.let { subline ->
-        lines += resolve(subline)
-    }
-
-    if (health.verdict.issues.isNotEmpty()) {
-        lines += ""
-        lines += resolve(uiText(R.string.health_report_issues_heading))
-        health.verdict.issues.forEach { issue ->
-            val sentence = resolve(issueSentence(issue, cameraLabel, nowMillis, zone))
-            lines += resolve(uiText(R.string.health_report_bullet, sentence))
-        }
-    }
-
-    val sortedCameras = sortCamerasForHealth(health.cameras, cameraLabel)
-    if (sortedCameras.isNotEmpty()) {
-        lines += ""
-        lines += resolve(uiText(R.string.health_report_cameras_heading))
-        sortedCameras.forEach { camera ->
-            val summary = resolve(cameraSummaryLine(camera, nowMillis, zone))
-            lines += resolve(uiText(R.string.health_report_camera_line, cameraLabel(camera.name), summary))
-        }
-    }
-    return lines.joinToString("\n")
-}
-
 @Composable
-internal fun RestartingBanner(modifier: Modifier = Modifier) {
+internal fun RestartStatusBanner(state: RestartState, modifier: Modifier = Modifier) {
+    val title: String
+    val detail: String
+    val showProgress: Boolean
+    when (state) {
+        is RestartState.Restarting -> {
+            title = stringResource(R.string.health_restarting_title)
+            detail = stringResource(
+                if (state.uncertainReply) R.string.health_restarting_uncertain_detail else R.string.health_restarting_detail,
+            )
+            showProgress = true
+        }
+        RestartState.TimedOut -> {
+            title = stringResource(R.string.health_restart_timed_out_title)
+            detail = stringResource(R.string.health_restart_timed_out_detail)
+            showProgress = false
+        }
+        RestartState.DidNotRestart -> {
+            title = stringResource(R.string.health_restart_did_not_restart_title)
+            detail = stringResource(R.string.health_restart_did_not_restart_detail)
+            showProgress = false
+        }
+        else -> return
+    }
+
     Row(
         modifier
             .fillMaxWidth()
@@ -387,22 +473,23 @@ internal fun RestartingBanner(modifier: Modifier = Modifier) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        CircularProgressIndicator(
-            modifier = Modifier.size(22.dp),
-            strokeWidth = 2.5.dp,
-            color = Palette.AccentText,
-        )
+        if (showProgress) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(22.dp),
+                strokeWidth = 2.5.dp,
+                color = Palette.AccentText,
+            )
+        } else {
+            Icon(
+                Icons.Outlined.WarningAmber,
+                contentDescription = null,
+                tint = healthWarnColor(),
+                modifier = Modifier.size(22.dp),
+            )
+        }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                stringResource(R.string.health_restarting_title),
-                style = MaterialTheme.typography.titleSmall,
-                color = Palette.TextPrimary,
-            )
-            Text(
-                stringResource(R.string.health_restarting_detail),
-                style = MaterialTheme.typography.bodySmall,
-                color = Palette.TextSecondary,
-            )
+            Text(title, style = MaterialTheme.typography.titleSmall, color = Palette.TextPrimary)
+            Text(detail, style = MaterialTheme.typography.bodySmall, color = Palette.TextSecondary)
         }
     }
 }
@@ -413,12 +500,16 @@ internal fun HealthActionsSection(
     serverHost: String,
     hasSystemPage: Boolean,
     restartState: RestartState,
+    sessionKey: Any,
     onShareReport: () -> Unit,
     onOpenSystemPage: () -> Unit,
     onRestart: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var confirmRestart by rememberSaveable { mutableStateOf(false) }
+    var confirmRestart by rememberSaveable(sessionKey) { mutableStateOf(false) }
+    LaunchedEffect(canAdmin) {
+        if (!canAdmin) confirmRestart = false
+    }
 
     Column(modifier.padding(start = 12.dp, end = 12.dp, top = 20.dp)) {
         Group(stringResource(R.string.health_actions_section)) {
@@ -442,9 +533,16 @@ internal fun HealthActionsSection(
                 val busy = restartState is RestartState.Sending || restartState is RestartState.Restarting
                 val restartDetail = when (restartState) {
                     RestartState.Sending -> stringResource(R.string.health_restart_sending)
-                    RestartState.Restarting -> stringResource(R.string.health_restarting_title)
+                    is RestartState.Restarting -> stringResource(R.string.health_restarting_title)
+                    RestartState.TimedOut -> stringResource(R.string.health_restart_timed_out_title)
+                    RestartState.DidNotRestart -> stringResource(R.string.health_restart_did_not_restart_title)
                     is RestartState.Failed -> stringResource(R.string.health_restart_failed, restartState.message.resolve())
                     RestartState.Idle -> stringResource(R.string.health_restart_frigate_detail)
+                }
+                val detailColor = when (restartState) {
+                    is RestartState.Failed -> healthProblemColor()
+                    RestartState.TimedOut, RestartState.DidNotRestart -> healthWarnColor()
+                    else -> Palette.TextSecondary
                 }
                 HealthActionRow(
                     icon = Icons.Outlined.RestartAlt,
@@ -452,7 +550,7 @@ internal fun HealthActionsSection(
                     detail = restartDetail,
                     tint = if (busy) Palette.TextSecondary else Palette.Alert,
                     titleColor = if (busy) Palette.TextSecondary else Palette.Alert,
-                    detailColor = if (restartState is RestartState.Failed) healthProblemColor() else Palette.TextSecondary,
+                    detailColor = detailColor,
                     enabled = !busy,
                     onClick = { confirmRestart = true },
                 )
@@ -522,4 +620,6 @@ private fun HealthActionRow(
     }
 }
 
+/** Max age for showing a cached health verdict on passive entry points (Settings, Camera detail). */
+internal const val HEALTH_FRESH_MAX_AGE_MS = 2 * 60 * 1_000L
 private const val ACTION_CHEVRON_ALPHA = 0.42f

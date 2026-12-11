@@ -22,7 +22,6 @@ class HealthHistoryTest {
         assertEquals(HealthHistoryStatus.OK, history.status)
         assertTrue(history.isAvailable)
         assertEquals(HealthHistoryRange.TWENTY_FOUR_HOURS, history.range)
-        assertEquals(1765400000L, history.start)
         assertEquals(1800, history.cellSeconds)
         assertEquals(48, history.cpu.size)
         assertNull("Null cells stay null rather than becoming zero", history.cpu[13])
@@ -34,9 +33,6 @@ class HealthHistoryTest {
         assertEquals(48, coral.size)
         assertNull(coral[13])
         assertEquals(8.1, coral.first()!!, 0.0)
-        assertEquals(48, history.storageFreeMb.size)
-        assertEquals(102400.0, history.storageFreeMb.last()!!, 0.0)
-        assertTrue(history.hasAnySparkline(listOf("coral")))
     }
 
     @Test
@@ -65,7 +61,6 @@ class HealthHistoryTest {
         assertEquals(HealthHistoryRange.SEVEN_DAYS, partial.range)
         assertEquals(listOf(10.0, null, null, 20.5, 30.0), partial.cpu)
         assertTrue(partial.mem.isEmpty())
-        assertTrue(partial.storageFreeMb.isEmpty())
         assertEquals(setOf("cpu1"), partial.detectorInferenceMs.keys)
 
         val oversizedValues = (1..60).joinToString(",") { "$it.0" }
@@ -82,7 +77,6 @@ class HealthHistoryTest {
         )
         assertEquals(HealthHistoryStatus.DISABLED, disabled.status)
         assertFalse(disabled.isAvailable)
-        assertFalse(disabled.hasAnySparkline(listOf("coral")))
 
         val unavailable = parseHealthHistory("""{"status":"unavailable","range":"24h"}""")
         assertEquals(HealthHistoryStatus.UNAVAILABLE, unavailable.status)

@@ -56,9 +56,9 @@
     <string name="health_up_for">Up %1$s</string>
     <string name="health_just_started">Just started</string>
     <string name="health_meta_pair">%1$s · %2$s</string>
-    <plurals name="health_restarted_today">
-        <item quantity="one">Restarted once today</item>
-        <item quantity="other">Restarted %d times today</item>
+    <plurals name="health_system_restarts_last_day">
+        <item quantity="one">Restarted %d time in the last day</item>
+        <item quantity="other">Restarted %d times in the last day</item>
     </plurals>
     <string name="health_viewer_limited">Showing the cameras you can see. Some server details are admin only.</string>
     <string name="health_fallback_note">Showing basic health from this Frigate version.</string>
@@ -296,12 +296,13 @@
     <string name="health_version_update_combined">Frigate %1$s · %2$s</string>
 
     <!-- History sparklines and range switch (ui/Sparkline.kt). -->
+    <string name="health_history_section">History</string>
     <string name="health_history_range_1h">1h</string>
     <string name="health_history_range_24h">24h</string>
     <string name="health_history_range_7d">7d</string>
-    <string name="health_history_range_1h_desc">Last hour</string>
-    <string name="health_history_range_24h_desc">Last 24 hours</string>
-    <string name="health_history_range_7d_desc">Last 7 days</string>
+    <string name="health_history_range_1h_desc">History, last hour</string>
+    <string name="health_history_range_24h_desc">History, last 24 hours</string>
+    <string name="health_history_range_7d_desc">History, last 7 days</string>
     <plurals name="health_sparkline_range_hours">
         <item quantity="one">the last hour</item>
         <item quantity="other">the last %d hours</item>
@@ -319,8 +320,10 @@
         <item quantity="other">%1$s milliseconds</item>
     </plurals>
     <string name="health_sparkline_desc_range">%1$s over %2$s, %3$s to %4$s, now %5$s</string>
+    <string name="health_sparkline_desc_range_latest">%1$s over %2$s, %3$s to %4$s, latest %5$s</string>
+    <string name="health_sparkline_desc_range_ago">%1$s over %2$s, %3$s to %4$s, latest %5$s, %6$s ago</string>
 
-    <!-- Actions, restart flow, and report sharing (ui/HealthActions.kt). -->
+    <!-- Actions, restart flow, and report sharing (ui/HealthActions.kt, ui/HealthReport.kt). -->
     <string name="health_actions_section">Actions</string>
     <string name="health_share_report">Share report</string>
     <string name="health_share_report_detail">Plain-text summary without addresses or logins</string>
@@ -334,10 +337,23 @@
     <string name="health_restart_sending">Sending restart request…</string>
     <string name="health_restarting_title">Restarting Frigate</string>
     <string name="health_restarting_detail">Live view and recording will resume in about a minute.</string>
+    <string name="health_restarting_uncertain_detail">The connection closed while restarting. Waiting for Frigate to come back.</string>
+    <string name="health_restart_timed_out_title">Frigate has not come back yet</string>
+    <string name="health_restart_timed_out_detail">The server did not return within three minutes. Check the server or try again.</string>
+    <string name="health_restart_did_not_restart_title">Frigate did not restart</string>
+    <string name="health_restart_did_not_restart_detail">The server is still running the same session.</string>
     <string name="health_restart_failed">Could not restart Frigate: %1$s</string>
     <string name="health_server_fallback_name">this server</string>
     <string name="health_report_title">Frigate Server health</string>
+    <string name="health_report_generated">Generated: %1$s</string>
+    <string name="health_report_cached">Cached data (last updated %1$s)</string>
     <string name="health_report_verdict">Status: %1$s</string>
+    <string name="health_report_storage">Storage: %1$s</string>
+    <string name="health_report_detectors">Detectors: %1$s</string>
+    <string name="health_report_detector_item">%1$s (%2$s)</string>
+    <string name="health_report_system">System: %1$s</string>
+    <string name="health_report_cpu">CPU %1$d%%</string>
+    <string name="health_report_memory">Memory %1$d%%</string>
     <string name="health_report_issues_heading">Issues:</string>
     <string name="health_report_cameras_heading">Cameras:</string>
     <string name="health_report_bullet">- %1$s</string>

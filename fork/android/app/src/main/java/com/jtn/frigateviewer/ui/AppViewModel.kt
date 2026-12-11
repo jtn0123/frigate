@@ -138,6 +138,7 @@ class AppViewModel(
         sessionScope,
         onSessionLost = sessions::sessionLost,
         onManualRefresh = healthFallback::reset,
+        onFailure = { healthRestart.onHealthPollFailed() },
     ) { api ->
         api.health(
             cameraEnabled = configCameraEnabled,

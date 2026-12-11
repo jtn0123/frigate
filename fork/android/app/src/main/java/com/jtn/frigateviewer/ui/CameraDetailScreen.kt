@@ -328,7 +328,18 @@ private fun CameraActivity(vm: AppViewModel, session: Session, camera: Camera, i
     val pageLimit = vm.reviewStore.pageLimitNotice
     val now = LocalNow.current
     val latest = events.maxOfOrNull { it.startTime }
-    val healthNotice = cameraHealthNotice(vm.health.value, camera.name, clock())
+    LaunchedEffect(vm.session, session.api, camera.name) {
+        if (vm.session === session && !isHealthFresh(vm.health.status, clock())) {
+            vm.health.fetchOnce(session.api)
+        }
+    }
+    val healthNotice = cameraHealthNotice(
+        health = vm.health.value,
+        cameraName = camera.name,
+        cachedAt = vm.health.status.cachedAt,
+        updatedAt = vm.health.status.updatedAt,
+        nowMillis = clock(),
+    )
     LazyColumn(Modifier.fillMaxSize(), contentPadding = WindowInsets.navigationBars.asPaddingValues()) {
         if (healthNotice != null) {
             item {

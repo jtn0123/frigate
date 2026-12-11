@@ -52,22 +52,13 @@ enum class HealthHistoryStatus {
 data class HealthHistory(
     val status: HealthHistoryStatus,
     val range: HealthHistoryRange,
-    val start: Long? = null,
     val cellSeconds: Int? = null,
     val cpu: List<Double?> = emptyList(),
     val mem: List<Double?> = emptyList(),
     val detectorInferenceMs: Map<String, List<Double?>> = emptyMap(),
-    val storageFreeMb: List<Double?> = emptyList(),
 ) {
     val isAvailable: Boolean
         get() = status == HealthHistoryStatus.OK
-
-    /** True when at least one plotted series has enough non-null points to draw a sparkline. */
-    fun hasAnySparkline(detectorNames: Collection<String>): Boolean {
-        if (!isAvailable) return false
-        val hasSystem = cpu.hasEnoughPoints() || mem.hasEnoughPoints()
-        return hasSystem || detectorNames.any { name -> detectorInferenceMs[name].hasEnoughPoints() }
-    }
 
     companion object {
         const val MIN_SPARKLINE_POINTS = 3
@@ -121,7 +112,6 @@ fun parseHealthHistory(
     val series = root["series"] as? JsonObject
     val system = series?.get("system") as? JsonObject
     val detectors = series?.get("detectors") as? JsonObject
-    val storage = series?.get("storage") as? JsonObject
 
     val detectorSeries = buildMap {
         detectors?.forEach { (name, element) ->
@@ -134,17 +124,12 @@ fun parseHealthHistory(
     return HealthHistory(
         status = status,
         range = range,
-        start = root["start"].finiteDouble()?.toLong(),
         cellSeconds = root["cell_seconds"].finiteDouble()?.toInt(),
         cpu = system?.get("cpu").doubleSeries(),
         mem = system?.get("mem").doubleSeries(),
         detectorInferenceMs = detectorSeries,
-        storageFreeMb = storage?.get("free_mb").doubleSeries(),
     )
 }
-
-private fun List<Double?>?.hasEnoughPoints(): Boolean =
-    this != null && count { it != null && it.isFinite() } >= HealthHistory.MIN_SPARKLINE_POINTS
 
 private fun JsonElement?.doubleSeries(): List<Double?> {
     val array = this as? JsonArray ?: return emptyList()

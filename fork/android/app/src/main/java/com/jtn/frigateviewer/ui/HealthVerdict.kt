@@ -38,7 +38,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -155,14 +154,6 @@ internal fun VerdictCard(
                     )
                     if (subline != null) {
                         Text(subline, style = MaterialTheme.typography.bodyMedium, color = Palette.TextSecondary)
-                    }
-                    val restarts = health.service.restarts24h
-                    if (restarts != null && restarts > 0) {
-                        Text(
-                            pluralStringResource(R.plurals.health_restarted_today, restarts, restarts),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Palette.TextSecondary,
-                        )
                     }
                 }
                 if (singleCameraTarget != null) {
