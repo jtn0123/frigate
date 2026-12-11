@@ -7918,7 +7918,7 @@ paths:
         - App
       summary: App Health
       description: |-
-        **Access:** Admin role required.
+        **Access:** Any authenticated user.
 
         Return a compact, classified server health summary for Frigate Viewer.
 
@@ -7937,8 +7937,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/AppHealthResponse'
       security:
-        - frigateAdminAuth: []
-      x-required-role: admin
+        - frigateUserAuth: []
+      x-required-role: any
   /fork/camera_history:
     get:
       tags:

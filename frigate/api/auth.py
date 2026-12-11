@@ -128,6 +128,7 @@ def require_admin_by_default():
         "/exports",
         "/jobs/export",
         "/fork/app/config",
+        "/fork/app/health",
         "/fork/share",
         "/fork/sessions",
         "/fork/updates",
