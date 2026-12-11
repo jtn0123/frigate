@@ -178,7 +178,7 @@ def configured_retention_days(
 
 
 def compute_detector_baselines(
-    samples: Iterable[Mapping[str, Any]] | None,
+    samples: Iterable[Any] | None,
     resolution_seconds: int = 60,
 ) -> dict[str, float]:
     """Compute 7-day median inference_speed per detector from history samples.
@@ -1431,7 +1431,7 @@ def _build_recordings_storage(
     raw_disk: Any,
     *,
     retention_unmet: bool,
-    storage_usages: Mapping[str, Mapping[str, Any]] | None,
+    storage_usages: Mapping[str, Any] | None,
     days_configured: float | None,
     oldest_recording: float | None,
 ) -> dict[str, Any] | None:

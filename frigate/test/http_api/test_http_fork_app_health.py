@@ -17,6 +17,7 @@ from frigate.notices.registry import NoticeRegistry
 from frigate.test.http_api.base_http_test import AuthTestClient, BaseTestHttp
 
 VIEWER = {"remote-user": "viewer", "remote-role": "viewer"}
+LIMITED = {"remote-user": "reader", "remote-role": "limited"}
 
 
 def _make_stats(now: float) -> dict[str, Any]:
@@ -129,12 +130,18 @@ class TestHttpForkAppHealth(BaseTestHttp):
     def setUp(self):
         super().setUp([Event, Recordings, ReviewSegment, Notice, NoticeStats])
         self.now = time.time()
+        self.minimal_config["auth"] = {"roles": {"limited": ["front_door"]}}
         self.minimal_config["go2rtc"] = {
             "streams": {
                 "front_door": ["rtsp://user:secret@10.0.0.10:554/stream"],
                 "garage": ["rtsp://user:secret@10.0.0.11:554/stream"],
             }
         }
+        self.minimal_config["cameras"]["front_door"]["ffmpeg"]["inputs"][0]["roles"] = [
+            "detect",
+            "record",
+            "audio",
+        ]
         self.minimal_config["cameras"]["front_door"]["record"] = {
             "enabled": True,
             "continuous": {"days": 7},
@@ -158,11 +165,7 @@ class TestHttpForkAppHealth(BaseTestHttp):
             "detect": {"height": 1080, "width": 1920, "fps": 5},
         }
 
-        self.insert_mock_recording("rec-oldest", self.now - 86400, self.now - 86390)
-
         self.registry = NoticeRegistry()
-        self.registry.raise_notice("failed_login", scope="admin", params={})
-
         self.stats_mock = Mock(side_effect=lambda: _make_stats(self.now))
         self.camera_history_mock = Mock(
             return_value={
@@ -197,38 +200,13 @@ class TestHttpForkAppHealth(BaseTestHttp):
             }
         )
 
-        self.app = self.create_app(notice_registry=self.registry)
-        self.app.stats_emitter = SimpleNamespace(
-            get_latest_stats=self.stats_mock,
-            camera_history=SimpleNamespace(read=self.camera_history_mock),
-            recording_health=SimpleNamespace(read=self.recording_health_mock),
+        self.app = self.create_app(
+            notice_registry=self.registry, enforce_default_admin=True
         )
-        self.app.storage_maintainer = SimpleNamespace(
-            calculate_camera_usages=self.usages_mock
-        )
-        self.app.state.fork_go2rtc_state = Go2rtcStateReader(
-            fetch=lambda: GO2RTC_PAYLOAD
-        )
-        self.app.state.fork_camera_ping = {
-            "front_door": {
-                "reachable": True,
-                "ms": 4.2,
-                "loss": 0.0,
-                "method": "icmp",
-                "checked": self.now,
-            },
-            "garage": {
-                "reachable": False,
-                "ms": None,
-                "loss": 1.0,
-                "method": "icmp",
-                "checked": self.now,
-            },
-        }
-        self.cache_clock = [100.0]
-        self.app.state.fork_app_health_cache = AppHealthCache(
-            clock=lambda: self.cache_clock[0]
-        )
+        self.insert_mock_recording("rec-oldest", self.now - 86400, self.now - 86390)
+        self.registry.raise_notice("failed_login", scope="admin", params={})
+
+        self._attach_mocks(self.app)
         self.app.dependency_overrides[get_allowed_cameras_for_filter] = lambda: [
             "front_door"
         ]
@@ -261,10 +239,73 @@ class TestHttpForkAppHealth(BaseTestHttp):
         self.addCleanup(patch_updates.stop)
         self.addCleanup(patch_history.stop)
 
+    def _attach_mocks(self, app):
+        app.stats_emitter = SimpleNamespace(
+            get_latest_stats=self.stats_mock,
+            camera_history=SimpleNamespace(read=self.camera_history_mock),
+            recording_health=SimpleNamespace(read=self.recording_health_mock),
+        )
+        app.storage_maintainer = SimpleNamespace(
+            calculate_camera_usages=self.usages_mock
+        )
+        app.state.fork_go2rtc_state = Go2rtcStateReader(fetch=lambda: GO2RTC_PAYLOAD)
+        app.state.fork_camera_ping = {
+            "front_door": {
+                "reachable": True,
+                "ms": 4.2,
+                "loss": 0.0,
+                "method": "icmp",
+                "checked": self.now,
+            },
+            "garage": {
+                "reachable": False,
+                "ms": None,
+                "loss": 1.0,
+                "method": "icmp",
+                "checked": self.now,
+            },
+        }
+        self.cache_clock = [100.0]
+        app.state.fork_app_health_cache = AppHealthCache(
+            clock=lambda: self.cache_clock[0]
+        )
+
     def test_anonymous_requires_authentication(self):
         with TestClient(self.app) as client:
             response = client.get("/fork/app/health")
         self.assertEqual(response.status_code, 401)
+
+    def test_viewer_with_real_auth_middleware_gets_200(self):
+        # Exercises the real require_admin_by_default middleware and real auth
+        # dependencies without overrides; fails with 403 if /fork/app/health is
+        # missing from EXEMPT_PATHS in frigate/api/auth.py.
+        self.app.dependency_overrides.clear()
+
+        with TestClient(self.app) as client:
+            anon = client.get("/fork/app/health")
+            self.assertEqual(anon.status_code, 401)
+
+            viewer = client.get("/fork/app/health", headers=VIEWER)
+            self.assertEqual(viewer.status_code, 200)
+            viewer_parsed = AppHealthResponse.model_validate(viewer.json())
+            self.assertEqual(viewer_parsed.role, "viewer")
+            self.assertTrue(viewer_parsed.limited)
+            self.assertEqual(
+                set(viewer_parsed.cameras), {"front_door", "garage", "porch"}
+            )
+            self.assertIsNone(viewer_parsed.system.processes)
+            self.assertIsNone(viewer_parsed.cameras["front_door"].cpu_percent)
+            self.assertNotIn(
+                "failed_login", [i.code for i in viewer_parsed.verdict.issues]
+            )
+
+            limited = client.get("/fork/app/health", headers=LIMITED)
+            self.assertEqual(limited.status_code, 200)
+            limited_parsed = AppHealthResponse.model_validate(limited.json())
+            self.assertEqual(limited_parsed.role, "viewer")
+            self.assertTrue(limited_parsed.limited)
+            self.assertEqual(set(limited_parsed.cameras), {"front_door"})
+            self.assertEqual(limited_parsed.verdict.status, "ok")
 
     def test_admin_gets_full_unredacted_summary(self):
         with AuthTestClient(self.app) as client:
@@ -328,30 +369,34 @@ class TestHttpForkAppHealth(BaseTestHttp):
 
     def test_cache_is_5s_and_keyed_per_role_class(self):
         with AuthTestClient(self.app) as client:
+            # Lifespan startup can read stats in the background; count only
+            # fetches made by /fork/app/health.
+            self.stats_mock.reset_mock()
             first_admin = client.get("/fork/app/health").json()
             second_admin = client.get("/fork/app/health").json()
             first_viewer = client.get("/fork/app/health", headers=VIEWER).json()
             second_viewer = client.get("/fork/app/health", headers=VIEWER).json()
 
-        self.assertEqual(first_admin["generated"], second_admin["generated"])
-        self.assertEqual(first_viewer["generated"], second_viewer["generated"])
-        # One fetch for admin class, one for viewer class.
-        self.assertEqual(self.stats_mock.call_count, 2)
+            self.assertEqual(first_admin["generated"], second_admin["generated"])
+            self.assertEqual(first_viewer["generated"], second_viewer["generated"])
+            # One fetch for admin class, one for viewer class.
+            self.assertEqual(self.stats_mock.call_count, 2)
+            self.assertEqual(self.camera_history_mock.call_count, 2)
 
-        # Different viewer camera set gets its own cache key.
-        self.app.dependency_overrides[get_allowed_cameras_for_filter] = lambda: [
-            "front_door",
-            "porch",
-        ]
-        with AuthTestClient(self.app) as client:
+            # Different viewer camera set gets its own cache key.
+            self.app.dependency_overrides[get_allowed_cameras_for_filter] = lambda: [
+                "front_door",
+                "porch",
+            ]
             client.get("/fork/app/health", headers=VIEWER)
-        self.assertEqual(self.stats_mock.call_count, 3)
+            self.assertEqual(self.stats_mock.call_count, 3)
+            self.assertEqual(self.camera_history_mock.call_count, 3)
 
-        # Advancing clock past 5s expires admin cache.
-        self.cache_clock[0] += 5.1
-        with AuthTestClient(self.app) as client:
+            # Advancing clock past 5s expires admin cache.
+            self.cache_clock[0] += 5.1
             client.get("/fork/app/health")
-        self.assertEqual(self.stats_mock.call_count, 4)
+            self.assertEqual(self.stats_mock.call_count, 4)
+            self.assertEqual(self.camera_history_mock.call_count, 4)
 
     def test_failing_readers_return_200_and_report_unavailable(self):
         self.camera_history_mock.side_effect = RuntimeError("corrupt file")
@@ -400,11 +445,8 @@ class TestHttpForkAppHealth(BaseTestHttp):
             "version_check": False,
             "stats": {"history": {"enabled": False}},
         }
-        app = self.create_app(notice_registry=self.registry)
-        app.stats_emitter = self.app.stats_emitter
-        app.storage_maintainer = self.app.storage_maintainer
-        app.state.fork_go2rtc_state = self.app.state.fork_go2rtc_state
-        app.state.fork_camera_ping = self.app.state.fork_camera_ping
+        app = self.create_app(notice_registry=self.registry, enforce_default_admin=True)
+        self._attach_mocks(app)
 
         with AuthTestClient(app) as client:
             response = client.get("/fork/app/health")
