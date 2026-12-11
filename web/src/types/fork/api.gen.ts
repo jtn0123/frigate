@@ -4334,6 +4334,36 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/fork/app/health/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * App Health History
+         * @description **Access:** Any authenticated user.
+         *
+         *     Return bucketed system, detector, and storage history for Frigate Viewer.
+         *
+         *     Args:
+         *         request: Incoming request carrying the Frigate app state and config.
+         *         window: Requested history window (`1h`, `24h`, or `7d`, default `24h`).
+         *
+         *     Returns:
+         *         Bucketed history series with at most 48 points per series and null for
+         *         cells without data.
+         */
+        get: operations["app_health_history_fork_app_health_history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/fork/camera_history": {
         parameters: {
             query?: never;
@@ -5003,6 +5033,53 @@ export interface components {
             skip_save: boolean;
             /** Replace Paths */
             replace_paths?: string[];
+        };
+        /**
+         * AppHealthHistoryResponse
+         * @description Compact server health history series for Frigate Viewer sparklines.
+         */
+        AppHealthHistoryResponse: {
+            /**
+             * Status
+             * @description History availability state
+             * @enum {string}
+             */
+            status: "ok" | "disabled" | "unavailable";
+            /**
+             * Range
+             * @description Requested history range
+             * @enum {string}
+             */
+            range: "1h" | "24h" | "7d";
+            /**
+             * Start
+             * @description Unix epoch seconds at the start of the first cell
+             */
+            start: number;
+            /**
+             * Cell Seconds
+             * @description Duration of each bucket cell in seconds
+             */
+            cell_seconds: number;
+            /** @description Metric series aligned to start + i * cell_seconds */
+            series: components["schemas"]["AppHealthHistorySeries"];
+        };
+        /**
+         * AppHealthHistorySeries
+         * @description Bucketed history series for mobile health sparklines.
+         */
+        AppHealthHistorySeries: {
+            /** @description Whole-system CPU and memory series */
+            system: components["schemas"]["SystemHistorySeries"];
+            /**
+             * Detectors
+             * @description Per-detector inference latency series keyed by detector name
+             */
+            detectors: {
+                [key: string]: components["schemas"]["DetectorHistorySeries"];
+            };
+            /** @description Recordings volume free space series */
+            storage: components["schemas"]["StorageHistorySeries"];
         };
         /**
          * AppHealthResponse
@@ -6129,6 +6206,17 @@ export interface components {
             temperature?: number | null;
         };
         /**
+         * DetectorHistorySeries
+         * @description Per-detector inference latency series (null for empty cells).
+         */
+        DetectorHistorySeries: {
+            /**
+             * Inference Ms
+             * @description Average inference time in milliseconds per cell, null when no data
+             */
+            inference_ms: (number | null)[];
+        };
+        /**
          * DisagreementModel
          * @description One event where the trained model and the description disagreed.
          */
@@ -7051,6 +7139,11 @@ export interface components {
              * @description Threshold that was crossed, when applicable
              */
             limit?: number | string | null;
+            /**
+             * Notice Id
+             * @description Backing notice id for POST /api/notices/acknowledge when this issue came from a notice
+             */
+            notice_id?: string | null;
         };
         /**
          * HealthVerdict
@@ -8233,6 +8326,17 @@ export interface components {
             shm?: components["schemas"]["ShmStorageHealth"] | null;
         };
         /**
+         * StorageHistorySeries
+         * @description Recordings mount free space series (null for empty cells).
+         */
+        StorageHistorySeries: {
+            /**
+             * Free Mb
+             * @description Recordings volume free space in MB per cell, null when no data
+             */
+            free_mb: (number | null)[];
+        };
+        /**
          * StreamDiagnosticsResponse
          * @description Available stream probe measurements.
          */
@@ -8426,6 +8530,22 @@ export interface components {
             } | null;
             /** @description go2rtc availability, null when reader failed */
             go2rtc?: components["schemas"]["Go2rtcHealth"] | null;
+        };
+        /**
+         * SystemHistorySeries
+         * @description Whole-system CPU and memory percentage series (null for empty cells).
+         */
+        SystemHistorySeries: {
+            /**
+             * Cpu
+             * @description Whole-system CPU percent per cell, null when no data
+             */
+            cpu: (number | null)[];
+            /**
+             * Mem
+             * @description Whole-system memory percent per cell, null when no data
+             */
+            mem: (number | null)[];
         };
         /**
          * ToolExecuteRequest
@@ -14857,6 +14977,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AppHealthResponse"];
+                };
+            };
+        };
+    };
+    app_health_history_fork_app_health_history_get: {
+        parameters: {
+            query?: {
+                /** @description History window: 1h, 24h, or 7d */
+                range?: "1h" | "24h" | "7d";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppHealthHistoryResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

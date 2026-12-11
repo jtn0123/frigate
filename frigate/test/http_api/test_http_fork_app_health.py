@@ -2,6 +2,8 @@
 
 import asyncio
 import time
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock, patch
@@ -10,11 +12,19 @@ from fastapi.testclient import TestClient
 from peewee import fn
 
 from frigate.api.auth import get_allowed_cameras_for_filter
-from frigate.api.defs.response.fork_app_health_response import AppHealthResponse
-from frigate.api.fork_app_health import app_health
+from frigate.api.defs.response.fork_app_health_response import (
+    AppHealthHistoryResponse,
+    AppHealthResponse,
+)
+from frigate.api.fork_app_health import app_health, app_health_history
 from frigate.const import RECORD_DIR
-from frigate.fork.app_health import AppHealthCache, SlowReaderCache
+from frigate.fork.app_health import (
+    AppHealthCache,
+    AppHealthHistoryCache,
+    SlowReaderCache,
+)
 from frigate.fork.go2rtc_state import Go2rtcStateReader
+from frigate.fork.start_log import read_restarts_24h, record_start
 from frigate.fork.updates import CHECK_INTERVAL_SECONDS, ForkUpdateChecker
 from frigate.models import Event, Notice, NoticeStats, Recordings, ReviewSegment
 from frigate.notices.registry import NoticeRegistry
@@ -233,6 +243,10 @@ class TestHttpForkAppHealth(BaseTestHttp):
             for i in range(5)
         ]
         self.read_history_mock = Mock(return_value=(history_samples, 900))
+        self.temp_dir = TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        self.start_log_path = Path(self.temp_dir.name) / ".start_log.json"
+
         patch_updates = patch(
             "frigate.api.fork_app_health.get_checker", return_value=self.checker_mock
         )
@@ -240,10 +254,16 @@ class TestHttpForkAppHealth(BaseTestHttp):
             "frigate.api.fork_app_health.read_history",
             side_effect=self.read_history_mock,
         )
+        patch_start_log = patch(
+            "frigate.api.fork_app_health.read_restarts_24h",
+            side_effect=lambda: read_restarts_24h(self.start_log_path, now=self.now),
+        )
         patch_updates.start()
         patch_history.start()
+        patch_start_log.start()
         self.addCleanup(patch_updates.stop)
         self.addCleanup(patch_history.stop)
+        self.addCleanup(patch_start_log.stop)
 
     def _attach_mocks(self, app):
         app.stats_emitter = SimpleNamespace(
@@ -278,6 +298,10 @@ class TestHttpForkAppHealth(BaseTestHttp):
         self.slow_cache_clock = [100.0]
         app.state.fork_app_health_slow_cache = SlowReaderCache(
             clock=lambda: self.slow_cache_clock[0]
+        )
+        self.history_cache_clock = [100.0]
+        app.state.fork_app_health_history_cache = AppHealthHistoryCache(
+            clock=lambda: self.history_cache_clock[0]
         )
 
     def test_anonymous_requires_authentication(self):
@@ -701,3 +725,185 @@ class TestHttpForkAppHealth(BaseTestHttp):
         self.assertIsNone(parsed.service.update)
         self.assertIsNone(parsed.detectors["cpu"].baseline_ms)
         self.assertEqual(parsed.unavailable, [])
+
+    def test_restarts_24h_populated_and_corrupt_start_log_isolated(self):
+        record_start(self.start_log_path, now=self.now - 3 * 86400)
+        record_start(self.start_log_path, now=self.now - 7200)
+        record_start(self.start_log_path, now=self.now - 600)
+
+        with AuthTestClient(self.app) as client:
+            response = client.get("/fork/app/health")
+        self.assertEqual(response.status_code, 200)
+        parsed = AppHealthResponse.model_validate(response.json())
+        self.assertEqual(parsed.service.restarts_24h, 2)
+        self.assertEqual(parsed.unavailable, [])
+
+        # Corrupt start log nulls only service.restarts_24h and marks start_log unavailable.
+        self.start_log_path.write_text("{broken", encoding="utf-8")
+        self.cache_clock[0] += 6.0
+        with AuthTestClient(self.app) as client:
+            degraded = client.get("/fork/app/health")
+        self.assertEqual(degraded.status_code, 200)
+        degraded_parsed = AppHealthResponse.model_validate(degraded.json())
+        self.assertIsNone(degraded_parsed.service.restarts_24h)
+        self.assertEqual(degraded_parsed.unavailable, ["start_log"])
+        self.assertIsNotNone(degraded_parsed.system.cpu_percent)
+
+    def test_notice_id_present_and_acknowledgable(self):
+        self.registry.raise_notice("detector_stuck", scope="cpu", params={})
+        with AuthTestClient(self.app) as client:
+            admin_resp = client.get("/fork/app/health")
+            viewer_resp = client.get("/fork/app/health", headers=VIEWER)
+
+            admin_parsed = AppHealthResponse.model_validate(admin_resp.json())
+            viewer_parsed = AppHealthResponse.model_validate(viewer_resp.json())
+
+            admin_by_code = {i.code: i for i in admin_parsed.verdict.issues}
+            self.assertEqual(
+                admin_by_code["failed_login"].notice_id, "failed_login:admin"
+            )
+            self.assertEqual(
+                admin_by_code["detector_stuck"].notice_id, "detector_stuck:cpu"
+            )
+            self.assertIsNone(admin_by_code["offline"].notice_id)
+
+            viewer_by_code = {i.code: i for i in viewer_parsed.verdict.issues}
+            self.assertNotIn("failed_login", viewer_by_code)
+            self.assertEqual(
+                viewer_by_code["detector_stuck"].notice_id, "detector_stuck:cpu"
+            )
+
+            # Confirm POST /notices/acknowledge accepts the returned notice_id.
+            ack = client.post(
+                "/notices/acknowledge",
+                json={"id": admin_by_code["detector_stuck"].notice_id},
+            )
+            self.assertEqual(ack.status_code, 200)
+            self.assertTrue(ack.json()["success"])
+
+    def test_history_auth_ranges_and_no_camera_leak(self):
+        self.app.dependency_overrides.clear()
+        history_samples = [
+            {
+                "service": {"last_updated": self.now - 3600},
+                "detectors": {"cpu": {"inference_speed": 14.0}},
+            },
+            {
+                "service": {"last_updated": self.now - 1800},
+                "system": {"cpu": 22.5, "mem": 48.0},
+                "storage": {"free_mb": 550_000.5},
+                "detectors": {"cpu": {"inference_speed": 15.5}},
+            },
+        ]
+        self.read_history_mock.return_value = (history_samples, 1800)
+
+        with TestClient(self.app) as client:
+            self.assertEqual(client.get("/fork/app/health/history").status_code, 401)
+
+            admin = client.get(
+                "/fork/app/health/history",
+                headers={"remote-user": "admin", "remote-role": "admin"},
+            )
+            viewer = client.get("/fork/app/health/history", headers=VIEWER)
+            limited = client.get("/fork/app/health/history", headers=LIMITED)
+
+            self.assertEqual(admin.status_code, 200)
+            self.assertEqual(viewer.status_code, 200)
+            self.assertEqual(limited.status_code, 200)
+
+            admin_body = admin.json()
+            self.assertEqual(admin_body, viewer.json())
+            self.assertEqual(admin_body, limited.json())
+            # No camera names appear in history response.
+            self.assertNotIn("front_door", viewer.text)
+            self.assertNotIn("garage", viewer.text)
+
+            parsed = AppHealthHistoryResponse.model_validate(admin_body)
+            self.assertEqual(parsed.status, "ok")
+            self.assertEqual(parsed.range, "24h")
+            self.assertEqual(parsed.cell_seconds, 1800)
+            self.assertEqual(len(parsed.series.system.cpu), 48)
+            self.assertEqual(len(parsed.series.detectors["cpu"].inference_ms), 48)
+            self.assertIn(22.5, parsed.series.system.cpu)
+            self.assertIn(48.0, parsed.series.system.mem)
+            self.assertIn(550_000.5, parsed.series.storage.free_mb)
+            self.assertIn(None, parsed.series.system.cpu)
+
+            # 1h and 7d ranges validate; invalid range returns 422.
+            r_1h = client.get("/fork/app/health/history?range=1h", headers=VIEWER)
+            self.assertEqual(r_1h.status_code, 200)
+            p_1h = AppHealthHistoryResponse.model_validate(r_1h.json())
+            self.assertEqual(p_1h.cell_seconds, 120)
+            self.assertEqual(len(p_1h.series.system.cpu), 30)
+
+            r_7d = client.get("/fork/app/health/history?range=7d", headers=VIEWER)
+            self.assertEqual(r_7d.status_code, 200)
+            p_7d = AppHealthHistoryResponse.model_validate(r_7d.json())
+            self.assertEqual(p_7d.cell_seconds, 14400)
+            self.assertEqual(len(p_7d.series.system.cpu), 42)
+
+            bad = client.get("/fork/app/health/history?range=30d", headers=VIEWER)
+            self.assertEqual(bad.status_code, 422)
+
+    def test_history_disabled_and_unavailable_status(self):
+        self.minimal_config["telemetry"] = {"stats": {"history": {"enabled": False}}}
+        disabled_app = self.create_app(
+            notice_registry=self.registry, enforce_default_admin=True
+        )
+        self._attach_mocks(disabled_app)
+        with AuthTestClient(disabled_app) as client:
+            resp = client.get("/fork/app/health/history?range=1h")
+        self.assertEqual(resp.status_code, 200)
+        parsed = AppHealthHistoryResponse.model_validate(resp.json())
+        self.assertEqual(parsed.status, "disabled")
+        self.assertEqual(parsed.series.system.cpu, [])
+        self.assertEqual(parsed.series.detectors, {})
+        self.assertEqual(parsed.series.storage.free_mb, [])
+
+        # Reader error returns status="unavailable", never 500.
+        self.read_history_mock.side_effect = OSError("sqlite locked")
+        with AuthTestClient(self.app) as client:
+            err_resp = client.get("/fork/app/health/history?range=24h")
+        self.assertEqual(err_resp.status_code, 200)
+        err_parsed = AppHealthHistoryResponse.model_validate(err_resp.json())
+        self.assertEqual(err_parsed.status, "unavailable")
+        self.assertEqual(err_parsed.series.system.cpu, [])
+        self.assertEqual(err_parsed.series.detectors, {})
+
+    def test_history_cache_5s_per_range_and_single_flight(self):
+        self.read_history_mock.reset_mock()
+        with AuthTestClient(self.app) as client:
+            r1 = client.get("/fork/app/health/history?range=24h")
+            r2 = client.get("/fork/app/health/history?range=24h", headers=VIEWER)
+            r3 = client.get("/fork/app/health/history?range=1h", headers=VIEWER)
+            self.assertEqual(r1.status_code, 200)
+            self.assertEqual(r2.status_code, 200)
+            self.assertEqual(r3.status_code, 200)
+            # Admin + viewer hit same 24h cache entry; 1h gets its own entry.
+            self.assertEqual(self.read_history_mock.call_count, 2)
+
+            self.history_cache_clock[0] += 5.1
+            client.get("/fork/app/health/history?range=24h")
+            self.assertEqual(self.read_history_mock.call_count, 3)
+
+        # Single-flight lock deduplicates concurrent misses on the same range.
+        self.history_cache_clock[0] += 5.1
+        slow_calls = [0]
+
+        def slow_read(_window: int, _points: int) -> tuple[list[dict[str, Any]], int]:
+            slow_calls[0] += 1
+            time.sleep(0.05)
+            return ([], 14400)
+
+        fake_request = SimpleNamespace(app=self.app)
+        with patch("frigate.api.fork_app_health.read_history", side_effect=slow_read):
+
+            async def run_two():
+                return await asyncio.gather(
+                    app_health_history(fake_request, "7d"),
+                    app_health_history(fake_request, "7d"),
+                )
+
+            first, second = asyncio.run(run_two())
+        self.assertEqual(first, second)
+        self.assertEqual(slow_calls[0], 1)

@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from frigate.const import CONFIG_DIR
+from frigate.const import CONFIG_DIR, RECORD_DIR
 
 HISTORY_PATH = Path(CONFIG_DIR) / "system-metrics-history.sqlite"
 
@@ -126,7 +126,47 @@ def select_metrics(stats: dict[str, Any], keys: tuple[str, ...] = HISTORY_KEYS) 
                 if value.get(child) is not None
             }
 
+    if keys == HISTORY_KEYS:
+        selected.update(extract_derived_metrics(stats))
+
     return selected
+
+
+def extract_derived_metrics(stats: dict[str, Any]) -> dict[str, Any]:
+    """Derive whole-system CPU/mem percent and recordings free MB from a snapshot.
+
+    Reads `cpu_usages["frigate.full_system"]` without copying `cpu_usages` or
+    any process command lines into stored history, and reads recordings free
+    space from `service.storage[RECORD_DIR]`. Missing fields are omitted so
+    callers distinguish absent data from zero.
+    """
+    derived: dict[str, Any] = {}
+
+    cpu_usages = stats.get("cpu_usages")
+    if isinstance(cpu_usages, dict):
+        full_system = cpu_usages.get("frigate.full_system")
+        if isinstance(full_system, dict):
+            sys_entry: dict[str, float] = {}
+            cpu = measurement(full_system.get("cpu"))
+            mem = measurement(full_system.get("mem"))
+            if cpu is not None:
+                sys_entry["cpu"] = round(cpu.value, 2)
+            if mem is not None:
+                sys_entry["mem"] = round(mem.value, 2)
+            if sys_entry:
+                derived["system"] = sys_entry
+
+    service = stats.get("service")
+    if isinstance(service, dict):
+        storage = service.get("storage")
+        if isinstance(storage, dict):
+            recordings = storage.get(RECORD_DIR)
+            if isinstance(recordings, dict):
+                free = measurement(recordings.get("free"))
+                if free is not None:
+                    derived["storage"] = {"free_mb": round(free.value, 1)}
+
+    return derived
 
 
 @dataclass(frozen=True)

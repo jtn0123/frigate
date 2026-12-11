@@ -38,6 +38,8 @@ BASELINE_MIN_SECONDS = 3600
 MAX_ISSUES = 20
 CACHE_SECONDS = 5.0
 SLOW_CACHE_SECONDS = 60.0
+HISTORY_CACHE_SECONDS = CACHE_SECONDS
+HISTORY_MAX_POINTS = 48
 MAX_CACHE_ENTRIES = 64
 MAX_STREAM_CODECS = 6
 DEFAULT_RECORD_DIR = "/media/frigate/recordings"
@@ -47,6 +49,16 @@ VerdictStatus = Literal["ok", "warning", "problem", "starting", "unknown"]
 CameraStatus = Literal["ok", "warning", "problem", "starting", "disabled", "unknown"]
 DetectorStatus = Literal["ok", "warning", "problem", "starting", "unknown"]
 IssueSeverity = Literal["problem", "warning"]
+HistoryRange = Literal["1h", "24h", "7d"]
+HistoryStatus = Literal["ok", "disabled", "unavailable"]
+
+# (window_seconds, cell_seconds) aligned to system_history.BUCKET_LADDER:
+# 1h -> 30 cells of 120 s, 24h -> 48 cells of 1800 s, 7d -> 42 cells of 14400 s.
+HISTORY_RANGES: dict[HistoryRange, tuple[int, int]] = {
+    "1h": (3600, 120),
+    "24h": (86400, 1800),
+    "7d": (604800, 14400),
+}
 
 _CAMERA_STATUS_ORDER: dict[str, int] = {
     "problem": 0,
@@ -142,6 +154,7 @@ def make_issue(
     since: float | None = None,
     value: float | int | str | None = None,
     limit: float | int | str | None = None,
+    notice_id: str | None = None,
 ) -> dict[str, Any]:
     """Construct one issue dictionary matching the S1 contract."""
     return {
@@ -152,6 +165,7 @@ def make_issue(
         "since": since,
         "value": value,
         "limit": limit,
+        "notice_id": notice_id,
     }
 
 
@@ -448,6 +462,7 @@ def classify_detector(
     stuck_since: float | None,
     has_stuck_notice: bool,
     uptime_seconds: float | None,
+    stuck_notice_id: str | None = None,
 ) -> tuple[DetectorStatus, list[dict[str, Any]]]:
     """Classify one detector's health state and issues."""
     issues: list[dict[str, Any]] = []
@@ -461,6 +476,7 @@ def classify_detector(
                 kind="detector",
                 scope=name,
                 since=stuck_since,
+                notice_id=stuck_notice_id,
             )
         )
 
@@ -719,6 +735,7 @@ def build_app_health(
     detector_types: Mapping[str, str] | None = None,
     days_configured: float | None = None,
     oldest_recording: float | None = None,
+    service_restarts_24h: int | None = None,
     version_fallback: str | None = None,
     record_dir: str = DEFAULT_RECORD_DIR,
     unavailable: Iterable[str] = (),
@@ -762,8 +779,7 @@ def build_app_health(
         "uptime_seconds": uptime_seconds,
         "version": version,
         "update": update_block,
-        # S4 (PR 3a) will populate Frigate process restart counts.
-        "restarts_24h": None,
+        "restarts_24h": service_restarts_24h,
     }
 
     issues: list[dict[str, Any]] = []
@@ -785,12 +801,15 @@ def build_app_health(
     active_notices = (
         [n for n in notices if isinstance(n, Mapping)] if notices is not None else []
     )
-    stuck_detectors: dict[str, float | None] = {}
+    stuck_detectors: dict[str, tuple[float | None, str | None]] = {}
     for notice in active_notices:
         if notice.get("kind") == "detector_stuck":
             scope = _string_or_none(notice.get("scope"))
             if scope:
-                stuck_detectors[scope] = parse_float(notice.get("first_seen"))
+                stuck_detectors[scope] = (
+                    parse_float(notice.get("first_seen")),
+                    _string_or_none(notice.get("id")),
+                )
 
     # Cameras: build from all non-replay cameras, then filter for viewers.
     raw_cams = stats_map.get("cameras") if stats_map is not None else None
@@ -1005,7 +1024,8 @@ def build_app_health(
                 if inference_ms is not None and detector_count > 0
                 else None
             )
-            has_stuck = name_str in stuck_detectors
+            stuck_info = stuck_detectors.get(name_str)
+            has_stuck = stuck_info is not None
             if has_stuck:
                 seen_stuck.add(name_str)
 
@@ -1014,9 +1034,10 @@ def build_app_health(
                 inference_ms=inference_ms,
                 baseline_ms=baseline_ms,
                 load_percent=load_percent,
-                stuck_since=stuck_detectors.get(name_str),
+                stuck_since=stuck_info[0] if stuck_info is not None else None,
                 has_stuck_notice=has_stuck,
                 uptime_seconds=uptime_seconds,
+                stuck_notice_id=stuck_info[1] if stuck_info is not None else None,
             )
             issues.extend(det_issues)
 
@@ -1032,7 +1053,7 @@ def build_app_health(
                 "temperature": parse_float(det_entry.get("temperature")),
             }
 
-        for det_name, since in stuck_detectors.items():
+        for det_name, (since, stuck_id) in stuck_detectors.items():
             if det_name not in seen_stuck:
                 issues.append(
                     make_issue(
@@ -1041,10 +1062,11 @@ def build_app_health(
                         kind="detector",
                         scope=det_name,
                         since=since,
+                        notice_id=stuck_id,
                     )
                 )
     else:
-        for det_name, since in stuck_detectors.items():
+        for det_name, (since, stuck_id) in stuck_detectors.items():
             issues.append(
                 make_issue(
                     code="detector_stuck",
@@ -1052,6 +1074,7 @@ def build_app_health(
                     kind="detector",
                     scope=det_name,
                     since=since,
+                    notice_id=stuck_id,
                 )
             )
 
@@ -1149,6 +1172,7 @@ def build_app_health(
                 scope=scope,
                 since=parse_float(notice.get("first_seen")),
                 value=parse_int(notice.get("count")),
+                notice_id=_string_or_none(notice.get("id")),
             )
         )
 
@@ -1280,6 +1304,155 @@ class SlowReaderCache:
         now = self._clock()
         with self._lock:
             self._entries[name] = (now, value)
+
+    def clear(self) -> None:
+        """Remove all cached entries."""
+        with self._lock:
+            self._entries.clear()
+
+
+def build_app_health_history(
+    range_key: HistoryRange,
+    *,
+    now: float,
+    samples: Iterable[Any] | None = None,
+    status: HistoryStatus = "ok",
+) -> dict[str, Any]:
+    """Bucket system history samples into at most 48 cells for one range.
+
+    Cells without data and rows written before derived system or storage fields
+    existed yield None rather than zero. Disabled and unavailable responses
+    carry empty series.
+    """
+    window_seconds, cell_seconds = HISTORY_RANGES[range_key]
+    cell_count = min(HISTORY_MAX_POINTS, window_seconds // cell_seconds)
+    end_bucket = int(now // cell_seconds)
+    start_bucket = end_bucket - cell_count + 1
+    start = start_bucket * cell_seconds
+
+    if status != "ok":
+        return {
+            "status": status,
+            "range": range_key,
+            "start": start,
+            "cell_seconds": cell_seconds,
+            "series": {
+                "system": {"cpu": [], "mem": []},
+                "detectors": {},
+                "storage": {"free_mb": []},
+            },
+        }
+
+    cpu_cells: list[list[float]] = [[] for _ in range(cell_count)]
+    mem_cells: list[list[float]] = [[] for _ in range(cell_count)]
+    free_cells: list[list[float]] = [[] for _ in range(cell_count)]
+    detector_cells: dict[str, list[list[float]]] = {}
+
+    for sample in samples or ():
+        if not isinstance(sample, Mapping):
+            continue
+        service = sample.get("service")
+        ts = (
+            parse_float(service.get("last_updated"))
+            if isinstance(service, Mapping)
+            else None
+        )
+        if ts is None:
+            continue
+        idx = int(ts // cell_seconds) - start_bucket
+        if idx < 0 or idx >= cell_count:
+            continue
+
+        system = sample.get("system")
+        if isinstance(system, Mapping):
+            cpu = parse_float(system.get("cpu"))
+            if cpu is not None and cpu >= 0.0:
+                cpu_cells[idx].append(cpu)
+            mem = parse_float(system.get("mem"))
+            if mem is not None and mem >= 0.0:
+                mem_cells[idx].append(mem)
+
+        storage = sample.get("storage")
+        if isinstance(storage, Mapping):
+            free_mb = parse_float(storage.get("free_mb"))
+            if free_mb is not None and free_mb >= 0.0:
+                free_cells[idx].append(free_mb)
+
+        detectors = sample.get("detectors")
+        if isinstance(detectors, Mapping):
+            for det_name, entry in detectors.items():
+                if not isinstance(entry, Mapping):
+                    continue
+                speed = parse_float(entry.get("inference_speed"))
+                if speed is None or speed < 0.0:
+                    continue
+                name_str = str(det_name)
+                cells = detector_cells.get(name_str)
+                if cells is None:
+                    cells = [[] for _ in range(cell_count)]
+                    detector_cells[name_str] = cells
+                cells[idx].append(speed)
+
+    def _average(buckets: list[list[float]], digits: int) -> list[float | None]:
+        return [
+            round(math.fsum(vals) / len(vals), digits) if vals else None
+            for vals in buckets
+        ]
+
+    detector_series = {
+        name: {"inference_ms": _average(detector_cells[name], 2)}
+        for name in sorted(detector_cells)
+    }
+
+    return {
+        "status": "ok",
+        "range": range_key,
+        "start": start,
+        "cell_seconds": cell_seconds,
+        "series": {
+            "system": {
+                "cpu": _average(cpu_cells, 2),
+                "mem": _average(mem_cells, 2),
+            },
+            "detectors": detector_series,
+            "storage": {
+                "free_mb": _average(free_cells, 1),
+            },
+        },
+    }
+
+
+class AppHealthHistoryCache:
+    """Thread-safe short TTL cache keyed by history range."""
+
+    def __init__(
+        self,
+        ttl_seconds: float = HISTORY_CACHE_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._ttl = ttl_seconds
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._entries: dict[HistoryRange, tuple[float, dict[str, Any]]] = {}
+
+    def get(self, range_key: HistoryRange) -> dict[str, Any] | None:
+        """Return a fresh cached history payload for range_key, or None."""
+        now = self._clock()
+        with self._lock:
+            entry = self._entries.get(range_key)
+            if entry is None:
+                return None
+            stored_at, payload = entry
+            if now - stored_at >= self._ttl:
+                self._entries.pop(range_key, None)
+                return None
+            return payload
+
+    def set(self, range_key: HistoryRange, payload: dict[str, Any]) -> None:
+        """Store a history payload for range_key."""
+        now = self._clock()
+        with self._lock:
+            self._entries[range_key] = (now, payload)
 
     def clear(self) -> None:
         """Remove all cached entries."""
