@@ -138,13 +138,20 @@ class AppViewModel(
         sessionScope,
         onSessionLost = sessions::sessionLost,
         onManualRefresh = healthFallback::reset,
+        onFailure = { healthRestart.onHealthPollFailed() },
     ) { api ->
         api.health(
             cameraEnabled = configCameraEnabled,
             allowedCameras = controls.allowedCameras,
             endpointFallback = healthFallback,
-        )
+        ).also(healthRestart::onHealthUpdated)
     }
+
+    /** Bucketed server health history for sparklines, fetched on a slow cadence while Server health is open. */
+    val healthHistory = HealthHistoryHolder(sessionScope, elapsed)
+
+    /** Admin-initiated Frigate restart state on Server health (no auto-retry). */
+    val healthRestart = HealthRestartHolder(sessionScope, sessions::sessionLost, elapsed)
 
     /** Each camera's motion for a timeline's day. */
     val motion = RemoteCache<MotionRange, List<MotionBucket>>(sessionScope, onSessionLost = sessions::sessionLost) { api, range ->
@@ -415,6 +422,8 @@ class AppViewModel(
             configCameraEnabled = null
             healthFallback.reset()
             health.reset()
+            healthHistory.reset()
+            healthRestart.reset()
             motion.reset()
             ptz.reset()
             nav.clear()

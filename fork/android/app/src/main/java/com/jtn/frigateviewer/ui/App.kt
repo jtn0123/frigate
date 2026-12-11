@@ -70,6 +70,7 @@ import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.Session
+import com.jtn.frigateviewer.tunnel.TunnelStatus
 import com.jtn.frigateviewer.update.AppUpdater
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -338,19 +339,40 @@ private fun OverlayScreen(vm: AppViewModel, session: Session, imageLoader: Image
             ?: Unavailable(vm, vm.cameras, onRetry = vm::refreshCameras)
         is Overlay.Moment -> MomentScreen(vm, session, overlay, imageLoader)
         is Overlay.LiveGrid -> LiveGridScreen(vm, session, overlay.cameras, covered)
-        Overlay.Health -> HealthScreen(
-            health = vm.health.value,
-            refreshing = vm.health.manualRefreshing,
-            updatedAt = vm.health.status.updatedAt,
-            cachedAt = vm.health.status.cachedAt,
-            cameraLabel = vm::cameraLabel,
-            onOpenCamera = { vm.nav.push(Overlay.CameraDetail(it)) },
-            onRefresh = { vm.health.refreshNow(session.api) },
-            onRetry = { vm.health.retry(session.api) },
-            onBack = vm.nav::back,
-            followKey = session.client,
-            follow = { vm.health.follow(session.api, HEALTH_REFRESH_MS) },
-        )
+        Overlay.Health -> {
+            val tunnelStatus = vm.remoteAccess?.status
+            val usingAppTunnel = tunnelStatus == TunnelStatus.Connected || tunnelStatus == TunnelStatus.Connecting
+            HealthScreen(
+                health = vm.health.value,
+                refreshing = vm.health.manualRefreshing,
+                updatedAt = vm.health.status.updatedAt,
+                cachedAt = vm.health.status.cachedAt,
+                cameraLabel = vm::cameraLabel,
+                onOpenCamera = { vm.nav.push(Overlay.CameraDetail(it)) },
+                onRefresh = {
+                    vm.health.refreshNow(session.api)
+                    vm.healthHistory.refreshNow(session.api)
+                },
+                onRetry = { vm.health.retry(session.api) },
+                onBack = vm.nav::back,
+                followKey = session.client,
+                follow = { vm.health.follow(session.api, HEALTH_REFRESH_MS) },
+                history = vm.healthHistory.history,
+                historyRange = vm.healthHistory.range,
+                historyLoading = vm.healthHistory.loadingRange,
+                onSelectHistoryRange = { vm.healthHistory.selectRange(it, session.api) },
+                followHistory = { vm.healthHistory.follow(session.api) },
+                isAdmin = vm.controls.isAdmin,
+                usingAppTunnel = usingAppTunnel,
+                serverBaseUrl = session.settings.baseUrl,
+                restartState = vm.healthRestart.state,
+                onRestart = {
+                    val uptime = (vm.health.value as? Remote.Ready)?.value?.service?.uptimeSeconds
+                    vm.healthRestart.restart(session.api, uptime)
+                },
+                onClearRestartTransient = vm.healthRestart::clearTransient,
+            )
+        }
         Overlay.TunnelLog -> vm.remoteAccess?.let { TunnelLogScreen(it, vm.savedSettings.baseUrl, onBack = vm.nav::back) }
             ?: Unavailable(vm, source = null)
         is Overlay.SavedClips -> SavedClipsScreen(vm, session, overlay.playingId)

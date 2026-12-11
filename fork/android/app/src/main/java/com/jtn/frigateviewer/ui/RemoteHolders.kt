@@ -435,6 +435,7 @@ class Polled<T>(
     private val scope: CoroutineScope,
     private val onSessionLost: (UiText?) -> Unit,
     private val onManualRefresh: () -> Unit = {},
+    private val onFailure: () -> Unit = {},
     private val load: suspend (FrigateApi) -> T,
 ) {
     val status = RefreshStatus()
@@ -483,6 +484,9 @@ class Polled<T>(
         return ensureRefresh(api)
     }
 
+    /** Fetches once without starting a polling loop, for passive entry points like Settings. */
+    fun fetchOnce(api: FrigateApi): Job = ensureRefresh(api)
+
     /** Forgets the value, for a new session. */
     fun reset() {
         activeRefresh?.cancel()
@@ -499,7 +503,10 @@ class Polled<T>(
             status.begin()
             try {
                 val next = loadRemote(onSessionLost) { load(api) }
-                if (activeRefresh === coroutineContext[Job]) value = status.finish(value, next)
+                if (activeRefresh === coroutineContext[Job]) {
+                    if (next is Remote.Failed) onFailure()
+                    value = status.finish(value, next)
+                }
             } finally {
                 if (activeRefresh === coroutineContext[Job]) {
                     activeRefresh = null

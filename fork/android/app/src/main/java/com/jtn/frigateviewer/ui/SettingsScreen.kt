@@ -100,6 +100,9 @@ fun SettingsScreen(vm: AppViewModel, session: Session, updater: AppUpdater? = nu
     var showCertificate by rememberSaveable { mutableStateOf(false) }
     val signOut = LocalSessionExit.current ?: confirmedSessionExit(settings.username.isEmpty(), vm::logout)
     PollSettingsOutageRecovery(vm, session)
+    LaunchedEffect(vm.session, session.api) {
+        if (vm.session === session) vm.health.fetchOnce(session.api)
+    }
     Column(Modifier.fillMaxSize()) {
         ScreenHeader(title = stringResource(R.string.set_title), subtitle = null)
         TabSheet {
@@ -124,10 +127,16 @@ fun SettingsScreen(vm: AppViewModel, session: Session, updater: AppUpdater? = nu
                     )
                     ServerVersionNotice(session.client, vm.serverVersion)
                     Info(Icons.Outlined.Storage, stringResource(R.string.set_frigate_version), versionText(vm.serverVersion).resolve())
+                    val healthClock = LocalClock.current
                     Info(
                         Icons.Outlined.MonitorHeart,
                         stringResource(R.string.set_server_health),
-                        stringResource(R.string.set_server_health_detail),
+                        settingsHealthSummaryText(
+                            health = vm.health.value,
+                            cachedAt = vm.health.status.cachedAt,
+                            updatedAt = vm.health.status.updatedAt,
+                            nowMillis = healthClock(),
+                        ).resolve(),
                         onClick = { vm.nav.push(Overlay.Health) },
                     )
                     if (settings.certificatePin.isNotEmpty()) {
