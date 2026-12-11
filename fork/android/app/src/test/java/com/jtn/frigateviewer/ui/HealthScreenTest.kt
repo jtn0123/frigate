@@ -31,6 +31,7 @@ import com.jtn.frigateviewer.data.HealthVerdict
 import com.jtn.frigateviewer.data.IssueSeverity
 import com.jtn.frigateviewer.data.RecordingsStorageHealth
 import com.jtn.frigateviewer.data.Remote
+import com.jtn.frigateviewer.data.ServerHealth
 import com.jtn.frigateviewer.data.ServiceUpdate
 import com.jtn.frigateviewer.data.VerdictStatus
 import com.jtn.frigateviewer.data.buildHttpClient
@@ -157,34 +158,40 @@ class HealthScreenTest {
         compose.runOnIdle { assertEquals(Overlay.CameraDetail("front_porch"), vm.nav.overlays.last()) }
     }
 
-    @Test
-    fun verdictStatesRenderPlainLanguageAndStartingTilesSayStarting() {
+    private val verdictFixedNow = 1730140805_000L
+
+    private fun okVerdictHealth(): ServerHealth {
         val base = parseHealth(healthJson)
-        val okHealth = base.copy(
+        return base.copy(
             verdict = HealthVerdict(VerdictStatus.OK, 0, 0, emptyList()),
             service = HealthService(uptimeSeconds = 273600L, version = "0.18.4", update = ServiceUpdate("available", "fork/0.18.5", 1)),
             cameras = listOf(base.cameras.first { it.name == "back_yard" }),
             detectors = emptyList(),
         )
-        var current by mutableStateOf(okHealth)
-        val fixedNow = 1730140805_000L
+    }
 
+    private fun setVerdictContent(current: () -> ServerHealth) {
         compose.setContent {
-            CompositionLocalProvider(LocalClock provides { fixedNow }) {
+            CompositionLocalProvider(LocalClock provides { verdictFixedNow }) {
                 FrigateTheme {
                     HealthScreen(
-                        health = Remote.Ready(current),
+                        health = Remote.Ready(current()),
                         cameraLabel = ::labels,
                         onRetry = {},
                         onBack = {},
-                        updatedAt = fixedNow - 10_000L,
+                        updatedAt = verdictFixedNow - 10_000L,
                     )
                 }
             }
         }
+    }
 
+    @Test
+    fun unavailableVerdictReadersDowngradeTheHeaderAndOthersOnlyAddANote() {
+        val okHealth = okVerdictHealth()
+        var current by mutableStateOf(okHealth)
+        setVerdictContent { current }
         compose.onNodeWithText("Everything is working").assertExists()
-        compose.onNodeWithText("Updated 10 s ago · Up 3d 4h").assertExists()
 
         // Non-verdict readers (updates, ping, camera_history, oldest_recording) keep the OK
         // header and show the banner note beneath it. camera_history only feeds the 24 h strip.
@@ -209,6 +216,16 @@ class HealthScreenTest {
         }
         compose.onNodeWithText("Some details are missing").assertExists()
         compose.onNodeWithText("Everything is working").assertDoesNotExist()
+    }
+
+    @Test
+    fun verdictStatesRenderPlainLanguageAndStartingTilesSayStarting() {
+        val okHealth = okVerdictHealth()
+        var current by mutableStateOf(okHealth)
+        setVerdictContent { current }
+
+        compose.onNodeWithText("Everything is working").assertExists()
+        compose.onNodeWithText("Updated 10 s ago · Up 3d 4h").assertExists()
 
         compose.runOnIdle {
             current = okHealth.copy(
