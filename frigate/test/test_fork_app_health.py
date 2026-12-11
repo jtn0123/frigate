@@ -6,9 +6,11 @@ from typing import Any
 from frigate.fork.app_health import (
     HISTORY_MAX_POINTS,
     HISTORY_RANGES,
+    OBJECT_PROCESSING_BEHIND_DROPPED_PCT,
     AppHealthCache,
     AppHealthHistoryCache,
     SlowReaderCache,
+    _notice_is_recent,
     build_app_health,
     build_app_health_history,
     classify_camera,
@@ -1594,6 +1596,8 @@ class TestAppHealthHelpersAndEdgeCases(unittest.TestCase):
             stats=stats,
             notices=notices,
             updates={"status": "disabled", "latest_tag": None, "newer_count": 0},
+            # Configured but absent from stats: its stuck notice still counts.
+            detector_types={"missing_det": "cpu"},
         )
         self.assertNotIn("_replay_front", result["cameras"])
         self.assertIsNone(result["service"]["update"])
@@ -1701,7 +1705,40 @@ class TestAppHealthHelpersAndEdgeCases(unittest.TestCase):
             ["object_processing_behind"],
         )
 
-    def test_stuck_notice_for_configured_detector_ignores_age(self):
+    def test_stuck_notice_ages_out_and_running_detectors_count(self):
+        day = 86400
+        old_stuck = {
+            "id": "detector_stuck:openvino:GPU",
+            "kind": "detector_stuck",
+            "scope": "openvino:GPU",
+            "first_seen": NOW - 3 * day,
+            "last_seen": NOW - 3 * day,
+        }
+        aged = build_app_health(
+            now=NOW,
+            role="admin",
+            cameras_config=_base_cameras_config(),
+            stats=_base_stats(),
+            notices=[old_stuck],
+            detector_types={"openvino:GPU": "openvino"},
+        )
+        self.assertEqual(aged["verdict"]["status"], "ok")
+        self.assertEqual(aged["detectors"]["openvino:GPU"]["status"], "ok")
+
+        # A detector still running under its startup name counts even when the
+        # saved config no longer lists it.
+        recent = build_app_health(
+            now=NOW,
+            role="admin",
+            cameras_config=_base_cameras_config(),
+            stats=_base_stats(),
+            notices=[{**old_stuck, "last_seen": NOW - 120}],
+            detector_types={"openvino:CPU": "openvino"},
+        )
+        self.assertEqual(recent["verdict"]["status"], "problem")
+        self.assertEqual(recent["detectors"]["openvino:GPU"]["status"], "problem")
+
+    def test_model_download_failure_counts_at_any_age(self):
         result = build_app_health(
             now=NOW,
             role="admin",
@@ -1709,17 +1746,63 @@ class TestAppHealthHelpersAndEdgeCases(unittest.TestCase):
             stats=_base_stats(),
             notices=[
                 {
-                    "id": "detector_stuck:openvino:GPU",
-                    "kind": "detector_stuck",
-                    "scope": "openvino:GPU",
+                    "id": "model_download_failed:yolo",
+                    "kind": "model_download_failed",
+                    "scope": "yolo",
+                    "first_seen": NOW - 10 * 86400,
+                    "last_seen": NOW - 10 * 86400,
+                },
+                {
+                    "id": "failed_login:admin",
+                    "kind": "failed_login",
+                    "scope": "admin",
                     "first_seen": NOW - 3 * 86400,
-                    "last_seen": NOW - 3 * 86400,
-                }
+                    "last_seen": NOW - 2 * 86400,
+                },
             ],
-            detector_types={"openvino:GPU": "openvino"},
         )
-        self.assertEqual(result["verdict"]["status"], "problem")
-        self.assertEqual(result["detectors"]["openvino:GPU"]["status"], "problem")
+        self.assertEqual(
+            [(i["code"], i["scope"]) for i in result["verdict"]["issues"]],
+            [("model_download_failed", "yolo")],
+        )
+
+    def test_old_processing_behind_counts_only_while_frames_drop(self):
+        notice = {
+            "id": "object_processing_behind",
+            "kind": "object_processing_behind",
+            "scope": None,
+            "first_seen": NOW - 5 * 86400,
+            "last_seen": NOW - 5 * 86400,
+        }
+
+        def codes(dropped_pct: float) -> list[str]:
+            cam = {**_camera_stats(), "dropped_pct": dropped_pct}
+            result = build_app_health(
+                now=NOW,
+                role="admin",
+                cameras_config=_base_cameras_config(),
+                stats=_base_stats(cameras={"front": cam}),
+                notices=[notice],
+            )
+            return [i["code"] for i in result["verdict"]["issues"]]
+
+        self.assertEqual(codes(5.0), ["object_processing_behind"])
+        self.assertEqual(codes(4.9), [])
+
+    def test_notice_recency_falls_back_to_first_seen(self):
+        self.assertTrue(_notice_is_recent({"first_seen": NOW - 3600}, NOW))
+        self.assertFalse(_notice_is_recent({"first_seen": NOW - 2 * 86400}, NOW))
+        self.assertTrue(_notice_is_recent({}, NOW))
+        self.assertTrue(
+            _notice_is_recent(
+                {"first_seen": NOW - 9 * 86400, "last_seen": NOW - 60}, NOW
+            )
+        )
+
+    def test_processing_behind_threshold_matches_stats_emitter(self):
+        from frigate.stats.emitter import DROPPED_FRAMES_PCT
+
+        self.assertEqual(OBJECT_PROCESSING_BEHIND_DROPPED_PCT, DROPPED_FRAMES_PCT)
 
     def test_service_restarts_24h_and_notice_ids(self):
         notices = [
@@ -1766,6 +1849,7 @@ class TestAppHealthHelpersAndEdgeCases(unittest.TestCase):
             stats=_base_stats(cpu="90.0"),
             notices=notices,
             service_restarts_24h=3,
+            detector_types={"openvino:GPU": "openvino", "offline_det": "cpu"},
         )
         self.assertEqual(admin["service"]["restarts_24h"], 3)
         by_key = {(i["code"], i["scope"]): i for i in admin["verdict"]["issues"]}
