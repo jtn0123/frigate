@@ -184,10 +184,25 @@ class ServerContractTest {
         assertTrue(StorageStats("/dev/shm", 67.1, 16.6) in stats.storage)
         reply("health")
         val health = api.health()
-        assertEquals(VerdictStatus.OK, health.verdict.status)
+        assertEquals(VerdictStatus.PROBLEM, health.verdict.status)
+        assertEquals(2, health.verdict.problemCount)
+        assertEquals(3, health.verdict.warningCount)
+        assertEquals(
+            setOf("camera", "system", "storage", "detector", "login"),
+            health.verdict.issues.mapNotNull { it.kind }.toSet(),
+        )
         assertEquals("0.18.4-contract", health.service.version)
-        assertEquals(camera, health.cameras.single().name)
-        assertEquals(14.0, health.storage!!.recordings!!.daysCapacity!!, 0.0)
+        val cam = health.cameras.single()
+        assertEquals(camera, cam.name)
+        assertEquals(0.25, cam.ping!!.loss!!, 0.0)
+        assertEquals(24, cam.states24h.size)
+        assertEquals(86.5, health.detectors.single().loadPercent!!, 0.0)
+        assertEquals(96.2, health.system!!.memPercent!!, 0.0)
+        val storage = health.storage!!
+        val recordings = storage.recordings!!
+        assertEquals(5.4, recordings.daysCapacity!!, 0.0)
+        assertEquals(7.0, recordings.daysConfigured!!, 0.0)
+        assertTrue(storage.shm!!.ok!!)
         reply("version")
         assertEquals("0.17.0-contract", api.version())
     }

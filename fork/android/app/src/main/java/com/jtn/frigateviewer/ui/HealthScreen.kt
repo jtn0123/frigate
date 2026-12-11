@@ -17,6 +17,7 @@ import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -41,6 +42,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -56,6 +58,7 @@ import com.jtn.frigateviewer.data.ProcessHealth
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ServerHealth
 import com.jtn.frigateviewer.data.SystemHealth
+import com.jtn.frigateviewer.data.VerdictStatus
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
@@ -130,6 +133,14 @@ private fun HealthContent(
     val scroll = rememberScrollState()
     val coroutineScope = rememberCoroutineScope()
     val sectionOffsets = remember { mutableStateMapOf<String, Int>() }
+    val hasSystem = health.service.uptimeSeconds != null ||
+        health.service.version != null ||
+        health.system != null
+    val availableSections = buildSet {
+        add("storage")
+        if (health.detectors.isNotEmpty()) add("detector")
+        if (hasSystem) add("system")
+    }
 
     Column(
         Modifier
@@ -143,6 +154,7 @@ private fun HealthContent(
             cameraLabel = cameraLabel,
             updatedAtMillis = updatedAtMillis,
             nowMillis = nowMillis,
+            availableSections = availableSections,
             onOpenCamera = onOpenCamera,
             onFocusSection = { section ->
                 sectionOffsets[section]?.let { offset ->
@@ -169,19 +181,26 @@ private fun HealthContent(
         if (health.detectors.isNotEmpty()) {
             DetectorsSection(
                 detectors = health.detectors,
+                issues = health.verdict.issues,
                 modifier = Modifier.onGloballyPositioned { sectionOffsets["detector"] = it.positionInParent().y.roundToInt() },
             )
         }
 
-        SystemSection(
-            health = health,
-            modifier = Modifier.onGloballyPositioned { sectionOffsets["system"] = it.positionInParent().y.roundToInt() },
-        )
+        if (hasSystem) {
+            SystemSection(
+                health = health,
+                modifier = Modifier.onGloballyPositioned { sectionOffsets["system"] = it.positionInParent().y.roundToInt() },
+            )
+        }
     }
 }
 
 @Composable
-private fun DetectorsSection(detectors: List<DetectorHealth>, modifier: Modifier = Modifier) {
+private fun DetectorsSection(
+    detectors: List<DetectorHealth>,
+    issues: List<HealthIssue>,
+    modifier: Modifier = Modifier,
+) {
     Column(modifier.padding(start = 12.dp, end = 12.dp, top = 20.dp)) {
         Group(stringResource(R.string.health_detectors_section)) {
             detectors.forEachIndexed { index, detector ->
@@ -192,13 +211,14 @@ private fun DetectorsSection(detectors: List<DetectorHealth>, modifier: Modifier
                     DetectorStatus.OK -> Icons.Outlined.CheckCircle
                     DetectorStatus.WARNING -> Icons.Outlined.WarningAmber
                     DetectorStatus.PROBLEM -> Icons.Outlined.ErrorOutline
+                    DetectorStatus.STARTING -> Icons.Outlined.Schedule
                     DetectorStatus.UNKNOWN -> Icons.AutoMirrored.Outlined.HelpOutline
                 }
                 val tint = when (detector.status) {
                     DetectorStatus.OK -> healthOkColor()
                     DetectorStatus.WARNING -> healthWarnColor()
                     DetectorStatus.PROBLEM -> healthProblemColor()
-                    DetectorStatus.UNKNOWN -> Palette.TextSecondary
+                    DetectorStatus.STARTING, DetectorStatus.UNKNOWN -> Palette.TextSecondary
                 }
                 val detailColor = when (detector.status) {
                     DetectorStatus.PROBLEM -> healthProblemColor()
@@ -207,8 +227,8 @@ private fun DetectorsSection(detectors: List<DetectorHealth>, modifier: Modifier
                 }
                 HealthRow(
                     icon = icon,
-                    title = friendlyHealthName(detector.name),
-                    detail = detectorDetailLine(detector).resolve(),
+                    title = friendlyHealthName(detector.name).resolve(),
+                    detail = detectorDetailLine(detector, issues).resolve(),
                     tint = tint,
                     detailColor = detailColor,
                 )
@@ -223,13 +243,19 @@ private fun SystemSection(health: ServerHealth, modifier: Modifier = Modifier) {
     val issues = health.verdict.issues
     val versionLine = serviceVersionLine(health.service)?.resolve()
     val hasTiles = health.service.uptimeSeconds != null || system?.cpuPercent != null || system?.memPercent != null
-    if (!hasTiles && system == null && versionLine == null) return
 
-    Column(modifier.padding(start = 12.dp, end = 12.dp, top = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(modifier.padding(start = 12.dp, end = 12.dp, top = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            stringResource(R.string.health_system_section),
+            style = MaterialTheme.typography.titleSmall,
+            color = Palette.TextSecondary,
+            modifier = Modifier.padding(start = 16.dp).semantics { heading() },
+        )
         if (hasTiles) {
             SystemTilesRow(
                 uptimeSeconds = health.service.uptimeSeconds,
                 system = system,
+                starting = health.verdict.status == VerdictStatus.STARTING,
                 cpuSeverity = worstSeverity(issues, CPU_ISSUE_CODES),
                 memSeverity = worstSeverity(issues, MEMORY_ISSUE_CODES),
             )
@@ -239,7 +265,7 @@ private fun SystemSection(health: ServerHealth, modifier: Modifier = Modifier) {
             (system?.go2rtc != null) ||
             versionLine != null
         if (hasCardContent) {
-            Group(stringResource(R.string.health_system_section)) {
+            Group(title = null) {
                 var needsDivider = false
                 system?.go2rtc?.let { go2rtc ->
                     val go2rtcIssue = worstSeverity(issues, GO2RTC_ISSUE_CODES)
@@ -280,10 +306,7 @@ private fun SystemSection(health: ServerHealth, modifier: Modifier = Modifier) {
                         color = Palette.TextSecondary,
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
                     )
-                    system.processes.forEach { proc ->
-                        val procSeverity = worstSeverity(issues, PROCESS_ISSUE_CODES, scope = proc.name)
-                        ProcessRow(proc, procSeverity)
-                    }
+                    system.processes.forEach { proc -> ProcessRow(proc) }
                     needsDivider = true
                 }
                 if (versionLine != null) {
@@ -305,6 +328,7 @@ private fun SystemSection(health: ServerHealth, modifier: Modifier = Modifier) {
 private fun SystemTilesRow(
     uptimeSeconds: Long?,
     system: SystemHealth?,
+    starting: Boolean,
     cpuSeverity: IssueSeverity?,
     memSeverity: IssueSeverity?,
 ) {
@@ -314,11 +338,15 @@ private fun SystemTilesRow(
     val notAvailable = stringResource(R.string.health_system_not_available)
 
     val uptimeValue = uptimeSeconds?.let { formatUptime(it).resolve() } ?: notAvailable
-    val uptimeSpoken = uptimeSeconds?.let {
-        stringResource(R.string.health_spoken_uptime, formatSpokenUptime(it).resolve())
+    val uptimeSpoken = uptimeSeconds?.let { seconds ->
+        if (seconds < 60L) {
+            stringResource(R.string.health_just_started)
+        } else {
+            stringResource(R.string.health_spoken_uptime, formatSpokenUptime(seconds).resolve())
+        }
     } ?: stringResource(R.string.health_system_metric_unavailable, uptimeName)
 
-    val cpuLevel = system?.cpuPercent?.let { severityLevelLabel(cpuSeverity) }
+    val cpuLevel = system?.cpuPercent?.let { severityLevelLabel(cpuSeverity, starting) }
     val cpuValue = system?.cpuPercent?.let { stringResource(R.string.health_system_tile_value, it.roundToInt()) } ?: notAvailable
     val cpuLabel = cpuLevel?.let { stringResource(R.string.health_system_tile_label_level, cpuName, it) } ?: cpuName
     val cpuSpoken = system?.cpuPercent?.let { pct ->
@@ -326,7 +354,7 @@ private fun SystemTilesRow(
         pluralStringResource(R.plurals.health_system_metric_spoken, rounded, cpuName, rounded, cpuLevel.orEmpty())
     } ?: stringResource(R.string.health_system_metric_unavailable, cpuName)
 
-    val memLevel = system?.memPercent?.let { severityLevelLabel(memSeverity) }
+    val memLevel = system?.memPercent?.let { severityLevelLabel(memSeverity, starting) }
     val memValue = system?.memPercent?.let { stringResource(R.string.health_system_tile_value, it.roundToInt()) } ?: notAvailable
     val memLabel = memLevel?.let { stringResource(R.string.health_system_tile_label_level, memName, it) } ?: memName
     val memSpoken = system?.memPercent?.let { pct ->
@@ -353,11 +381,11 @@ private fun GpuRow(gpu: GpuHealth) {
     gpu.temperature?.let { temp ->
         detail = stringResource(R.string.health_gpu_temp, detail, temp.roundToInt())
     }
-    HealthRow(Icons.Outlined.Memory, friendlyHealthName(gpu.name), detail)
+    HealthRow(Icons.Outlined.Memory, friendlyHealthName(gpu.name).resolve(), detail)
 }
 
 @Composable
-private fun ProcessRow(process: ProcessHealth, severity: IssueSeverity?) {
+private fun ProcessRow(process: ProcessHealth) {
     val running = process.running != false
     val usage = if (process.cpuPercent != null && process.memPercent != null) {
         stringResource(R.string.health_process_usage, process.cpuPercent.roundToInt(), process.memPercent.roundToInt())
@@ -369,24 +397,11 @@ private fun ProcessRow(process: ProcessHealth, severity: IssueSeverity?) {
         usage != null -> usage
         else -> stringResource(R.string.health_process_running)
     }
-    val icon = when {
-        severity == IssueSeverity.PROBLEM -> Icons.Outlined.ErrorOutline
-        severity == IssueSeverity.WARNING -> Icons.Outlined.WarningAmber
-        running -> Icons.Outlined.CheckCircle
-        else -> Icons.AutoMirrored.Outlined.HelpOutline
-    }
-    val tint = when {
-        severity == IssueSeverity.PROBLEM -> healthProblemColor()
-        severity == IssueSeverity.WARNING -> healthWarnColor()
-        running -> healthOkColor()
-        else -> Palette.TextSecondary
-    }
     HealthRow(
-        icon = icon,
-        title = friendlyHealthName(process.name),
+        icon = if (running) Icons.Outlined.CheckCircle else Icons.AutoMirrored.Outlined.HelpOutline,
+        title = friendlyHealthName(process.name).resolve(),
         detail = detail,
-        tint = tint,
-        detailColor = if (severity == IssueSeverity.PROBLEM) healthProblemColor() else Palette.TextSecondary,
+        tint = if (running) healthOkColor() else Palette.TextSecondary,
     )
 }
 
@@ -415,17 +430,18 @@ private fun HealthRow(
     }
 }
 
-private fun worstSeverity(issues: List<HealthIssue>, codes: Set<String>, scope: String? = null): IssueSeverity? = issues
+private fun worstSeverity(issues: List<HealthIssue>, codes: Set<String>): IssueSeverity? = issues
     .asSequence()
-    .filter { it.code.lowercase(Locale.ROOT) in codes && (scope == null || it.scope == scope) }
+    .filter { it.code.lowercase(Locale.ROOT) in codes }
     .minByOrNull { it.severity.ordinal }
     ?.severity
 
 @Composable
-private fun severityLevelLabel(severity: IssueSeverity?): String = when (severity) {
-    IssueSeverity.PROBLEM -> stringResource(R.string.health_system_level_critical)
-    IssueSeverity.WARNING -> stringResource(R.string.health_system_level_high)
-    null -> stringResource(R.string.health_system_level_normal)
+private fun severityLevelLabel(severity: IssueSeverity?, starting: Boolean): String = when {
+    severity == IssueSeverity.PROBLEM -> stringResource(R.string.health_system_level_critical)
+    severity == IssueSeverity.WARNING -> stringResource(R.string.health_system_level_high)
+    starting -> stringResource(R.string.health_system_level_starting)
+    else -> stringResource(R.string.health_system_level_normal)
 }
 
 @Composable
@@ -438,7 +454,6 @@ private fun severityColor(present: Boolean, severity: IssueSeverity?): Color = w
 
 internal const val HEALTH_REFRESH_MS = 15_000L
 private const val FRESHNESS_TICK_MS = 5_000L
-private val CPU_ISSUE_CODES = setOf("cpu_high", "system_cpu_high", "high_cpu")
-private val MEMORY_ISSUE_CODES = setOf("memory_high", "system_memory_high", "mem_high", "high_memory")
-private val GO2RTC_ISSUE_CODES = setOf("go2rtc_unavailable", "go2rtc_down")
-private val PROCESS_ISSUE_CODES = setOf("process_down", "process_not_running")
+private val CPU_ISSUE_CODES = setOf("system_cpu_high")
+private val MEMORY_ISSUE_CODES = setOf("system_mem_high")
+private val GO2RTC_ISSUE_CODES = setOf("go2rtc_unavailable")

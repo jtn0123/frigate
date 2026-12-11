@@ -24,6 +24,7 @@
     <string name="health_verdict_single_problem">1 problem: %1$s</string>
     <string name="health_show_all">Show all (%1$d)</string>
     <string name="health_show_fewer">Show fewer</string>
+    <string name="health_issue_jump_section">Jump to %1$s</string>
 
     <!-- Freshness and service metadata (ui/HealthVerdict.kt, ui/HealthFormatting.kt). -->
     <string name="health_updated_just_now">Updated just now</string>
@@ -52,6 +53,7 @@
         <item quantity="other">Updated %d hours ago</item>
     </plurals>
     <string name="health_up_for">Up %1$s</string>
+    <string name="health_just_started">Just started</string>
     <string name="health_meta_pair">%1$s · %2$s</string>
     <plurals name="health_restarted_today">
         <item quantity="one">Restarted once today</item>
@@ -81,11 +83,40 @@
     <string name="health_status_warning">Needs attention</string>
     <string name="health_status_problem">Problem</string>
 
-    <!-- Issue sentences mapped from server issue codes (ui/HealthFormatting.kt). -->
+    <!-- Friendly names for well-known subsystems and hardware keys (ui/HealthFormatting.kt). -->
+    <string name="health_name_recording">Recording</string>
+    <string name="health_name_embeddings">Embeddings</string>
+    <string name="health_name_audio_detector">Audio detector</string>
+    <string name="health_name_detector_generic">Detector</string>
+    <string name="health_name_nvidia_gpu">NVIDIA GPU</string>
+    <string name="health_name_intel_qsv">Intel Quick Sync</string>
+    <string name="health_name_intel_vaapi">Intel VA-API</string>
+    <string name="health_name_amd_vaapi">AMD VA-API</string>
+
+    <!-- Issue sentences mapped from the exact server issue codes in frigate/fork/app_health.py. -->
     <string name="health_since">%1$s, since %2$s</string>
     <string name="health_since_day">%1$s, since %2$s at %3$s</string>
+    <string name="health_issue_stats_unavailable">Server stats are unavailable</string>
+    <string name="health_issue_stats_stale">Server stats have stopped updating</string>
+    <string name="health_issue_go2rtc_unavailable">Live streaming is not answering</string>
+    <string name="health_issue_retention_unmet">Not enough space to keep your configured recording days</string>
+    <string name="health_issue_storage_low">Less than a day of recording space is available</string>
+    <string name="health_issue_storage_below_retention">Recording space holds less than your configured days</string>
+    <string name="health_issue_shm_too_low">Frigate\'s working memory is too small</string>
+    <string name="health_issue_detector_stuck">%1$s detector stopped responding</string>
+    <string name="health_issue_detector_stuck_generic">A detector stopped responding</string>
+    <string name="health_issue_detector_slow">%1$s detector is slow</string>
+    <string name="health_issue_detector_slow_value">%1$s detector is slow (%2$s ms per frame)</string>
+    <string name="health_issue_detector_high_load">%1$s detector is overloaded</string>
+    <string name="health_issue_detector_high_load_value">%1$s detector is overloaded (%2$d%% busy)</string>
     <string name="health_issue_offline">%1$s is offline</string>
     <string name="health_issue_offline_generic">A camera is offline</string>
+    <string name="health_issue_recording_gaps">%1$s has recording gaps</string>
+    <string name="health_issue_recording_gaps_value">%1$s has recording gaps (%2$d%% saved)</string>
+    <string name="health_issue_system_cpu_high">CPU usage is high</string>
+    <string name="health_issue_system_cpu_high_value">CPU usage is high (%1$d%%)</string>
+    <string name="health_issue_system_mem_high">Memory usage is high</string>
+    <string name="health_issue_system_mem_high_value">Memory usage is high (%1$d%%)</string>
     <string name="health_issue_low_fps">%1$s is running at a low frame rate</string>
     <string name="health_issue_low_fps_value">%1$s is running at %2$s fps</string>
     <string name="health_issue_skipping">%1$s is skipping frames</string>
@@ -96,29 +127,18 @@
         <item quantity="one">%1$s restarted %2$d time in 24 hours</item>
         <item quantity="other">%1$s restarted %2$d times in 24 hours</item>
     </plurals>
-    <string name="health_issue_recording_gaps">%1$s has recording gaps</string>
-    <string name="health_issue_recording_gaps_value">%1$s has recording gaps (%2$d%% saved)</string>
-    <string name="health_issue_live_stream_down">%1$s live stream is disconnected</string>
-    <string name="health_issue_camera_no_stats">%1$s is not reporting stats yet</string>
-    <string name="health_issue_camera_no_stats_generic">A camera is not reporting stats yet</string>
-    <string name="health_issue_detector_slow">%1$s detector is slow</string>
-    <string name="health_issue_detector_slow_value">%1$s detector is slow (%2$s ms per frame)</string>
-    <string name="health_issue_detector_stuck">%1$s detector stopped responding</string>
-    <string name="health_issue_detector_stuck_generic">A detector stopped responding</string>
-    <string name="health_issue_detector_load">%1$s detector is overloaded</string>
-    <string name="health_issue_detector_load_value">%1$s detector is overloaded (%2$d%% busy)</string>
-    <string name="health_issue_cpu_high">CPU usage is high</string>
-    <string name="health_issue_cpu_high_value">CPU usage is high (%1$d%%)</string>
-    <string name="health_issue_memory_high">Memory usage is high</string>
-    <string name="health_issue_memory_high_value">Memory usage is high (%1$d%%)</string>
-    <string name="health_issue_retention_unmet">Not enough space to keep your configured recording days</string>
-    <string name="health_issue_storage_critical">Less than a day of recording space is available</string>
-    <string name="health_issue_storage_low">Recording space holds less than your configured days</string>
-    <string name="health_issue_shm_too_low">Shared video memory is too small</string>
-    <string name="health_issue_go2rtc_down">go2rtc is not answering</string>
-    <string name="health_issue_process_down">%1$s is not running</string>
-    <string name="health_issue_process_down_generic">A background service is not running</string>
-    <string name="health_issue_stats_stale">Server stats have stopped updating</string>
+    <string name="health_issue_model_download_failed">Failed to download a detection model</string>
+    <string name="health_issue_model_download_failed_scoped">Failed to download detection model %1$s</string>
+    <string name="health_issue_object_processing_behind">Object detection is falling behind</string>
+    <string name="health_issue_recording_video_integrity">%1$s has a video recording issue</string>
+    <string name="health_issue_recording_video_integrity_generic">A camera has a video recording issue</string>
+    <string name="health_issue_recording_audio_integrity">%1$s has an audio recording issue</string>
+    <string name="health_issue_recording_audio_integrity_generic">A camera has an audio recording issue</string>
+    <string name="health_issue_failed_login">Failed sign-in attempt</string>
+    <plurals name="health_issue_failed_login_count">
+        <item quantity="one">%d failed sign-in attempt</item>
+        <item quantity="other">%d failed sign-in attempts</item>
+    </plurals>
     <string name="health_issue_unknown_problem">Something has a problem</string>
     <string name="health_issue_unknown_warning">Something needs attention</string>
     <string name="health_issue_unknown_problem_scoped">%1$s has a problem</string>
@@ -134,9 +154,10 @@
     <string name="health_camera_disabled">Turned off</string>
     <string name="health_camera_starting">Starting up</string>
     <string name="health_camera_unknown">Status unknown</string>
-    <plurals name="health_camera_stalls">
-        <item quantity="one">%d stall in the last hour</item>
-        <item quantity="other">%d stalls in the last hour</item>
+    <string name="health_camera_no_stats">Not reporting stats yet</string>
+    <plurals name="health_camera_freezes">
+        <item quantity="one">%d freeze in the last hour</item>
+        <item quantity="other">%d freezes in the last hour</item>
     </plurals>
     <string name="health_camera_unstable">Unstable connection</string>
     <string name="health_camera_unstable_detail">Unstable connection · %1$s</string>
@@ -150,8 +171,6 @@
     </plurals>
     <string name="health_camera_recording_gaps">Recording gaps (%1$d%% saved)</string>
     <string name="health_camera_recording_gaps_plain">Recording gaps</string>
-    <string name="health_camera_live_down">Live stream disconnected</string>
-    <string name="health_camera_no_stats">Not reporting stats yet</string>
     <string name="health_camera_more">More</string>
     <string name="health_camera_less">Less</string>
     <string name="health_camera_more_desc">Show more details for %1$s</string>
@@ -181,12 +200,12 @@
     <string name="health_detail_recording_missing">Missing %1$s of recordings in 24h</string>
     <string name="health_detail_stream_connected">Live stream: connected</string>
     <string name="health_detail_stream_connected_codecs">Live stream: connected (%1$s)</string>
-    <string name="health_detail_stream_disconnected">Live stream: idle</string>
+    <string name="health_detail_stream_idle">Live stream: idle</string>
     <string name="health_detail_ping_ms">Network ping: %1$s ms</string>
     <string name="health_detail_ping_ms_loss">Network ping: %1$s ms (%2$d%% loss)</string>
     <string name="health_detail_ping_ok">Camera reachable on network</string>
     <string name="health_detail_ping_unreachable">Camera unreachable on network</string>
-    <string name="health_detail_audio">Audio level: %1$s dBFS</string>
+    <string name="health_detail_audio">Audio level: %1$s dB</string>
     <string name="health_detail_sw_decode">Using software decoding</string>
     <string name="health_detail_cpu">CPU: %1$d%%</string>
     <string name="health_detail_storage_rate">Storage: %1$s (%2$s a day)</string>
@@ -198,9 +217,9 @@
         <item quantity="one">Offline %d hour in the last day</item>
         <item quantity="other">Offline %d hours in the last day</item>
     </plurals>
-    <plurals name="health_strip_degraded_hours">
-        <item quantity="one">Degraded %d hour in the last day</item>
-        <item quantity="other">Degraded %d hours in the last day</item>
+    <plurals name="health_strip_unstable_hours">
+        <item quantity="one">Unstable for %d hour in the last day</item>
+        <item quantity="other">Unstable for %d hours in the last day</item>
     </plurals>
     <string name="health_strip_both">%1$s, %2$s</string>
 
@@ -233,6 +252,9 @@
     <!-- Detectors and system (ui/HealthScreen.kt). -->
     <string name="health_detectors_section">Detectors</string>
     <string name="health_system_section">System</string>
+    <string name="health_detector_stopped">Stopped responding</string>
+    <string name="health_detector_starting">Starting up</string>
+    <string name="health_detector_neutral_ms">%1$s ms per frame</string>
     <string name="health_detector_fast">Fast, %1$s ms per frame</string>
     <string name="health_detector_fast_usual">Fast, %1$s ms per frame (usual %2$s ms)</string>
     <string name="health_detector_slow">Slower than usual: %1$s ms per frame</string>
@@ -243,6 +265,7 @@
     <string name="health_detector_temp">%1$s · %2$d°C</string>
     <string name="health_detector_no_figure">Speed not available</string>
     <string name="health_system_level_normal">normal</string>
+    <string name="health_system_level_starting">starting</string>
     <string name="health_system_level_high">high</string>
     <string name="health_system_level_critical">very high</string>
     <string name="health_system_not_available">Not available</string>
@@ -261,9 +284,9 @@
     <string name="health_process_running">Running</string>
     <string name="health_process_stopped">Not running</string>
     <string name="health_process_usage">CPU %1$d%% · Memory %2$d%%</string>
-    <string name="health_go2rtc_title">Live streaming (go2rtc)</string>
+    <string name="health_go2rtc_title">Live streaming</string>
     <string name="health_go2rtc_ok">Answering normally</string>
-    <string name="health_go2rtc_down">go2rtc is not answering</string>
+    <string name="health_go2rtc_down">Live streaming is not answering</string>
     <string name="health_version_update_tag">Frigate %1$s · Update available (%2$s)</string>
     <plurals name="health_version_update_count">
         <item quantity="one">%d update available</item>

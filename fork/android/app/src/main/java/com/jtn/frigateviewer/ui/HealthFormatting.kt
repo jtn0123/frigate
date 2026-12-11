@@ -4,15 +4,12 @@ import com.jtn.frigateviewer.R
 import com.jtn.frigateviewer.data.CameraHealth
 import com.jtn.frigateviewer.data.CameraHealthStatus
 import com.jtn.frigateviewer.data.DayCellState
-import com.jtn.frigateviewer.data.DetectorHealth
-import com.jtn.frigateviewer.data.DetectorStatus
 import com.jtn.frigateviewer.data.HealthService
 import java.math.RoundingMode
 import java.text.NumberFormat
 import java.util.Locale
-import kotlin.math.roundToInt
 
-/** Sorts cameras with problems first, warnings next, healthy, then disabled; ties broken by friendly label. */
+/** Sorts cameras to match the server order: problems, warnings, starting, unknown, healthy, disabled. */
 internal fun sortCamerasForHealth(cameras: List<CameraHealth>, cameraLabel: (String) -> String): List<CameraHealth> =
     cameras.sortedWith(
         compareBy<CameraHealth>(
@@ -21,13 +18,18 @@ internal fun sortCamerasForHealth(cameras: List<CameraHealth>, cameraLabel: (Str
         ),
     )
 
-/** Turns a technical config key like "intel-qsv" or "go2rtc" into a readable title. */
-internal fun friendlyHealthName(raw: String): String = FRIENDLY_NAMES[raw.lowercase(Locale.ROOT)]
-    ?: raw.replace('_', ' ').replace('-', ' ').replaceFirstChar { it.titlecase(Locale.getDefault()) }
+/** Turns a technical config key like "intel-qsv" or "recording" into a localized readable title. */
+internal fun friendlyHealthName(raw: String): UiText {
+    val key = raw.lowercase(Locale.ROOT)
+    FRIENDLY_NAME_RESOURCES[key]?.let { return uiText(it) }
+    FRIENDLY_BRAND_NAMES[key]?.let { return UiText.Plain(it) }
+    return UiText.Plain(raw.replace('_', ' ').replace('-', ' ').replaceFirstChar { it.titlecase(Locale.getDefault()) })
+}
 
-/** "3d 4h", "5h 12m" or "8m". */
+/** "3d 4h", "5h 12m", "8m", or "Just started" under one minute. */
 internal fun formatUptime(seconds: Long): UiText {
     val safe = seconds.coerceAtLeast(0L)
+    if (safe < 60L) return uiText(R.string.health_just_started)
     val days = safe / 86_400
     val hours = safe % 86_400 / 3_600
     val minutes = safe % 3_600 / 60
@@ -38,9 +40,10 @@ internal fun formatUptime(seconds: Long): UiText {
     }
 }
 
-/** "3 days 4 hours", "5 hours 12 minutes" or "8 minutes", for TalkBack. */
+/** "3 days 4 hours", "5 hours 12 minutes", "8 minutes", or "Just started", for TalkBack. */
 internal fun formatSpokenUptime(seconds: Long): UiText {
     val safe = seconds.coerceAtLeast(0L)
+    if (safe < 60L) return uiText(R.string.health_just_started)
     val days = (safe / 86_400).toInt()
     val hours = (safe % 86_400 / 3_600).toInt()
     val minutes = (safe % 3_600 / 60).toInt()
@@ -92,31 +95,11 @@ internal fun dayStripDescription(states: List<DayCellState>): UiText? {
         offline > 0 && degraded > 0 -> uiText(
             R.string.health_strip_both,
             uiPlural(R.plurals.health_strip_offline_hours, offline),
-            uiPlural(R.plurals.health_strip_degraded_hours, degraded),
+            uiPlural(R.plurals.health_strip_unstable_hours, degraded),
         )
         offline > 0 -> uiPlural(R.plurals.health_strip_offline_hours, offline)
-        else -> uiPlural(R.plurals.health_strip_degraded_hours, degraded)
+        else -> uiPlural(R.plurals.health_strip_unstable_hours, degraded)
     }
-}
-
-/** Plain-language summary line for a detector row. */
-internal fun detectorDetailLine(detector: DetectorHealth): UiText {
-    val ms = detector.inferenceMs ?: return uiText(R.string.health_detector_no_figure)
-    val msStr = decimal(ms)
-    val baseStr = detector.baselineMs?.let { decimal(it) }
-    val (plainRes, usualRes) = when (detector.status) {
-        DetectorStatus.PROBLEM -> R.string.health_detector_very_slow to R.string.health_detector_very_slow_usual
-        DetectorStatus.WARNING -> R.string.health_detector_slow to R.string.health_detector_slow_usual
-        DetectorStatus.OK, DetectorStatus.UNKNOWN -> R.string.health_detector_fast to R.string.health_detector_fast_usual
-    }
-    var text = if (baseStr != null) uiText(usualRes, msStr, baseStr) else uiText(plainRes, msStr)
-    detector.loadPercent?.let { load ->
-        text = uiText(R.string.health_detector_busy, text, load.roundToInt())
-    }
-    detector.temperature?.let { temp ->
-        text = uiText(R.string.health_detector_temp, text, temp.roundToInt())
-    }
-    return text
 }
 
 /** Informational version line using only `service.update` from the fork health endpoint. */
@@ -134,6 +117,18 @@ internal fun serviceVersionLine(service: HealthService): UiText? {
         else -> uiText(R.string.set_health_version, version)
     }
 }
+
+/** Formats a used/total storage pair in consistent units ("1.0 TB of 1.0 TB used.", never "1,000 GB of 1 TB"). */
+internal fun formatStorageUsedOf(usedMb: Double, totalMb: Double, locale: Locale = Locale.getDefault()): UiText =
+    if (totalMb >= MIB_PER_TIB && usedMb >= TB_BOUNDARY_MIB) {
+        uiText(
+            R.string.health_storage_used_of,
+            uiText(R.string.set_size_tb, decimal(usedMb / MIB_PER_TIB, locale, minFractionDigits = 1)),
+            uiText(R.string.set_size_tb, decimal(totalMb / MIB_PER_TIB, locale, minFractionDigits = 1)),
+        )
+    } else {
+        uiText(R.string.health_storage_used_of, size(usedMb), size(totalMb))
+    }
 
 /** Formats a short missing-recording duration like "12m" or "1h 15m". */
 internal fun formatShortDuration(seconds: Double): UiText {
@@ -154,40 +149,43 @@ internal fun size(mb: Double): UiText = when {
     else -> uiText(R.string.set_size_mb, mb.toLong().toString())
 }
 
-/** [value] to one decimal place, without a trailing zero, in [locale]'s digits: "3.5", or "3,5" in German. */
-internal fun decimal(value: Double, locale: Locale = Locale.getDefault()): String = NumberFormat.getNumberInstance(locale).run {
-    maximumFractionDigits = 1
-    roundingMode = RoundingMode.HALF_UP
-    format(value)
-}
+/** [value] to one decimal place in [locale]'s digits: "3.5", or "3,5" in German. */
+internal fun decimal(value: Double, locale: Locale = Locale.getDefault(), minFractionDigits: Int = 0): String =
+    NumberFormat.getNumberInstance(locale).run {
+        minimumFractionDigits = minFractionDigits
+        maximumFractionDigits = 1
+        roundingMode = RoundingMode.HALF_UP
+        format(value)
+    }
 
 private val CAMERA_SORT_ORDER = mapOf(
     CameraHealthStatus.PROBLEM to 0,
     CameraHealthStatus.WARNING to 1,
-    CameraHealthStatus.OK to 2,
-    CameraHealthStatus.STARTING to 3,
-    CameraHealthStatus.UNKNOWN to 4,
+    CameraHealthStatus.STARTING to 2,
+    CameraHealthStatus.UNKNOWN to 3,
+    CameraHealthStatus.OK to 4,
     CameraHealthStatus.DISABLED to 5,
 )
 
-private val FRIENDLY_NAMES = mapOf(
+private val FRIENDLY_NAME_RESOURCES = mapOf(
+    "intel-qsv" to R.string.health_name_intel_qsv,
+    "intel_qsv" to R.string.health_name_intel_qsv,
+    "intel-vaapi" to R.string.health_name_intel_vaapi,
+    "intel_vaapi" to R.string.health_name_intel_vaapi,
+    "nvidia" to R.string.health_name_nvidia_gpu,
+    "amd-vaapi" to R.string.health_name_amd_vaapi,
+    "amd_vaapi" to R.string.health_name_amd_vaapi,
+    "recordings" to R.string.health_name_recording,
+    "recording" to R.string.health_name_recording,
+    "embeddings" to R.string.health_name_embeddings,
+    "audio_detector" to R.string.health_name_audio_detector,
+)
+
+private val FRIENDLY_BRAND_NAMES = mapOf(
     "go2rtc" to "go2rtc",
     "coral" to "Coral",
-    "cpu" to "CPU",
-    "cpu1" to "CPU1",
-    "cpu2" to "CPU2",
-    "intel-qsv" to "Intel Quick Sync",
-    "intel_qsv" to "Intel Quick Sync",
-    "intel-vaapi" to "Intel VA-API",
-    "intel_vaapi" to "Intel VA-API",
-    "nvidia" to "NVIDIA GPU",
-    "amd-vaapi" to "AMD VA-API",
-    "amd_vaapi" to "AMD VA-API",
-    "recordings" to "Recording",
-    "recording" to "Recording",
-    "embeddings" to "Embeddings",
-    "audio_detector" to "Audio detector",
 )
 
 private const val MIB_PER_GIB = 1024.0
 private const val MIB_PER_TIB = 1024.0 * 1024.0
+private const val TB_BOUNDARY_MIB = 1000.0 * MIB_PER_GIB

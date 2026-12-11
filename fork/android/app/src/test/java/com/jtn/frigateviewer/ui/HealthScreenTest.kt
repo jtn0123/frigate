@@ -4,19 +4,22 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import com.jtn.frigateviewer.data.CameraStreamHealth
 import com.jtn.frigateviewer.data.HealthIssue
 import com.jtn.frigateviewer.data.HealthService
@@ -29,7 +32,10 @@ import com.jtn.frigateviewer.data.ServiceUpdate
 import com.jtn.frigateviewer.data.VerdictStatus
 import com.jtn.frigateviewer.data.isNewerRelease
 import com.jtn.frigateviewer.data.parseHealth
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -115,40 +121,32 @@ class HealthScreenTest {
         compose.onNodeWithText("Side gate has an unstable connection").assertExists()
         compose.onNodeWithText("Coral detector is slow (62.4 ms per frame)").assertExists()
 
-        // Sort order: Front porch (problem) above Side gate (warning) above Back yard (ok) above Shed cam (disabled).
-        val porchTop = compose.onNode(hasContentDescription("Front porch, Offline", substring = true))
-            .getUnclippedBoundsInRoot().top
-        val gateTop = compose.onNode(hasContentDescription("Side gate, Unstable", substring = true))
-            .getUnclippedBoundsInRoot().top
-        val yardTop = compose.onNode(hasContentDescription("Back yard, Working", substring = true))
-            .getUnclippedBoundsInRoot().top
-        val shedTop = compose.onNode(hasContentDescription("Shed cam, Turned off", substring = true))
-            .getUnclippedBoundsInRoot().top
+        val porchTop = compose.onNode(hasContentDescription("Front porch, Offline", substring = true)).getUnclippedBoundsInRoot().top
+        val gateTop = compose.onNode(hasContentDescription("Side gate, Unstable", substring = true)).getUnclippedBoundsInRoot().top
+        val yardTop = compose.onNode(hasContentDescription("Back yard, Working", substring = true)).getUnclippedBoundsInRoot().top
+        val shedTop = compose.onNode(hasContentDescription("Shed cam, Turned off", substring = true)).getUnclippedBoundsInRoot().top
         assertTrue("Problem before warning", porchTop < gateTop)
         assertTrue("Warning before healthy", gateTop < yardTop)
         assertTrue("Healthy before disabled", yardTop < shedTop)
 
-        // Expand More details on Back yard and collapse again.
         compose.onNodeWithContentDescription("Show more details for Back yard").performScrollTo().performClick()
         compose.onNodeWithText("Live stream: connected (h264, aac)").performScrollTo().assertExists()
         compose.onNodeWithText("Network ping: 2.4 ms").performScrollTo().assertExists()
-        compose.onNodeWithText("Audio level: -42.5 dBFS").performScrollTo().assertExists()
+        compose.onNodeWithText("Audio level: -42.5 dB").performScrollTo().assertExists()
         compose.onNodeWithContentDescription("Hide details for Back yard").performScrollTo().performClick()
-        compose.onNodeWithText("Audio level: -42.5 dBFS").assertDoesNotExist()
+        compose.onNodeWithText("Audio level: -42.5 dB").assertDoesNotExist()
 
-        // Storage, detectors, system, and fork update line.
         compose.onNodeWithText("Holds about 9.2 days of video.", substring = true).performScrollTo().assertExists()
         compose.onNodeWithText("Slower than usual: 62.4 ms (usual 9.1 ms) · 35% busy · 54°C").performScrollTo().assertExists()
         compose.onNodeWithText("Intel Quick Sync").performScrollTo().assertExists()
         compose.onNodeWithText("Frigate 0.18.4-abc123 · Update available (0.18.5-20261210)").performScrollTo().assertExists()
 
-        // Tapping a camera row opens its detail screen.
         compose.onNode(hasContentDescription("Front porch, Offline", substring = true)).performScrollTo().performClick()
         compose.runOnIdle { assertEquals(Overlay.CameraDetail("front_porch"), vm.nav.overlays.last()) }
     }
 
     @Test
-    fun verdictStatesRenderPlainLanguage() {
+    fun verdictStatesRenderPlainLanguageAndStartingTilesSayStarting() {
         val base = parseHealth(healthJson)
         val okHealth = base.copy(
             verdict = HealthVerdict(VerdictStatus.OK, 0, 0, emptyList()),
@@ -173,18 +171,21 @@ class HealthScreenTest {
             }
         }
 
-        // OK state with fork update stays "Everything is working" (never a warning).
         compose.onNodeWithText("Everything is working").assertExists()
         compose.onNodeWithText("Updated 10 s ago · Up 3d 4h").assertExists()
 
-        // Starting state.
         compose.runOnIdle {
-            current = okHealth.copy(verdict = HealthVerdict(VerdictStatus.STARTING, 0, 0, emptyList()))
+            current = okHealth.copy(
+                verdict = HealthVerdict(VerdictStatus.STARTING, 0, 0, emptyList()),
+                service = HealthService(uptimeSeconds = 30L, version = "0.18.4"),
+            )
         }
         compose.onNodeWithText("Frigate is starting up").assertExists()
         compose.onNodeWithText("Checks begin in a minute or two.").assertExists()
+        compose.onNodeWithText("Updated 10 s ago · Just started").assertExists()
+        compose.onNodeWithContentDescription("CPU 24 percent, starting").performScrollTo().assertExists()
+        compose.onNodeWithContentDescription("Memory 41 percent, starting").performScrollTo().assertExists()
 
-        // Unknown / stale stats state.
         compose.runOnIdle {
             current = okHealth.copy(
                 statsAgeSeconds = 180L,
@@ -196,7 +197,7 @@ class HealthScreenTest {
     }
 
     @Test
-    fun singleProblemOpensCameraAndWarningShowAllToggles() {
+    fun singleProblemOpensCameraShowAllTogglesAndSectionClickLabelsMatchAvailableSections() {
         val base = parseHealth(healthJson)
         val singleProblem = base.copy(
             verdict = HealthVerdict(
@@ -233,29 +234,42 @@ class HealthScreenTest {
         compose.runOnIdle {
             current = singleProblem.copy(
                 verdict = HealthVerdict(
-                    VerdictStatus.WARNING,
-                    problemCount = 0,
-                    warningCount = 4,
+                    VerdictStatus.PROBLEM,
+                    problemCount = 1,
+                    warningCount = 3,
                     issues = listOf(
-                        HealthIssue("low_fps", IssueSeverity.WARNING, "camera", "front_porch"),
+                        HealthIssue("system_mem_high", IssueSeverity.PROBLEM, "system", value = 96.0),
+                        HealthIssue("detector_slow", IssueSeverity.WARNING, "detector", "coral", value = 62.0),
                         HealthIssue("unstable", IssueSeverity.WARNING, "camera", "side_gate"),
-                        HealthIssue("cpu_high", IssueSeverity.WARNING, "system", value = 88.0),
                         HealthIssue("shm_too_low", IssueSeverity.WARNING, "storage"),
                     ),
                 ),
+                system = base.system?.copy(memPercent = 96.0),
             )
         }
-        compose.onNodeWithText("4 things need attention").assertExists()
-        compose.onNodeWithText("Shared video memory is too small").assertDoesNotExist()
+        // System issue has explicit Jump to System click label and Memory tile agrees with system_mem_high.
+        val jumpSystem = SemanticsMatcher("clicks to Jump to System") {
+            it.config.getOrNull(SemanticsActions.OnClick)?.label == "Jump to System"
+        }
+        compose.onNode(jumpSystem).assertExists()
+        // Detectors list is empty so detector issue row has no click action.
+        compose.onNodeWithText("Coral detector is slow (62 ms per frame)").assertHasNoClickAction()
+        compose.onNodeWithText("Frigate's working memory is too small").assertDoesNotExist()
         compose.onNodeWithText("Show all (4)").performClick()
-        compose.onNodeWithText("Shared video memory is too small").assertExists()
+        compose.onNodeWithText("Frigate's working memory is too small").assertExists()
         compose.onNodeWithText("Show fewer").performClick()
-        compose.onNodeWithText("Shared video memory is too small").assertDoesNotExist()
+        compose.onNodeWithText("Frigate's working memory is too small").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Memory 96 percent, very high").performScrollTo().assertExists()
     }
 
     @Test
-    fun viewerLimitedNoteAndTalkBackSemanticsArePresent() {
-        val limited = parseHealth(healthJson).copy(limited = true, role = "viewer")
+    fun viewerLimitedUnavailableNoteNullStorageAndTalkBackSemanticsArePresent() {
+        val limited = parseHealth(healthJson).copy(
+            limited = true,
+            role = "viewer",
+            unavailable = listOf("storage"),
+            storage = HealthStorage(recordings = null, shm = null),
+        )
         val fixedNow = 1730140805_000L
         compose.setContent {
             CompositionLocalProvider(LocalClock provides { fixedNow }) {
@@ -272,26 +286,51 @@ class HealthScreenTest {
         }
 
         compose.onNodeWithText("Showing the cameras you can see. Some server details are admin only.").assertExists()
-
-        // Freshness spoken description uses full units.
+        compose.onNodeWithText("Some health details were unavailable from the server.").assertExists()
+        compose.onNodeWithText("Storage figures are not available.").performScrollTo().assertExists()
         compose.onNodeWithContentDescription("Updated 12 seconds ago, Up 3 days 4 hours").assertExists()
-
-        // Camera row is one merged clickable TalkBack node with a full sentence.
-        compose.onNode(hasContentDescription("Front porch, Offline", substring = true))
-            .performScrollTo()
-            .assertHasClickAction()
-
-        // Storage bar carries a state description.
-        compose.onNode(
-            SemanticsMatcher("storage bar state") { node ->
-                node.config.getOrNull(SemanticsProperties.StateDescription)?.contains("of recordings storage used") == true
-            },
-        ).performScrollTo().assertExists()
-
-        // System tiles expose spokenValue descriptions.
+        compose.onNode(hasContentDescription("Front porch, Offline", substring = true)).performScrollTo().assertHasClickAction()
         compose.onNodeWithContentDescription("Uptime 3 days 4 hours").performScrollTo().assertExists()
         compose.onNodeWithContentDescription("CPU 24 percent, normal").performScrollTo().assertExists()
         compose.onNodeWithContentDescription("Memory 41 percent, normal").performScrollTo().assertExists()
+    }
+
+    @Test
+    fun pullToRefreshSwipeUpdatesDataAndTogglesManualRefreshing() {
+        val calls = AtomicInteger(0)
+        val pullStarted = CountDownLatch(1)
+        val allowPullReply = CountDownLatch(1)
+        val okJson = """
+            {
+              "generated": 1730140810,
+              "role": "admin",
+              "limited": false,
+              "verdict": {"status": "ok", "counts": {"problem": 0, "warning": 0}, "issues": []},
+              "service": {"uptime_seconds": 273610, "version": "0.18.4"}
+            }
+        """.trimIndent()
+        val vm = compose.showApp(serverRule.server, temp.root, scope) { request ->
+            when (request.url.encodedPath) {
+                "/api/fork/app/health" -> if (calls.incrementAndGet() == 1) {
+                    json(healthJson)
+                } else {
+                    pullStarted.countDown()
+                    allowPullReply.await(5, TimeUnit.SECONDS)
+                    json(okJson)
+                }
+                "/api/fork/app/config" -> json(config)
+                else -> null
+            }
+        }
+        compose.runOnIdle { vm.nav.push(Overlay.Health) }
+        compose.awaitText("1 problem, 2 things need attention")
+
+        compose.onNode(hasScrollAction()).performTouchInput { swipeDown() }
+        assertTrue("Swipe triggered a refresh request", pullStarted.await(5, TimeUnit.SECONDS))
+        compose.awaitMain { vm.health.manualRefreshing }
+        allowPullReply.countDown()
+        compose.awaitText("Everything is working")
+        compose.awaitMain { !vm.health.manualRefreshing }
     }
 
     @Test
@@ -313,32 +352,32 @@ class HealthScreenTest {
     }
 
     @Test
-    fun aFailedLoadOffersRetryAndRefreshFailureShowsCachedLineAndRefreshNowUpdatesInPlace() {
+    fun aFailedLoadOffersRetryAndRefreshFailureShowsCachedLineWithoutFallback() {
         val fail = AtomicBoolean(true)
+        val statsCalled = AtomicBoolean(false)
         val vm = compose.showApp(serverRule.server, temp.root, scope) { request ->
             when (request.url.encodedPath) {
                 "/api/fork/app/health" -> if (fail.get()) json("{}", code = 500) else json(healthJson)
+                "/api/stats" -> {
+                    statsCalled.set(true)
+                    json(statsJson)
+                }
                 "/api/fork/app/config" -> json(config)
                 else -> null
             }
         }
         compose.runOnIdle { vm.nav.push(Overlay.Health) }
         compose.awaitText("Could not load this")
+        assertFalse("HTTP 500 must not fall back to /api/stats", statsCalled.get())
 
         fail.set(false)
         compose.onNodeWithText("Retry").performScrollTo().performClick()
         compose.awaitText("1 problem, 2 things need attention")
 
-        // Pull-to-refresh (refreshNow) reloads without blanking content.
-        val beforeRequests = serverRule.server.requestCount
-        compose.runOnIdle { vm.health.refreshNow(vm.session!!.api) }
-        compose.awaitMain { serverRule.server.requestCount > beforeRequests && !vm.health.manualRefreshing }
-        compose.onNodeWithText("1 problem, 2 things need attention").assertExists()
-
-        // Subsequent poll failure retains figures and shows the cached banner.
         fail.set(true)
         com.jtn.frigateviewer.runMainLooper(HEALTH_REFRESH_MS + 50)
         compose.awaitText("Health update failed", substring = true)
+        assertFalse("Refresh HTTP 500 keeps cache without /api/stats fallback", statsCalled.get())
         compose.onNodeWithText("1 problem, 2 things need attention").assertExists()
 
         fail.set(false)
@@ -388,7 +427,6 @@ class HealthScreenTest {
         compose.onNodeWithText("Live stream: idle").performScrollTo().assertExists()
         compose.onNodeWithText("Holds about 9.2 days of video. 924 GB of 1 TB used.").performScrollTo().assertExists()
         compose.onNodeWithText("Your setting keeps", substring = true).assertDoesNotExist()
-        // Without verdict.issues entries, CPU/memory tiles do not invent app-side alarms.
         compose.onNodeWithContentDescription("CPU 96 percent, normal").performScrollTo().assertExists()
         compose.onNodeWithContentDescription("Memory 95 percent, normal").performScrollTo().assertExists()
     }

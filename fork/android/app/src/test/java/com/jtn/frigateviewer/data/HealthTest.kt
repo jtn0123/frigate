@@ -1,12 +1,16 @@
 package com.jtn.frigateviewer.data
 
+import java.net.SocketTimeoutException
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.test.runTest
 import mockwebserver3.MockResponse
+import mockwebserver3.SocketEffect
 import mockwebserver3.junit4.MockWebServerRule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
 
@@ -47,7 +51,9 @@ class HealthTest {
         assertEquals(listOf("offline"), porch.reasons)
         assertEquals(88.5, porch.recording!!.coveragePercent!!, 0.0)
         assertFalse(porch.stream!!.connected!!)
-        assertFalse(porch.ping!!.reachable!!)
+        val porchPing = porch.ping!!
+        assertFalse(porchPing.reachable!!)
+        assertEquals(1.0, porchPing.loss!!, 0.0)
         assertEquals(24, porch.states24h.size)
         assertEquals(DayCellState.OFFLINE, porch.states24h.last())
 
@@ -61,6 +67,7 @@ class HealthTest {
         assertEquals(CameraHealthStatus.WARNING, gate.status)
         assertTrue(gate.softwareDecoding)
         assertEquals(7, gate.stallsLastHour)
+        assertEquals(0.05, gate.ping!!.loss!!, 0.0)
         assertEquals(DayCellState.DEGRADED, gate.states24h.last())
 
         val shed = health.cameras.first { it.name == "shed_cam" }
@@ -176,7 +183,7 @@ class HealthTest {
     }
 
     @Test
-    fun toleratesUnknownStatusStringsUnknownIssueCodesAndSortsIssues() {
+    fun toleratesUnknownStatusStringsUnknownIssueCodesAndStartingDetector() {
         val health = parseHealth(
             """
             {
@@ -201,7 +208,8 @@ class HealthTest {
                 }
               },
               "detectors": {
-                "npu": {"status": "warming_up", "inference_ms": "12.5"}
+                "npu": {"status": "starting", "inference_ms": "0.0"},
+                "tpu": {"status": "warming_up", "inference_ms": "12.5"}
               }
             }
             """.trimIndent(),
@@ -223,32 +231,65 @@ class HealthTest {
         assertEquals(CameraHealthStatus.DISABLED, disabled.status)
         assertTrue("Disabled camera clears reasons", disabled.reasons.isEmpty())
 
-        val detector = health.detectors.single()
-        assertEquals(DetectorStatus.UNKNOWN, detector.status)
-        assertEquals(12.5, detector.inferenceMs!!, 0.0)
+        assertEquals(DetectorStatus.STARTING, health.detectors.first { it.name == "npu" }.status)
+        assertEquals(DetectorStatus.UNKNOWN, health.detectors.first { it.name == "tpu" }.status)
     }
 
     @Test
-    fun apiHealthReadsNewEndpointAndFallsBackToStatsOn404() = runTest {
+    fun apiHealthCaches404ForTenMinutesThenReprobes() = runTest {
         val api = FrigateApi(buildHttpClient(null, null), serverRule.server.url("/").toString())
-
-        serverRule.server.enqueue(MockResponse.Builder().body(fixture).build())
-        val direct = api.health()
-        assertFalse(direct.isFallback)
-        assertEquals(VerdictStatus.PROBLEM, direct.verdict.status)
-        assertEquals("/api/fork/app/health", serverRule.server.takeRequest().target)
-
         val statsJson = javaClass.classLoader!!.getResource("stats.json")!!.readText()
+        var now = 1_000L
+        val fallback = HealthFallback { now }
+
         serverRule.server.enqueue(MockResponse.Builder().code(404).build())
         serverRule.server.enqueue(MockResponse.Builder().body(statsJson).build())
-        val fallback = api.health(
-            cameraEnabled = mapOf("driveway" to true, "garage" to false),
-            nowSeconds = { 1700000005L },
-        )
-        assertTrue(fallback.isFallback)
-        assertEquals(VerdictStatus.OK, fallback.verdict.status)
-        assertEquals(CameraHealthStatus.DISABLED, fallback.cameras.first { it.name == "garage" }.status)
+        val first = api.health(cameraEnabled = mapOf("driveway" to true, "garage" to false), endpointFallback = fallback)
+        assertTrue(first.isFallback)
         assertEquals("/api/fork/app/health", serverRule.server.takeRequest().target)
         assertEquals("/api/stats", serverRule.server.takeRequest().target)
+
+        // Second call within 10 minutes goes straight to /api/stats without probing 404 again.
+        now += 60_000L
+        serverRule.server.enqueue(MockResponse.Builder().body(statsJson).build())
+        val second = api.health(cameraEnabled = mapOf("driveway" to true, "garage" to false), endpointFallback = fallback)
+        assertTrue(second.isFallback)
+        assertEquals("/api/stats", serverRule.server.takeRequest().target)
+
+        // After 10 minutes, re-probes /api/fork/app/health and switches back once available.
+        now += 10 * 60_000L
+        serverRule.server.enqueue(MockResponse.Builder().body(fixture).build())
+        val third = api.health(endpointFallback = fallback)
+        assertFalse(third.isFallback)
+        assertEquals("/api/fork/app/health", serverRule.server.takeRequest().target)
+    }
+
+    @Test
+    fun non404ErrorsAndTimeoutsDoNotFallBackToStats() = runTest {
+        val fastClient = buildHttpClient(null, null).newBuilder()
+            .readTimeout(200, TimeUnit.MILLISECONDS)
+            .build()
+        val api = FrigateApi(fastClient, serverRule.server.url("/").toString())
+
+        for (code in listOf(500, 403)) {
+            serverRule.server.enqueue(MockResponse.Builder().code(code).body("{}").build())
+            try {
+                api.health()
+                fail("Expected HTTP $code")
+            } catch (e: HttpException) {
+                assertEquals(code, e.code)
+            }
+            assertEquals("/api/fork/app/health", serverRule.server.takeRequest().target)
+        }
+
+        serverRule.server.enqueue(MockResponse.Builder().onResponseStart(SocketEffect.Stall).build())
+        try {
+            api.health()
+            fail("Expected timeout")
+        } catch (_: SocketTimeoutException) {
+            // Expected without falling back to /api/stats.
+        }
+        assertEquals("/api/fork/app/health", serverRule.server.takeRequest().target)
+        assertEquals("No /api/stats requests were sent", 3, serverRule.server.requestCount)
     }
 }

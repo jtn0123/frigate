@@ -84,6 +84,7 @@ enum class DetectorStatus {
     OK,
     WARNING,
     PROBLEM,
+    STARTING,
     UNKNOWN,
     ;
 
@@ -92,6 +93,7 @@ enum class DetectorStatus {
             "ok" -> OK
             "warning" -> WARNING
             "problem" -> PROBLEM
+            "starting" -> STARTING
             else -> UNKNOWN
         }
     }

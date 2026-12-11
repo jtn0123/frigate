@@ -444,11 +444,13 @@ class Polled<T>(
     var manualRefreshing by mutableStateOf(false)
         private set
 
+    private var activeRefresh: Job? = null
+
     /** Fetches every [intervalMs] until the caller is cancelled, as when its screen closes or the app goes to the background. */
     suspend fun follow(api: FrigateApi, intervalMs: Long) {
         val job = scope.launch {
             while (true) {
-                refresh(api)
+                ensureRefresh(api).join()
                 delay(intervalMs)
             }
         }
@@ -459,11 +461,14 @@ class Polled<T>(
         }
     }
 
-    /** Fetches again at once without blanking the current value, for pull to refresh. */
+    /**
+     * Fetches again at once without blanking the current value, for pull to refresh.
+     * If a poll is already in flight, joins it so the refresh indicator stays visible until data arrives.
+     */
     fun refreshNow(api: FrigateApi): Job = scope.launch {
         manualRefreshing = true
         try {
-            refresh(api)
+            ensureRefresh(api).join()
         } finally {
             manualRefreshing = false
         }
@@ -472,25 +477,31 @@ class Polled<T>(
     /** Shows loading and fetches again at once, for a Retry button. */
     fun retry(api: FrigateApi): Job {
         if (value !is Remote.Ready) value = Remote.Loading
-        return scope.launch { refresh(api) }
+        return ensureRefresh(api)
     }
 
     /** Forgets the value, for a new session. */
     fun reset() {
+        activeRefresh?.cancel()
+        activeRefresh = null
         manualRefreshing = false
         status.reset()
         value = Remote.Loading
     }
 
-    private suspend fun refresh(api: FrigateApi) {
-        if (status.refreshing) return
-        status.begin()
-        try {
-            val next = loadRemote(onSessionLost) { load(api) }
-            value = status.finish(value, next)
-        } finally {
-            status.end()
+    private fun ensureRefresh(api: FrigateApi): Job {
+        activeRefresh?.takeIf { it.isActive }?.let { return it }
+        val job = scope.launch {
+            status.begin()
+            try {
+                val next = loadRemote(onSessionLost) { load(api) }
+                value = status.finish(value, next)
+            } finally {
+                status.end()
+            }
         }
+        activeRefresh = job
+        return job
     }
 }
 

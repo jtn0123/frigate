@@ -71,6 +71,7 @@ internal fun VerdictCard(
     cameraLabel: (String) -> String,
     updatedAtMillis: Long?,
     nowMillis: Long,
+    availableSections: Set<String>,
     onOpenCamera: (String) -> Unit,
     onFocusSection: (String) -> Unit,
 ) {
@@ -164,7 +165,7 @@ internal fun VerdictCard(
                         Text(
                             pluralStringResource(R.plurals.health_restarted_today, restarts, restarts),
                             style = MaterialTheme.typography.bodySmall,
-                            color = healthWarnColor(),
+                            color = Palette.TextSecondary,
                         )
                     }
                 }
@@ -185,6 +186,7 @@ internal fun VerdictCard(
                             issue = issue,
                             sentence = issueSentence(issue, cameraLabel, nowMillis).resolve(),
                             cameraLabel = cameraLabel,
+                            availableSections = availableSections,
                             onOpenCamera = onOpenCamera,
                             onFocusSection = onFocusSection,
                         )
@@ -273,6 +275,7 @@ private fun IssueRow(
     issue: HealthIssue,
     sentence: String,
     cameraLabel: (String) -> String,
+    availableSections: Set<String>,
     onOpenCamera: (String) -> Unit,
     onFocusSection: (String) -> Unit,
 ) {
@@ -286,13 +289,17 @@ private fun IssueRow(
         if (issue.severity == IssueSeverity.PROBLEM) R.string.health_status_problem else R.string.health_status_warning,
     )
     val cameraTarget = issue.scope?.takeIf { issue.kind == "camera" }
-    val sectionTarget = issue.kind?.takeIf { it in FOCUSABLE_SECTIONS }
+    val sectionTarget = issue.kind?.takeIf { it in availableSections }
     val clickAction: (() -> Unit)? = when {
         cameraTarget != null -> ({ onOpenCamera(cameraTarget) })
         sectionTarget != null -> ({ onFocusSection(sectionTarget) })
         else -> null
     }
-    val clickLabel = cameraTarget?.let { stringResource(R.string.health_camera_open_action, cameraLabel(it)) }
+    val clickLabel = when {
+        cameraTarget != null -> stringResource(R.string.health_camera_open_action, cameraLabel(cameraTarget))
+        sectionTarget != null -> sectionJumpLabel(sectionTarget)
+        else -> null
+    }
     val spoken = stringResource(R.string.health_camera_spoken, severityLabel, sentence)
 
     Row(
@@ -330,11 +337,33 @@ private fun IssueRow(
 }
 
 @Composable
+private fun sectionJumpLabel(section: String): String {
+    val name = when (section) {
+        "storage" -> stringResource(R.string.set_health_storage)
+        "detector" -> stringResource(R.string.health_detectors_section)
+        else -> stringResource(R.string.health_system_section)
+    }
+    return stringResource(R.string.health_issue_jump_section, name)
+}
+
+@Composable
 private fun FreshnessLine(updatedAtMillis: Long?, uptimeSeconds: Long?, nowMillis: Long) {
     val updatedVisual = updatedAtMillis?.let { formatFreshness(it, nowMillis, spoken = false).resolve() }
     val updatedSpoken = updatedAtMillis?.let { formatFreshness(it, nowMillis, spoken = true).resolve() }
-    val uptimeVisual = uptimeSeconds?.let { stringResource(R.string.health_up_for, formatUptime(it).resolve()) }
-    val uptimeSpoken = uptimeSeconds?.let { stringResource(R.string.health_up_for, formatSpokenUptime(it).resolve()) }
+    val uptimeVisual = uptimeSeconds?.let { seconds ->
+        if (seconds < 60L) {
+            stringResource(R.string.health_just_started)
+        } else {
+            stringResource(R.string.health_up_for, formatUptime(seconds).resolve())
+        }
+    }
+    val uptimeSpoken = uptimeSeconds?.let { seconds ->
+        if (seconds < 60L) {
+            stringResource(R.string.health_just_started)
+        } else {
+            stringResource(R.string.health_up_for, formatSpokenUptime(seconds).resolve())
+        }
+    }
 
     val visual = when {
         updatedVisual != null && uptimeVisual != null -> stringResource(R.string.health_meta_pair, updatedVisual, uptimeVisual)
@@ -405,4 +434,3 @@ internal fun HealthSkeleton() {
 private const val MAX_COLLAPSED_ISSUES = 3
 private const val BADGE_TINT_ALPHA = 0.16f
 private const val CHEVRON_MUTED_ALPHA = 0.45f
-private val FOCUSABLE_SECTIONS = setOf("storage", "detector", "system")

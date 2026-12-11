@@ -7,6 +7,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HealthFallbackTest {
+    private val allEnabled = mapOf("porch" to true, "ok_cam" to true, "skip_cam" to true)
+
     private fun healthyStats() = ServerStats(
         uptimeSeconds = 86_400L,
         version = "0.18.4",
@@ -27,10 +29,12 @@ class HealthFallbackTest {
     )
 
     @Test
-    fun healthyStatsProduceOkVerdictEvenWhenRecordingsDiskIsNearlyFull() {
-        val health = healthFromStats(healthyStats(), nowSeconds = 1_700_000_010L)
+    fun healthyStatsProduceOkVerdictEvenWhenRecordingsDiskIsNearlyFullOrClockDiffers() {
+        // Old lastUpdated does not falsely flag stale due to phone/server clock skew.
+        val health = healthFromStats(healthyStats().copy(lastUpdated = 1_600_000_000L), cameraEnabled = allEnabled)
         assertTrue(health.isFallback)
         assertEquals(VerdictStatus.OK, health.verdict.status)
+        assertNull(health.statsAgeSeconds)
         assertEquals(0, health.verdict.problemCount)
         assertEquals(0, health.verdict.warningCount)
         assertTrue(health.verdict.issues.isEmpty())
@@ -48,7 +52,7 @@ class HealthFallbackTest {
                 CameraStats("shed", 0.0, 0.0, 0.0, 0.0, false),
             ),
         )
-        val health = healthFromStats(stats, cameraEnabled = mapOf("porch" to true, "shed" to false), nowSeconds = 1_700_000_010L)
+        val health = healthFromStats(stats, cameraEnabled = mapOf("porch" to true, "shed" to false))
         assertEquals(VerdictStatus.OK, health.verdict.status)
         val shed = health.cameras.first { it.name == "shed" }
         assertEquals(CameraHealthStatus.DISABLED, shed.status)
@@ -57,11 +61,30 @@ class HealthFallbackTest {
     }
 
     @Test
+    fun cameraAbsentFromConfigWithZeroFpsIsUnknownNotOffline() {
+        val stats = healthyStats().copy(
+            cameras = listOf(
+                CameraStats("porch", 5.0, 5.0, 0.0, 1.0, true),
+                CameraStats("unknown_cam", 0.0, 0.0, 0.0, 0.0, false),
+            ),
+        )
+        val unloaded = healthFromStats(stats, cameraEnabled = null)
+        assertEquals(VerdictStatus.OK, unloaded.verdict.status)
+        assertTrue(unloaded.verdict.issues.isEmpty())
+        assertEquals(CameraHealthStatus.UNKNOWN, unloaded.cameras.first { it.name == "unknown_cam" }.status)
+        assertEquals(CameraHealthStatus.OK, unloaded.cameras.first { it.name == "porch" }.status)
+
+        val partialConfig = healthFromStats(stats, cameraEnabled = mapOf("porch" to true))
+        assertEquals(VerdictStatus.OK, partialConfig.verdict.status)
+        assertEquals(CameraHealthStatus.UNKNOWN, partialConfig.cameras.first { it.name == "unknown_cam" }.status)
+    }
+
+    @Test
     fun enabledCameraWithZeroFpsIsOfflineProblem() {
         val stats = healthyStats().copy(
             cameras = listOf(CameraStats("porch", 0.0, 0.0, 0.0, 0.0, true)),
         )
-        val health = healthFromStats(stats, nowSeconds = 1_700_000_010L)
+        val health = healthFromStats(stats, cameraEnabled = allEnabled)
         assertEquals(VerdictStatus.PROBLEM, health.verdict.status)
         assertEquals(1, health.verdict.problemCount)
         assertEquals("offline", health.verdict.issues.single().code)
@@ -77,19 +100,11 @@ class HealthFallbackTest {
             detectors = listOf(DetectorStats("coral", 150.0)),
             cameras = listOf(CameraStats("porch", 0.0, 0.0, 0.0, 0.0, true)),
         )
-        val health = healthFromStats(stats, nowSeconds = 1_700_000_010L)
+        val health = healthFromStats(stats, cameraEnabled = allEnabled)
         assertEquals(VerdictStatus.STARTING, health.verdict.status)
         assertTrue(health.verdict.issues.isEmpty())
         assertEquals(CameraHealthStatus.STARTING, health.cameras.single().status)
-        assertEquals(DetectorStatus.UNKNOWN, health.detectors.single().status)
-    }
-
-    @Test
-    fun staleStatsProduceUnknownVerdict() {
-        val health = healthFromStats(healthyStats(), nowSeconds = 1_700_000_125L)
-        assertEquals(VerdictStatus.UNKNOWN, health.verdict.status)
-        assertEquals(125L, health.statsAgeSeconds)
-        assertEquals("stats_stale", health.verdict.issues.single().code)
+        assertEquals(DetectorStatus.STARTING, health.detectors.single().status)
     }
 
     @Test
@@ -100,7 +115,7 @@ class HealthFallbackTest {
                 CameraStats("skip_cam", 10.0, 5.0, 5.0, 1.0, true),
             ),
         )
-        val health = healthFromStats(stats, nowSeconds = 1_700_000_010L)
+        val health = healthFromStats(stats, cameraEnabled = allEnabled)
         assertEquals(VerdictStatus.WARNING, health.verdict.status)
         assertEquals(CameraHealthStatus.OK, health.cameras.first { it.name == "ok_cam" }.status)
         assertEquals(CameraHealthStatus.WARNING, health.cameras.first { it.name == "skip_cam" }.status)
@@ -108,15 +123,16 @@ class HealthFallbackTest {
     }
 
     @Test
-    fun systemCpuMemoryDetectorAndRetentionBoundariesMatchSpec() {
+    fun systemCpuMemoryDetectorAndRetentionBoundariesEmitExactServerCodes() {
         val warnStats = healthyStats().copy(
             cpuPercent = 85.0,
             memoryPercent = 85.0,
             detectors = listOf(DetectorStats("coral", 55.0)),
         )
-        val warnHealth = healthFromStats(warnStats, nowSeconds = 1_700_000_010L)
+        val warnHealth = healthFromStats(warnStats, cameraEnabled = allEnabled)
         assertEquals(VerdictStatus.WARNING, warnHealth.verdict.status)
         assertEquals(3, warnHealth.verdict.warningCount)
+        assertEquals(setOf("detector_slow", "system_cpu_high", "system_mem_high"), warnHealth.verdict.issues.map { it.code }.toSet())
         assertEquals(DetectorStatus.WARNING, warnHealth.detectors.single().status)
 
         val problemStats = healthyStats().copy(
@@ -125,12 +141,15 @@ class HealthFallbackTest {
             detectors = listOf(DetectorStats("coral", 110.0)),
             retentionUnmet = true,
         )
-        val problemHealth = healthFromStats(problemStats, nowSeconds = 1_700_000_010L)
+        val problemHealth = healthFromStats(problemStats, cameraEnabled = allEnabled)
         assertEquals(VerdictStatus.PROBLEM, problemHealth.verdict.status)
         assertEquals(4, problemHealth.verdict.problemCount)
         assertEquals(DetectorStatus.PROBLEM, problemHealth.detectors.single().status)
         assertTrue(problemHealth.storage!!.recordings!!.retentionUnmet)
-        assertTrue(problemHealth.verdict.issues.any { it.code == "retention_unmet" })
+        assertEquals(
+            setOf("detector_slow", "system_cpu_high", "system_mem_high", "retention_unmet"),
+            problemHealth.verdict.issues.map { it.code }.toSet(),
+        )
     }
 
     @Test
@@ -140,10 +159,10 @@ class HealthFallbackTest {
             detectors = listOf(DetectorStats("coral", 45.0)),
             cameras = listOf(CameraStats("porch", 20.0, 20.0, 0.0, 20.0, true)),
         )
-        val health = healthFromStats(stats, nowSeconds = 1_700_000_010L)
+        val health = healthFromStats(stats, cameraEnabled = allEnabled)
         assertEquals(VerdictStatus.PROBLEM, health.verdict.status)
         assertEquals(DetectorStatus.WARNING, health.detectors.single().status)
         assertEquals(listOf(IssueSeverity.PROBLEM, IssueSeverity.WARNING), health.verdict.issues.map { it.severity })
-        assertEquals(listOf("cpu_high", "detector_load"), health.verdict.issues.map { it.code })
+        assertEquals(listOf("system_cpu_high", "detector_high_load"), health.verdict.issues.map { it.code })
     }
 }

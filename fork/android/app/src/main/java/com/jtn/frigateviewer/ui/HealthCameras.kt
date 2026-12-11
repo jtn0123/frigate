@@ -119,7 +119,7 @@ private fun CameraHealthRow(
                     .weight(1f)
                     .clickable(onClickLabel = openLabel, onClick = onOpen)
                     .semantics(mergeDescendants = true) { contentDescription = spoken }
-                    .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+                    .padding(start = 16.dp, end = if (detailLines.isEmpty()) 16.dp else 8.dp, top = 12.dp, bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
@@ -139,12 +139,14 @@ private fun CameraHealthRow(
                         DayHealthStrip(camera.states24h)
                     }
                 }
-                Icon(
-                    Icons.Outlined.ChevronRight,
-                    contentDescription = null,
-                    tint = Palette.TextSecondary.copy(alpha = ROW_CHEVRON_ALPHA),
-                    modifier = Modifier.size(18.dp),
-                )
+                if (detailLines.isEmpty()) {
+                    Icon(
+                        Icons.Outlined.ChevronRight,
+                        contentDescription = null,
+                        tint = Palette.TextSecondary.copy(alpha = ROW_CHEVRON_ALPHA),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
             if (detailLines.isNotEmpty()) {
                 val toggleDescription = stringResource(
@@ -240,7 +242,7 @@ private fun buildCameraDetailLines(camera: CameraHealth): List<String> {
     }
     camera.stream?.let { stream ->
         lines += when {
-            stream.connected == false -> stringResource(R.string.health_detail_stream_disconnected)
+            stream.connected == false -> stringResource(R.string.health_detail_stream_idle)
             stream.connected == true && stream.codecs.isNotEmpty() ->
                 stringResource(R.string.health_detail_stream_connected_codecs, stream.codecs.joinToString(", "))
             stream.connected == true -> stringResource(R.string.health_detail_stream_connected)
@@ -248,14 +250,7 @@ private fun buildCameraDetailLines(camera: CameraHealth): List<String> {
         }
     }
     camera.ping?.let { ping ->
-        lines += when {
-            ping.reachable == false -> stringResource(R.string.health_detail_ping_unreachable)
-            ping.ms != null && (ping.loss ?: 0.0) > 0.0 ->
-                stringResource(R.string.health_detail_ping_ms_loss, decimal(ping.ms), (ping.loss ?: 0.0).roundToInt())
-            ping.ms != null -> stringResource(R.string.health_detail_ping_ms, decimal(ping.ms))
-            ping.reachable == true -> stringResource(R.string.health_detail_ping_ok)
-            else -> ""
-        }
+        pingDetailLine(ping)?.resolve()?.let { lines += it }
     }
     camera.audioDbfs?.takeIf { camera.audioEnabled != false }?.let {
         lines += stringResource(R.string.health_detail_audio, decimal(it))

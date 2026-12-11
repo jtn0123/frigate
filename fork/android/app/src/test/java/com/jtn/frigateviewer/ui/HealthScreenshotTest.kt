@@ -142,6 +142,10 @@ class HealthScreenshotTest {
     fun serverHealthLargeText() = captureHealth(fixture, fontScale = 2f)
 
     @Test
+    @Config(qualifiers = "w411dp-h3600dp-xxhdpi")
+    fun serverHealthLargeTextFull() = captureHealth(fixture, fontScale = 2f)
+
+    @Test
     fun serverHealthLightTheme() = captureHealth(fixture, lightTheme = true)
 
     @Test
@@ -149,7 +153,6 @@ class HealthScreenshotTest {
         healthFromStats(
             statsFixture,
             cameraEnabled = mapOf("driveway" to true, "garage" to false),
-            nowSeconds = 1700000005L,
         ),
     )
 

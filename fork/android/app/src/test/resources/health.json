@@ -130,7 +130,7 @@
       "ping": {
         "reachable": false,
         "ms": null,
-        "loss": 100.0
+        "loss": 1.0
       },
       "audio_dbfs": null,
       "states_24h": [
@@ -177,7 +177,7 @@
       "ping": {
         "reachable": true,
         "ms": 38.2,
-        "loss": 5.0
+        "loss": 0.05
       },
       "audio_dbfs": null,
       "states_24h": [

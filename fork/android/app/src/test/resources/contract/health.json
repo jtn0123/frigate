@@ -1,15 +1,61 @@
 {
-  "generated": 1700000000,
-  "stats_age_seconds": 5,
+  "generated": 1700000000.5,
+  "stats_age_seconds": 5.0,
   "role": "admin",
   "limited": false,
   "verdict": {
-    "status": "ok",
+    "status": "problem",
     "counts": {
-      "problem": 0,
-      "warning": 0
+      "problem": 2,
+      "warning": 3
     },
-    "issues": []
+    "issues": [
+      {
+        "code": "offline",
+        "severity": "problem",
+        "kind": "camera",
+        "scope": "front_door",
+        "since": 1699999400.0,
+        "value": 0.0,
+        "limit": null
+      },
+      {
+        "code": "system_mem_high",
+        "severity": "problem",
+        "kind": "system",
+        "scope": null,
+        "since": null,
+        "value": 96.2,
+        "limit": 95.0
+      },
+      {
+        "code": "storage_below_retention",
+        "severity": "warning",
+        "kind": "storage",
+        "scope": "recordings",
+        "since": null,
+        "value": 5.4,
+        "limit": 7.0
+      },
+      {
+        "code": "detector_high_load",
+        "severity": "warning",
+        "kind": "detector",
+        "scope": "coral",
+        "since": null,
+        "value": 86.5,
+        "limit": 80.0
+      },
+      {
+        "code": "failed_login",
+        "severity": "warning",
+        "kind": "login",
+        "scope": "auth",
+        "since": 1699999000.0,
+        "value": 3,
+        "limit": null
+      }
+    ]
   },
   "service": {
     "uptime_seconds": 101113,
@@ -19,46 +65,50 @@
       "latest_tag": "fork/0.18.4-contract",
       "newer_count": 0
     },
-    "restarts_24h": 0
+    "restarts_24h": null
   },
   "cameras": {
     "front_door": {
-      "status": "ok",
-      "reasons": [],
+      "status": "problem",
+      "reasons": ["offline"],
       "enabled": true,
-      "camera_fps": 5.0,
+      "camera_fps": 0.0,
       "expected_fps": 5.0,
-      "detection_fps": 3.0,
+      "detection_fps": 0.0,
       "skipped_pct": 0.0,
       "dropped_pct": 0.0,
       "detect_enabled": true,
       "record_enabled": true,
       "audio_enabled": false,
-      "connection_quality": "excellent",
-      "reconnects_last_hour": 0,
-      "stalls_last_hour": 0,
-      "outage_since": null,
-      "outages_24h": 0,
-      "restarts_24h": 0,
-      "uptime_24h_percent": 100.0,
+      "connection_quality": "unusable",
+      "reconnects_last_hour": 3,
+      "stalls_last_hour": 2,
+      "outage_since": 1699999400.0,
+      "outages_24h": 1,
+      "restarts_24h": 2,
+      "uptime_24h_percent": 95.8,
       "software_decoding": false,
       "recording": {
-        "status": "ok",
-        "coverage_percent": 100.0,
-        "missing_seconds": 0.0,
-        "longest_gap_seconds": 0.0
+        "status": "gaps",
+        "coverage_percent": 95.5,
+        "missing_seconds": 600.0,
+        "longest_gap_seconds": 600.0
       },
       "stream": {
-        "connected": true,
-        "codecs": ["h264"]
+        "connected": false,
+        "codecs": []
       },
       "ping": {
         "reachable": true,
-        "ms": 1.8,
-        "loss": 0.0
+        "ms": 12.4,
+        "loss": 0.25
       },
       "audio_dbfs": null,
-      "states_24h": ["ok", "ok", "ok", "ok"],
+      "states_24h": [
+        "ok", "ok", "ok", "ok", "ok", "ok", "ok", "ok",
+        "ok", "ok", "ok", "ok", "ok", "ok", "ok", "ok",
+        "ok", "ok", "ok", "ok", "ok", "ok", "degraded", "offline"
+      ],
       "cpu_percent": 5.2,
       "storage": {
         "used_mb": 102400.0,
@@ -68,11 +118,11 @@
   },
   "detectors": {
     "coral": {
-      "status": "ok",
+      "status": "warning",
       "type": "edgetpu",
       "inference_ms": 8.4,
       "baseline_ms": 8.2,
-      "load_percent": 25.0,
+      "load_percent": 86.5,
       "cpu_percent": 2.0,
       "mem_percent": 1.0,
       "temperature": 48.0
@@ -80,7 +130,7 @@
   },
   "system": {
     "cpu_percent": 12.3,
-    "mem_percent": 24.5,
+    "mem_percent": 96.2,
     "gpus": {
       "gpu": {
         "gpu_percent": 2.0,
@@ -106,9 +156,9 @@
       "free_mb": 536576.0,
       "mb_per_hour": 512.0,
       "retention_unmet": false,
-      "days_capacity": 14.0,
+      "days_capacity": 5.4,
       "days_configured": 7.0,
-      "oldest_recording": 1699400000
+      "oldest_recording": 1699400000.0
     },
     "shm": {
       "total_mb": 256.0,

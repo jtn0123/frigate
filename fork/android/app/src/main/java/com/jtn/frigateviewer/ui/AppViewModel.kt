@@ -10,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import com.jtn.frigateviewer.data.AuthResource
 import com.jtn.frigateviewer.data.Camera
 import com.jtn.frigateviewer.data.FrigateApi
+import com.jtn.frigateviewer.data.HealthFallback
 import com.jtn.frigateviewer.data.MediaFiles
 import com.jtn.frigateviewer.data.MotionBucket
 import com.jtn.frigateviewer.data.PtzInfo
@@ -127,10 +128,12 @@ class AppViewModel(
     /** Searching past the last 24 hours; kept while its results are opened. */
     val search = ReviewSearch(sessionScope, onSessionLost = sessions::sessionLost)
 
+    private val healthFallback = HealthFallback(elapsed)
+
     /** The server's health, refreshed while its screen is open. */
     val health = Polled(sessionScope, onSessionLost = sessions::sessionLost) { api ->
-        val enabled = (cameras as? Remote.Ready)?.value?.associate { it.name to it.enabled }.orEmpty()
-        api.health(cameraEnabled = enabled)
+        val enabled = (cameras as? Remote.Ready)?.value?.associate { it.name to it.enabled }
+        api.health(cameraEnabled = enabled, endpointFallback = healthFallback)
     }
 
     /** Each camera's motion for a timeline's day. */
@@ -397,6 +400,7 @@ class AppViewModel(
             search.reset()
             controls.reset()
             profiles.reset()
+            healthFallback.reset()
             health.reset()
             motion.reset()
             ptz.reset()

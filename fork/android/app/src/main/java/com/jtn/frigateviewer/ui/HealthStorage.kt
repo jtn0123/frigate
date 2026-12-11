@@ -216,14 +216,10 @@ private fun buildRecordingsSummary(
     }
 
     if (recordings.usedMb != null && recordings.totalMb != null && recordings.totalMb > 0.0) {
-        parts += stringResource(
-            R.string.health_storage_used_of,
-            size(recordings.usedMb).resolve(),
-            size(recordings.totalMb).resolve(),
-        )
+        parts += formatStorageUsedOf(recordings.usedMb, recordings.totalMb).resolve()
     }
     return parts.joinToString(" ")
 }
 
 private const val HOURS_PER_DAY = 24.0
-private val SHM_ISSUE_CODES = setOf("shm_too_low", "shm_low", "shm_full")
+private val SHM_ISSUE_CODES = setOf("shm_too_low")
