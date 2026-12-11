@@ -22,6 +22,10 @@ data class ServerStats(
     val detectors: List<DetectorStats>,
     val cameras: List<CameraStats>,
     val storage: List<StorageStats>,
+    /** Epoch seconds when Frigate last updated its stats snapshot. */
+    val lastUpdated: Long? = null,
+    /** True when recordings storage cannot hold the configured retention. */
+    val retentionUnmet: Boolean = false,
 )
 
 data class GpuStats(val name: String, val usagePercent: Double?, val memoryPercent: Double?)
@@ -74,6 +78,8 @@ fun parseStats(statsJson: String): ServerStats {
         storage = service?.obj("storage").entries { mount, disk ->
             StorageStats(mount, disk["total"].number() ?: 0.0, disk["used"].number() ?: 0.0)
         }.filter { it.totalMb > 0 },
+        lastUpdated = service?.get("last_updated").number()?.toLong(),
+        retentionUnmet = (service?.get("retention_unmet") as? JsonPrimitive)?.booleanOrNull ?: false,
     )
 }
 

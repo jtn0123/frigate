@@ -110,6 +110,56 @@ class RemoteHoldersTest {
         runCurrent()
         health.reset()
         assertEquals(Remote.Loading, health.value)
+        assertNull(health.status.updatedAt)
+        assertFalse(health.manualRefreshing)
+    }
+
+    @Test
+    fun refreshNowUpdatesInPlaceWithoutBlankingReadyValue() = runTest {
+        val answers = Answers("one", "two")
+        val health = polled(answers)
+        health.retry(api)
+        runCurrent()
+        assertEquals(Remote.Ready("one"), health.value)
+        assertTrue(health.status.updatedAt != null)
+
+        val job = health.refreshNow(api)
+        assertEquals("Current value stays visible during pull to refresh", Remote.Ready("one"), health.value)
+        job.join()
+        assertEquals(Remote.Ready("two"), health.value)
+        assertFalse(health.manualRefreshing)
+    }
+
+    @Test
+    fun refreshNowJoinsInFlightPollAndKeepsIndicatorUntilItCompletes() = runTest {
+        val gate = CompletableDeferred<String>()
+        var calls = 0
+        val health = Polled(backgroundScope, { sessionLost += it }) {
+            calls++
+            if (calls == 1) "initial" else gate.await()
+        }
+        val following = launch { health.follow(api, intervalMs = 1_000) }
+        runCurrent()
+        assertEquals(Remote.Ready("initial"), health.value)
+
+        // Advance to trigger the next background poll, which suspends on gate.
+        advanceTimeBy(1_001)
+        runCurrent()
+        assertEquals(2, calls)
+        assertTrue(health.status.refreshing)
+        assertFalse(health.manualRefreshing)
+
+        // User pulls to refresh while that poll is still in flight.
+        val pull = health.refreshNow(api)
+        runCurrent()
+        assertEquals("Joins in-flight poll without a duplicate request", 2, calls)
+        assertTrue("Indicator stays up until the in-flight poll completes", health.manualRefreshing)
+
+        gate.complete("updated")
+        pull.join()
+        assertEquals(Remote.Ready("updated"), health.value)
+        assertFalse(health.manualRefreshing)
+        following.cancelAndJoin()
     }
 
     private fun TestScope.cache(answers: Answers, capacity: Int = 16) =

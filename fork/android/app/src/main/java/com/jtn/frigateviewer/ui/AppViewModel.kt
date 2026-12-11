@@ -10,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import com.jtn.frigateviewer.data.AuthResource
 import com.jtn.frigateviewer.data.Camera
 import com.jtn.frigateviewer.data.FrigateApi
+import com.jtn.frigateviewer.data.HealthFallback
 import com.jtn.frigateviewer.data.MediaFiles
 import com.jtn.frigateviewer.data.MotionBucket
 import com.jtn.frigateviewer.data.PtzInfo
@@ -20,6 +21,7 @@ import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.data.SettingsStore
 import com.jtn.frigateviewer.data.Severity
 import com.jtn.frigateviewer.data.SignIn
+import com.jtn.frigateviewer.data.health
 import com.jtn.frigateviewer.data.motionActivity
 import com.jtn.frigateviewer.data.profile
 import com.jtn.frigateviewer.data.ptzInfo
@@ -126,8 +128,13 @@ class AppViewModel(
     /** Searching past the last 24 hours; kept while its results are opened. */
     val search = ReviewSearch(sessionScope, onSessionLost = sessions::sessionLost)
 
+    private val healthFallback = HealthFallback(elapsed)
+
     /** The server's health, refreshed while its screen is open. */
-    val health = Polled(sessionScope, onSessionLost = sessions::sessionLost) { it.stats() }
+    val health = Polled(sessionScope, onSessionLost = sessions::sessionLost) { api ->
+        val enabled = (cameras as? Remote.Ready)?.value?.associate { it.name to it.enabled }
+        api.health(cameraEnabled = enabled, endpointFallback = healthFallback)
+    }
 
     /** Each camera's motion for a timeline's day. */
     val motion = RemoteCache<MotionRange, List<MotionBucket>>(sessionScope, onSessionLost = sessions::sessionLost) { api, range ->
@@ -393,6 +400,7 @@ class AppViewModel(
             search.reset()
             controls.reset()
             profiles.reset()
+            healthFallback.reset()
             health.reset()
             motion.reset()
             ptz.reset()

@@ -339,9 +339,13 @@ private fun OverlayScreen(vm: AppViewModel, session: Session, imageLoader: Image
         is Overlay.Moment -> MomentScreen(vm, session, overlay, imageLoader)
         is Overlay.LiveGrid -> LiveGridScreen(vm, session, overlay.cameras, covered)
         Overlay.Health -> HealthScreen(
-            stats = vm.health.value,
+            health = vm.health.value,
+            refreshing = vm.health.manualRefreshing,
+            updatedAt = vm.health.status.updatedAt,
             cachedAt = vm.health.status.cachedAt,
             cameraLabel = vm::cameraLabel,
+            onOpenCamera = { vm.nav.push(Overlay.CameraDetail(it)) },
+            onRefresh = { vm.health.refreshNow(session.api) },
             onRetry = { vm.health.retry(session.api) },
             onBack = vm.nav::back,
             follow = { vm.health.follow(session.api, HEALTH_REFRESH_MS) },

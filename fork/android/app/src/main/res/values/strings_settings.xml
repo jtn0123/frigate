@@ -120,27 +120,8 @@
     <string name="set_health_memory">Memory</string>
     <!-- %1$s is Frigate's version. -->
     <string name="set_health_version">Frigate %1$s</string>
-    <!-- %1$s is Frigate's version and %2$s the newer release: "Frigate 0.17.0 · 0.17.1 available". -->
-    <string name="set_health_version_update">Frigate %1$s · %2$s available</string>
-    <string name="set_health_detection">Detection</string>
     <string name="set_health_cameras">Cameras</string>
     <string name="set_health_storage">Storage</string>
-    <!-- %1$s is a detector's time per frame in milliseconds, such as "8.4". -->
-    <string name="set_health_inference">%1$s ms per frame</string>
-    <string name="set_health_no_figure">No figure yet</string>
-    <!-- %1$s is how busy the GPU is, such as "24%". -->
-    <string name="set_health_gpu">GPU %1$s</string>
-    <!-- %1$s is the GPU's usage and %2$s its memory use: "GPU 24% · memory 40%". -->
-    <string name="set_health_gpu_memory">GPU %1$s · memory %2$s</string>
-    <string name="set_health_no_frames">No frames coming in</string>
-    <!-- %1$s is frames per second coming in and %2$s those processed: "5.1 fps in · 5 processed". -->
-    <string name="set_health_fps">%1$s fps in · %2$s processed</string>
-    <!-- Appended to the frame rates; %1$s is frames per second skipped. -->
-    <string name="set_health_skipped">" · %1$s skipped"</string>
-    <!-- Appended to the frame rates. -->
-    <string name="set_health_detection_off">" · detection off"</string>
-    <!-- %1$s is the space used and %2$s the disk's size: "924 GB used of 1 TB". -->
-    <string name="set_health_used_of">%1$s used of %2$s</string>
     <!-- Uptime: %1$d days and %2$d hours, "3d 4h". -->
     <string name="set_uptime_days">%1$dd %2$dh</string>
     <!-- Uptime: %1$d hours and %2$d minutes, "5h 12m". -->
@@ -151,8 +132,6 @@
     <string name="set_size_tb">%1$s TB</string>
     <string name="set_size_gb">%1$s GB</string>
     <string name="set_size_mb">%1$s MB</string>
-    <!-- %1$d is a whole percentage. -->
-    <string name="set_percent">%1$d%%</string>
 
     <!-- Theme names (ui/Themes.kt). -->
     <string name="set_theme_t3_code">T3 Code</string>
@@ -161,8 +140,6 @@
     <string name="set_theme_ocean">Ocean</string>
     <string name="set_theme_ember">Ember</string>
     <string name="set_theme_iris">Iris</string>
-    <!-- Shown for a figure Frigate did not give: a long dash. -->
-    <string name="set_no_figure">\u2014</string>
     <string name="auth_server_ended">The server ended this session. Sign in again.</string>
     <string name="auth_storage_retry">Your saved session is temporarily unavailable. Unlock your phone and retry.</string>
     <string name="auth_unreadable">The saved session could not be read. Sign in again.</string>
