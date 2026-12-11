@@ -20,6 +20,19 @@ LOW_FPS_RATIO = 0.5
 SKIPPED_PCT_WARNING = 50.0
 STALLS_PER_HOUR_WARNING = 5
 RESTARTS_24H_WARNING = 6
+# Notices stay active until someone acknowledges them, so one can describe a
+# fault that stopped weeks ago. Only notices seen within this window feed the
+# summary; the web System page keeps the full list. The watchdog raises
+# detector_stuck again on every stuck cycle, and recording integrity notices
+# repeat while the fault lasts, so their last_seen stays fresh while it matters.
+NOTICE_RECENT_SECONDS = 86400.0
+# model_download_failed is raised once per start and resolved when the model
+# downloads, so an active one is current at any age.
+_NOTICES_WITHOUT_AGE_LIMIT = frozenset({"model_download_failed"})
+# object_processing_behind is raised once per episode and never resolved; an
+# old one still counts while the live dropped share stays at the threshold the
+# stats emitter uses (DROPPED_FRAMES_PCT in frigate/stats/emitter.py).
+OBJECT_PROCESSING_BEHIND_DROPPED_PCT = 5.0
 RECORDING_COVERAGE_PROBLEM = 90.0
 RECORDING_GAP_WARNING_SECONDS = 60.0
 RECORDING_GAP_WARNING_COUNT = 2
@@ -717,6 +730,37 @@ def build_verdict(
     }
 
 
+def _notice_is_recent(notice: Mapping[str, Any], now: float) -> bool:
+    """Whether a notice was last seen within NOTICE_RECENT_SECONDS.
+
+    Falls back to first_seen, and keeps a notice that carries neither time.
+    """
+    seen = parse_float(notice.get("last_seen"))
+    if seen is None:
+        seen = parse_float(notice.get("first_seen"))
+    return seen is None or seen >= now - NOTICE_RECENT_SECONDS
+
+
+def _surfaced_notice_is_current(
+    notice: Mapping[str, Any],
+    kind_name: str,
+    now: float,
+    raw_stats_cameras: Mapping[str, Any],
+) -> bool:
+    """Whether a surfaced notice still describes a current fault."""
+    if kind_name in _NOTICES_WITHOUT_AGE_LIMIT or _notice_is_recent(notice, now):
+        return True
+    if kind_name == "object_processing_behind":
+        return any(
+            (parse_float(cam.get("dropped_pct")) or 0.0)
+            >= OBJECT_PROCESSING_BEHIND_DROPPED_PCT
+            for name, cam in raw_stats_cameras.items()
+            if isinstance(cam, Mapping)
+            and not str(name).startswith(REPLAY_CAMERA_PREFIX)
+        )
+    return False
+
+
 def build_app_health(
     *,
     now: float,
@@ -802,9 +846,21 @@ def build_app_health(
         [n for n in notices if isinstance(n, Mapping)] if notices is not None else []
     )
     stuck_detectors: dict[str, tuple[float | None, str | None]] = {}
+    # Running detectors keep their startup names until a restart even if the
+    # config is saved with new ones, so accept a name from either source.
+    raw_dets = stats_map.get("detectors") if stats_map is not None else None
+    known_detectors = set(detector_types or {}) | (
+        {str(name) for name in raw_dets} if isinstance(raw_dets, Mapping) else set()
+    )
     for notice in active_notices:
         if notice.get("kind") == "detector_stuck":
             scope = _string_or_none(notice.get("scope"))
+            # detector_stuck is never resolved, so a recovered or removed
+            # detector would otherwise read as stuck forever.
+            if not _notice_is_recent(notice, now):
+                continue
+            if known_detectors and scope not in known_detectors:
+                continue
             if scope:
                 stuck_detectors[scope] = (
                     parse_float(notice.get("first_seen")),
@@ -1157,12 +1213,16 @@ def build_app_health(
         kind_name = _string_or_none(notice.get("kind"))
         if kind_name is None or kind_name not in _SURFACED_NOTICES:
             continue
+        if not _surfaced_notice_is_current(notice, kind_name, now, raw_stats_cameras):
+            continue
         severity, issue_kind = _SURFACED_NOTICES[kind_name]
         scope = _string_or_none(notice.get("scope"))
         if issue_kind == "login" and not is_admin:
             continue
         if issue_kind == "camera":
             if scope in disabled_cameras:
+                continue
+            if cfg_cameras and scope not in cfg_cameras:
                 continue
             if allowed_set is not None and scope not in allowed_set:
                 continue
