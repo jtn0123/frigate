@@ -434,6 +434,7 @@ internal val Failure.canKeepCached get() = when (this) {
 class Polled<T>(
     private val scope: CoroutineScope,
     private val onSessionLost: (UiText?) -> Unit,
+    private val onManualRefresh: () -> Unit = {},
     private val load: suspend (FrigateApi) -> T,
 ) {
     val status = RefreshStatus()
@@ -467,6 +468,7 @@ class Polled<T>(
      */
     fun refreshNow(api: FrigateApi): Job = scope.launch {
         manualRefreshing = true
+        onManualRefresh()
         try {
             ensureRefresh(api).join()
         } finally {
@@ -477,6 +479,7 @@ class Polled<T>(
     /** Shows loading and fetches again at once, for a Retry button. */
     fun retry(api: FrigateApi): Job {
         if (value !is Remote.Ready) value = Remote.Loading
+        onManualRefresh()
         return ensureRefresh(api)
     }
 
@@ -491,16 +494,21 @@ class Polled<T>(
 
     private fun ensureRefresh(api: FrigateApi): Job {
         activeRefresh?.takeIf { it.isActive }?.let { return it }
-        val job = scope.launch {
+        // Started once registered, so a cancelled refresh from an ended session cannot clear a newer refresh's status.
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             status.begin()
             try {
                 val next = loadRemote(onSessionLost) { load(api) }
-                value = status.finish(value, next)
+                if (activeRefresh === coroutineContext[Job]) value = status.finish(value, next)
             } finally {
-                status.end()
+                if (activeRefresh === coroutineContext[Job]) {
+                    activeRefresh = null
+                    status.end()
+                }
             }
         }
         activeRefresh = job
+        job.start()
         return job
     }
 }

@@ -348,6 +348,7 @@ private fun OverlayScreen(vm: AppViewModel, session: Session, imageLoader: Image
             onRefresh = { vm.health.refreshNow(session.api) },
             onRetry = { vm.health.retry(session.api) },
             onBack = vm.nav::back,
+            followKey = session.client,
             follow = { vm.health.follow(session.api, HEALTH_REFRESH_MS) },
         )
         Overlay.TunnelLog -> vm.remoteAccess?.let { TunnelLogScreen(it, vm.savedSettings.baseUrl, onBack = vm.nav::back) }

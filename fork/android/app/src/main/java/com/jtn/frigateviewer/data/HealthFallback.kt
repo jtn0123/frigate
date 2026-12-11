@@ -77,6 +77,7 @@ fun healthFromStats(
         problemCount > 0 -> VerdictStatus.PROBLEM
         starting -> VerdictStatus.STARTING
         warningCount > 0 -> VerdictStatus.WARNING
+        cameras.any { it.status == CameraHealthStatus.UNKNOWN } -> VerdictStatus.UNKNOWN
         else -> VerdictStatus.OK
     }
 
@@ -131,9 +132,9 @@ private fun classifyFallbackCamera(
     val reasons = mutableListOf<String>()
 
     when {
+        starting && (zeroFps || skipping) -> status = CameraHealthStatus.STARTING
         // Without config confirming the camera is enabled, never flag 0 fps as offline/red.
         enabled == null && zeroFps -> status = CameraHealthStatus.UNKNOWN
-        starting && (zeroFps || skipping) -> status = CameraHealthStatus.STARTING
         zeroFps -> {
             status = CameraHealthStatus.PROBLEM
             reasons += "offline"

@@ -21,6 +21,9 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import com.jtn.frigateviewer.data.CameraStreamHealth
+import com.jtn.frigateviewer.data.Failure
+import com.jtn.frigateviewer.data.FrigateApi
+import com.jtn.frigateviewer.data.HealthFallback
 import com.jtn.frigateviewer.data.HealthIssue
 import com.jtn.frigateviewer.data.HealthService
 import com.jtn.frigateviewer.data.HealthStorage
@@ -30,16 +33,25 @@ import com.jtn.frigateviewer.data.RecordingsStorageHealth
 import com.jtn.frigateviewer.data.Remote
 import com.jtn.frigateviewer.data.ServiceUpdate
 import com.jtn.frigateviewer.data.VerdictStatus
+import com.jtn.frigateviewer.data.buildHttpClient
+import com.jtn.frigateviewer.data.health
 import com.jtn.frigateviewer.data.isNewerRelease
 import com.jtn.frigateviewer.data.parseHealth
+import com.jtn.frigateviewer.data.updateSession
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
+import mockwebserver3.RecordedRequest
 import mockwebserver3.junit4.MockWebServerRule
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -384,6 +396,174 @@ class HealthScreenTest {
         compose.onNodeWithText("Retry").performClick()
         compose.awaitMain { vm.health.status.cachedAt == null }
         compose.onNodeWithText("1 problem, 2 things need attention").assertExists()
+    }
+
+    @Test
+    fun http403DoesNotFallBackToStats() {
+        val statsCalled = AtomicBoolean(false)
+        val vm = compose.showApp(serverRule.server, temp.root, scope) { request ->
+            when (request.url.encodedPath) {
+                "/api/fork/app/health" -> json("{}", code = 403)
+                "/api/stats" -> {
+                    statsCalled.set(true)
+                    json(statsJson)
+                }
+                "/api/fork/app/config" -> json(config)
+                else -> null
+            }
+        }
+        compose.runOnIdle { vm.nav.push(Overlay.Health) }
+        compose.awaitMain { vm.health.value == Remote.Failed(Failure.Forbidden) }
+        compose.onNodeWithText(Failure.Forbidden.text.english(), substring = true).assertExists()
+        assertFalse("HTTP 403 must not fall back to /api/stats", statsCalled.get())
+    }
+
+    @Test
+    fun timeoutDoesNotFallBackToStats() {
+        val statsCalled = AtomicBoolean(false)
+        serverRule.server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
+                "/api/fork/app/health" -> MockResponse.Builder()
+                    .code(200)
+                    .headersDelay(1, TimeUnit.SECONDS)
+                    .body(healthJson)
+                    .build()
+                "/api/stats" -> {
+                    statsCalled.set(true)
+                    json(statsJson)
+                }
+                else -> json("{}")
+            }
+        }
+        val shortTimeoutClient = buildHttpClient(null, pin = null)
+            .newBuilder()
+            .readTimeout(150, TimeUnit.MILLISECONDS)
+            .build()
+        val api = FrigateApi(shortTimeoutClient, serverRule.server.url("/").toString())
+        val fallback = HealthFallback()
+        val polled = Polled(scope, onSessionLost = {}) { it.health(endpointFallback = fallback) }
+
+        compose.setContent {
+            FrigateTheme {
+                HealthScreen(
+                    health = polled.value,
+                    cameraLabel = ::labels,
+                    onRetry = { polled.retry(api) },
+                    onBack = {},
+                    follow = { polled.follow(api, HEALTH_REFRESH_MS) },
+                )
+            }
+        }
+
+        compose.awaitMain(what = "health timeout failure") { polled.value == Remote.Failed(Failure.Timeout) }
+        compose.onNodeWithText("The server did not answer in time", substring = true).assertExists()
+        assertFalse("Timeout must not fall back to /api/stats", statsCalled.get())
+        assertFalse("Timeout must not arm the 404 fallback cache", fallback.shouldSkipEndpoint())
+    }
+
+    @Test
+    fun fallbackCacheSkipsPollsWithinTenMinutesManualPullReprobesAndSignOutResets() {
+        val now = AtomicLong(1_000L)
+        val healthProbes = AtomicInteger(0)
+        val statsCalls = AtomicInteger(0)
+        val upgraded = AtomicBoolean(false)
+        val vm = compose.showApp(
+            serverRule.server,
+            temp.root,
+            scope,
+            elapsed = now::get,
+        ) { request ->
+            when (request.url.encodedPath) {
+                "/api/fork/app/health" -> {
+                    healthProbes.incrementAndGet()
+                    if (upgraded.get()) json(healthJson) else json("{}", code = 404)
+                }
+                "/api/stats" -> {
+                    statsCalls.incrementAndGet()
+                    json(statsJson)
+                }
+                "/api/fork/app/config" -> json(legacyConfig)
+                else -> null
+            }
+        }
+        compose.awaitMain { vm.cameras is Remote.Ready }
+        compose.runOnIdle { vm.nav.push(Overlay.Health) }
+        compose.awaitText("Showing basic health from this Frigate version.")
+        assertEquals(1, healthProbes.get())
+        assertEquals(1, statsCalls.get())
+
+        // Automatic poll within 10 minutes skips /api/fork/app/health and reads /api/stats directly.
+        now.addAndGet(HEALTH_REFRESH_MS)
+        com.jtn.frigateviewer.runMainLooper(HEALTH_REFRESH_MS + 50)
+        compose.awaitMain(what = "second stats poll") { statsCalls.get() >= 2 }
+        assertEquals("Poll within 10 minutes must skip health endpoint", 1, healthProbes.get())
+
+        // Manual pull to refresh re-probes immediately even within 10 minutes.
+        upgraded.set(true)
+        compose.onNode(hasScrollAction()).performTouchInput { swipeDown() }
+        compose.awaitText("1 problem, 2 things need attention")
+        assertEquals("Manual pull to refresh re-probes immediately", 2, healthProbes.get())
+
+        // Re-arm 404 cache, then verify sign-out resets it for the next session within 10 minutes.
+        upgraded.set(false)
+        now.addAndGet(HEALTH_REFRESH_MS)
+        com.jtn.frigateviewer.runMainLooper(HEALTH_REFRESH_MS + 50)
+        compose.awaitText("Showing basic health from this Frigate version.")
+        val probesBeforeSignOut = healthProbes.get()
+        assertTrue(probesBeforeSignOut >= 3)
+
+        compose.runOnIdle { vm.logout() }
+        compose.awaitMain(what = "signed out") { vm.session == null }
+        compose.runOnIdle { vm.login(serverRule.server.url("/").toString(), "", "", selfSignedCert = false) }
+        compose.awaitMain(what = "signed back in") { vm.session != null && vm.cameras is Remote.Ready }
+        compose.runOnIdle { vm.nav.push(Overlay.Health) }
+        compose.awaitMain(what = "re-probe after sign-out") { healthProbes.get() > probesBeforeSignOut }
+    }
+
+    @Test
+    fun pollingResumesAfterSameServerSessionRestartWhileHealthScreenIsOpen() {
+        val healthCalls = AtomicInteger(0)
+        val okJson = """
+            {
+              "generated": 1730140810,
+              "role": "admin",
+              "limited": false,
+              "verdict": {"status": "ok", "counts": {"problem": 0, "warning": 0}, "issues": []},
+              "service": {"uptime_seconds": 273610, "version": "0.18.4"}
+            }
+        """.trimIndent()
+        val store = testSettingsStore(File(temp.root, "restart.preferences_pb"), scope)
+        val vm = compose.showApp(
+            serverRule.server,
+            temp.root,
+            scope,
+            settingsStore = store,
+        ) { request ->
+            when (request.url.encodedPath) {
+                "/api/fork/app/health" -> if (healthCalls.incrementAndGet() == 1) json(healthJson) else json(okJson)
+                "/api/fork/app/config" -> json(config)
+                else -> null
+            }
+        }
+        compose.runOnIdle { vm.nav.push(Overlay.Health) }
+        compose.awaitText("1 problem, 2 things need attention")
+        assertEquals(1, healthCalls.get())
+
+        // Trigger a same-server session restart (sameSession == true, canReuseClient == false).
+        val firstSession = requireNotNull(vm.session)
+        runBlocking { store.updateSession(firstSession.settings) { it.copy(tokenCookie = "frigate_token_restarted") } }
+        compose.awaitMain(what = "same-server session restart") {
+            vm.session != null && vm.session !== firstSession
+        }
+        compose.runOnIdle { assertEquals(Overlay.Health, vm.nav.overlays.last()) }
+
+        // Polling must resume immediately on the new session and continue on the poll interval.
+        compose.awaitText("Everything is working")
+        val callsAfterRestart = healthCalls.get()
+        assertTrue("Restarted session resumed polling immediately", callsAfterRestart >= 2)
+
+        com.jtn.frigateviewer.runMainLooper(HEALTH_REFRESH_MS + 50)
+        compose.awaitMain(what = "periodic poll after session restart") { healthCalls.get() > callsAfterRestart }
     }
 
     @Test

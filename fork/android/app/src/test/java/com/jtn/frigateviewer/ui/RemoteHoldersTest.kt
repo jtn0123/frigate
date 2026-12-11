@@ -162,6 +162,28 @@ class RemoteHoldersTest {
         following.cancelAndJoin()
     }
 
+    @Test
+    fun manualRefreshAndRetryInvokeCallbackWhilePeriodicPollsDoNot() = runTest {
+        var manualTriggers = 0
+        val answers = Answers("one", "two", "three", "four")
+        val health = Polled(
+            backgroundScope,
+            { sessionLost += it },
+            onManualRefresh = { manualTriggers++ },
+        ) { answers.next() }
+        val following = launch { health.follow(api, intervalMs = 1_000) }
+        runCurrent()
+        assertEquals(0, manualTriggers)
+        advanceTimeBy(1_001)
+        assertEquals("Periodic polls do not trigger manual refresh hook", 0, manualTriggers)
+
+        health.refreshNow(api).join()
+        assertEquals(1, manualTriggers)
+        health.retry(api).join()
+        assertEquals(2, manualTriggers)
+        following.cancelAndJoin()
+    }
+
     private fun TestScope.cache(answers: Answers, capacity: Int = 16) =
         RemoteCache<String, String>(backgroundScope, { sessionLost += it }, capacity) { _, key -> "$key:${answers.next()}" }
 

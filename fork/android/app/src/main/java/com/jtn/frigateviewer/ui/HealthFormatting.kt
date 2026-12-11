@@ -18,12 +18,22 @@ internal fun sortCamerasForHealth(cameras: List<CameraHealth>, cameraLabel: (Str
         ),
     )
 
-/** Turns a technical config key like "intel-qsv" or "recording" into a localized readable title. */
+/** Turns a technical config key like "intel-qsv", "cpu1", or "recording" into a localized readable title. */
 internal fun friendlyHealthName(raw: String): UiText {
     val key = raw.lowercase(Locale.ROOT)
-    FRIENDLY_NAME_RESOURCES[key]?.let { return uiText(it) }
-    FRIENDLY_BRAND_NAMES[key]?.let { return UiText.Plain(it) }
-    return UiText.Plain(raw.replace('_', ' ').replace('-', ' ').replaceFirstChar { it.titlecase(Locale.getDefault()) })
+    val cpuLabel = if (key == "cpu") {
+        "CPU"
+    } else if (key.startsWith("cpu")) {
+        val rest = key.removePrefix("cpu")
+        val digits = if (rest.startsWith('_') || rest.startsWith('-')) rest.drop(1) else rest
+        if (digits.isNotEmpty() && digits.all(Char::isDigit)) "CPU $digits" else null
+    } else {
+        null
+    }
+    return FRIENDLY_NAME_RESOURCES[key]?.let(::uiText)
+        ?: FRIENDLY_BRAND_NAMES[key]?.let(UiText::Plain)
+        ?: cpuLabel?.let(UiText::Plain)
+        ?: UiText.Plain(raw.replace('_', ' ').replace('-', ' ').replaceFirstChar { it.titlecase(Locale.getDefault()) })
 }
 
 /** "3d 4h", "5h 12m", "8m", or "Just started" under one minute. */

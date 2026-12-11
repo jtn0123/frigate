@@ -156,6 +156,14 @@ class HealthScreenshotTest {
         ),
     )
 
+    @Test
+    fun serverHealthUnavailableDetails() = captureHealth(
+        healthySample().copy(
+            unavailable = listOf("storage", "ping"),
+            storage = HealthStorage(recordings = null, shm = null),
+        ),
+    )
+
     private companion object {
         val LIGHT_COLORS = ThemeColors(
             background = Color(0xFFF6F6F7),

@@ -131,7 +131,11 @@ class AppViewModel(
     private val healthFallback = HealthFallback(elapsed)
 
     /** The server's health, refreshed while its screen is open. */
-    val health = Polled(sessionScope, onSessionLost = sessions::sessionLost) { api ->
+    val health = Polled(
+        sessionScope,
+        onSessionLost = sessions::sessionLost,
+        onManualRefresh = healthFallback::reset,
+    ) { api ->
         val enabled = (cameras as? Remote.Ready)?.value?.associate { it.name to it.enabled }
         api.health(cameraEnabled = enabled, endpointFallback = healthFallback)
     }

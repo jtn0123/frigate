@@ -109,7 +109,7 @@ internal fun detectorDetailLine(detector: DetectorHealth, issues: List<HealthIss
     return when {
         scoped.any { it.code == "detector_stuck" } -> uiText(R.string.health_detector_stopped)
         detector.status == DetectorStatus.STARTING -> uiText(R.string.health_detector_starting)
-        ms == null || (detector.status == DetectorStatus.UNKNOWN && ms <= 0.0) -> uiText(R.string.health_detector_no_figure)
+        ms == null || ms <= 0.0 -> uiText(R.string.health_detector_no_figure)
         else -> detectorSpeedWithExtras(detector, ms, scoped)
     }
 }
@@ -228,7 +228,11 @@ private val ISSUE_MAPPERS: Map<String, IssueMapper> = mapOf(
         }
     },
     "model_download_failed" to { issue, _ ->
-        val model = issue.scope?.takeIf { it.isNotBlank() }
+        val model = issue.scope
+            ?.trim()
+            ?.substringBeforeLast('/')
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
         if (model != null) {
             uiText(R.string.health_issue_model_download_failed_scoped, model)
         } else {
