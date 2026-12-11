@@ -36,6 +36,10 @@ class HealthIssue(BaseModel):
         default=None,
         description="Threshold that was crossed, when applicable",
     )
+    notice_id: str | None = Field(
+        default=None,
+        description="Backing notice id for POST /api/notices/acknowledge when this issue came from a notice (admin only; null for non-admins)",
+    )
 
 
 class HealthVerdict(BaseModel):
@@ -362,4 +366,61 @@ class AppHealthResponse(BaseModel):
     unavailable: list[str] = Field(
         default_factory=list,
         description="Names of sub-readers that failed while building this summary",
+    )
+
+
+class SystemHistorySeries(BaseModel):
+    """Whole-system CPU and memory percentage series (null for empty cells)."""
+
+    cpu: list[float | None] = Field(
+        description="Whole-system CPU percent per cell, null when no data"
+    )
+    mem: list[float | None] = Field(
+        description="Whole-system memory percent per cell, null when no data"
+    )
+
+
+class DetectorHistorySeries(BaseModel):
+    """Per-detector inference latency series (null for empty cells)."""
+
+    inference_ms: list[float | None] = Field(
+        description="Average inference time in milliseconds per cell, null when no data"
+    )
+
+
+class StorageHistorySeries(BaseModel):
+    """Recordings mount free space series (null for empty cells)."""
+
+    free_mb: list[float | None] = Field(
+        description="Recordings volume free space in MB per cell, null when no data"
+    )
+
+
+class AppHealthHistorySeries(BaseModel):
+    """Bucketed history series for mobile health sparklines."""
+
+    system: SystemHistorySeries = Field(
+        description="Whole-system CPU and memory series"
+    )
+    detectors: dict[str, DetectorHistorySeries] = Field(
+        description="Per-detector inference latency series keyed by detector name"
+    )
+    storage: StorageHistorySeries = Field(
+        description="Recordings volume free space series"
+    )
+
+
+class AppHealthHistoryResponse(BaseModel):
+    """Compact server health history series for Frigate Viewer sparklines."""
+
+    status: Literal["ok", "disabled", "unavailable"] = Field(
+        description="History availability state"
+    )
+    range: Literal["1h", "24h", "7d"] = Field(description="Requested history range")
+    start: int = Field(description="Unix epoch seconds at the start of the first cell")
+    cell_seconds: int = Field(
+        gt=0, description="Duration of each bucket cell in seconds"
+    )
+    series: AppHealthHistorySeries = Field(
+        description="Metric series aligned to start + i * cell_seconds when status is ok; empty arrays and empty detectors map when status is disabled or unavailable"
     )

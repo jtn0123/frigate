@@ -6,9 +6,11 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from frigate.const import RECORD_DIR
 from frigate.stats.system_history import (
     TIERS,
     bucket_seconds,
+    extract_derived_metrics,
     measurement,
     merge_samples,
     read_history,
@@ -228,3 +230,56 @@ class TestHistoryDatabase(unittest.TestCase):
         save_sample(snapshot(2.0, "3.0", "", NOW), 2, self.path, NOW)
 
         self.assertEqual(self.rows(), [(60, NOW // 60)])
+
+    def test_derived_system_and_storage_fields_stored_without_cpu_usages(self):
+        snap = snapshot(10.0, "3.0", "20.00%", NOW)
+        snap["cpu_usages"]["frigate.full_system"] = {"cpu": "18.5", "mem": "42.25"}
+        snap["service"]["storage"] = {
+            RECORD_DIR: {"total": 1_000_000.0, "used": 400_000.0, "free": 600_000.5}
+        }
+
+        selected = select_metrics(snap)
+        self.assertNotIn("cpu_usages", selected)
+        self.assertNotIn("cmdline", json.dumps(selected))
+        self.assertEqual(selected["system"], {"cpu": 18.5, "mem": 42.25})
+        self.assertEqual(selected["storage"], {"free_mb": 600_000.5})
+
+        # Zero readings are preserved while missing values are omitted.
+        zero_derived = extract_derived_metrics(
+            {
+                "cpu_usages": {"frigate.full_system": {"cpu": "0.0", "mem": None}},
+                "service": {"storage": {RECORD_DIR: {"free": 0.0}}},
+            }
+        )
+        self.assertEqual(
+            zero_derived, {"system": {"cpu": 0.0}, "storage": {"free_mb": 0.0}}
+        )
+
+    def test_derived_fields_average_and_old_rows_stay_missing_not_zero(self):
+        started = (NOW // 300) * 300
+
+        # First bucket: only old-style rows without derived system or storage fields.
+        save_sample(snapshot(10.0, "3.0", "", started), 30, self.path, started)
+        save_sample(
+            snapshot(12.0, "3.0", "", started + 60), 30, self.path, started + 60
+        )
+
+        # Second bucket: mix of one old-style row and two new rows with derived fields.
+        save_sample(
+            snapshot(14.0, "3.0", "", started + 300), 30, self.path, started + 300
+        )
+        for idx, (cpu, mem, free_mb) in enumerate(
+            [("20.0", "40.0", 500_000.0), ("30.0", "50.0", 400_000.0)], start=1
+        ):
+            snap = snapshot(16.0, "3.0", "", started + 300 + idx * 60)
+            snap["cpu_usages"]["frigate.full_system"] = {"cpu": cpu, "mem": mem}
+            snap["service"]["storage"] = {RECORD_DIR: {"free": free_mb}}
+            save_sample(snap, 30, self.path, started + 300 + idx * 60)
+
+        samples, resolution = read_history(21600, path=self.path, now=started + 600)
+        self.assertEqual(resolution, 300)
+        self.assertEqual(len(samples), 2)
+        self.assertNotIn("system", samples[0])
+        self.assertNotIn("storage", samples[0])
+        self.assertEqual(samples[1]["system"], {"cpu": 25.0, "mem": 45.0})
+        self.assertEqual(samples[1]["storage"], {"free_mb": 450_000.0})

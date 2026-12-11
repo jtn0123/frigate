@@ -4,9 +4,13 @@ import unittest
 from typing import Any
 
 from frigate.fork.app_health import (
+    HISTORY_MAX_POINTS,
+    HISTORY_RANGES,
     AppHealthCache,
+    AppHealthHistoryCache,
     SlowReaderCache,
     build_app_health,
+    build_app_health_history,
     classify_camera,
     classify_detector,
     classify_storage,
@@ -15,6 +19,7 @@ from frigate.fork.app_health import (
     configured_retention_days,
     reduce_camera_stream,
 )
+from frigate.stats.system_history import bucket_seconds
 
 NOW = 1_700_000_000.0
 
@@ -1623,6 +1628,260 @@ class TestAppHealthHelpersAndEdgeCases(unittest.TestCase):
         self.assertEqual(len(result["cameras"]["front"]["states_24h"]), 24)
         codes = {i["code"] for i in result["verdict"]["issues"]}
         self.assertEqual(codes, {"storage_below_retention", "shm_too_low"})
+
+    def test_service_restarts_24h_and_notice_ids(self):
+        notices = [
+            {
+                "id": "detector_stuck:openvino:GPU",
+                "kind": "detector_stuck",
+                "scope": "openvino:GPU",
+                "first_seen": NOW - 60,
+                "count": 1,
+            },
+            {
+                "id": "detector_stuck:offline_det",
+                "kind": "detector_stuck",
+                "scope": "offline_det",
+                "first_seen": NOW - 50,
+                "count": 1,
+            },
+            {
+                "id": "model_download_failed:yolo",
+                "kind": "model_download_failed",
+                "scope": "yolo",
+                "first_seen": NOW - 40,
+                "count": 1,
+            },
+            {
+                "id": "failed_login:admin",
+                "kind": "failed_login",
+                "scope": "admin",
+                "first_seen": NOW - 30,
+                "count": 3,
+            },
+            {
+                "id": "recording_video_integrity:front",
+                "kind": "recording_video_integrity",
+                "scope": "front",
+                "first_seen": NOW - 20,
+                "count": 2,
+            },
+        ]
+        admin = build_app_health(
+            now=NOW,
+            role="admin",
+            cameras_config=_base_cameras_config(),
+            stats=_base_stats(cpu="90.0"),
+            notices=notices,
+            service_restarts_24h=3,
+        )
+        self.assertEqual(admin["service"]["restarts_24h"], 3)
+        by_key = {(i["code"], i["scope"]): i for i in admin["verdict"]["issues"]}
+        self.assertEqual(
+            by_key[("detector_stuck", "openvino:GPU")]["notice_id"],
+            "detector_stuck:openvino:GPU",
+        )
+        self.assertEqual(
+            by_key[("detector_stuck", "offline_det")]["notice_id"],
+            "detector_stuck:offline_det",
+        )
+        self.assertEqual(
+            by_key[("model_download_failed", "yolo")]["notice_id"],
+            "model_download_failed:yolo",
+        )
+        self.assertEqual(
+            by_key[("failed_login", "admin")]["notice_id"],
+            "failed_login:admin",
+        )
+        self.assertEqual(
+            by_key[("recording_video_integrity", "front")]["notice_id"],
+            "recording_video_integrity:front",
+        )
+        # Non-notice issues have notice_id=None.
+        self.assertIsNone(by_key[("system_cpu_high", None)]["notice_id"])
+
+        # Viewers never receive notice_id because /notices/acknowledge is admin only.
+        viewer = build_app_health(
+            now=NOW,
+            role="viewer",
+            allowed_cameras=["front"],
+            cameras_config=_base_cameras_config(),
+            stats=_base_stats(),
+            notices=notices,
+            service_restarts_24h=3,
+        )
+        self.assertEqual(viewer["service"]["restarts_24h"], 3)
+        viewer_by_key = {
+            (i["code"], i["scope"]): i for i in viewer["verdict"]["issues"]
+        }
+        self.assertNotIn(("failed_login", "admin"), viewer_by_key)
+        self.assertIsNone(
+            viewer_by_key[("detector_stuck", "openvino:GPU")]["notice_id"]
+        )
+        self.assertIsNone(
+            viewer_by_key[("recording_video_integrity", "front")]["notice_id"]
+        )
+        self.assertIsNone(viewer_by_key[("model_download_failed", "yolo")]["notice_id"])
+
+        # Stats missing still carries notice_id for admin and None for viewer.
+        no_stats_admin = build_app_health(
+            now=NOW,
+            role="admin",
+            cameras_config=_base_cameras_config(),
+            stats=None,
+            notices=[notices[0]],
+        )
+        stuck_issue = next(
+            i
+            for i in no_stats_admin["verdict"]["issues"]
+            if i["code"] == "detector_stuck"
+        )
+        self.assertEqual(stuck_issue["notice_id"], "detector_stuck:openvino:GPU")
+
+        no_stats_viewer = build_app_health(
+            now=NOW,
+            role="viewer",
+            allowed_cameras=["front"],
+            cameras_config=_base_cameras_config(),
+            stats=None,
+            notices=[notices[0]],
+        )
+        stuck_viewer = next(
+            i
+            for i in no_stats_viewer["verdict"]["issues"]
+            if i["code"] == "detector_stuck"
+        )
+        self.assertIsNone(stuck_viewer["notice_id"])
+
+
+class TestBuildAppHealthHistory(unittest.TestCase):
+    def test_history_ranges_match_system_history_bucket_seconds(self):
+        for range_key, (window_s, cell_s) in HISTORY_RANGES.items():
+            with self.subTest(range_key=range_key):
+                self.assertEqual(bucket_seconds(window_s, HISTORY_MAX_POINTS), cell_s)
+                self.assertEqual(window_s % cell_s, 0)
+                self.assertLessEqual(window_s // cell_s, HISTORY_MAX_POINTS)
+
+    def test_every_range_is_bounded_to_at_most_48_cells(self):
+        # Unaligned timestamp ensures partial leading buckets never produce 49 cells.
+        unaligned_now = 1_700_000_517.0
+        for range_key, (window_s, cell_s) in HISTORY_RANGES.items():
+            # Include 49 buckets spanning before the window to verify truncation.
+            end_bucket = int(unaligned_now // cell_s)
+            samples = [
+                {
+                    "service": {"last_updated": (end_bucket - offset) * cell_s},
+                    "system": {"cpu": 20.0 + offset, "mem": 40.0},
+                    "storage": {"free_mb": 100_000.0},
+                    "detectors": {"coral": {"inference_speed": 9.5}},
+                }
+                for offset in range(52)
+            ]
+            result = build_app_health_history(
+                range_key, now=unaligned_now, samples=samples, status="ok"
+            )
+            expected_cells = window_s // cell_s
+            self.assertLessEqual(expected_cells, HISTORY_MAX_POINTS)
+            self.assertEqual(result["status"], "ok")
+            self.assertEqual(result["range"], range_key)
+            self.assertEqual(result["cell_seconds"], cell_s)
+            self.assertEqual(len(result["series"]["system"]["cpu"]), expected_cells)
+            self.assertEqual(len(result["series"]["system"]["mem"]), expected_cells)
+            self.assertEqual(
+                len(result["series"]["storage"]["free_mb"]), expected_cells
+            )
+            self.assertEqual(
+                len(result["series"]["detectors"]["coral"]["inference_ms"]),
+                expected_cells,
+            )
+
+    def test_gaps_and_old_rows_yield_none_never_zero(self):
+        cell_s = HISTORY_RANGES["1h"][1]
+        end_bucket = int(NOW // cell_s)
+        start_bucket = end_bucket - 30 + 1
+
+        samples = [
+            # Old row (no system or storage fields) at cell 0
+            {
+                "service": {"last_updated": start_bucket * cell_s},
+                "detectors": {"cpu": {"inference_speed": 15.0}},
+            },
+            # Cell 1 intentionally missing (gap -> None across all series)
+            # Two samples inside cell 2 averaged together, including valid 0.0 reading
+            {
+                "service": {"last_updated": (start_bucket + 2) * cell_s},
+                "system": {"cpu": 10.0, "mem": 0.0},
+                "storage": {"free_mb": 0.0},
+                "detectors": {"cpu": {"inference_speed": 12.0}},
+            },
+            {
+                "service": {"last_updated": (start_bucket + 2) * cell_s + 60},
+                "system": {"cpu": 20.0, "mem": 0.0},
+                "storage": {"free_mb": 0.0},
+                "detectors": {"cpu": {"inference_speed": 18.0}},
+            },
+        ]
+        result = build_app_health_history("1h", now=NOW, samples=samples, status="ok")
+        cpu = result["series"]["system"]["cpu"]
+        mem = result["series"]["system"]["mem"]
+        free_mb = result["series"]["storage"]["free_mb"]
+        det = result["series"]["detectors"]["cpu"]["inference_ms"]
+
+        self.assertIsNone(cpu[0])
+        self.assertIsNone(mem[0])
+        self.assertIsNone(free_mb[0])
+        self.assertEqual(det[0], 15.0)
+
+        self.assertIsNone(cpu[1])
+        self.assertIsNone(mem[1])
+        self.assertIsNone(free_mb[1])
+        self.assertIsNone(det[1])
+
+        self.assertEqual(cpu[2], 15.0)
+        self.assertEqual(mem[2], 0.0)
+        self.assertEqual(free_mb[2], 0.0)
+        self.assertEqual(det[2], 15.0)
+
+    def test_disabled_and_unavailable_return_empty_series(self):
+        for status in ("disabled", "unavailable"):
+            result = build_app_health_history("24h", now=NOW, status=status)
+            self.assertEqual(result["status"], status)
+            self.assertEqual(result["range"], "24h")
+            self.assertEqual(result["cell_seconds"], 1800)
+            self.assertEqual(
+                result["series"],
+                {
+                    "system": {"cpu": [], "mem": []},
+                    "detectors": {},
+                    "storage": {"free_mb": []},
+                },
+            )
+
+
+class TestAppHealthHistoryCache(unittest.TestCase):
+    def test_per_range_ttl_and_clear(self):
+        clock = [100.0]
+        cache = AppHealthHistoryCache(ttl_seconds=5.0, clock=lambda: clock[0])
+        self.assertIsNone(cache.get("24h"))
+
+        payload_24h = {"status": "ok", "range": "24h"}
+        payload_1h = {"status": "ok", "range": "1h"}
+        cache.set("24h", payload_24h)
+        cache.set("1h", payload_1h)
+
+        self.assertIs(cache.get("24h"), payload_24h)
+        self.assertIs(cache.get("1h"), payload_1h)
+        self.assertIsNone(cache.get("7d"))
+
+        clock[0] += 4.9
+        self.assertIs(cache.get("24h"), payload_24h)
+
+        clock[0] += 0.2
+        self.assertIsNone(cache.get("24h"))
+
+        cache.set("7d", {"status": "ok", "range": "7d"})
+        cache.clear()
+        self.assertIsNone(cache.get("7d"))
 
 
 if __name__ == "__main__":

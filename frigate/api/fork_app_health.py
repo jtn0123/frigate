@@ -6,23 +6,31 @@ import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
-from typing import Annotated, Any, Literal, TypeVar
+from typing import Annotated, Any, Generic, Literal, TypeVar
 
-from fastapi import APIRouter, Depends, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Query, Request
 from peewee import fn
 
 from frigate.api.auth import allow_any_authenticated, get_allowed_cameras_for_filter
-from frigate.api.defs.response.fork_app_health_response import AppHealthResponse
+from frigate.api.defs.response.fork_app_health_response import (
+    AppHealthHistoryResponse,
+    AppHealthResponse,
+)
 from frigate.api.defs.tags import Tags
 from frigate.api.fork_go2rtc_state import get_reader as get_go2rtc_reader
 from frigate.config import FrigateConfig
 from frigate.const import RECORD_DIR, REPLAY_CAMERA_PREFIX
 from frigate.detectors.device import runner_names
 from frigate.fork.app_health import (
+    HISTORY_MAX_POINTS,
+    HISTORY_RANGES,
     MAX_CACHE_ENTRIES,
     AppHealthCache,
+    AppHealthHistoryCache,
+    HistoryRange,
     SlowReaderCache,
     build_app_health,
+    build_app_health_history,
     compute_detector_baselines,
     configured_retention_days,
 )
@@ -31,6 +39,7 @@ from frigate.fork.go2rtc_state import (
     camera_stream_names,
     configured_sources,
 )
+from frigate.fork.start_log import read_restarts_24h
 from frigate.fork.updates import get_checker
 from frigate.models import Recordings
 from frigate.stats.system_history import read_history
@@ -44,6 +53,7 @@ router = APIRouter(tags=[Tags.app])
 _BASELINE_WINDOW_SECONDS = 7 * 86400
 _BASELINE_POINTS = 672
 
+K = TypeVar("K")
 T = TypeVar("T")
 
 
@@ -74,14 +84,14 @@ class _ReaderFailureTracker:
             self._failing.discard(name)
 
 
-class _KeyedAsyncLocks:
+class _KeyedAsyncLocks(Generic[K]):
     """Per-cache-key asyncio locks so concurrent misses wait for a single build."""
 
     def __init__(self, max_locks: int = MAX_CACHE_ENTRIES) -> None:
         self._max_locks = max_locks
-        self._locks: dict[tuple[str, tuple[str, ...]], asyncio.Lock] = {}
+        self._locks: dict[K, asyncio.Lock] = {}
 
-    def for_key(self, key: tuple[str, tuple[str, ...]]) -> asyncio.Lock:
+    def for_key(self, key: K) -> asyncio.Lock:
         lock = self._locks.get(key)
         if lock is not None:
             return lock
@@ -126,11 +136,36 @@ def _get_failure_tracker(app: FastAPI) -> _ReaderFailureTracker:
     return tracker
 
 
-def _get_keyed_locks(app: FastAPI) -> _KeyedAsyncLocks:
-    locks: _KeyedAsyncLocks | None = getattr(app.state, "fork_app_health_locks", None)
+def _get_keyed_locks(
+    app: FastAPI,
+) -> _KeyedAsyncLocks[tuple[str, tuple[str, ...]]]:
+    locks: _KeyedAsyncLocks[tuple[str, tuple[str, ...]]] | None = getattr(
+        app.state, "fork_app_health_locks", None
+    )
     if locks is None:
         locks = _KeyedAsyncLocks()
         app.state.fork_app_health_locks = locks
+    return locks
+
+
+def get_history_cache(app: FastAPI) -> AppHealthHistoryCache:
+    """Return the app's short per-range health history cache."""
+    cache: AppHealthHistoryCache | None = getattr(
+        app.state, "fork_app_health_history_cache", None
+    )
+    if cache is None:
+        cache = AppHealthHistoryCache()
+        app.state.fork_app_health_history_cache = cache
+    return cache
+
+
+def _get_history_locks(app: FastAPI) -> _KeyedAsyncLocks[HistoryRange]:
+    locks: _KeyedAsyncLocks[HistoryRange] | None = getattr(
+        app.state, "fork_app_health_history_locks", None
+    )
+    if locks is None:
+        locks = _KeyedAsyncLocks()
+        app.state.fork_app_health_history_locks = locks
     return locks
 
 
@@ -331,6 +366,11 @@ async def _fetch_oldest_recording() -> tuple[float | None, bool]:
     return oldest, True
 
 
+async def _fetch_restarts_24h() -> tuple[int | None, bool]:
+    restarts = await asyncio.to_thread(read_restarts_24h)
+    return restarts, True
+
+
 async def _collect_and_build(
     app: Any,
     role: Literal["admin", "viewer"],
@@ -390,6 +430,10 @@ async def _collect_and_build(
                 tracker,
             ),
         ),
+        (
+            "start_log",
+            _run_reader("start_log", _fetch_restarts_24h, tracker),
+        ),
     ]
 
     raw_results = await asyncio.gather(
@@ -431,6 +475,7 @@ async def _collect_and_build(
         detector_types=_extract_detector_types(config),
         days_configured=_extract_retention_days(config),
         oldest_recording=values["oldest_recording"],
+        service_restarts_24h=values["start_log"],
         version_fallback=VERSION,
         record_dir=RECORD_DIR,
         unavailable=unavailable,
@@ -471,4 +516,61 @@ async def app_health(
             return cached
         payload = await _collect_and_build(app, role, allowed_cameras)
         cache.set(cache_key, payload)
+        return payload
+
+
+@router.get(
+    "/fork/app/health/history",
+    response_model=AppHealthHistoryResponse,
+    dependencies=[Depends(allow_any_authenticated())],
+)
+async def app_health_history(
+    request: Request,
+    window: Annotated[
+        HistoryRange,
+        Query(alias="range", description="History window: 1h, 24h, or 7d"),
+    ] = "24h",
+) -> dict[str, Any]:
+    """Return bucketed system, detector, and storage history for Frigate Viewer.
+
+    Args:
+        request: Incoming request carrying the Frigate app state and config.
+        window: Requested history window (`1h`, `24h`, or `7d`, default `24h`).
+
+    Returns:
+        Bucketed history series with at most 48 points per series and null for
+        cells without data.
+    """
+    app: Any = request.app
+    config: FrigateConfig = app.frigate_config
+    if not config.telemetry.stats.history.enabled:
+        return build_app_health_history(window, now=time.time(), status="disabled")
+
+    cache = get_history_cache(app)
+    cached = cache.get(window)
+    if cached is not None:
+        return cached
+
+    async with _get_history_locks(app).for_key(window):
+        cached = cache.get(window)
+        if cached is not None:
+            return cached
+        tracker = _get_failure_tracker(app)
+        window_seconds, _ = HISTORY_RANGES[window]
+        try:
+            samples, _ = await asyncio.to_thread(
+                read_history, window_seconds, HISTORY_MAX_POINTS
+            )
+        except Exception as err:
+            tracker.record_failure(f"history:{window}", err)
+            payload = build_app_health_history(
+                window, now=time.time(), status="unavailable"
+            )
+            cache.set(window, payload)
+            return payload
+        tracker.record_success(f"history:{window}")
+        payload = build_app_health_history(
+            window, now=time.time(), samples=samples, status="ok"
+        )
+        cache.set(window, payload)
         return payload

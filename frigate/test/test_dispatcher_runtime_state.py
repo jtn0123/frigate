@@ -447,6 +447,7 @@ class TestStartupAppliesConfigLayersBeforeWorkersStart(unittest.TestCase):
         app = MagicMock()
 
         with (
+            patch("frigate.app.record_start"),
             patch("frigate.app.set_file_limit"),
             patch("frigate.app.cleanup_replay_cameras"),
             patch("frigate.app.reap_stale_exports"),

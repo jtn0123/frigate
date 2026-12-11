@@ -7939,6 +7939,54 @@ paths:
       security:
         - frigateUserAuth: []
       x-required-role: any
+  /fork/app/health/history:
+    get:
+      tags:
+        - App
+      summary: App Health History
+      description: |-
+        **Access:** Any authenticated user.
+
+        Return bucketed system, detector, and storage history for Frigate Viewer.
+
+        Args:
+            request: Incoming request carrying the Frigate app state and config.
+            window: Requested history window (`1h`, `24h`, or `7d`, default `24h`).
+
+        Returns:
+            Bucketed history series with at most 48 points per series and null for
+            cells without data.
+      operationId: app_health_history_fork_app_health_history_get
+      parameters:
+        - name: range
+          in: query
+          required: false
+          schema:
+            enum:
+              - 1h
+              - 24h
+              - 7d
+            type: string
+            description: 'History window: 1h, 24h, or 7d'
+            default: 24h
+            title: Range
+          description: 'History window: 1h, 24h, or 7d'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AppHealthHistoryResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+        - frigateUserAuth: []
+      x-required-role: any
   /fork/camera_history:
     get:
       tags:
@@ -8973,6 +9021,70 @@ components:
           title: Replace Paths
       type: object
       title: AppConfigSetBody
+    AppHealthHistoryResponse:
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+            - disabled
+            - unavailable
+          title: Status
+          description: History availability state
+        range:
+          type: string
+          enum:
+            - 1h
+            - 24h
+            - 7d
+          title: Range
+          description: Requested history range
+        start:
+          type: integer
+          title: Start
+          description: Unix epoch seconds at the start of the first cell
+        cell_seconds:
+          type: integer
+          exclusiveMinimum: 0.0
+          title: Cell Seconds
+          description: Duration of each bucket cell in seconds
+        series:
+          $ref: '#/components/schemas/AppHealthHistorySeries'
+          description: Metric series aligned to start + i * cell_seconds when 
+            status is ok; empty arrays and empty detectors map when status is 
+            disabled or unavailable
+      type: object
+      required:
+        - status
+        - range
+        - start
+        - cell_seconds
+        - series
+      title: AppHealthHistoryResponse
+      description: Compact server health history series for Frigate Viewer 
+        sparklines.
+    AppHealthHistorySeries:
+      properties:
+        system:
+          $ref: '#/components/schemas/SystemHistorySeries'
+          description: Whole-system CPU and memory series
+        detectors:
+          additionalProperties:
+            $ref: '#/components/schemas/DetectorHistorySeries'
+          type: object
+          title: Detectors
+          description: Per-detector inference latency series keyed by detector 
+            name
+        storage:
+          $ref: '#/components/schemas/StorageHistorySeries'
+          description: Recordings volume free space series
+      type: object
+      required:
+        - system
+        - detectors
+        - storage
+      title: AppHealthHistorySeries
+      description: Bucketed history series for mobile health sparklines.
     AppHealthResponse:
       properties:
         generated:
@@ -10426,6 +10538,22 @@ components:
         - status
       title: DetectorHealth
       description: Per-detector health classification and metrics.
+    DetectorHistorySeries:
+      properties:
+        inference_ms:
+          items:
+            anyOf:
+              - type: number
+              - type: 'null'
+          type: array
+          title: Inference Ms
+          description: Average inference time in milliseconds per cell, null 
+            when no data
+      type: object
+      required:
+        - inference_ms
+      title: DetectorHistorySeries
+      description: Per-detector inference latency series (null for empty cells).
     DisagreementModel:
       properties:
         time:
@@ -11657,6 +11785,13 @@ components:
             - type: 'null'
           title: Limit
           description: Threshold that was crossed, when applicable
+        notice_id:
+          anyOf:
+            - type: string
+            - type: 'null'
+          title: Notice Id
+          description: Backing notice id for POST /api/notices/acknowledge when 
+            this issue came from a notice (admin only; null for non-admins)
       type: object
       required:
         - code
@@ -13123,6 +13258,22 @@ components:
       type: object
       title: StorageHealth
       description: Recordings disk and shared memory status.
+    StorageHistorySeries:
+      properties:
+        free_mb:
+          items:
+            anyOf:
+              - type: number
+              - type: 'null'
+          type: array
+          title: Free Mb
+          description: Recordings volume free space in MB per cell, null when no
+            data
+      type: object
+      required:
+        - free_mb
+      title: StorageHistorySeries
+      description: Recordings mount free space series (null for empty cells).
     StreamDiagnosticsResponse:
       properties:
         id:
@@ -13391,6 +13542,31 @@ components:
       type: object
       title: SystemHealth
       description: Host and Frigate process resource metrics.
+    SystemHistorySeries:
+      properties:
+        cpu:
+          items:
+            anyOf:
+              - type: number
+              - type: 'null'
+          type: array
+          title: Cpu
+          description: Whole-system CPU percent per cell, null when no data
+        mem:
+          items:
+            anyOf:
+              - type: number
+              - type: 'null'
+          type: array
+          title: Mem
+          description: Whole-system memory percent per cell, null when no data
+      type: object
+      required:
+        - cpu
+        - mem
+      title: SystemHistorySeries
+      description: Whole-system CPU and memory percentage series (null for empty
+        cells).
     ToolExecuteRequest:
       properties:
         tool_name:

@@ -55,6 +55,7 @@ from frigate.events.audio import AudioProcessor
 from frigate.events.cleanup import EventCleanup
 from frigate.events.maintainer import EventProcessor
 from frigate.fork.database_backup import backup_database, find_unwritable_database_path
+from frigate.fork.start_log import record_start
 from frigate.jobs.export import reap_stale_exports
 from frigate.jobs.motion_search import stop_all_motion_search_jobs
 from frigate.log import _stop_logging
@@ -660,6 +661,7 @@ class FrigateApp:
 
         # Ensure global state.
         self.ensure_dirs()
+        record_start()  # fork (I192): record boot time for restarts_24h
         self.ensure_detector_dependencies()
 
         # Set soft file limits.
