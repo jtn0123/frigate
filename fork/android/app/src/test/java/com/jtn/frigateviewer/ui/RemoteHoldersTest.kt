@@ -22,6 +22,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -193,18 +194,19 @@ class RemoteHoldersTest {
         var sessionJob = SupervisorJob(backgroundScope.coroutineContext.job)
         val sessionScope = sessionCoroutineScope(backgroundScope) { sessionJob }
         val firstStarted = CompletableDeferred<Unit>()
-        val firstGate = CompletableDeferred<Unit>()
         val firstUnwind = CompletableDeferred<Unit>()
         val secondReply = CompletableDeferred<String>()
         var calls = 0
+        var firstReturned = false
         val health = Polled(sessionScope, { sessionLost += it }) {
             when (++calls) {
-                1 -> try {
-                    firstStarted.complete(Unit)
-                    firstGate.await()
+                1 -> {
+                    withContext(NonCancellable) {
+                        firstStarted.complete(Unit)
+                        firstUnwind.await()
+                    }
+                    firstReturned = true
                     "stale"
-                } finally {
-                    withContext(NonCancellable) { firstUnwind.await() }
                 }
                 else -> secondReply.await()
             }
@@ -227,12 +229,15 @@ class RemoteHoldersTest {
         assertEquals(2, calls)
         assertTrue(health.status.refreshing)
 
-        // Let the cancelled first refresh unwind and verify it does not clobber the second.
+        // Let the cancelled first refresh return "stale" and verify it neither stores the
+        // stale value nor clears the second refresh's status.
         firstUnwind.complete(Unit)
         first.join()
         runCurrent()
+        assertTrue("First load returned its stale value after cancellation", firstReturned)
         assertTrue("Cancelled first refresh must not clear second refresh's status", health.status.refreshing)
-        assertEquals("Cancelled first refresh must not store a result", Remote.Loading, health.value)
+        assertNotEquals("Cancelled first refresh must not store Ready(\"stale\")", Remote.Ready("stale"), health.value)
+        assertEquals(Remote.Loading, health.value)
 
         secondReply.complete("fresh")
         second.join()

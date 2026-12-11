@@ -231,6 +231,7 @@ class FrigateApi(private val client: OkHttpClient, baseUrl: String) {
                     ?: root.obj("go2rtc")?.obj("streams")?.keys,
                 semanticSearch = (root["semantic_search_enabled"] ?: root.obj("semantic_search")?.get("enabled"))
                     .primitive()?.booleanOrNull ?: false,
+                cameraEnabled = parseCameraEnabled(root),
             )
         }
 
@@ -265,6 +266,15 @@ class FrigateApi(private val client: OkHttpClient, baseUrl: String) {
                         ?: !cam.obj("onvif")?.get("host").primitive()?.contentOrNull.isNullOrBlank(),
                 ).takeIf { ui?.get("dashboard").primitive()?.booleanOrNull != false }
             }.sortedWith(compareBy({ it.order }, { it.label }))
+        }
+
+        /** Enabled flag for every camera object in `/api/config`, including `ui.dashboard: false` cameras. */
+        private fun parseCameraEnabled(root: JsonObject): Map<String, Boolean> {
+            val cameras = root.obj("cameras") ?: return emptyMap()
+            return cameras.mapNotNull { (name, element) ->
+                val cam = element as? JsonObject ?: return@mapNotNull null
+                name to (cam["enabled"].primitive()?.booleanOrNull ?: true)
+            }.toMap()
         }
 
         /**

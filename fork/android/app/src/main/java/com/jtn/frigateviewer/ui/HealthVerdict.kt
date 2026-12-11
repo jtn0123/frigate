@@ -77,7 +77,7 @@ internal fun VerdictCard(
 ) {
     var showAllIssues by rememberSaveable { mutableStateOf(false) }
     val verdict = health.verdict
-    val partialOk = verdict.status == VerdictStatus.OK && health.unavailable.isNotEmpty()
+    val partialOk = verdict.status == VerdictStatus.OK && health.unavailable.any { it in VERDICT_READERS }
     val accent = when {
         partialOk -> Palette.TextSecondary
         verdict.status == VerdictStatus.OK -> healthOkColor()
@@ -103,7 +103,7 @@ internal fun VerdictCard(
     } else {
         null
     }
-    val headline = verdictHeadline(health, topProblemSentence)
+    val headline = verdictHeadline(health, topProblemSentence, partialOk)
     val subline = verdictSubline(health)
     val listedIssues = if (singleTopProblem) verdict.issues.drop(1) else verdict.issues
     val visibleIssues = if (showAllIssues) listedIssues else listedIssues.take(MAX_COLLAPSED_ISSUES)
@@ -224,18 +224,18 @@ internal fun VerdictCard(
         if (health.isFallback) {
             HealthBannerNote(stringResource(R.string.health_fallback_note))
         }
-        if (health.unavailable.isNotEmpty()) {
+        if (health.unavailable.isNotEmpty() && !partialOk) {
             HealthBannerNote(stringResource(R.string.health_unavailable_note))
         }
     }
 }
 
 @Composable
-private fun verdictHeadline(health: ServerHealth, singleTopProblemSentence: String?): String {
+private fun verdictHeadline(health: ServerHealth, singleTopProblemSentence: String?, partialOk: Boolean): String {
     val verdict = health.verdict
     return when (verdict.status) {
         VerdictStatus.OK -> stringResource(
-            if (health.unavailable.isNotEmpty()) R.string.health_verdict_partial_ok else R.string.health_verdict_ok,
+            if (partialOk) R.string.health_verdict_partial_ok else R.string.health_verdict_ok,
         )
         VerdictStatus.STARTING -> stringResource(R.string.health_verdict_starting)
         VerdictStatus.UNKNOWN -> stringResource(R.string.health_verdict_unknown)
@@ -439,3 +439,13 @@ internal fun HealthSkeleton() {
 private const val MAX_COLLAPSED_ISSUES = 3
 private const val BADGE_TINT_ALPHA = 0.16f
 private const val CHEVRON_MUTED_ALPHA = 0.45f
+
+/** Sub-readers from `frigate/api/fork_app_health.py` whose failure can hide a verdict issue. */
+private val VERDICT_READERS = setOf(
+    "stats",
+    "camera_history",
+    "recording_health",
+    "go2rtc",
+    "storage_usages",
+    "notices",
+)

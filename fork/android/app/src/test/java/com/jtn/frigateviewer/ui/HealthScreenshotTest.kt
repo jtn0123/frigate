@@ -159,7 +159,7 @@ class HealthScreenshotTest {
     @Test
     fun serverHealthUnavailableDetails() = captureHealth(
         healthySample().copy(
-            unavailable = listOf("storage", "ping"),
+            unavailable = listOf("storage_usages", "ping"),
             storage = HealthStorage(recordings = null, shm = null),
         ),
     )

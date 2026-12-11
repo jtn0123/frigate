@@ -186,12 +186,22 @@ class HealthScreenTest {
         compose.onNodeWithText("Everything is working").assertExists()
         compose.onNodeWithText("Updated 10 s ago · Up 3d 4h").assertExists()
 
+        // Non-verdict readers (updates, ping, system_history, oldest_recording) keep the OK
+        // header and show the banner note beneath it.
         compose.runOnIdle {
-            current = okHealth.copy(unavailable = listOf("storage"))
+            current = okHealth.copy(unavailable = listOf("updates", "ping", "system_history", "oldest_recording"))
+        }
+        compose.onNodeWithText("Everything is working").assertExists()
+        compose.onNodeWithText("Some details are missing").assertDoesNotExist()
+        compose.onNodeWithText("Some health details were unavailable from the server.").assertExists()
+
+        // Verdict-feeding readers downgrade the OK header and omit the duplicate banner note.
+        compose.runOnIdle {
+            current = okHealth.copy(unavailable = listOf("storage_usages"))
         }
         compose.onNodeWithText("Some details are missing").assertExists()
         compose.onNodeWithText("Everything is working").assertDoesNotExist()
-        compose.onNodeWithText("Some health details were unavailable from the server.").assertExists()
+        compose.onNodeWithText("Some health details were unavailable from the server.").assertDoesNotExist()
 
         compose.runOnIdle {
             current = okHealth.copy(
@@ -286,7 +296,7 @@ class HealthScreenTest {
         val limited = parseHealth(healthJson).copy(
             limited = true,
             role = "viewer",
-            unavailable = listOf("storage"),
+            unavailable = listOf("storage_usages"),
             storage = HealthStorage(recordings = null, shm = null),
         )
         val fixedNow = 1730140805_000L
@@ -368,6 +378,30 @@ class HealthScreenTest {
 
         compose.onNode(hasContentDescription("Garage, Turned off", substring = true)).performScrollTo().assertExists()
         compose.onNode(hasContentDescription("Driveway, Working", substring = true)).performScrollTo().assertExists()
+    }
+
+    @Test
+    fun fallbackFlagsDashboardHiddenOfflineCameraAndRespectsAllowedCameras() {
+        val dashboardHiddenConfig = """
+            {
+              "cameras": {
+                "driveway": {"friendly_name": "Driveway", "enabled": true},
+                "garage": {"friendly_name": "Garage", "enabled": true, "ui": {"dashboard": false}}
+              }
+            }
+        """.trimIndent()
+        val vm = compose.showApp(serverRule.server, temp.root, scope) { request ->
+            when (request.url.encodedPath) {
+                "/api/fork/app/health" -> json("{}", code = 404)
+                "/api/stats" -> json(statsJson)
+                "/api/fork/app/config" -> json(dashboardHiddenConfig)
+                else -> null
+            }
+        }
+        compose.awaitMain { vm.cameras is Remote.Ready }
+        compose.runOnIdle { vm.nav.push(Overlay.Health) }
+        compose.awaitText("1 problem: garage is offline")
+        compose.onNode(hasContentDescription("garage, Offline", substring = true)).performScrollTo().assertExists()
     }
 
     @Test

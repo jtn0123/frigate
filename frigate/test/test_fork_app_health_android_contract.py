@@ -35,6 +35,29 @@ def _extract_code_arg(call: ast.Call) -> ast.expr | None:
     return None
 
 
+def _name_checks_or_subscripts_surfaced_notices(name: str, loop: ast.For) -> bool:
+    """Return True if `loop` checks `name` against or subscripts `_SURFACED_NOTICES`."""
+    for child in ast.walk(loop):
+        if isinstance(child, ast.Compare):
+            if isinstance(child.left, ast.Name) and child.left.id == name:
+                for op, comparator in zip(child.ops, child.comparators):
+                    if (
+                        isinstance(op, (ast.In, ast.NotIn))
+                        and isinstance(comparator, ast.Name)
+                        and comparator.id == "_SURFACED_NOTICES"
+                    ):
+                        return True
+        elif (
+            isinstance(child, ast.Subscript)
+            and isinstance(child.value, ast.Name)
+            and child.value.id == "_SURFACED_NOTICES"
+            and isinstance(child.slice, ast.Name)
+            and child.slice.id == name
+        ):
+            return True
+    return False
+
+
 def _resolve_loop_string_literals(
     name: str, node: ast.AST, parents: dict[ast.AST, ast.AST]
 ) -> set[str] | None:
@@ -70,19 +93,21 @@ def _resolve_loop_string_literals(
                         values.add(elt.value)
                     return values
 
-            # Case 2: notice pass-through loop guarded by `_SURFACED_NOTICES`.
-            uses_surfaced = any(
-                isinstance(child, ast.Name) and child.id == "_SURFACED_NOTICES"
-                for child in ast.walk(cur)
-            )
-            if uses_surfaced:
+            # Case 2: notice pass-through loop where `name` is guarded by or
+            # subscripts `_SURFACED_NOTICES`.
+            if _name_checks_or_subscripts_surfaced_notices(name, cur):
                 return set(_SURFACED_NOTICES)
         cur = parents.get(cur)
     return None
 
 
 def _collect_emitted_issue_codes(source_path: Path) -> tuple[set[str], list[str]]:
-    """Walk `app_health.py`'s AST to collect every issue code emitted via `make_issue`."""
+    """Walk `app_health.py`'s AST to collect every issue code emitted via `make_issue`.
+
+    Inspects direct `make_issue(...)` calls and raw `{"code": ...}` dict literals;
+    `make_issue` aliases (for example `mk = make_issue`) and `dict(code=...)` are
+    not detected.
+    """
     tree = ast.parse(source_path.read_text(encoding="utf-8"), filename=str(source_path))
     parents: dict[ast.AST, ast.AST] = {}
     for parent in ast.walk(tree):
