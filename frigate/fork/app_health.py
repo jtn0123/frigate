@@ -21,6 +21,8 @@ SKIPPED_PCT_WARNING = 50.0
 STALLS_PER_HOUR_WARNING = 5
 RESTARTS_24H_WARNING = 6
 RECORDING_COVERAGE_PROBLEM = 90.0
+RECORDING_GAP_WARNING_SECONDS = 60.0
+RECORDING_GAP_WARNING_COUNT = 2
 DETECTOR_WARNING_MS = 50.0
 DETECTOR_PROBLEM_MS = 100.0
 DETECTOR_BASELINE_WARNING_RATIO = 1.5
@@ -35,6 +37,7 @@ BASELINE_MIN_SECONDS = 3600
 
 MAX_ISSUES = 20
 CACHE_SECONDS = 5.0
+SLOW_CACHE_SECONDS = 60.0
 MAX_CACHE_ENTRIES = 64
 MAX_STREAM_CODECS = 6
 DEFAULT_RECORD_DIR = "/media/frigate/recordings"
@@ -75,15 +78,16 @@ _CODE_PRIORITY: dict[str, int] = {
     "storage_below_retention": 11,
     "shm_too_low": 12,
     "detector_high_load": 13,
-    "low_fps": 14,
-    "skipping": 15,
-    "unstable": 16,
-    "restarting": 17,
-    "live_stream_down": 18,
-    "object_processing_behind": 19,
-    "recording_video_integrity": 20,
-    "recording_audio_integrity": 21,
-    "failed_login": 22,
+    "camera_no_stats": 14,
+    "low_fps": 15,
+    "skipping": 16,
+    "unstable": 17,
+    "restarting": 18,
+    "live_stream_down": 19,
+    "object_processing_behind": 20,
+    "recording_video_integrity": 21,
+    "recording_audio_integrity": 22,
+    "failed_login": 23,
 }
 
 # Notices surfaced as health issues. `detector_stuck` is handled alongside
@@ -152,11 +156,13 @@ def make_issue(
 def configured_retention_days(
     camera_records: Iterable[Mapping[str, Any]],
 ) -> float | None:
-    """Return the longest configured recording retention in days, or None.
+    """Return the longest configured continuous/motion retention in days, or None.
 
-    Each item is a dict describing one enabled, non-replay camera's recording
-    config: enabled, continuous_days, motion_days, alert_days, detection_days,
-    and optional sub_enabled, sub_continuous_days, sub_motion_days.
+    Only continuous and motion recording retention days are considered (plus sub
+    stream continuous and motion days when sub recording is enabled). Alert and
+    detection clip retention days are intentionally excluded so event-only
+    setups do not get false storage_below_retention warnings against raw full
+    write-rate capacity.
     """
     longest = 0.0
     for rec in camera_records:
@@ -165,8 +171,6 @@ def configured_retention_days(
         candidates = [
             parse_float(rec.get("continuous_days")) or 0.0,
             parse_float(rec.get("motion_days")) or 0.0,
-            parse_float(rec.get("alert_days")) or 0.0,
-            parse_float(rec.get("detection_days")) or 0.0,
         ]
         if rec.get("sub_enabled"):
             candidates.append(parse_float(rec.get("sub_continuous_days")) or 0.0)
@@ -240,18 +244,47 @@ def _has_minimum_history(
     return True
 
 
-def reduce_camera_stream(
-    streams: Iterable[Mapping[str, Any]] | None,
-) -> dict[str, Any] | None:
-    """Reduce a camera's go2rtc streams to their worst connection state."""
+def _stream_entry_down(entry: Mapping[str, Any]) -> bool:
+    """Whether a configured go2rtc stream is actively failing.
+
+    go2rtc connects lazily, so an idle stream with zero consumers looks
+    disconnected and must not raise an alarm. Only a stream with active
+    consumers and no connected producer, or an explicit producer error, is down.
+    """
+    if entry.get("error"):
+        return True
+    connected = bool(entry.get("connected"))
+    consumers = parse_int(entry.get("consumers")) or 0
+    return (not connected) and consumers > 0
+
+
+def summarize_camera_streams(
+    streams: Iterable[Any] | None,
+) -> tuple[dict[str, Any] | None, bool]:
+    """Reduce a camera's configured go2rtc streams to payload state and fault flag.
+
+    Streams not configured in go2rtc (`configured == False`) are ignored so
+    cameras that rely on Frigate's default `live.streams` placeholder without
+    go2rtc do not produce false `live_stream_down` warnings.
+
+    Returns:
+        A tuple of `(stream_block, is_down)`. `stream_block` is None when no
+        configured go2rtc stream exists for the camera.
+    """
     if streams is None:
-        return None
-    items = [s for s in streams if isinstance(s, Mapping)]
-    if not items:
-        return None
-    connected = all(bool(s.get("connected")) for s in items)
+        return None, False
+    configured = [
+        s
+        for s in streams
+        if isinstance(s, Mapping) and s.get("configured", True) is not False
+    ]
+    if not configured:
+        return None, False
+
+    connected = all(bool(s.get("connected")) for s in configured)
+    is_down = any(_stream_entry_down(s) for s in configured)
     codecs: list[str] = []
-    for item in items:
+    for item in configured:
         raw_codecs = item.get("codecs")
         if not isinstance(raw_codecs, list):
             continue
@@ -262,7 +295,15 @@ def reduce_camera_stream(
                     break
         if len(codecs) >= MAX_STREAM_CODECS:
             break
-    return {"connected": connected, "codecs": codecs}
+    return {"connected": connected, "codecs": codecs}, is_down
+
+
+def reduce_camera_stream(
+    streams: Iterable[Any] | None,
+) -> dict[str, Any] | None:
+    """Reduce a camera's configured go2rtc streams to their display state."""
+    block, _ = summarize_camera_streams(streams)
+    return block
 
 
 def classify_camera(
@@ -274,6 +315,9 @@ def classify_camera(
     recording: Mapping[str, Any] | None,
     stream: Mapping[str, Any] | None,
     uptime_seconds: float | None,
+    stream_down: bool | None = None,
+    recording_gap_count: int | None = None,
+    stats_available: bool = True,
 ) -> tuple[CameraStatus, list[str], list[dict[str, Any]]]:
     """Classify one camera's health state, reason codes, and verdict issues."""
     if not enabled:
@@ -284,6 +328,19 @@ def classify_camera(
     if cam_stats is None:
         if in_startup:
             return "starting", [], []
+        if stats_available:
+            return (
+                "unknown",
+                ["no_stats"],
+                [
+                    make_issue(
+                        code="camera_no_stats",
+                        severity="warning",
+                        kind="camera",
+                        scope=name,
+                    )
+                ],
+            )
         return "unknown", ["no_stats"], []
 
     camera_fps = parse_float(cam_stats.get("camera_fps"))
@@ -297,11 +354,8 @@ def classify_camera(
     reasons: list[str] = []
     issues: list[dict[str, Any]] = []
 
-    is_offline = (camera_fps is not None and camera_fps <= 0) or (
-        outage_since is not None
-    )
-
-    if is_offline:
+    # Mirror web/src/lib/fork/camera-health.ts: missing or zero camera_fps is offline.
+    if camera_fps is None or camera_fps <= 0 or outage_since is not None:
         reasons.append("offline")
         issues.append(
             make_issue(
@@ -316,8 +370,7 @@ def classify_camera(
         )
     else:
         if (
-            camera_fps is not None
-            and expected_fps is not None
+            expected_fps is not None
             and expected_fps > 0
             and camera_fps < LOW_FPS_RATIO * expected_fps
         ):
@@ -363,12 +416,12 @@ def classify_camera(
                 )
             )
 
-        if (
-            stream is not None
-            and stream.get("connected") is False
-            and camera_fps is not None
-            and camera_fps > 0
-        ):
+        live_down = (
+            stream_down
+            if stream_down is not None
+            else (isinstance(stream, Mapping) and _stream_entry_down(stream))
+        )
+        if live_down and camera_fps > 0:
             reasons.append("live_stream_down")
             issues.append(
                 make_issue(
@@ -395,6 +448,12 @@ def classify_camera(
     if record_enabled and isinstance(recording, Mapping):
         coverage = parse_float(recording.get("coverage_percent"))
         rec_status = _string_or_none(recording.get("status"))
+        longest_gap = parse_float(recording.get("longest_gap_seconds")) or 0.0
+        gap_count = (
+            recording_gap_count
+            if recording_gap_count is not None
+            else parse_int(recording.get("gap_count"))
+        )
         if coverage is not None and coverage < RECORDING_COVERAGE_PROBLEM:
             reasons.append("recording_gaps")
             issues.append(
@@ -407,7 +466,10 @@ def classify_camera(
                     limit=RECORDING_COVERAGE_PROBLEM,
                 )
             )
-        elif rec_status == "gaps":
+        elif rec_status == "gaps" and (
+            longest_gap > RECORDING_GAP_WARNING_SECONDS
+            or (gap_count is not None and gap_count >= RECORDING_GAP_WARNING_COUNT)
+        ):
             reasons.append("recording_gaps")
             issues.append(
                 make_issue(
@@ -456,6 +518,8 @@ def classify_detector(
             )
         )
 
+    suppressed_startup_fault = False
+
     if inference_ms is not None and not (in_startup and inference_ms <= 0):
         slow_problem = inference_ms > DETECTOR_PROBLEM_MS or (
             baseline_ms is not None
@@ -469,62 +533,68 @@ def classify_detector(
             and inference_ms > DETECTOR_BASELINE_WARNING_RATIO * baseline_ms
             and (inference_ms - baseline_ms) >= DETECTOR_BASELINE_WARNING_FLOOR_MS
         )
-        if slow_problem:
-            if inference_ms > DETECTOR_PROBLEM_MS:
-                limit = DETECTOR_PROBLEM_MS
-            else:
-                assert baseline_ms is not None
-                limit = round(
-                    max(
-                        DETECTOR_BASELINE_PROBLEM_RATIO * baseline_ms,
-                        DETECTOR_BASELINE_PROBLEM_FLOOR_MS,
-                    ),
-                    2,
+        if slow_problem or slow_warning:
+            if in_startup:
+                suppressed_startup_fault = True
+            elif slow_problem:
+                if inference_ms > DETECTOR_PROBLEM_MS:
+                    limit = DETECTOR_PROBLEM_MS
+                else:
+                    assert baseline_ms is not None
+                    limit = round(
+                        max(
+                            DETECTOR_BASELINE_PROBLEM_RATIO * baseline_ms,
+                            DETECTOR_BASELINE_PROBLEM_FLOOR_MS,
+                        ),
+                        2,
+                    )
+                issues.append(
+                    make_issue(
+                        code="detector_slow",
+                        severity="problem",
+                        kind="detector",
+                        scope=name,
+                        value=round(inference_ms, 2),
+                        limit=limit,
+                    )
                 )
+            else:
+                if inference_ms > DETECTOR_WARNING_MS:
+                    limit = DETECTOR_WARNING_MS
+                else:
+                    assert baseline_ms is not None
+                    limit = round(
+                        max(
+                            DETECTOR_BASELINE_WARNING_RATIO * baseline_ms,
+                            baseline_ms + DETECTOR_BASELINE_WARNING_FLOOR_MS,
+                        ),
+                        2,
+                    )
+                issues.append(
+                    make_issue(
+                        code="detector_slow",
+                        severity="warning",
+                        kind="detector",
+                        scope=name,
+                        value=round(inference_ms, 2),
+                        limit=limit,
+                    )
+                )
+
+    if load_percent is not None and load_percent > DETECTOR_LOAD_WARNING_PCT:
+        if in_startup:
+            suppressed_startup_fault = True
+        else:
             issues.append(
                 make_issue(
-                    code="detector_slow",
-                    severity="problem",
-                    kind="detector",
-                    scope=name,
-                    value=round(inference_ms, 2),
-                    limit=limit,
-                )
-            )
-        elif slow_warning:
-            if inference_ms > DETECTOR_WARNING_MS:
-                limit = DETECTOR_WARNING_MS
-            else:
-                assert baseline_ms is not None
-                limit = round(
-                    max(
-                        DETECTOR_BASELINE_WARNING_RATIO * baseline_ms,
-                        baseline_ms + DETECTOR_BASELINE_WARNING_FLOOR_MS,
-                    ),
-                    2,
-                )
-            issues.append(
-                make_issue(
-                    code="detector_slow",
+                    code="detector_high_load",
                     severity="warning",
                     kind="detector",
                     scope=name,
-                    value=round(inference_ms, 2),
-                    limit=limit,
+                    value=round(load_percent, 1),
+                    limit=DETECTOR_LOAD_WARNING_PCT,
                 )
             )
-
-    if load_percent is not None and load_percent > DETECTOR_LOAD_WARNING_PCT:
-        issues.append(
-            make_issue(
-                code="detector_high_load",
-                severity="warning",
-                kind="detector",
-                scope=name,
-                value=round(load_percent, 1),
-                limit=DETECTOR_LOAD_WARNING_PCT,
-            )
-        )
 
     if any(issue["severity"] == "problem" for issue in issues):
         return "problem", issues
@@ -532,15 +602,20 @@ def classify_detector(
         return "warning", issues
     if inference_ms is None:
         return ("starting" if in_startup else "unknown"), []
-    if in_startup and inference_ms <= 0:
+    if in_startup and (inference_ms <= 0 or suppressed_startup_fault):
         return "starting", []
     return "ok", []
 
 
 def classify_system_resources(
-    cpu_percent: float | None, mem_percent: float | None
+    cpu_percent: float | None,
+    mem_percent: float | None,
+    *,
+    uptime_seconds: float | None = None,
 ) -> list[dict[str, Any]]:
     """Classify whole-system CPU and memory usage."""
+    if uptime_seconds is not None and uptime_seconds < STARTUP_GRACE_SECONDS:
+        return []
     issues: list[dict[str, Any]] = []
     for code, value in (
         ("system_cpu_high", cpu_percent),
@@ -837,12 +912,18 @@ def build_app_health(
             else None
         )
         recording_block = _build_camera_recording(rec_entry)
+        rec_gap_count = (
+            parse_int(rec_entry.get("gap_count")) if rec_entry is not None else None
+        )
 
         stream_block: dict[str, Any] | None = None
+        stream_down = False
         if go2rtc_cameras is not None:
             cam_go2rtc = go2rtc_cameras.get(name)
             if isinstance(cam_go2rtc, Mapping):
-                stream_block = reduce_camera_stream(cam_go2rtc.get("streams"))
+                stream_block, stream_down = summarize_camera_streams(
+                    cam_go2rtc.get("streams")
+                )
 
         ping_block = _build_camera_ping(
             pings.get(name) if isinstance(pings, Mapping) else None,
@@ -857,6 +938,9 @@ def build_app_health(
             recording=recording_block,
             stream=stream_block,
             uptime_seconds=uptime_seconds,
+            stream_down=stream_down,
+            recording_gap_count=rec_gap_count,
+            stats_available=stats_map is not None,
         )
         issues.extend(cam_issues)
 
@@ -1045,7 +1129,11 @@ def build_app_health(
         if isinstance(full_system, Mapping):
             system_cpu = parse_float(full_system.get("cpu"))
             system_mem = parse_float(full_system.get("mem"))
-        issues.extend(classify_system_resources(system_cpu, system_mem))
+        issues.extend(
+            classify_system_resources(
+                system_cpu, system_mem, uptime_seconds=uptime_seconds
+            )
+        )
 
         gpus_block = _build_gpus_block(stats_map.get("gpu_usages"))
         if is_admin:
@@ -1213,6 +1301,44 @@ class AppHealthCache:
                 oldest_key = min(self._entries, key=lambda k: self._entries[k][0])
                 self._entries.pop(oldest_key, None)
             self._entries[key] = (now, payload)
+
+    def clear(self) -> None:
+        """Remove all cached entries."""
+        with self._lock:
+            self._entries.clear()
+
+
+class SlowReaderCache:
+    """Thread-safe TTL cache shared across role classes for expensive reads."""
+
+    def __init__(
+        self,
+        ttl_seconds: float = SLOW_CACHE_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._ttl = ttl_seconds
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._entries: dict[str, tuple[float, Any]] = {}
+
+    def get(self, name: str) -> tuple[bool, Any]:
+        """Return `(hit, value)` for a cached reader name."""
+        now = self._clock()
+        with self._lock:
+            entry = self._entries.get(name)
+            if entry is None:
+                return False, None
+            stored_at, value = entry
+            if now - stored_at >= self._ttl:
+                self._entries.pop(name, None)
+                return False, None
+            return True, value
+
+    def set(self, name: str, value: Any) -> None:
+        """Store a successful read result under `name`."""
+        now = self._clock()
+        with self._lock:
+            self._entries[name] = (now, value)
 
     def clear(self) -> None:
         """Remove all cached entries."""

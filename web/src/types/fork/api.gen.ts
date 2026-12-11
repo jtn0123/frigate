@@ -4305,6 +4305,35 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/fork/app/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * App Health
+         * @description **Access:** Any authenticated user.
+         *
+         *     Return a compact, classified server health summary for Frigate Viewer.
+         *
+         *     Args:
+         *         request: Incoming request carrying the Frigate app state and headers.
+         *         allowed_cameras: Cameras the caller is permitted to view.
+         *
+         *     Returns:
+         *         Classified server health summary scoped and redacted for the caller.
+         */
+        get: operations["app_health_fork_app_health_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/fork/camera_history": {
         parameters: {
             query?: never;
@@ -4975,6 +5004,60 @@ export interface components {
             /** Replace Paths */
             replace_paths?: string[];
         };
+        /**
+         * AppHealthResponse
+         * @description Compact server health summary for Frigate Viewer.
+         */
+        AppHealthResponse: {
+            /**
+             * Generated
+             * @description Unix timestamp when this summary was built
+             */
+            generated: number;
+            /**
+             * Stats Age Seconds
+             * @description Seconds between generated and stats.service.last_updated
+             */
+            stats_age_seconds?: number | null;
+            /**
+             * Role
+             * @description Effective caller role
+             * @enum {string}
+             */
+            role: "admin" | "viewer";
+            /**
+             * Limited
+             * @description True when camera scoping or viewer redaction was applied
+             */
+            limited: boolean;
+            /** @description Overall server health verdict */
+            verdict: components["schemas"]["HealthVerdict"];
+            /** @description Frigate service status and version */
+            service: components["schemas"]["ServiceHealth"];
+            /**
+             * Cameras
+             * @description Per-camera health, sorted with problems first
+             */
+            cameras: {
+                [key: string]: components["schemas"]["CameraHealth"];
+            };
+            /**
+             * Detectors
+             * @description Per-detector health, null when stats are unavailable
+             */
+            detectors?: {
+                [key: string]: components["schemas"]["DetectorHealth"];
+            } | null;
+            /** @description System CPU, memory, GPUs, and processes */
+            system: components["schemas"]["SystemHealth"];
+            /** @description Recordings disk and /dev/shm status */
+            storage: components["schemas"]["StorageHealth"];
+            /**
+             * Unavailable
+             * @description Names of sub-readers that failed while building this summary
+             */
+            unavailable?: string[];
+        };
         /** AppPostLoginBody */
         AppPostLoginBody: {
             /** User */
@@ -5229,6 +5312,131 @@ export interface components {
             file: string;
         };
         /**
+         * CameraHealth
+         * @description Per-camera health classification and supporting metrics.
+         */
+        CameraHealth: {
+            /**
+             * Status
+             * @description Classified camera health state
+             * @enum {string}
+             */
+            status: "ok" | "warning" | "problem" | "starting" | "disabled" | "unknown";
+            /**
+             * Reasons
+             * @description Machine-readable reason codes for warning or problem states
+             */
+            reasons: string[];
+            /**
+             * Enabled
+             * @description Whether the camera is enabled
+             */
+            enabled: boolean;
+            /**
+             * Camera Fps
+             * @description Incoming camera fps
+             */
+            camera_fps?: number | null;
+            /**
+             * Expected Fps
+             * @description Configured expected detect fps
+             */
+            expected_fps?: number | null;
+            /**
+             * Detection Fps
+             * @description Frames per second sent to object detection
+             */
+            detection_fps?: number | null;
+            /**
+             * Skipped Pct
+             * @description Percentage of frames skipped by detection
+             */
+            skipped_pct?: number | null;
+            /**
+             * Dropped Pct
+             * @description Percentage of frames dropped in processing
+             */
+            dropped_pct?: number | null;
+            /**
+             * Detect Enabled
+             * @description Whether object detection is enabled
+             */
+            detect_enabled: boolean;
+            /**
+             * Record Enabled
+             * @description Whether recording is enabled
+             */
+            record_enabled: boolean;
+            /**
+             * Audio Enabled
+             * @description Whether audio detection is enabled
+             */
+            audio_enabled: boolean;
+            /**
+             * Connection Quality
+             * @description excellent, fair, poor, or unusable
+             */
+            connection_quality?: string | null;
+            /**
+             * Reconnects Last Hour
+             * @description Stream reconnects in the last hour
+             */
+            reconnects_last_hour?: number | null;
+            /**
+             * Stalls Last Hour
+             * @description Stream stalls in the last hour
+             */
+            stalls_last_hour?: number | null;
+            /**
+             * Outage Since
+             * @description Unix timestamp when the current outage began, or null
+             */
+            outage_since?: number | null;
+            /**
+             * Outages 24H
+             * @description Count of outages in the last 24 hours
+             */
+            outages_24h?: number | null;
+            /**
+             * Restarts 24H
+             * @description Count of ffmpeg restarts in the last 24 hours
+             */
+            restarts_24h?: number | null;
+            /**
+             * Uptime 24H Percent
+             * @description Percentage of samples not offline over the last 24 hours
+             */
+            uptime_24h_percent?: number | null;
+            /**
+             * Software Decoding
+             * @description True when hardware decoding fell back to software decoding
+             */
+            software_decoding: boolean;
+            /** @description 24-hour main recording coverage, or null */
+            recording?: components["schemas"]["CameraRecordingHealth"] | null;
+            /** @description Worst go2rtc stream state, or null */
+            stream?: components["schemas"]["CameraStreamHealth"] | null;
+            /** @description Last host ping state, or null */
+            ping?: components["schemas"]["CameraPingHealth"] | null;
+            /**
+             * Audio Dbfs
+             * @description Current audio level in dBFS, null when audio is off
+             */
+            audio_dbfs?: number | null;
+            /**
+             * States 24H
+             * @description 24 hourly cells of ok, degraded, offline, or none
+             */
+            states_24h?: string[] | null;
+            /**
+             * Cpu Percent
+             * @description Sum of ffmpeg, capture, and detect CPU percent (admin only)
+             */
+            cpu_percent?: number | null;
+            /** @description Per-camera recording usage and rate (admin only) */
+            storage?: components["schemas"]["CameraStorageHealth"] | null;
+        };
+        /**
          * CameraHistoryIncident
          * @description One outage or ffmpeg restart inside the requested window.
          */
@@ -5336,6 +5544,27 @@ export interface components {
             recording?: components["schemas"]["CameraRecordingHistory"] | null;
         };
         /**
+         * CameraPingHealth
+         * @description Last network ping result for a camera's host.
+         */
+        CameraPingHealth: {
+            /**
+             * Reachable
+             * @description Whether any ping attempt was answered
+             */
+            reachable: boolean;
+            /**
+             * Ms
+             * @description Best round trip time in milliseconds (admin only)
+             */
+            ms?: number | null;
+            /**
+             * Loss
+             * @description Share of unanswered ping attempts, from 0.0 to 1.0
+             */
+            loss: number;
+        };
+        /**
          * CameraPingState
          * @description Whether the camera's host answered Frigate's last ping round.
          */
@@ -5365,6 +5594,32 @@ export interface components {
              * @description Unix timestamp of the round
              */
             checked: number;
+        };
+        /**
+         * CameraRecordingHealth
+         * @description Saved main recording coverage over the last 24 hours.
+         */
+        CameraRecordingHealth: {
+            /**
+             * Status
+             * @description ok, gaps, unknown, not_continuous, or disabled
+             */
+            status: string;
+            /**
+             * Coverage Percent
+             * @description Share of analyzed time with saved main recordings
+             */
+            coverage_percent?: number | null;
+            /**
+             * Missing Seconds
+             * @description Uncovered seconds in analyzed periods
+             */
+            missing_seconds: number;
+            /**
+             * Longest Gap Seconds
+             * @description Longest uncovered gap in analyzed periods
+             */
+            longest_gap_seconds: number;
         };
         /**
          * CameraRecordingHistory
@@ -5424,6 +5679,38 @@ export interface components {
              * @description The value to set for the feature
              */
             value: string;
+        };
+        /**
+         * CameraStorageHealth
+         * @description Per-camera recording storage usage and write rate (admin only).
+         */
+        CameraStorageHealth: {
+            /**
+             * Used Mb
+             * @description Recording storage used by this camera in MB
+             */
+            used_mb: number;
+            /**
+             * Mb Per Hour
+             * @description Estimated recording write rate in MB/hr
+             */
+            mb_per_hour: number;
+        };
+        /**
+         * CameraStreamHealth
+         * @description Worst state across a camera's go2rtc streams.
+         */
+        CameraStreamHealth: {
+            /**
+             * Connected
+             * @description True when every configured go2rtc stream for the camera is connected
+             */
+            connected: boolean;
+            /**
+             * Codecs
+             * @description Unique codec names reported by connected go2rtc producers
+             */
+            codecs: string[];
         };
         /**
          * ChaptersEnum
@@ -5793,6 +6080,53 @@ export interface components {
              * @description Whether this hardware can run more inference processes than there are units.
              */
             unlimited: boolean;
+        };
+        /**
+         * DetectorHealth
+         * @description Per-detector health classification and metrics.
+         */
+        DetectorHealth: {
+            /**
+             * Status
+             * @description Classified detector health state
+             * @enum {string}
+             */
+            status: "ok" | "warning" | "problem" | "starting" | "unknown";
+            /**
+             * Type
+             * @description Detector backend type, such as openvino or edgetpu
+             */
+            type?: string | null;
+            /**
+             * Inference Ms
+             * @description Average inference time in milliseconds
+             */
+            inference_ms?: number | null;
+            /**
+             * Baseline Ms
+             * @description 7-day median inference time in milliseconds, or null
+             */
+            baseline_ms?: number | null;
+            /**
+             * Load Percent
+             * @description Estimated detector utilization percentage across active detection fps
+             */
+            load_percent?: number | null;
+            /**
+             * Cpu Percent
+             * @description Detector process CPU percentage
+             */
+            cpu_percent?: number | null;
+            /**
+             * Mem Percent
+             * @description Detector process memory percentage
+             */
+            mem_percent?: number | null;
+            /**
+             * Temperature
+             * @description Detector hardware temperature in degrees Celsius
+             */
+            temperature?: number | null;
         };
         /**
          * DisagreementModel
@@ -6550,6 +6884,17 @@ export interface components {
             ping?: components["schemas"]["CameraPingState"] | null;
         };
         /**
+         * Go2rtcHealth
+         * @description go2rtc availability state.
+         */
+        Go2rtcHealth: {
+            /**
+             * Available
+             * @description Whether go2rtc answered its streams API
+             */
+            available: boolean;
+        };
+        /**
          * Go2rtcStateResponse
          * @description Per-camera go2rtc source state behind the Health drawer.
          */
@@ -6623,6 +6968,27 @@ export interface components {
              */
             source?: string | null;
         };
+        /**
+         * GpuHealth
+         * @description Whole-GPU usage and temperature reading.
+         */
+        GpuHealth: {
+            /**
+             * Gpu Percent
+             * @description GPU utilization percent
+             */
+            gpu_percent?: number | null;
+            /**
+             * Mem Percent
+             * @description GPU memory utilization percent
+             */
+            mem_percent?: number | null;
+            /**
+             * Temperature
+             * @description GPU temperature in degrees Celsius
+             */
+            temperature?: number | null;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -6643,6 +7009,83 @@ export interface components {
              * @description How to identify this unit among others of the same kind, for example 'PCIe 1'.
              */
             label: string;
+        };
+        /**
+         * HealthIssue
+         * @description One active server health issue.
+         */
+        HealthIssue: {
+            /**
+             * Code
+             * @description Stable machine-readable issue code
+             */
+            code: string;
+            /**
+             * Severity
+             * @description Issue severity
+             * @enum {string}
+             */
+            severity: "problem" | "warning";
+            /**
+             * Kind
+             * @description Issue category: camera, detector, system, storage, or login
+             */
+            kind: string;
+            /**
+             * Scope
+             * @description Target camera, detector, or subsystem name, if applicable
+             */
+            scope?: string | null;
+            /**
+             * Since
+             * @description Unix timestamp when the issue began, when known
+             */
+            since?: number | null;
+            /**
+             * Value
+             * @description Observed metric value that triggered the issue, when applicable
+             */
+            value?: number | string | null;
+            /**
+             * Limit
+             * @description Threshold that was crossed, when applicable
+             */
+            limit?: number | string | null;
+        };
+        /**
+         * HealthVerdict
+         * @description Overall server health judgment and top issues.
+         */
+        HealthVerdict: {
+            /**
+             * Status
+             * @description Overall server health state
+             * @enum {string}
+             */
+            status: "ok" | "warning" | "problem" | "starting" | "unknown";
+            /** @description Counts of problems and warnings */
+            counts: components["schemas"]["HealthVerdictCounts"];
+            /**
+             * Issues
+             * @description Active issues, most severe first, capped at 20
+             */
+            issues: components["schemas"]["HealthIssue"][];
+        };
+        /**
+         * HealthVerdictCounts
+         * @description Total visible problem and warning counts before capping the issue list.
+         */
+        HealthVerdictCounts: {
+            /**
+             * Problem
+             * @description Number of problem-severity issues
+             */
+            problem: number;
+            /**
+             * Warning
+             * @description Number of warning-severity issues
+             */
+            warning: number;
         };
         /**
          * HwaccelFamily
@@ -7213,6 +7656,27 @@ export interface components {
             end: number;
         };
         /**
+         * ProcessHealth
+         * @description Core Frigate process status and resource usage (admin only).
+         */
+        ProcessHealth: {
+            /**
+             * Running
+             * @description Whether the process is currently running
+             */
+            running: boolean;
+            /**
+             * Cpu Percent
+             * @description Process CPU percent
+             */
+            cpu_percent?: number | null;
+            /**
+             * Mem Percent
+             * @description Process memory percent
+             */
+            mem_percent?: number | null;
+        };
+        /**
          * ProfileListItem
          * @description One selectable configuration profile.
          */
@@ -7281,6 +7745,52 @@ export interface components {
             main: components["schemas"]["PlaybackTimelineSpanResponse"][];
             /** Sub */
             sub: components["schemas"]["PlaybackTimelineSpanResponse"][];
+        };
+        /**
+         * RecordingsStorageHealth
+         * @description Recordings volume capacity and retention forecast.
+         */
+        RecordingsStorageHealth: {
+            /**
+             * Total Mb
+             * @description Volume size in MB
+             */
+            total_mb?: number | null;
+            /**
+             * Used Mb
+             * @description Volume used space in MB
+             */
+            used_mb?: number | null;
+            /**
+             * Free Mb
+             * @description Volume free space in MB
+             */
+            free_mb?: number | null;
+            /**
+             * Mb Per Hour
+             * @description Combined camera recording rate in MB/hr
+             */
+            mb_per_hour?: number | null;
+            /**
+             * Retention Unmet
+             * @description True when storage maintenance had to delete retained footage early
+             */
+            retention_unmet: boolean;
+            /**
+             * Days Capacity
+             * @description Estimated days of recordings that fit on disk
+             */
+            days_capacity?: number | null;
+            /**
+             * Days Configured
+             * @description Longest configured recording retention in days
+             */
+            days_configured?: number | null;
+            /**
+             * Oldest Recording
+             * @description Unix timestamp of the oldest recording segment
+             */
+            oldest_recording?: number | null;
         };
         /**
          * RegenerateDescriptionEnum
@@ -7353,6 +7863,50 @@ export interface components {
          */
         ReviewSummaryResponse: {
             [key: string]: components["schemas"]["Last24HoursReview"] | components["schemas"]["DayReview"];
+        };
+        /**
+         * ServiceHealth
+         * @description Running Frigate service metadata.
+         */
+        ServiceHealth: {
+            /**
+             * Uptime Seconds
+             * @description Seconds since the Frigate process started
+             */
+            uptime_seconds?: number | null;
+            /**
+             * Version
+             * @description Version string of the running build
+             */
+            version?: string | null;
+            /** @description Fork update status, null when version_check is off or unavailable */
+            update?: components["schemas"]["ServiceUpdateHealth"] | null;
+            /**
+             * Restarts 24H
+             * @description Count of Frigate restarts in the last 24 hours, null when unknown
+             */
+            restarts_24h?: number | null;
+        };
+        /**
+         * ServiceUpdateHealth
+         * @description Fork release comparison from the fork update checker.
+         */
+        ServiceUpdateHealth: {
+            /**
+             * Status
+             * @description up-to-date, available, development, unknown, or disabled
+             */
+            status: string;
+            /**
+             * Latest Tag
+             * @description Tag of the newest published fork release
+             */
+            latest_tag?: string | null;
+            /**
+             * Newer Count
+             * @description Number of fork releases newer than the running build
+             */
+            newer_count: number;
         };
         /**
          * SessionListItem
@@ -7558,6 +8112,32 @@ export interface components {
             has_clip: boolean;
         };
         /**
+         * ShmStorageHealth
+         * @description Shared memory mount status.
+         */
+        ShmStorageHealth: {
+            /**
+             * Total Mb
+             * @description /dev/shm total size in MB
+             */
+            total_mb?: number | null;
+            /**
+             * Used Mb
+             * @description /dev/shm used space in MB
+             */
+            used_mb?: number | null;
+            /**
+             * Min Mb
+             * @description Recommended minimum /dev/shm size in MB
+             */
+            min_mb?: number | null;
+            /**
+             * Ok
+             * @description True when /dev/shm meets the recommended minimum
+             */
+            ok: boolean;
+        };
+        /**
          * SoundResult
          * @description A raw suggestion, not a probability.
          */
@@ -7641,6 +8221,16 @@ export interface components {
              * @description Queue status for the export job
              */
             status?: string | null;
+        };
+        /**
+         * StorageHealth
+         * @description Recordings disk and shared memory status.
+         */
+        StorageHealth: {
+            /** @description Recordings volume health, or null */
+            recordings?: components["schemas"]["RecordingsStorageHealth"] | null;
+            /** @description /dev/shm health, or null */
+            shm?: components["schemas"]["ShmStorageHealth"] | null;
         };
         /**
          * StreamDiagnosticsResponse
@@ -7804,6 +8394,38 @@ export interface components {
              * @description Auto-filed groups awaiting a spot check, newest first (fork I52)
              */
             recent_auto_filed?: components["schemas"]["AutoFiledGroupModel"][];
+        };
+        /**
+         * SystemHealth
+         * @description Host and Frigate process resource metrics.
+         */
+        SystemHealth: {
+            /**
+             * Cpu Percent
+             * @description Whole-system CPU usage percent
+             */
+            cpu_percent?: number | null;
+            /**
+             * Mem Percent
+             * @description Whole-system memory usage percent
+             */
+            mem_percent?: number | null;
+            /**
+             * Gpus
+             * @description Usage per detected GPU, null when stats unavailable
+             */
+            gpus?: {
+                [key: string]: components["schemas"]["GpuHealth"];
+            } | null;
+            /**
+             * Processes
+             * @description Core Frigate processes (admin only)
+             */
+            processes?: {
+                [key: string]: components["schemas"]["ProcessHealth"];
+            } | null;
+            /** @description go2rtc availability, null when reader failed */
+            go2rtc?: components["schemas"]["Go2rtcHealth"] | null;
         };
         /**
          * ToolExecuteRequest
@@ -14215,6 +14837,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ViewerConfig"];
+                };
+            };
+        };
+    };
+    app_health_fork_app_health_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppHealthResponse"];
                 };
             };
         };

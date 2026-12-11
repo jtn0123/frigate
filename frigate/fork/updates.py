@@ -180,6 +180,19 @@ class ForkUpdateChecker:
                 self._version, self._releases, self._checked_at, self._error
             )
 
+    def cached_state(self) -> dict[str, Any] | None:
+        """Return the last cached update state without triggering a fetch.
+
+        Returns None before the first check has completed so callers that must
+        stay fast and offline-safe never trigger an outbound GitHub request.
+        """
+        with self._lock:
+            if self._checked_at is None:
+                return None
+            return summarize(
+                self._version, self._releases, self._checked_at, self._error
+            )
+
     def _refresh(self, now: float) -> None:
         """Fetch without the lock, then store the result and end the refresh."""
         # B11: what stays in place when the fetch raises something unexpected.

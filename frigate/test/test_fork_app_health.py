@@ -5,6 +5,7 @@ from typing import Any
 
 from frigate.fork.app_health import (
     AppHealthCache,
+    SlowReaderCache,
     build_app_health,
     classify_camera,
     classify_detector,
@@ -13,6 +14,7 @@ from frigate.fork.app_health import (
     compute_detector_baselines,
     configured_retention_days,
     reduce_camera_stream,
+    summarize_camera_streams,
 )
 
 NOW = 1_700_000_000.0
@@ -212,6 +214,54 @@ class TestCameraClassification(unittest.TestCase):
         self.assertEqual(reasons_outage, ["offline"])
         self.assertEqual(issues_outage[0]["since"], NOW - 30)
 
+        # Stats entry present without camera_fps key is treated as offline (like web).
+        no_fps_stats = _camera_stats()
+        del no_fps_stats["camera_fps"]
+        status_missing_fps, reasons_missing_fps, issues_missing_fps = classify_camera(
+            "front",
+            enabled=True,
+            cam_stats=no_fps_stats,
+            record_enabled=False,
+            recording=None,
+            stream=None,
+            uptime_seconds=600,
+        )
+        self.assertEqual(status_missing_fps, "problem")
+        self.assertEqual(reasons_missing_fps, ["offline"])
+        self.assertEqual([i["code"] for i in issues_missing_fps], ["offline"])
+
+    def test_camera_no_stats_after_startup_grace(self):
+        # During startup grace: starting, no issue.
+        grace_status, grace_reasons, grace_issues = classify_camera(
+            "front",
+            enabled=True,
+            cam_stats=None,
+            record_enabled=False,
+            recording=None,
+            stream=None,
+            uptime_seconds=60,
+        )
+        self.assertEqual(grace_status, "starting")
+        self.assertEqual(grace_reasons, [])
+        self.assertEqual(grace_issues, [])
+
+        # Past startup grace: unknown with camera_no_stats warning.
+        status, reasons, issues = classify_camera(
+            "front",
+            enabled=True,
+            cam_stats=None,
+            record_enabled=False,
+            recording=None,
+            stream=None,
+            uptime_seconds=120,
+        )
+        self.assertEqual(status, "unknown")
+        self.assertEqual(reasons, ["no_stats"])
+        self.assertEqual(
+            [(i["code"], i["severity"], i["scope"]) for i in issues],
+            [("camera_no_stats", "warning", "front")],
+        )
+
     def test_low_fps_boundary(self):
         ok_status, ok_reasons, _ = classify_camera(
             "front",
@@ -373,14 +423,53 @@ class TestCameraClassification(unittest.TestCase):
                 "status": "gaps",
                 "coverage_percent": 90.0,
                 "missing_seconds": 8640.0,
-                "longest_gap_seconds": 120.0,
+                "longest_gap_seconds": 60.1,
             },
+            recording_gap_count=1,
             stream=None,
             uptime_seconds=600,
         )
         self.assertEqual(warn_status, "warning")
         self.assertEqual(warn_reasons, ["recording_gaps"])
         self.assertEqual(warn_issues[0]["severity"], "warning")
+
+        # Two brief gaps in 24h also warn even when each is <= 60s.
+        two_gaps_status, two_gaps_reasons, _ = classify_camera(
+            "front",
+            enabled=True,
+            cam_stats=_camera_stats(),
+            record_enabled=True,
+            recording={
+                "status": "gaps",
+                "coverage_percent": 99.5,
+                "missing_seconds": 30.0,
+                "longest_gap_seconds": 15.0,
+            },
+            recording_gap_count=2,
+            stream=None,
+            uptime_seconds=600,
+        )
+        self.assertEqual(two_gaps_status, "warning")
+        self.assertEqual(two_gaps_reasons, ["recording_gaps"])
+
+        # A single brief gap (<= 60s) does not keep the camera yellow for 24h.
+        blip_status, blip_reasons, _ = classify_camera(
+            "front",
+            enabled=True,
+            cam_stats=_camera_stats(),
+            record_enabled=True,
+            recording={
+                "status": "gaps",
+                "coverage_percent": 99.8,
+                "missing_seconds": 60.0,
+                "longest_gap_seconds": 60.0,
+            },
+            recording_gap_count=1,
+            stream=None,
+            uptime_seconds=600,
+        )
+        self.assertEqual(blip_status, "ok")
+        self.assertEqual(blip_reasons, [])
 
         ok_status, ok_reasons, _ = classify_camera(
             "front",
@@ -418,14 +507,67 @@ class TestCameraClassification(unittest.TestCase):
         self.assertEqual(off_reasons, [])
 
     def test_live_stream_down_and_stream_reduction(self):
-        reduced = reduce_camera_stream(
+        # Unconfigured go2rtc stream is ignored completely (stream is None, no issue).
+        unconf_block, unconf_down = summarize_camera_streams(
+            [{"configured": False, "connected": False, "consumers": 0, "codecs": []}]
+        )
+        self.assertIsNone(unconf_block)
+        self.assertFalse(unconf_down)
+
+        # Idle configured stream (no consumers) reports connected=False without warning.
+        idle_block, idle_down = summarize_camera_streams(
+            [{"configured": True, "connected": False, "consumers": 0, "codecs": []}]
+        )
+        self.assertEqual(idle_block, {"connected": False, "codecs": []})
+        self.assertFalse(idle_down)
+        idle_status, idle_reasons, idle_issues = classify_camera(
+            "front",
+            enabled=True,
+            cam_stats=_camera_stats(camera_fps=5.0),
+            record_enabled=False,
+            recording=None,
+            stream=idle_block,
+            stream_down=idle_down,
+            uptime_seconds=600,
+        )
+        self.assertEqual(idle_status, "ok")
+        self.assertEqual(idle_reasons, [])
+        self.assertEqual(idle_issues, [])
+
+        # Watched configured stream with no connected producer raises live_stream_down.
+        reduced, is_down = summarize_camera_streams(
             [
-                {"connected": True, "codecs": ["H264", "PCMA"]},
-                {"connected": False, "codecs": ["H265", "H264"]},
+                {
+                    "configured": True,
+                    "connected": True,
+                    "consumers": 1,
+                    "codecs": ["H264", "PCMA"],
+                },
+                {
+                    "configured": True,
+                    "connected": False,
+                    "consumers": 1,
+                    "codecs": ["H265", "H264"],
+                },
+                {"configured": False, "connected": False, "consumers": 0, "codecs": []},
             ]
         )
         self.assertEqual(
             reduced, {"connected": False, "codecs": ["H264", "PCMA", "H265"]}
+        )
+        self.assertTrue(is_down)
+        self.assertEqual(
+            reduce_camera_stream(
+                [
+                    {
+                        "configured": True,
+                        "connected": True,
+                        "consumers": 1,
+                        "codecs": ["H264"],
+                    }
+                ]
+            ),
+            {"connected": True, "codecs": ["H264"]},
         )
 
         status, reasons, issues = classify_camera(
@@ -435,11 +577,27 @@ class TestCameraClassification(unittest.TestCase):
             record_enabled=False,
             recording=None,
             stream=reduced,
+            stream_down=is_down,
             uptime_seconds=600,
         )
         self.assertEqual(status, "warning")
         self.assertEqual(reasons, ["live_stream_down"])
         self.assertEqual(issues[0]["severity"], "warning")
+
+        # Producer error on a configured stream also flags live_stream_down.
+        err_block, err_down = summarize_camera_streams(
+            [
+                {
+                    "configured": True,
+                    "connected": False,
+                    "consumers": 0,
+                    "error": "dial timeout",
+                    "codecs": [],
+                }
+            ]
+        )
+        self.assertEqual(err_block, {"connected": False, "codecs": []})
+        self.assertTrue(err_down)
 
     def test_software_decoding_is_note_only(self):
         status, reasons, issues = classify_camera(
@@ -826,7 +984,22 @@ class TestSystemAndStorageClassification(unittest.TestCase):
         self.assertIsNone(configured_retention_days([]))
         self.assertIsNone(
             configured_retention_days(
-                [{"enabled": False, "continuous_days": 30, "alert_days": 30}]
+                [{"enabled": False, "continuous_days": 30, "motion_days": 30}]
+            )
+        )
+        # Event-only retention (continuous and motion 0) yields None even if
+        # alert/detection retention keys are passed.
+        self.assertIsNone(
+            configured_retention_days(
+                [
+                    {
+                        "enabled": True,
+                        "continuous_days": 0,
+                        "motion_days": 0,
+                        "alert_days": 10,
+                        "detection_days": 10,
+                    }
+                ]
             )
         )
         days = configured_retention_days(
@@ -835,8 +1008,6 @@ class TestSystemAndStorageClassification(unittest.TestCase):
                     "enabled": True,
                     "continuous_days": 7,
                     "motion_days": 3,
-                    "alert_days": 10,
-                    "detection_days": 5,
                     "sub_enabled": True,
                     "sub_continuous_days": 14,
                     "sub_motion_days": 0,
@@ -844,15 +1015,42 @@ class TestSystemAndStorageClassification(unittest.TestCase):
                 {
                     "enabled": True,
                     "continuous_days": 3,
-                    "motion_days": 0,
-                    "alert_days": 10,
-                    "detection_days": 10,
+                    "motion_days": 10,
                     "sub_enabled": False,
                     "sub_continuous_days": 90,
+                    "sub_motion_days": 90,
                 },
             ]
         )
         self.assertEqual(days, 14.0)
+
+        # With days_configured=None (event-only), below-retention never fires,
+        # while days_capacity < 1 and retention_unmet still fire.
+        self.assertEqual(
+            classify_storage(
+                {
+                    "retention_unmet": False,
+                    "days_capacity": 3.5,
+                    "days_configured": None,
+                },
+                None,
+            ),
+            [],
+        )
+        self.assertEqual(
+            [
+                i["code"]
+                for i in classify_storage(
+                    {
+                        "retention_unmet": False,
+                        "days_capacity": 0.5,
+                        "days_configured": None,
+                    },
+                    None,
+                )
+            ],
+            ["storage_low"],
+        )
 
 
 class TestBuildAppHealth(unittest.TestCase):
@@ -877,18 +1075,107 @@ class TestBuildAppHealth(unittest.TestCase):
         self.assertIn("stats_stale", [i["code"] for i in stale["verdict"]["issues"]])
 
     def test_startup_grace_verdict_is_starting(self):
+        # During startup grace (< 120s), camera faults, system CPU/mem spikes,
+        # detector_slow, and detector load are all suppressed.
         result = build_app_health(
             now=NOW,
             role="admin",
             cameras_config=_base_cameras_config(),
             stats=_base_stats(
                 uptime=60,
-                cameras={"front": _camera_stats(camera_fps=0.0)},
+                cpu="98.0",
+                mem="97.0",
+                cameras={"front": _camera_stats(camera_fps=0.0, detection_fps=20.0)},
+                detectors={
+                    "openvino:GPU": {
+                        "inference_speed": 250.0,
+                        "pid": 101,
+                        "cpu": "90.0",
+                        "mem": "2.0",
+                    }
+                },
             ),
         )
         self.assertEqual(result["verdict"]["status"], "starting")
         self.assertEqual(result["verdict"]["issues"], [])
         self.assertEqual(result["cameras"]["front"]["status"], "starting")
+        self.assertEqual(result["detectors"]["openvino:GPU"]["status"], "starting")
+
+        # detector_stuck notices still count during startup grace.
+        stuck = build_app_health(
+            now=NOW,
+            role="admin",
+            cameras_config=_base_cameras_config(),
+            stats=_base_stats(uptime=60),
+            notices=[
+                {
+                    "kind": "detector_stuck",
+                    "scope": "openvino:GPU",
+                    "first_seen": NOW - 30,
+                }
+            ],
+        )
+        self.assertEqual(stuck["verdict"]["status"], "problem")
+        self.assertEqual(
+            [i["code"] for i in stuck["verdict"]["issues"]], ["detector_stuck"]
+        )
+        self.assertEqual(stuck["detectors"]["openvino:GPU"]["status"], "problem")
+
+        # At uptime == 120s, grace is over and CPU/mem/detector faults fire.
+        after_grace = build_app_health(
+            now=NOW,
+            role="admin",
+            cameras_config=_base_cameras_config(),
+            stats=_base_stats(
+                uptime=120,
+                cpu="96.0",
+                mem="96.0",
+                cameras={"front": _camera_stats(camera_fps=5.0, detection_fps=10.0)},
+                detectors={
+                    "openvino:GPU": {
+                        "inference_speed": 150.0,
+                        "pid": 101,
+                        "cpu": "90.0",
+                        "mem": "2.0",
+                    }
+                },
+            ),
+        )
+        self.assertEqual(after_grace["verdict"]["status"], "problem")
+        codes = {i["code"] for i in after_grace["verdict"]["issues"]}
+        self.assertTrue(
+            {
+                "system_cpu_high",
+                "system_mem_high",
+                "detector_slow",
+                "detector_high_load",
+            }.issubset(codes)
+        )
+
+    def test_camera_missing_from_stats_raises_camera_no_stats_warning(self):
+        cams_cfg = {
+            **_base_cameras_config(),
+            "back": {
+                "enabled": True,
+                "expected_fps": 5.0,
+                "detect_enabled": True,
+                "record_enabled": False,
+                "audio_enabled": False,
+            },
+        }
+        result = build_app_health(
+            now=NOW,
+            role="admin",
+            cameras_config=cams_cfg,
+            stats=_base_stats(uptime=300, cameras={"front": _camera_stats()}),
+        )
+        self.assertEqual(result["cameras"]["back"]["status"], "unknown")
+        self.assertEqual(result["cameras"]["back"]["reasons"], ["no_stats"])
+        self.assertEqual(result["verdict"]["status"], "warning")
+        self.assertEqual(
+            [(i["code"], i["scope"]) for i in result["verdict"]["issues"]],
+            [("camera_no_stats", "back")],
+        )
 
     def test_updates_never_affect_verdict(self):
         result = build_app_health(
@@ -1255,6 +1542,22 @@ class TestAppHealthCache(unittest.TestCase):
 
         cache.clear()
         self.assertIsNone(cache.get(k2))
+
+    def test_slow_reader_cache_ttl(self):
+        now = [500.0]
+        slow = SlowReaderCache(ttl_seconds=60.0, clock=lambda: now[0])
+        self.assertEqual(slow.get("storage_usages"), (False, None))
+
+        slow.set("storage_usages", {"front": {"usage": 100.0}})
+        self.assertEqual(
+            slow.get("storage_usages"), (True, {"front": {"usage": 100.0}})
+        )
+
+        now[0] += 59.9
+        self.assertEqual(slow.get("storage_usages")[0], True)
+
+        now[0] += 0.2
+        self.assertEqual(slow.get("storage_usages"), (False, None))
 
 
 class TestAppHealthHelpersAndEdgeCases(unittest.TestCase):
