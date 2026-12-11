@@ -78,16 +78,14 @@ _CODE_PRIORITY: dict[str, int] = {
     "storage_below_retention": 11,
     "shm_too_low": 12,
     "detector_high_load": 13,
-    "camera_no_stats": 14,
-    "low_fps": 15,
-    "skipping": 16,
-    "unstable": 17,
-    "restarting": 18,
-    "live_stream_down": 19,
-    "object_processing_behind": 20,
-    "recording_video_integrity": 21,
-    "recording_audio_integrity": 22,
-    "failed_login": 23,
+    "low_fps": 14,
+    "skipping": 15,
+    "unstable": 16,
+    "restarting": 17,
+    "object_processing_behind": 18,
+    "recording_video_integrity": 19,
+    "recording_audio_integrity": 20,
+    "failed_login": 21,
 }
 
 # Notices surfaced as health issues. `detector_stuck` is handled alongside
@@ -244,45 +242,27 @@ def _has_minimum_history(
     return True
 
 
-def _stream_entry_down(entry: Mapping[str, Any]) -> bool:
-    """Whether a configured go2rtc stream is actively failing.
-
-    go2rtc connects lazily, so an idle stream with zero consumers looks
-    disconnected and must not raise an alarm. Only a stream with active
-    consumers and no connected producer, or an explicit producer error, is down.
-    """
-    if entry.get("error"):
-        return True
-    connected = bool(entry.get("connected"))
-    consumers = parse_int(entry.get("consumers")) or 0
-    return (not connected) and consumers > 0
-
-
-def summarize_camera_streams(
+def reduce_camera_stream(
     streams: Iterable[Any] | None,
-) -> tuple[dict[str, Any] | None, bool]:
-    """Reduce a camera's configured go2rtc streams to payload state and fault flag.
+) -> dict[str, Any] | None:
+    """Reduce a camera's configured go2rtc streams to their display state.
 
     Streams not configured in go2rtc (`configured == False`) are ignored so
-    cameras that rely on Frigate's default `live.streams` placeholder without
-    go2rtc do not produce false `live_stream_down` warnings.
-
-    Returns:
-        A tuple of `(stream_block, is_down)`. `stream_block` is None when no
-        configured go2rtc stream exists for the camera.
+    cameras relying on Frigate's default `live.streams` placeholder without
+    go2rtc return None. Because go2rtc connects lazily and drops readers whose
+    dial fails, stream state is neutral display info and never raises an issue.
     """
     if streams is None:
-        return None, False
+        return None
     configured = [
         s
         for s in streams
         if isinstance(s, Mapping) and s.get("configured", True) is not False
     ]
     if not configured:
-        return None, False
+        return None
 
     connected = all(bool(s.get("connected")) for s in configured)
-    is_down = any(_stream_entry_down(s) for s in configured)
     codecs: list[str] = []
     for item in configured:
         raw_codecs = item.get("codecs")
@@ -295,15 +275,7 @@ def summarize_camera_streams(
                     break
         if len(codecs) >= MAX_STREAM_CODECS:
             break
-    return {"connected": connected, "codecs": codecs}, is_down
-
-
-def reduce_camera_stream(
-    streams: Iterable[Any] | None,
-) -> dict[str, Any] | None:
-    """Reduce a camera's configured go2rtc streams to their display state."""
-    block, _ = summarize_camera_streams(streams)
-    return block
+    return {"connected": connected, "codecs": codecs}
 
 
 def classify_camera(
@@ -315,11 +287,10 @@ def classify_camera(
     recording: Mapping[str, Any] | None,
     stream: Mapping[str, Any] | None,
     uptime_seconds: float | None,
-    stream_down: bool | None = None,
     recording_gap_count: int | None = None,
-    stats_available: bool = True,
 ) -> tuple[CameraStatus, list[str], list[dict[str, Any]]]:
     """Classify one camera's health state, reason codes, and verdict issues."""
+    del stream  # Neutral display info; go2rtc stream state never raises an issue.
     if not enabled:
         return "disabled", [], []
 
@@ -328,19 +299,6 @@ def classify_camera(
     if cam_stats is None:
         if in_startup:
             return "starting", [], []
-        if stats_available:
-            return (
-                "unknown",
-                ["no_stats"],
-                [
-                    make_issue(
-                        code="camera_no_stats",
-                        severity="warning",
-                        kind="camera",
-                        scope=name,
-                    )
-                ],
-            )
         return "unknown", ["no_stats"], []
 
     camera_fps = parse_float(cam_stats.get("camera_fps"))
@@ -413,22 +371,6 @@ def classify_camera(
                     scope=name,
                     value=stalls_last_hour if too_many_stalls else connection_quality,
                     limit=STALLS_PER_HOUR_WARNING if too_many_stalls else None,
-                )
-            )
-
-        live_down = (
-            stream_down
-            if stream_down is not None
-            else (isinstance(stream, Mapping) and _stream_entry_down(stream))
-        )
-        if live_down and camera_fps > 0:
-            reasons.append("live_stream_down")
-            issues.append(
-                make_issue(
-                    code="live_stream_down",
-                    severity="warning",
-                    kind="camera",
-                    scope=name,
                 )
             )
 
@@ -917,13 +859,10 @@ def build_app_health(
         )
 
         stream_block: dict[str, Any] | None = None
-        stream_down = False
         if go2rtc_cameras is not None:
             cam_go2rtc = go2rtc_cameras.get(name)
             if isinstance(cam_go2rtc, Mapping):
-                stream_block, stream_down = summarize_camera_streams(
-                    cam_go2rtc.get("streams")
-                )
+                stream_block = reduce_camera_stream(cam_go2rtc.get("streams"))
 
         ping_block = _build_camera_ping(
             pings.get(name) if isinstance(pings, Mapping) else None,
@@ -938,9 +877,7 @@ def build_app_health(
             recording=recording_block,
             stream=stream_block,
             uptime_seconds=uptime_seconds,
-            stream_down=stream_down,
             recording_gap_count=rec_gap_count,
-            stats_available=stats_map is not None,
         )
         issues.extend(cam_issues)
 

@@ -14,7 +14,6 @@ from frigate.fork.app_health import (
     compute_detector_baselines,
     configured_retention_days,
     reduce_camera_stream,
-    summarize_camera_streams,
 )
 
 NOW = 1_700_000_000.0
@@ -230,7 +229,7 @@ class TestCameraClassification(unittest.TestCase):
         self.assertEqual(reasons_missing_fps, ["offline"])
         self.assertEqual([i["code"] for i in issues_missing_fps], ["offline"])
 
-    def test_camera_no_stats_after_startup_grace(self):
+    def test_camera_without_stats_is_unknown_with_no_issue(self):
         # During startup grace: starting, no issue.
         grace_status, grace_reasons, grace_issues = classify_camera(
             "front",
@@ -245,7 +244,7 @@ class TestCameraClassification(unittest.TestCase):
         self.assertEqual(grace_reasons, [])
         self.assertEqual(grace_issues, [])
 
-        # Past startup grace: unknown with camera_no_stats warning.
+        # Past startup grace: unknown with no_stats reason and no issue.
         status, reasons, issues = classify_camera(
             "front",
             enabled=True,
@@ -257,10 +256,7 @@ class TestCameraClassification(unittest.TestCase):
         )
         self.assertEqual(status, "unknown")
         self.assertEqual(reasons, ["no_stats"])
-        self.assertEqual(
-            [(i["code"], i["severity"], i["scope"]) for i in issues],
-            [("camera_no_stats", "warning", "front")],
-        )
+        self.assertEqual(issues, [])
 
     def test_low_fps_boundary(self):
         ok_status, ok_reasons, _ = classify_camera(
@@ -506,36 +502,24 @@ class TestCameraClassification(unittest.TestCase):
         self.assertEqual(off_status, "ok")
         self.assertEqual(off_reasons, [])
 
-    def test_live_stream_down_and_stream_reduction(self):
-        # Unconfigured go2rtc stream is ignored completely (stream is None, no issue).
-        unconf_block, unconf_down = summarize_camera_streams(
-            [{"configured": False, "connected": False, "consumers": 0, "codecs": []}]
+    def test_stream_reduction_is_neutral_info(self):
+        # Unconfigured go2rtc stream is ignored completely (stream is None).
+        self.assertIsNone(
+            reduce_camera_stream(
+                [
+                    {
+                        "configured": False,
+                        "connected": False,
+                        "consumers": 0,
+                        "codecs": [],
+                    }
+                ]
+            )
         )
-        self.assertIsNone(unconf_block)
-        self.assertFalse(unconf_down)
 
-        # Idle configured stream (no consumers) reports connected=False without warning.
-        idle_block, idle_down = summarize_camera_streams(
-            [{"configured": True, "connected": False, "consumers": 0, "codecs": []}]
-        )
-        self.assertEqual(idle_block, {"connected": False, "codecs": []})
-        self.assertFalse(idle_down)
-        idle_status, idle_reasons, idle_issues = classify_camera(
-            "front",
-            enabled=True,
-            cam_stats=_camera_stats(camera_fps=5.0),
-            record_enabled=False,
-            recording=None,
-            stream=idle_block,
-            stream_down=idle_down,
-            uptime_seconds=600,
-        )
-        self.assertEqual(idle_status, "ok")
-        self.assertEqual(idle_reasons, [])
-        self.assertEqual(idle_issues, [])
-
-        # Watched configured stream with no connected producer raises live_stream_down.
-        reduced, is_down = summarize_camera_streams(
+        # Configured streams keep connected/codecs as neutral display info and
+        # never raise an issue even when connected is False.
+        reduced = reduce_camera_stream(
             [
                 {
                     "configured": True,
@@ -546,7 +530,7 @@ class TestCameraClassification(unittest.TestCase):
                 {
                     "configured": True,
                     "connected": False,
-                    "consumers": 1,
+                    "consumers": 0,
                     "codecs": ["H265", "H264"],
                 },
                 {"configured": False, "connected": False, "consumers": 0, "codecs": []},
@@ -554,20 +538,6 @@ class TestCameraClassification(unittest.TestCase):
         )
         self.assertEqual(
             reduced, {"connected": False, "codecs": ["H264", "PCMA", "H265"]}
-        )
-        self.assertTrue(is_down)
-        self.assertEqual(
-            reduce_camera_stream(
-                [
-                    {
-                        "configured": True,
-                        "connected": True,
-                        "consumers": 1,
-                        "codecs": ["H264"],
-                    }
-                ]
-            ),
-            {"connected": True, "codecs": ["H264"]},
         )
 
         status, reasons, issues = classify_camera(
@@ -577,27 +547,11 @@ class TestCameraClassification(unittest.TestCase):
             record_enabled=False,
             recording=None,
             stream=reduced,
-            stream_down=is_down,
             uptime_seconds=600,
         )
-        self.assertEqual(status, "warning")
-        self.assertEqual(reasons, ["live_stream_down"])
-        self.assertEqual(issues[0]["severity"], "warning")
-
-        # Producer error on a configured stream also flags live_stream_down.
-        err_block, err_down = summarize_camera_streams(
-            [
-                {
-                    "configured": True,
-                    "connected": False,
-                    "consumers": 0,
-                    "error": "dial timeout",
-                    "codecs": [],
-                }
-            ]
-        )
-        self.assertEqual(err_block, {"connected": False, "codecs": []})
-        self.assertTrue(err_down)
+        self.assertEqual(status, "ok")
+        self.assertEqual(reasons, [])
+        self.assertEqual(issues, [])
 
     def test_software_decoding_is_note_only(self):
         status, reasons, issues = classify_camera(
@@ -1152,7 +1106,7 @@ class TestBuildAppHealth(unittest.TestCase):
             }.issubset(codes)
         )
 
-    def test_camera_missing_from_stats_raises_camera_no_stats_warning(self):
+    def test_camera_missing_from_stats_is_unknown_without_issue(self):
         cams_cfg = {
             **_base_cameras_config(),
             "back": {
@@ -1171,11 +1125,8 @@ class TestBuildAppHealth(unittest.TestCase):
         )
         self.assertEqual(result["cameras"]["back"]["status"], "unknown")
         self.assertEqual(result["cameras"]["back"]["reasons"], ["no_stats"])
-        self.assertEqual(result["verdict"]["status"], "warning")
-        self.assertEqual(
-            [(i["code"], i["scope"]) for i in result["verdict"]["issues"]],
-            [("camera_no_stats", "back")],
-        )
+        self.assertEqual(result["verdict"]["status"], "ok")
+        self.assertEqual(result["verdict"]["issues"], [])
 
     def test_updates_never_affect_verdict(self):
         result = build_app_health(

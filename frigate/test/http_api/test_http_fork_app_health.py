@@ -377,15 +377,13 @@ class TestHttpForkAppHealth(BaseTestHttp):
         self.assertEqual(parsed.verdict.status, "ok")
         self.assertEqual(parsed.verdict.issues, [])
 
-    def test_go2rtc_stream_cases_unconfigured_idle_and_watched_down(self):
-        # Three cameras with live frames:
+    def test_go2rtc_stream_info_is_neutral_and_ignores_unconfigured(self):
+        # Two cameras with live frames:
         # - front_door: no go2rtc stream configured at all (only default live.streams)
         # - idle_cam: configured in go2rtc, unwatched (consumers=[]), not connected
-        # - watched_cam: configured in go2rtc, watched (consumers=[...]), not connected
         self.minimal_config["go2rtc"] = {
             "streams": {
                 "idle_cam": ["rtsp://user:secret@10.0.0.20:554/stream"],
-                "watched_cam": ["rtsp://user:secret@10.0.0.21:554/stream"],
             }
         }
         self.minimal_config["cameras"] = {
@@ -405,30 +403,17 @@ class TestHttpForkAppHealth(BaseTestHttp):
                 },
                 "detect": {"height": 1080, "width": 1920, "fps": 5},
             },
-            "watched_cam": {
-                "ffmpeg": {
-                    "inputs": [
-                        {"path": "rtsp://10.0.0.21:554/stream", "roles": ["detect"]}
-                    ]
-                },
-                "detect": {"height": 1080, "width": 1920, "fps": 5},
-            },
         }
         stats = _make_stats(self.now)
         cam_ok = stats["cameras"]["front_door"]
         stats["cameras"] = {
             "front_door": dict(cam_ok),
             "idle_cam": dict(cam_ok),
-            "watched_cam": dict(cam_ok),
         }
         go2rtc_payload = {
             "idle_cam": {
                 "producers": [{"url": "rtsp://user:secret@10.0.0.20:554/stream"}],
                 "consumers": [],
-            },
-            "watched_cam": {
-                "producers": [{"url": "rtsp://user:secret@10.0.0.21:554/stream"}],
-                "consumers": [{"id": 1}],
             },
         }
         registry = NoticeRegistry()
@@ -448,20 +433,12 @@ class TestHttpForkAppHealth(BaseTestHttp):
         self.assertIsNone(parsed.cameras["front_door"].stream)
         self.assertEqual(parsed.cameras["front_door"].status, "ok")
 
-        # Idle unwatched stream: connected=False in payload, but no warning.
+        # Idle configured stream: connected=False in payload as neutral info, no issue.
         self.assertEqual(parsed.cameras["idle_cam"].stream.connected, False)
         self.assertEqual(parsed.cameras["idle_cam"].status, "ok")
         self.assertEqual(parsed.cameras["idle_cam"].reasons, [])
-
-        # Watched stream with no connected producer: live_stream_down warning.
-        self.assertEqual(parsed.cameras["watched_cam"].stream.connected, False)
-        self.assertEqual(parsed.cameras["watched_cam"].status, "warning")
-        self.assertEqual(parsed.cameras["watched_cam"].reasons, ["live_stream_down"])
-        self.assertEqual(parsed.verdict.status, "warning")
-        self.assertEqual(
-            [(i.code, i.scope) for i in parsed.verdict.issues],
-            [("live_stream_down", "watched_cam")],
-        )
+        self.assertEqual(parsed.verdict.status, "ok")
+        self.assertEqual(parsed.verdict.issues, [])
 
     def test_event_only_retention_leaves_days_configured_null(self):
         # Continuous=0 and motion=0 with alerts/detections=10 must leave

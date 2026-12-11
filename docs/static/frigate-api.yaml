@@ -12570,7 +12570,8 @@ components:
             - type: number
             - type: 'null'
           title: Days Configured
-          description: Longest configured recording retention in days
+          description: Longest configured continuous or motion recording 
+            retention in days, null when none
         oldest_recording:
           anyOf:
             - type: number

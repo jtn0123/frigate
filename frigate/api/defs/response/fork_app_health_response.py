@@ -304,7 +304,8 @@ class RecordingsStorageHealth(BaseModel):
         default=None, description="Estimated days of recordings that fit on disk"
     )
     days_configured: float | None = Field(
-        default=None, description="Longest configured recording retention in days"
+        default=None,
+        description="Longest configured continuous or motion recording retention in days, null when none",
     )
     oldest_recording: float | None = Field(
         default=None, description="Unix timestamp of the oldest recording segment"

@@ -7783,7 +7783,7 @@ export interface components {
             days_capacity?: number | null;
             /**
              * Days Configured
-             * @description Longest configured recording retention in days
+             * @description Longest configured continuous or motion recording retention in days, null when none
              */
             days_configured?: number | null;
             /**
