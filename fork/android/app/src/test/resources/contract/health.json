@@ -1,0 +1,121 @@
+{
+  "generated": 1700000000,
+  "stats_age_seconds": 5,
+  "role": "admin",
+  "limited": false,
+  "verdict": {
+    "status": "ok",
+    "counts": {
+      "problem": 0,
+      "warning": 0
+    },
+    "issues": []
+  },
+  "service": {
+    "uptime_seconds": 101113,
+    "version": "0.18.4-contract",
+    "update": {
+      "status": "up-to-date",
+      "latest_tag": "fork/0.18.4-contract",
+      "newer_count": 0
+    },
+    "restarts_24h": 0
+  },
+  "cameras": {
+    "front_door": {
+      "status": "ok",
+      "reasons": [],
+      "enabled": true,
+      "camera_fps": 5.0,
+      "expected_fps": 5.0,
+      "detection_fps": 3.0,
+      "skipped_pct": 0.0,
+      "dropped_pct": 0.0,
+      "detect_enabled": true,
+      "record_enabled": true,
+      "audio_enabled": false,
+      "connection_quality": "excellent",
+      "reconnects_last_hour": 0,
+      "stalls_last_hour": 0,
+      "outage_since": null,
+      "outages_24h": 0,
+      "restarts_24h": 0,
+      "uptime_24h_percent": 100.0,
+      "software_decoding": false,
+      "recording": {
+        "status": "ok",
+        "coverage_percent": 100.0,
+        "missing_seconds": 0.0,
+        "longest_gap_seconds": 0.0
+      },
+      "stream": {
+        "connected": true,
+        "codecs": ["h264"]
+      },
+      "ping": {
+        "reachable": true,
+        "ms": 1.8,
+        "loss": 0.0
+      },
+      "audio_dbfs": null,
+      "states_24h": ["ok", "ok", "ok", "ok"],
+      "cpu_percent": 5.2,
+      "storage": {
+        "used_mb": 102400.0,
+        "mb_per_hour": 512.0
+      }
+    }
+  },
+  "detectors": {
+    "coral": {
+      "status": "ok",
+      "type": "edgetpu",
+      "inference_ms": 8.4,
+      "baseline_ms": 8.2,
+      "load_percent": 25.0,
+      "cpu_percent": 2.0,
+      "mem_percent": 1.0,
+      "temperature": 48.0
+    }
+  },
+  "system": {
+    "cpu_percent": 12.3,
+    "mem_percent": 24.5,
+    "gpus": {
+      "gpu": {
+        "gpu_percent": 2.0,
+        "mem_percent": 3.0,
+        "temperature": null
+      }
+    },
+    "processes": {
+      "go2rtc": {
+        "running": true,
+        "cpu_percent": 1.5,
+        "mem_percent": 1.0
+      }
+    },
+    "go2rtc": {
+      "available": true
+    }
+  },
+  "storage": {
+    "recordings": {
+      "total_mb": 1048576.0,
+      "used_mb": 512000.0,
+      "free_mb": 536576.0,
+      "mb_per_hour": 512.0,
+      "retention_unmet": false,
+      "days_capacity": 14.0,
+      "days_configured": 7.0,
+      "oldest_recording": 1699400000
+    },
+    "shm": {
+      "total_mb": 256.0,
+      "used_mb": 64.0,
+      "min_mb": 64.0,
+      "ok": true
+    }
+  },
+  "unavailable": []
+}

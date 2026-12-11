@@ -110,6 +110,24 @@ class RemoteHoldersTest {
         runCurrent()
         health.reset()
         assertEquals(Remote.Loading, health.value)
+        assertNull(health.status.updatedAt)
+        assertFalse(health.manualRefreshing)
+    }
+
+    @Test
+    fun refreshNowUpdatesInPlaceWithoutBlankingReadyValue() = runTest {
+        val answers = Answers("one", "two")
+        val health = polled(answers)
+        health.retry(api)
+        runCurrent()
+        assertEquals(Remote.Ready("one"), health.value)
+        assertTrue(health.status.updatedAt != null)
+
+        val job = health.refreshNow(api)
+        assertEquals("Current value stays visible during pull to refresh", Remote.Ready("one"), health.value)
+        job.join()
+        assertEquals(Remote.Ready("two"), health.value)
+        assertFalse(health.manualRefreshing)
     }
 
     private fun TestScope.cache(answers: Answers, capacity: Int = 16) =

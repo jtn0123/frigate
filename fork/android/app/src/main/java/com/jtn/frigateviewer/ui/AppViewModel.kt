@@ -20,6 +20,7 @@ import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.data.SettingsStore
 import com.jtn.frigateviewer.data.Severity
 import com.jtn.frigateviewer.data.SignIn
+import com.jtn.frigateviewer.data.health
 import com.jtn.frigateviewer.data.motionActivity
 import com.jtn.frigateviewer.data.profile
 import com.jtn.frigateviewer.data.ptzInfo
@@ -127,7 +128,10 @@ class AppViewModel(
     val search = ReviewSearch(sessionScope, onSessionLost = sessions::sessionLost)
 
     /** The server's health, refreshed while its screen is open. */
-    val health = Polled(sessionScope, onSessionLost = sessions::sessionLost) { it.stats() }
+    val health = Polled(sessionScope, onSessionLost = sessions::sessionLost) { api ->
+        val enabled = (cameras as? Remote.Ready)?.value?.associate { it.name to it.enabled }.orEmpty()
+        api.health(cameraEnabled = enabled)
+    }
 
     /** Each camera's motion for a timeline's day. */
     val motion = RemoteCache<MotionRange, List<MotionBucket>>(sessionScope, onSessionLost = sessions::sessionLost) { api, range ->

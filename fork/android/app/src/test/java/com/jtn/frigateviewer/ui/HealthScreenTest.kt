@@ -1,11 +1,34 @@
 package com.jtn.frigateviewer.ui
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertHasNoClickAction
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import com.jtn.frigateviewer.data.CameraStreamHealth
+import com.jtn.frigateviewer.data.HealthIssue
+import com.jtn.frigateviewer.data.HealthService
+import com.jtn.frigateviewer.data.HealthStorage
+import com.jtn.frigateviewer.data.HealthVerdict
+import com.jtn.frigateviewer.data.IssueSeverity
+import com.jtn.frigateviewer.data.RecordingsStorageHealth
+import com.jtn.frigateviewer.data.Remote
+import com.jtn.frigateviewer.data.ServiceUpdate
+import com.jtn.frigateviewer.data.VerdictStatus
 import com.jtn.frigateviewer.data.isNewerRelease
+import com.jtn.frigateviewer.data.parseHealth
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,20 +55,46 @@ class HealthScreenTest {
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
-    private val stats = javaClass.classLoader!!.getResource("stats.json")!!.readText()
+    private val healthJson = javaClass.classLoader!!.getResource("health.json")!!.readText()
+    private val statsJson = javaClass.classLoader!!.getResource("stats.json")!!.readText()
 
     @After
     fun tearDown() {
         scope.cancel()
     }
 
-    private val config = """{"cameras": {"driveway": {"friendly_name": "Driveway"}, "garage": {}}}"""
+    private val config = """
+        {
+          "cameras": {
+            "front_porch": {"friendly_name": "Front porch"},
+            "back_yard": {"friendly_name": "Back yard"},
+            "side_gate": {"friendly_name": "Side gate"},
+            "shed_cam": {"friendly_name": "Shed cam", "enabled": false}
+          }
+        }
+    """.trimIndent()
+    private val legacyConfig = """
+        {
+          "cameras": {
+            "driveway": {"friendly_name": "Driveway", "enabled": true},
+            "garage": {"friendly_name": "Garage", "enabled": false}
+          }
+        }
+    """.trimIndent()
+
+    private fun labels(name: String): String = when (name) {
+        "front_porch" -> "Front porch"
+        "back_yard" -> "Back yard"
+        "side_gate" -> "Side gate"
+        "shed_cam" -> "Shed cam"
+        else -> name
+    }
 
     @Test
-    fun settingsOpensHealthWithTheServersFigures() {
+    fun settingsOpensHealthAndRendersSummarySortedWithTapThroughAndMoreDetails() {
         val vm = compose.showApp(serverRule.server, temp.root, scope) { request ->
             when (request.url.encodedPath) {
-                "/api/stats" -> json(stats)
+                "/api/fork/app/health" -> json(healthJson)
                 "/api/fork/app/config" -> json(config)
                 else -> null
             }
@@ -53,48 +102,295 @@ class HealthScreenTest {
         compose.runOnIdle { vm.nav.tab = Tab.SETTINGS }
 
         val build = "${com.jtn.frigateviewer.BuildConfig.VERSION_NAME} (build ${com.jtn.frigateviewer.BuildConfig.VERSION_CODE})"
-        compose.onNode(
-            androidx.compose.ui.test.hasText("App version") and androidx.compose.ui.test.hasText(build),
-        ).performScrollTo().assertExists()
+        compose.onNode(hasText("App version") and hasText(build)).performScrollTo().assertExists()
         compose.onNodeWithText("Live video comes from your Frigate server. If it cannot play, you see still pictures instead.")
             .performScrollTo()
             .assertExists()
             .assertHasNoClickAction()
         compose.onNodeWithText("Server health").performScrollTo().performClick()
-        compose.awaitText("3d 4h")
+        compose.awaitText("1 problem, 2 things need attention")
 
         compose.runOnIdle { assertEquals(Overlay.Health, vm.nav.overlays.last()) }
-        compose.onNodeWithText("24%").assertExists()
-        compose.onNodeWithText("Frigate 0.17.0-abc123 · 0.17.1 available").assertExists()
-        compose.onNodeWithText("8.4 ms per frame").assertExists()
-        compose.onNodeWithText("Driveway").performScrollTo()
-        compose.onNodeWithText("5.1 fps in · 5 processed").assertExists()
-        compose.onNodeWithText("No frames coming in").performScrollTo().assertExists()
-        compose.onNodeWithText("924 GB used of 1 TB").performScrollTo().assertExists()
+        compose.onNodeWithText("Front porch is offline", substring = true).assertExists()
+        compose.onNodeWithText("Side gate has an unstable connection").assertExists()
+        compose.onNodeWithText("Coral detector is slow (62.4 ms per frame)").assertExists()
+
+        // Sort order: Front porch (problem) above Side gate (warning) above Back yard (ok) above Shed cam (disabled).
+        val porchTop = compose.onNode(hasContentDescription("Front porch, Offline", substring = true))
+            .getUnclippedBoundsInRoot().top
+        val gateTop = compose.onNode(hasContentDescription("Side gate, Unstable", substring = true))
+            .getUnclippedBoundsInRoot().top
+        val yardTop = compose.onNode(hasContentDescription("Back yard, Working", substring = true))
+            .getUnclippedBoundsInRoot().top
+        val shedTop = compose.onNode(hasContentDescription("Shed cam, Turned off", substring = true))
+            .getUnclippedBoundsInRoot().top
+        assertTrue("Problem before warning", porchTop < gateTop)
+        assertTrue("Warning before healthy", gateTop < yardTop)
+        assertTrue("Healthy before disabled", yardTop < shedTop)
+
+        // Expand More details on Back yard and collapse again.
+        compose.onNodeWithContentDescription("Show more details for Back yard").performScrollTo().performClick()
+        compose.onNodeWithText("Live stream: connected (h264, aac)").performScrollTo().assertExists()
+        compose.onNodeWithText("Network ping: 2.4 ms").performScrollTo().assertExists()
+        compose.onNodeWithText("Audio level: -42.5 dBFS").performScrollTo().assertExists()
+        compose.onNodeWithContentDescription("Hide details for Back yard").performScrollTo().performClick()
+        compose.onNodeWithText("Audio level: -42.5 dBFS").assertDoesNotExist()
+
+        // Storage, detectors, system, and fork update line.
+        compose.onNodeWithText("Holds about 9.2 days of video.", substring = true).performScrollTo().assertExists()
+        compose.onNodeWithText("Slower than usual: 62.4 ms (usual 9.1 ms) · 35% busy · 54°C").performScrollTo().assertExists()
+        compose.onNodeWithText("Intel Quick Sync").performScrollTo().assertExists()
+        compose.onNodeWithText("Frigate 0.18.4-abc123 · Update available (0.18.5-20261210)").performScrollTo().assertExists()
+
+        // Tapping a camera row opens its detail screen.
+        compose.onNode(hasContentDescription("Front porch, Offline", substring = true)).performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(Overlay.CameraDetail("front_porch"), vm.nav.overlays.last()) }
     }
 
     @Test
-    fun aFailedLoadOffersRetry() {
+    fun verdictStatesRenderPlainLanguage() {
+        val base = parseHealth(healthJson)
+        val okHealth = base.copy(
+            verdict = HealthVerdict(VerdictStatus.OK, 0, 0, emptyList()),
+            service = HealthService(uptimeSeconds = 273600L, version = "0.18.4", update = ServiceUpdate("available", "fork/0.18.5", 1)),
+            cameras = listOf(base.cameras.first { it.name == "back_yard" }),
+            detectors = emptyList(),
+        )
+        var current by mutableStateOf(okHealth)
+        val fixedNow = 1730140805_000L
+
+        compose.setContent {
+            CompositionLocalProvider(LocalClock provides { fixedNow }) {
+                FrigateTheme {
+                    HealthScreen(
+                        health = Remote.Ready(current),
+                        cameraLabel = ::labels,
+                        onRetry = {},
+                        onBack = {},
+                        updatedAt = fixedNow - 10_000L,
+                    )
+                }
+            }
+        }
+
+        // OK state with fork update stays "Everything is working" (never a warning).
+        compose.onNodeWithText("Everything is working").assertExists()
+        compose.onNodeWithText("Updated 10 s ago · Up 3d 4h").assertExists()
+
+        // Starting state.
+        compose.runOnIdle {
+            current = okHealth.copy(verdict = HealthVerdict(VerdictStatus.STARTING, 0, 0, emptyList()))
+        }
+        compose.onNodeWithText("Frigate is starting up").assertExists()
+        compose.onNodeWithText("Checks begin in a minute or two.").assertExists()
+
+        // Unknown / stale stats state.
+        compose.runOnIdle {
+            current = okHealth.copy(
+                statsAgeSeconds = 180L,
+                verdict = HealthVerdict(VerdictStatus.UNKNOWN, 0, 0, emptyList()),
+            )
+        }
+        compose.onNodeWithText("Cannot tell right now").assertExists()
+        compose.onNodeWithText("Frigate has not reported for 3 minutes.").assertExists()
+    }
+
+    @Test
+    fun singleProblemOpensCameraAndWarningShowAllToggles() {
+        val base = parseHealth(healthJson)
+        val singleProblem = base.copy(
+            verdict = HealthVerdict(
+                VerdictStatus.PROBLEM,
+                problemCount = 1,
+                warningCount = 0,
+                issues = listOf(HealthIssue("offline", IssueSeverity.PROBLEM, "camera", "front_porch")),
+            ),
+            cameras = listOf(base.cameras.first { it.name == "back_yard" }),
+            detectors = emptyList(),
+        )
+        var current by mutableStateOf(singleProblem)
+        val opened = mutableListOf<String>()
+        val fixedNow = 1730140805_000L
+
+        compose.setContent {
+            CompositionLocalProvider(LocalClock provides { fixedNow }) {
+                FrigateTheme {
+                    HealthScreen(
+                        health = Remote.Ready(current),
+                        cameraLabel = ::labels,
+                        onRetry = {},
+                        onBack = {},
+                        onOpenCamera = { opened += it },
+                        updatedAt = fixedNow - 10_000L,
+                    )
+                }
+            }
+        }
+
+        compose.onNodeWithText("1 problem: Front porch is offline").assertExists().performClick()
+        assertEquals(listOf("front_porch"), opened)
+
+        compose.runOnIdle {
+            current = singleProblem.copy(
+                verdict = HealthVerdict(
+                    VerdictStatus.WARNING,
+                    problemCount = 0,
+                    warningCount = 4,
+                    issues = listOf(
+                        HealthIssue("low_fps", IssueSeverity.WARNING, "camera", "front_porch"),
+                        HealthIssue("unstable", IssueSeverity.WARNING, "camera", "side_gate"),
+                        HealthIssue("cpu_high", IssueSeverity.WARNING, "system", value = 88.0),
+                        HealthIssue("shm_too_low", IssueSeverity.WARNING, "storage"),
+                    ),
+                ),
+            )
+        }
+        compose.onNodeWithText("4 things need attention").assertExists()
+        compose.onNodeWithText("Shared video memory is too small").assertDoesNotExist()
+        compose.onNodeWithText("Show all (4)").performClick()
+        compose.onNodeWithText("Shared video memory is too small").assertExists()
+        compose.onNodeWithText("Show fewer").performClick()
+        compose.onNodeWithText("Shared video memory is too small").assertDoesNotExist()
+    }
+
+    @Test
+    fun viewerLimitedNoteAndTalkBackSemanticsArePresent() {
+        val limited = parseHealth(healthJson).copy(limited = true, role = "viewer")
+        val fixedNow = 1730140805_000L
+        compose.setContent {
+            CompositionLocalProvider(LocalClock provides { fixedNow }) {
+                FrigateTheme {
+                    HealthScreen(
+                        health = Remote.Ready(limited),
+                        cameraLabel = ::labels,
+                        onRetry = {},
+                        onBack = {},
+                        updatedAt = fixedNow - 12_000L,
+                    )
+                }
+            }
+        }
+
+        compose.onNodeWithText("Showing the cameras you can see. Some server details are admin only.").assertExists()
+
+        // Freshness spoken description uses full units.
+        compose.onNodeWithContentDescription("Updated 12 seconds ago, Up 3 days 4 hours").assertExists()
+
+        // Camera row is one merged clickable TalkBack node with a full sentence.
+        compose.onNode(hasContentDescription("Front porch, Offline", substring = true))
+            .performScrollTo()
+            .assertHasClickAction()
+
+        // Storage bar carries a state description.
+        compose.onNode(
+            SemanticsMatcher("storage bar state") { node ->
+                node.config.getOrNull(SemanticsProperties.StateDescription)?.contains("of recordings storage used") == true
+            },
+        ).performScrollTo().assertExists()
+
+        // System tiles expose spokenValue descriptions.
+        compose.onNodeWithContentDescription("Uptime 3 days 4 hours").performScrollTo().assertExists()
+        compose.onNodeWithContentDescription("CPU 24 percent, normal").performScrollTo().assertExists()
+        compose.onNodeWithContentDescription("Memory 41 percent, normal").performScrollTo().assertExists()
+    }
+
+    @Test
+    fun fallsBackToStatsOn404AndKeepsDisabledCameraOutOfProblems() {
+        val vm = compose.showApp(serverRule.server, temp.root, scope) { request ->
+            when (request.url.encodedPath) {
+                "/api/fork/app/health" -> json("{}", code = 404)
+                "/api/stats" -> json(statsJson)
+                "/api/fork/app/config" -> json(legacyConfig)
+                else -> null
+            }
+        }
+        compose.awaitMain { vm.cameras is Remote.Ready }
+        compose.runOnIdle { vm.nav.push(Overlay.Health) }
+        compose.awaitText("Showing basic health from this Frigate version.")
+
+        compose.onNode(hasContentDescription("Garage, Turned off", substring = true)).performScrollTo().assertExists()
+        compose.onNode(hasContentDescription("Driveway, Working", substring = true)).performScrollTo().assertExists()
+    }
+
+    @Test
+    fun aFailedLoadOffersRetryAndRefreshFailureShowsCachedLineAndRefreshNowUpdatesInPlace() {
         val fail = AtomicBoolean(true)
         val vm = compose.showApp(serverRule.server, temp.root, scope) { request ->
-            if (request.url.encodedPath == "/api/stats") (if (fail.get()) json("{}", code = 500) else json(stats)) else null
+            when (request.url.encodedPath) {
+                "/api/fork/app/health" -> if (fail.get()) json("{}", code = 500) else json(healthJson)
+                "/api/fork/app/config" -> json(config)
+                else -> null
+            }
         }
         compose.runOnIdle { vm.nav.push(Overlay.Health) }
         compose.awaitText("Could not load this")
 
         fail.set(false)
         compose.onNodeWithText("Retry").performScrollTo().performClick()
-        compose.awaitText("3d 4h")
-        assertTrue(serverRule.server.requestCount > 0)
+        compose.awaitText("1 problem, 2 things need attention")
 
+        // Pull-to-refresh (refreshNow) reloads without blanking content.
+        val beforeRequests = serverRule.server.requestCount
+        compose.runOnIdle { vm.health.refreshNow(vm.session!!.api) }
+        compose.awaitMain { serverRule.server.requestCount > beforeRequests && !vm.health.manualRefreshing }
+        compose.onNodeWithText("1 problem, 2 things need attention").assertExists()
+
+        // Subsequent poll failure retains figures and shows the cached banner.
         fail.set(true)
         com.jtn.frigateviewer.runMainLooper(HEALTH_REFRESH_MS + 50)
         compose.awaitText("Health update failed", substring = true)
-        compose.onNodeWithText("3d 4h").assertExists()
+        compose.onNodeWithText("1 problem, 2 things need attention").assertExists()
+
         fail.set(false)
         compose.onNodeWithText("Retry").performClick()
         compose.awaitMain { vm.health.status.cachedAt == null }
-        compose.onNodeWithText("3d 4h").assertExists()
+        compose.onNodeWithText("1 problem, 2 things need attention").assertExists()
+    }
+
+    @Test
+    fun idleStreamAndNullConfiguredDaysRenderNeutrallyWithoutAppDerivedAlarms() {
+        val base = parseHealth(healthJson)
+        val idleYard = base.cameras.first { it.name == "back_yard" }.copy(
+            stream = CameraStreamHealth(connected = false, codecs = emptyList()),
+        )
+        val noConfiguredDays = base.copy(
+            verdict = HealthVerdict(VerdictStatus.OK, 0, 0, emptyList()),
+            cameras = listOf(idleYard),
+            detectors = emptyList(),
+            storage = HealthStorage(
+                recordings = RecordingsStorageHealth(
+                    totalMb = 1_048_576.0,
+                    usedMb = 946_176.0,
+                    daysCapacity = 9.2,
+                    daysConfigured = null,
+                    retentionUnmet = false,
+                ),
+            ),
+            system = base.system?.copy(cpuPercent = 96.0, memPercent = 95.0),
+        )
+        val fixedNow = 1730140805_000L
+        compose.setContent {
+            CompositionLocalProvider(LocalClock provides { fixedNow }) {
+                FrigateTheme {
+                    HealthScreen(
+                        health = Remote.Ready(noConfiguredDays),
+                        cameraLabel = ::labels,
+                        onRetry = {},
+                        onBack = {},
+                        updatedAt = fixedNow - 5_000L,
+                    )
+                }
+            }
+        }
+
+        compose.onNodeWithText("Everything is working").assertExists()
+        compose.onNodeWithContentDescription("Show more details for Back yard").performScrollTo().performClick()
+        compose.onNodeWithText("Live stream: idle").performScrollTo().assertExists()
+        compose.onNodeWithText("Holds about 9.2 days of video. 924 GB of 1 TB used.").performScrollTo().assertExists()
+        compose.onNodeWithText("Your setting keeps", substring = true).assertDoesNotExist()
+        // Without verdict.issues entries, CPU/memory tiles do not invent app-side alarms.
+        compose.onNodeWithContentDescription("CPU 96 percent, normal").performScrollTo().assertExists()
+        compose.onNodeWithContentDescription("Memory 95 percent, normal").performScrollTo().assertExists()
     }
 
     @Test

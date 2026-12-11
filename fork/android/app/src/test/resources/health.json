@@ -1,0 +1,285 @@
+{
+  "generated": 1730140800,
+  "stats_age_seconds": 5,
+  "role": "admin",
+  "limited": false,
+  "verdict": {
+    "status": "problem",
+    "counts": {
+      "problem": 1,
+      "warning": 2
+    },
+    "issues": [
+      {
+        "code": "offline",
+        "severity": "problem",
+        "kind": "camera",
+        "scope": "front_porch",
+        "since": 1730137200,
+        "value": 0.0,
+        "limit": null
+      },
+      {
+        "code": "unstable",
+        "severity": "warning",
+        "kind": "camera",
+        "scope": "side_gate",
+        "since": null,
+        "value": 7.0,
+        "limit": 5.0
+      },
+      {
+        "code": "detector_slow",
+        "severity": "warning",
+        "kind": "detector",
+        "scope": "coral",
+        "since": null,
+        "value": 62.4,
+        "limit": 50.0
+      }
+    ]
+  },
+  "service": {
+    "uptime_seconds": 273600,
+    "version": "0.18.4-abc123",
+    "update": {
+      "status": "available",
+      "latest_tag": "fork/0.18.5-20261210",
+      "newer_count": 1
+    },
+    "restarts_24h": 0
+  },
+  "cameras": {
+    "back_yard": {
+      "status": "ok",
+      "reasons": [],
+      "enabled": true,
+      "camera_fps": 5.0,
+      "expected_fps": 5.0,
+      "detection_fps": 1.2,
+      "skipped_pct": 0.0,
+      "dropped_pct": 0.0,
+      "detect_enabled": true,
+      "record_enabled": true,
+      "audio_enabled": true,
+      "connection_quality": "excellent",
+      "reconnects_last_hour": 0,
+      "stalls_last_hour": 0,
+      "outage_since": null,
+      "outages_24h": 0,
+      "restarts_24h": 0,
+      "uptime_24h_percent": 100.0,
+      "software_decoding": false,
+      "recording": {
+        "status": "ok",
+        "coverage_percent": 100.0,
+        "missing_seconds": 0.0,
+        "longest_gap_seconds": 0.0
+      },
+      "stream": {
+        "connected": true,
+        "codecs": ["h264", "aac"]
+      },
+      "ping": {
+        "reachable": true,
+        "ms": 2.4,
+        "loss": 0.0
+      },
+      "audio_dbfs": -42.5,
+      "states_24h": [
+        "ok", "ok", "ok", "ok", "ok", "ok", "ok", "ok",
+        "ok", "ok", "ok", "ok", "ok", "ok", "ok", "ok",
+        "ok", "ok", "ok", "ok", "ok", "ok", "ok", "ok"
+      ],
+      "cpu_percent": 6.4,
+      "storage": {
+        "used_mb": 317440.0,
+        "mb_per_hour": 597.3
+      }
+    },
+    "front_porch": {
+      "status": "problem",
+      "reasons": ["offline"],
+      "enabled": true,
+      "camera_fps": 0.0,
+      "expected_fps": 5.0,
+      "detection_fps": 0.0,
+      "skipped_pct": 0.0,
+      "dropped_pct": 0.0,
+      "detect_enabled": true,
+      "record_enabled": true,
+      "audio_enabled": false,
+      "connection_quality": "unusable",
+      "reconnects_last_hour": 4,
+      "stalls_last_hour": 2,
+      "outage_since": 1730137200,
+      "outages_24h": 2,
+      "restarts_24h": 3,
+      "uptime_24h_percent": 91.7,
+      "software_decoding": false,
+      "recording": {
+        "status": "gaps",
+        "coverage_percent": 88.5,
+        "missing_seconds": 3600.0,
+        "longest_gap_seconds": 3600.0
+      },
+      "stream": {
+        "connected": false,
+        "codecs": []
+      },
+      "ping": {
+        "reachable": false,
+        "ms": null,
+        "loss": 100.0
+      },
+      "audio_dbfs": null,
+      "states_24h": [
+        "ok", "ok", "ok", "ok", "ok", "ok", "ok", "ok",
+        "ok", "ok", "ok", "ok", "ok", "ok", "ok", "ok",
+        "ok", "ok", "ok", "ok", "ok", "ok", "offline", "offline"
+      ],
+      "cpu_percent": 1.2,
+      "storage": {
+        "used_mb": 204800.0,
+        "mb_per_hour": 420.0
+      }
+    },
+    "side_gate": {
+      "status": "warning",
+      "reasons": ["unstable"],
+      "enabled": true,
+      "camera_fps": 4.8,
+      "expected_fps": 5.0,
+      "detection_fps": 0.9,
+      "skipped_pct": 4.0,
+      "dropped_pct": 2.5,
+      "detect_enabled": true,
+      "record_enabled": true,
+      "audio_enabled": false,
+      "connection_quality": "poor",
+      "reconnects_last_hour": 3,
+      "stalls_last_hour": 7,
+      "outage_since": null,
+      "outages_24h": 0,
+      "restarts_24h": 2,
+      "uptime_24h_percent": 99.1,
+      "software_decoding": true,
+      "recording": {
+        "status": "ok",
+        "coverage_percent": 99.4,
+        "missing_seconds": 0.0,
+        "longest_gap_seconds": 0.0
+      },
+      "stream": {
+        "connected": true,
+        "codecs": ["h265"]
+      },
+      "ping": {
+        "reachable": true,
+        "ms": 38.2,
+        "loss": 5.0
+      },
+      "audio_dbfs": null,
+      "states_24h": [
+        "ok", "ok", "ok", "ok", "ok", "ok", "ok", "ok",
+        "ok", "ok", "ok", "ok", "ok", "ok", "ok", "ok",
+        "ok", "ok", "ok", "ok", "ok", "degraded", "degraded", "degraded"
+      ],
+      "cpu_percent": 14.8,
+      "storage": {
+        "used_mb": 153600.0,
+        "mb_per_hour": 310.0
+      }
+    },
+    "shed_cam": {
+      "status": "disabled",
+      "reasons": [],
+      "enabled": false,
+      "camera_fps": 0.0,
+      "expected_fps": 5.0,
+      "detection_fps": 0.0,
+      "skipped_pct": 0.0,
+      "dropped_pct": 0.0,
+      "detect_enabled": false,
+      "record_enabled": false,
+      "audio_enabled": false,
+      "connection_quality": null,
+      "reconnects_last_hour": 0,
+      "stalls_last_hour": 0,
+      "outage_since": null,
+      "outages_24h": 0,
+      "restarts_24h": 0,
+      "uptime_24h_percent": null,
+      "software_decoding": false,
+      "recording": null,
+      "stream": null,
+      "ping": null,
+      "audio_dbfs": null,
+      "states_24h": [],
+      "cpu_percent": null,
+      "storage": null
+    }
+  },
+  "detectors": {
+    "coral": {
+      "status": "warning",
+      "type": "edgetpu",
+      "inference_ms": 62.4,
+      "baseline_ms": 9.1,
+      "load_percent": 35.0,
+      "cpu_percent": 5.2,
+      "mem_percent": 1.4,
+      "temperature": 54.0
+    }
+  },
+  "system": {
+    "cpu_percent": 24.3,
+    "mem_percent": 41.2,
+    "gpus": {
+      "intel-qsv": {
+        "gpu_percent": 18.0,
+        "mem_percent": 32.0,
+        "temperature": 46.0
+      }
+    },
+    "processes": {
+      "go2rtc": {
+        "running": true,
+        "cpu_percent": 3.5,
+        "mem_percent": 2.1
+      },
+      "recording": {
+        "running": true,
+        "cpu_percent": 4.2,
+        "mem_percent": 1.8
+      },
+      "embeddings": {
+        "running": true,
+        "cpu_percent": 1.0,
+        "mem_percent": 8.4
+      }
+    },
+    "go2rtc": {
+      "available": true
+    }
+  },
+  "storage": {
+    "recordings": {
+      "total_mb": 1048576.0,
+      "used_mb": 946176.0,
+      "free_mb": 102400.0,
+      "mb_per_hour": 1327.3,
+      "retention_unmet": false,
+      "days_capacity": 9.2,
+      "days_configured": 7.0,
+      "oldest_recording": 1729363200
+    },
+    "shm": {
+      "total_mb": 512.0,
+      "used_mb": 112.0,
+      "min_mb": 128.0,
+      "ok": true
+    }
+  },
+  "unavailable": []
+}

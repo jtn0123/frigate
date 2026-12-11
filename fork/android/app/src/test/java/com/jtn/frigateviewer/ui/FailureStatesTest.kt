@@ -116,19 +116,23 @@ class FailureStatesTest {
 
     @Test
     fun healthKeepsItsFiguresWhenItsScreenOpensAgain() {
-        val stats = javaClass.classLoader!!.getResource("stats.json")!!.readText()
+        val healthJson = javaClass.classLoader!!.getResource("health.json")!!.readText()
         val fail = AtomicBoolean(false)
         val vm = compose.showApp(serverRule.server, temp.root, scope) { request ->
-            if (request.url.encodedPath == "/api/stats") (if (fail.get()) json("{}", code = 500) else json(stats)) else null
+            if (request.url.encodedPath == "/api/fork/app/health") {
+                if (fail.get()) json("{}", code = 500) else json(healthJson)
+            } else {
+                null
+            }
         }
         compose.runOnIdle { vm.nav.push(Overlay.Health) }
-        compose.awaitText("3d 4h")
+        compose.awaitText("1 problem, 2 things need attention")
         compose.runOnIdle { vm.nav.back() }
 
         // Turning the phone, or coming back to the screen, shows what the view model kept.
         fail.set(true)
         compose.runOnIdle { vm.nav.push(Overlay.Health) }
-        compose.onNodeWithText("3d 4h").assertExists()
+        compose.onNodeWithText("1 problem, 2 things need attention").assertExists()
     }
 
     @Test

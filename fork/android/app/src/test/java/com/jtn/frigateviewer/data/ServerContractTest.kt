@@ -182,6 +182,12 @@ class ServerContractTest {
         assertEquals(listOf(GpuStats("gpu", 2.0, 3.0)), stats.gpus)
         assertTrue(DetectorStats("cpu1", 91.43) in stats.detectors)
         assertTrue(StorageStats("/dev/shm", 67.1, 16.6) in stats.storage)
+        reply("health")
+        val health = api.health()
+        assertEquals(VerdictStatus.OK, health.verdict.status)
+        assertEquals("0.18.4-contract", health.service.version)
+        assertEquals(camera, health.cameras.single().name)
+        assertEquals(14.0, health.storage!!.recordings!!.daysCapacity!!, 0.0)
         reply("version")
         assertEquals("0.17.0-contract", api.version())
     }

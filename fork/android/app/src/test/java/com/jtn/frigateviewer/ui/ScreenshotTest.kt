@@ -58,7 +58,6 @@ import com.jtn.frigateviewer.data.ReviewItem
 import com.jtn.frigateviewer.data.ServerSettings
 import com.jtn.frigateviewer.data.Session
 import com.jtn.frigateviewer.data.Severity
-import com.jtn.frigateviewer.data.parseStats
 import com.jtn.frigateviewer.tunnel.FakeBackend
 import com.jtn.frigateviewer.tunnel.FakeRoute
 import com.jtn.frigateviewer.tunnel.Reach
@@ -478,12 +477,7 @@ class ScreenshotTest {
     fun cameraWidgetFailures() = capture { WidgetScreenshotSamples(failed = true, at = screenshotMoment() * 1000) }
 
     @Test
-    fun serverHealthStorage() = capture {
-        val stats = parseStats(
-            """{"service":{"storage":{"/media/frigate/recordings/archive":{"total":1048576,"used":946176}}}}""",
-        )
-        HealthScreen(Remote.Ready(stats), { it }, {}, {})
-    }
+    fun serverHealthStorage() = capture { HealthStorageProblemPreview() }
 
     @Test
     fun savedClips() {
