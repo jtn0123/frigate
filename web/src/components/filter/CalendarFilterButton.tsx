@@ -106,7 +106,7 @@ export function CalendarRangeFilterButton({
   const { t } = useTranslation(["components/filter"]);
   const { data: config } = useSWR<FrigateConfig>("config");
   const timezone = useTimezone(config);
-  const [weekStartsOn] = useUserPersistence("weekStartsOn", 0);
+  const [weekStartsOn] = useUserPersistence<0 | 1>("weekStartsOn", 0);
   const [open, setOpen] = useState(false);
 
   const selectedDate = useFormattedRange(
@@ -144,7 +144,10 @@ export function CalendarRangeFilterButton({
         updateSelectedRange(range.range);
         setOpen(false);
       }}
-      onReset={() => updateSelectedRange(undefined)}
+      onReset={() => {
+        updateSelectedRange(undefined);
+        setOpen(false);
+      }}
     />
   );
 
