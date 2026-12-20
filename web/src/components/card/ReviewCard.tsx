@@ -135,13 +135,16 @@ function ReviewCard({
     return false;
   });
 
-  const handleDelete = useCallback(() => {
-    if (bypassDialogRef.current) {
-      void onDelete();
-    } else {
-      setDeleteDialogOpen(true);
-    }
-  }, [bypassDialogRef, onDelete]);
+  const handleDelete = useCallback(
+    ({ shiftKey }: { shiftKey: boolean }) => {
+      if (shiftKey) {
+        void onDelete();
+      } else {
+        setDeleteDialogOpen(true);
+      }
+    },
+    [onDelete],
+  );
 
   const getEventType = (text: string) => {
     if (event.data.sub_labels?.includes(text)) return "manual";

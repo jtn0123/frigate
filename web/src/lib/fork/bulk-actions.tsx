@@ -39,15 +39,37 @@ export function markableReviewCount(
   ).length;
 }
 
+// The grid keeps its current row references so watching a preview does not
+// remove its card. Update only the IDs the server just acknowledged.
+export function markSavedReviews(
+  rows: ReviewSegment[] | undefined,
+  ids: readonly string[],
+) {
+  const saved = new Set(ids);
+  return rows?.map((row) => {
+    if (saved.has(row.id)) {
+      row.has_been_reviewed = true;
+    }
+    return row;
+  });
+}
+
 export async function markReviewedWithUndo(
   ids: string[],
   reviewed: boolean,
   onReverted: () => void,
 ) {
-  await axios.post("reviews/viewed", { ids, reviewed });
+  try {
+    await axios.post("reviews/viewed", { ids, reviewed });
+  } catch {
+    toast.error(i18n.t("spotlights.toast.failed", { ns: "fork" }), {
+      position: "top-center",
+    });
+    return false;
+  }
 
   if (!isForkEnabled("bulkActions") || ids.length === 0) {
-    return;
+    return true;
   }
 
   const message = i18n.t(
@@ -79,4 +101,5 @@ export async function markReviewedWithUndo(
       },
     },
   });
+  return true;
 }

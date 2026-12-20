@@ -17,7 +17,7 @@ import {
 } from "../ui/alert-dialog";
 import { Label } from "../ui/label";
 import { Switch } from "../ui/switch";
-import useKeyboardListener from "@/hooks/use-keyboard-listener";
+import { useDeleteConfirmation } from "@/hooks/fork/use-delete-confirmation";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { useIsAdmin } from "@/hooks/use-is-admin";
@@ -71,21 +71,8 @@ export default function ExportActionGroup({
       });
   }, [selectedExports, setSelectedExports, deleteExports, t]);
 
-  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
-  const [bypassDialog, setBypassDialog] = useState(false);
-
-  useKeyboardListener(["Shift"], (_, modifiers) => {
-    setBypassDialog(modifiers.shift);
-    return false;
-  });
-
-  const handleDelete = useCallback(() => {
-    if (bypassDialog) {
-      onDelete();
-    } else {
-      setDeleteDialogOpen(true);
-    }
-  }, [bypassDialog, onDelete]);
+  const { deleteDialogOpen, setDeleteDialogOpen, shiftHeld, handleDelete } =
+    useDeleteConfirmation(onDelete);
 
   // ── Remove from case ────────────────────────────────────────────
 
@@ -230,10 +217,7 @@ export default function ExportActionGroup({
   return (
     <>
       {/* Delete confirmation dialog */}
-      <AlertDialog
-        open={deleteDialogOpen}
-        onOpenChange={() => setDeleteDialogOpen(!deleteDialogOpen)}
-      >
+      <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>{t("bulkDelete.title")}</AlertDialogTitle>
@@ -391,7 +375,7 @@ export default function ExportActionGroup({
               <HiTrash className="text-secondary-foreground" />
               {isDesktop && (
                 <div className="text-primary">
-                  {bypassDialog
+                  {shiftHeld
                     ? t("bulkActions.deleteNow")
                     : t("bulkActions.delete")}
                 </div>

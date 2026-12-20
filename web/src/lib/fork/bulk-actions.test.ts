@@ -26,6 +26,7 @@ import {
   changedReviewIds,
   markableReviewCount,
   markReviewedWithUndo,
+  markSavedReviews,
 } from "./bulk-actions";
 
 function review(id: string, hasBeenReviewed: boolean): ReviewSegment {
@@ -79,6 +80,13 @@ describe("markableReviewCount", () => {
   });
 });
 
+it("keeps other cards of the same severity unreviewed", () => {
+  const rows = [review("selected", false), review("other", false)];
+  const result = markSavedReviews(rows, ["selected"]);
+  expect(result?.map((row) => row.has_been_reviewed)).toEqual([true, false]);
+  expect(markSavedReviews(undefined, ["selected"])).toBeUndefined();
+});
+
 describe("markReviewedWithUndo", () => {
   beforeEach(() => {
     post.mockReset();
@@ -106,6 +114,13 @@ describe("markReviewedWithUndo", () => {
       reviewed: false,
     });
     expect(onReverted).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports a failed write without offering Undo", async () => {
+    post.mockRejectedValueOnce(new Error("offline"));
+    expect(await markReviewedWithUndo(["a"], true, vi.fn())).toBe(false);
+    expect(toastError).toHaveBeenCalledOnce();
+    expect(toastSuccess).not.toHaveBeenCalled();
   });
 
   it("still posts when the list is empty but skips the toast", async () => {

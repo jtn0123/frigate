@@ -63,6 +63,17 @@ function renderCard(event: ReviewSegment) {
 const card = () => screen.queryByRole("button", { name: "review.card.open" });
 
 describe("ReviewCard context menu", () => {
+  it("confirms a plain click even if Shift keyup was missed", async () => {
+    vi.mocked(axios.post).mockClear();
+    renderCard(review());
+    fireEvent.contextMenu(card()!);
+    const remove = await screen.findByText("button.delete");
+    fireEvent.keyDown(document, { key: "Shift", shiftKey: true });
+    fireEvent.click(remove);
+    expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
   it("hides the card once it is deleted", async () => {
     vi.mocked(axios.post).mockResolvedValue({ status: 200 });
     const { tick } = renderCard(review());
