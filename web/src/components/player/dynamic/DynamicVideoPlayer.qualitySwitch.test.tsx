@@ -104,6 +104,7 @@ vi.mock("./DynamicVideoController", () => ({
   DynamicVideoController: class {
     newPlayback() {}
     seekToTimestamp() {}
+    cancelPendingPlay() {}
     getProgress(time: number) {
       return 100 + time;
     }

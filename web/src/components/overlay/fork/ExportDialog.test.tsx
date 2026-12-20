@@ -36,6 +36,7 @@ const toastSuccess = vi.fn<(message: string, options?: unknown) => void>();
 const toastError = vi.fn<(message: string, options?: unknown) => void>();
 
 vi.mock("swr", () => ({
+  mutate: vi.fn(),
   default: (key: unknown) => {
     fixture.swrKeys.push(key);
     if (Array.isArray(key)) {
@@ -917,6 +918,9 @@ describe("ExportContent multi camera tab", () => {
     expect(props.setName).toHaveBeenCalledWith("");
     expect(props.setSelectedCaseId).toHaveBeenCalledWith(undefined);
     expect(props.setBatchCaseSelection).toHaveBeenCalledWith("new");
+    expect(props.setSingleNewCaseName).toHaveBeenCalledWith("");
+    expect(props.setSingleNewCaseDescription).toHaveBeenCalledWith("");
+    expect(props.setStream).toHaveBeenCalledWith("auto");
     expect(props.setNewCaseName).toHaveBeenCalledWith("");
     expect(props.setNewCaseDescription).toHaveBeenCalledWith("");
     expect(props.setRange).toHaveBeenCalledWith(undefined);
@@ -1093,6 +1097,57 @@ describe("ExportDialog", () => {
       ),
     );
     expect(axiosPost).not.toHaveBeenCalled();
+  });
+
+  it.each([100, 100.4, NaN, Infinity])(
+    "blocks a range ending at %s before creating a case",
+    (before) => {
+      renderDialog(dialogProps({ range: { after: 100, before } }));
+      fireEvent.click(
+        screen.getByRole("option", { name: "export.case.newCaseOption" }),
+      );
+      fireEvent.change(
+        screen.getByPlaceholderText("export.case.newCaseNamePlaceholder"),
+        { target: { value: "Trip" } },
+      );
+      fireEvent.click(exportAction());
+      expect(toastError).toHaveBeenCalled();
+      expect(axiosPost).not.toHaveBeenCalled();
+    },
+  );
+
+  it("reuses a newly created case after the queue refused the export", async () => {
+    axiosPost
+      .mockResolvedValueOnce({ data: { id: "c1" } })
+      .mockRejectedValueOnce(new Error("busy"));
+    renderDialog(dialogProps());
+    fireEvent.click(
+      screen.getByRole("option", { name: "export.case.newCaseOption" }),
+    );
+    fireEvent.change(
+      screen.getByPlaceholderText("export.case.newCaseNamePlaceholder"),
+      { target: { value: "Trip" } },
+    );
+    fireEvent.click(exportAction());
+    await waitFor(() => expect(toastError).toHaveBeenCalled());
+    fireEvent.click(exportAction());
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalled());
+    expect(axiosPost).toHaveBeenCalledTimes(3);
+    expect(axiosPost.mock.calls[2]).toEqual(axiosPost.mock.calls[1]);
+  });
+
+  it("can show a desktop trigger for Motion Search", () => {
+    const props = dialogProps({ mode: "none", showTrigger: true });
+    renderDialog(props);
+    fireEvent.click(screen.getByRole("button", { name: "menu.export" }));
+    expect(props.setRange).toHaveBeenCalledWith(DEFAULT_RANGE);
+    expect(props.setMode).toHaveBeenCalledWith("select");
+  });
+
+  it("leaves the shared case cache in server order", () => {
+    const original = structuredClone(fixture.cases);
+    renderDialog(dialogProps());
+    expect(fixture.cases).toEqual(original);
   });
 
   it("rejects an inverted range", async () => {

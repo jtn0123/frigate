@@ -1,3 +1,4 @@
+import { lastHours } from "@/lib/fork/recording-range";
 import ReviewCard from "@/components/card/ReviewCard";
 import ReviewFilterGroup from "@/components/filter/ReviewFilterGroup";
 import DebugReplayDialog from "@/components/overlay/DebugReplayDialog";
@@ -887,12 +888,7 @@ export function RecordingView({
                     : undefined
                 }
                 onExportClick={() => {
-                  const now = new Date(timeRange.before * 1000);
-                  now.setHours(now.getHours() - 1);
-                  setExportRange({
-                    before: timeRange.before,
-                    after: now.getTime() / 1000,
-                  });
+                  setExportRange(lastHours(timeRange.before));
                   setExportMode("select");
                 }}
               />

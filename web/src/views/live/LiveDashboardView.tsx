@@ -1,3 +1,4 @@
+import { lastHours } from "@/lib/fork/recording-range";
 import { useFrigateReviews } from "@/api/ws";
 import Logo from "@/components/Logo";
 import { CameraGroupSelector } from "@/components/filter/CameraGroupSelector";
@@ -169,9 +170,7 @@ export default function LiveDashboardView({
       return [];
     }
 
-    const date = new Date();
-    date.setHours(date.getHours() - 1);
-    const cutoff = date.getTime() / 1000;
+    const { after: cutoff } = lastHours(Date.now() / 1000);
     return allEvents.filter((event) => event.start_time > cutoff);
   }, [allEvents]);
 

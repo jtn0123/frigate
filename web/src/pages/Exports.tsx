@@ -103,9 +103,11 @@ function Exports() {
   // The HTTP fetch hydrates the page on first paint and on focus. Once the
   // WebSocket is connected, the `job_state` topic delivers progress updates
   // in real time, so periodic polling here would only add noise.
-  const { data: pollExportJobs, mutate: updateActiveJobs } = useSWR<
-    ExportJob[]
-  >("jobs/export", { refreshInterval: 0 });
+  const {
+    data: pollExportJobs,
+    mutate: updateActiveJobs,
+    isLoading: loadingJobs,
+  } = useSWR<ExportJob[]>("jobs/export", { refreshInterval: 0 });
 
   const { payload: exportJobState } = useJobStatus<{ jobs: ExportJob[] }>(
     "export",
@@ -154,6 +156,7 @@ function Exports() {
   // exports list so newly-finished items appear without waiting for focus-
   // based SWR revalidation. Clear the HTTP jobs snapshot once the live set is
   // empty so a stale poll result does not resurrect completed jobs.
+  const [waitingForJob, setWaitingForJob] = useState<string>();
   const previousActiveJobIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     const previousIds = previousActiveJobIdsRef.current;
@@ -163,7 +166,15 @@ function Exports() {
     );
 
     if (removedJob) {
-      void updateExports();
+      // A queued job can disappear before its first HTTP row arrives.
+      // Only consume a missing link after this refresh has finished.
+      void updateExports()
+        .catch(() => undefined)
+        .finally(() => {
+          setWaitingForJob((id) =>
+            id && previousIds.has(id) && !currentIds.has(id) ? undefined : id,
+          );
+        });
       void updateCases();
     }
 
@@ -286,10 +297,6 @@ function Exports() {
     [updateExports, updateCases],
   );
 
-  // Search
-
-  const [search, setSearch] = useState("");
-
   // Viewing
 
   const [selected, setSelected] = useState<Export>();
@@ -297,6 +304,16 @@ function Exports() {
     undefined,
   );
   const [selectedAspect, setSelectedAspect] = useState(0.0);
+
+  // A case name or description may match without any of its clips matching.
+  // Restore the library query when leaving the case.
+  const [librarySearch, setLibrarySearch] = useState("");
+  const [caseSearch, setCaseSearch] = useState("");
+  const search = selectedCaseId ? caseSearch : librarySearch;
+  const setSearch = selectedCaseId ? setCaseSearch : setLibrarySearch;
+  useEffect(() => {
+    setCaseSearch("");
+  }, [selectedCaseId]);
 
   // Handle browser back button to deselect case before navigating away
   useHistoryBack({
@@ -310,9 +327,16 @@ function Exports() {
       return false;
     }
 
-    // Use visibleExports so deep links to a still-encoding id don't try
-    // to open a player against a half-written video file.
-    setSelected(visibleExports.find((exp) => exp.id == id));
+    // The HTTP row can still be encoding before the first job update.
+    // Keep the link until the player can open a completed export.
+    const match = rawExports.find((exp) => exp.id === id);
+    if (!match && !hasWsState && loadingJobs) return false;
+    if (!match && activeJobIds.has(id)) {
+      setWaitingForJob(id);
+      return false;
+    }
+    if (match?.in_progress || (!match && waitingForJob === id)) return false;
+    setSelected(match);
     return true;
   });
 
@@ -444,8 +468,8 @@ function Exports() {
   );
 
   const uncategorizedExports = useMemo(
-    () => exportsByCase["none"] || [],
-    [exportsByCase],
+    () => exports.filter((item) => !item.in_progress),
+    [exports],
   );
 
   const saveCase = useCallback(
@@ -501,6 +525,7 @@ function Exports() {
     [caseDialog, saveCase],
   );
 
+  const caseDeletion = usePendingAction();
   const handleDeleteCase = useCallback(async () => {
     if (!caseToDelete) {
       return;
@@ -624,7 +649,7 @@ function Exports() {
       <AlertDialog
         open={caseToDelete != undefined}
         onOpenChange={(open) => {
-          if (!open) {
+          if (!open && !caseDeletion.pending) {
             setCaseToDelete(undefined);
             setDeleteExportsWithCase(false);
           }
@@ -651,17 +676,19 @@ function Exports() {
             </Label>
             <Switch
               id="delete-exports-switch"
+              disabled={caseDeletion.pending}
               checked={deleteExportsWithCase}
               onCheckedChange={setDeleteExportsWithCase}
             />
           </div>
           <AlertDialogFooter>
-            <AlertDialogCancel>
+            <AlertDialogCancel disabled={caseDeletion.pending}>
               {t("button.cancel", { ns: "common" })}
             </AlertDialogCancel>
             <Button
               variant="destructive"
-              onClick={() => void handleDeleteCase()}
+              disabled={caseDeletion.pending}
+              onClick={() => void caseDeletion.run(handleDeleteCase)}
             >
               {t("button.delete", { ns: "common" })}
             </Button>
@@ -868,7 +895,10 @@ function Exports() {
           setDeleteClip={setDeleteClip}
           onAssignToCase={setExportToAssign}
           onRemoveFromCase={wrapAsync(handleRemoveExportFromCase)}
-          onAddExport={() => setCaseForAddExport(selectedCase)}
+          onAddExport={
+            isAdmin ? () => setCaseForAddExport(selectedCase) : undefined
+          }
+          filtered={Boolean(search || exportFilter?.cameras?.length)}
         />
       )}
       {!fetchError && !selectedCase && (
@@ -1057,7 +1087,8 @@ type CaseViewProps = {
   setDeleteClip: (d: DeleteClipType | undefined) => void;
   onAssignToCase: (e: Export) => void;
   onRemoveFromCase: (e: Export) => void;
-  onAddExport: () => void;
+  onAddExport?: () => void;
+  filtered: boolean;
 };
 function CaseView({
   contentRef,
@@ -1076,6 +1107,7 @@ function CaseView({
   onAssignToCase,
   onRemoveFromCase,
   onAddExport,
+  filtered,
 }: Readonly<CaseViewProps>) {
   const { t } = useTranslation(["views/exports", "common"]);
   const { data: config } = useApi("/config");
@@ -1215,14 +1247,16 @@ function CaseView({
         <div className="flex min-h-[16rem] flex-col items-center justify-center p-6 text-center">
           <LuFolderX className="size-12" />
           <div className="mt-3 text-lg font-medium">
-            {t("caseView.emptyTitle")}
+            {filtered ? t("noExports") : t("caseView.emptyTitle")}
           </div>
-          <div className="mt-2 max-w-md text-sm text-muted-foreground">
-            {availableExports.length > 0
-              ? t("caseView.emptyDescription")
-              : t("caseView.emptyDescriptionNoExports")}
-          </div>
-          {availableExports.length > 0 && (
+          {!filtered && onAddExport && (
+            <div className="mt-2 max-w-md text-sm text-muted-foreground">
+              {availableExports.length > 0
+                ? t("caseView.emptyDescription")
+                : t("caseView.emptyDescriptionNoExports")}
+            </div>
+          )}
+          {!filtered && onAddExport && availableExports.length > 0 && (
             <Button className="mt-4" variant="default" onClick={onAddExport}>
               {t("toolbar.addExport")}
             </Button>
@@ -1246,18 +1280,28 @@ function CaseEditorDialog({
   const { t } = useTranslation(["views/exports", "common"]);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
+  const { pending, run } = usePendingAction();
 
   useEffect(() => {
     setName(caseDialog?.exportCase?.name || "");
     setDescription(caseDialog?.exportCase?.description || "");
-  }, [caseDialog?.exportCase?.description, caseDialog?.exportCase?.name]);
+  }, [caseDialog]);
 
   return (
     <Dialog
       open={caseDialog != undefined}
-      onOpenChange={(open) => !open && onClose()}
+      onOpenChange={(open) => !open && !pending && onClose()}
     >
-      <DialogContent>
+      <DialogContent
+        aria-busy={pending}
+        className={pending ? "[&>button]:hidden" : undefined}
+        onEscapeKeyDown={(event) => {
+          if (pending) event.preventDefault();
+        }}
+        onPointerDownOutside={(event) => {
+          if (pending) event.preventDefault();
+        }}
+      >
         <DialogTitle>
           {caseDialog?.mode === "edit"
             ? t("caseEditor.editTitle")
@@ -1265,27 +1309,31 @@ function CaseEditorDialog({
         </DialogTitle>
         <div className="space-y-3">
           <Input
+            disabled={pending}
             placeholder={t("caseEditor.namePlaceholder")}
             value={name}
             onChange={(event) => setName(event.target.value)}
           />
           <Textarea
+            disabled={pending}
             placeholder={t("caseEditor.descriptionPlaceholder")}
             value={description}
             onChange={(event) => setDescription(event.target.value)}
           />
           <DialogFooter>
-            <Button onClick={onClose}>
+            <Button onClick={onClose} disabled={pending}>
               {t("button.cancel", { ns: "common" })}
             </Button>
             <Button
               variant="select"
-              disabled={name.trim().length === 0}
+              disabled={pending || name.trim().length === 0}
               onClick={() =>
-                void onSave({
-                  name: name.trim(),
-                  description: description.trim(),
-                })
+                void run(() =>
+                  onSave({
+                    name: name.trim(),
+                    description: description.trim(),
+                  }),
+                )
               }
             >
               {caseDialog?.mode === "edit"
@@ -1314,25 +1362,20 @@ function CaseAddExportDialog({
   const { t } = useTranslation(["views/exports", "common"]);
   const [search, setSearch] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [isAdding, setIsAdding] = useState(false);
+  const { pending: isAdding, run } = usePendingAction();
 
   // Reset dialog state whenever the target case changes or the dialog reopens.
   useEffect(() => {
     setSearch("");
     setSelectedIds([]);
-    setIsAdding(false);
   }, [exportCase?.id]);
 
   const filteredExports = useMemo(() => {
-    const completedExports = availableExports.filter(
-      (exportItem) => !exportItem.in_progress,
-    );
-
     if (!search) {
-      return completedExports;
+      return availableExports;
     }
 
-    return completedExports.filter((exportItem) =>
+    return availableExports.filter((exportItem) =>
       exportItem.name.toLowerCase().includes(search.toLowerCase()),
     );
   }, [availableExports, search]);
@@ -1346,11 +1389,10 @@ function CaseAddExportDialog({
   }, []);
 
   const handleAdd = useCallback(async () => {
-    if (!exportCase || selectedIds.length === 0 || isAdding) {
+    if (!exportCase || selectedIds.length === 0) {
       return;
     }
 
-    setIsAdding(true);
     try {
       await axios.post("exports/reassign", {
         ids: selectedIds,
@@ -1369,22 +1411,33 @@ function CaseAddExportDialog({
       toast.error(t("toast.error.assignCaseFailed", { errorMessage }), {
         position: "top-center",
       });
-    } finally {
-      setIsAdding(false);
     }
-  }, [exportCase, isAdding, mutate, onClose, selectedIds, t]);
+  }, [exportCase, mutate, onClose, selectedIds, t]);
 
   return (
     <Dialog
       open={exportCase != undefined}
-      onOpenChange={(open) => !open && onClose()}
+      onOpenChange={(open) => !open && !isAdding && onClose()}
     >
-      <DialogContent className="flex max-h-[80dvh] flex-col overflow-hidden">
+      <DialogContent
+        aria-busy={isAdding}
+        className={cn(
+          "flex max-h-[80dvh] flex-col overflow-hidden",
+          isAdding && "[&>button]:hidden",
+        )}
+        onEscapeKeyDown={(event) => {
+          if (isAdding) event.preventDefault();
+        }}
+        onPointerDownOutside={(event) => {
+          if (isAdding) event.preventDefault();
+        }}
+      >
         <DialogTitle>
           {t("addExportDialog.title", { caseName: exportCase?.name })}
         </DialogTitle>
         <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden">
           <Input
+            disabled={isAdding}
             placeholder={t("addExportDialog.searchPlaceholder")}
             value={search}
             onChange={(event) => setSearch(event.target.value)}
@@ -1397,6 +1450,7 @@ function CaseAddExportDialog({
                   <button
                     key={exportItem.id}
                     type="button"
+                    disabled={isAdding}
                     aria-pressed={isSelected}
                     className={cn(
                       "flex w-full items-center gap-3 rounded-md border px-3 py-2 text-left transition-colors",
@@ -1425,13 +1479,13 @@ function CaseAddExportDialog({
           </div>
         </div>
         <DialogFooter>
-          <Button onClick={onClose}>
+          <Button onClick={onClose} disabled={isAdding}>
             {t("button.cancel", { ns: "common" })}
           </Button>
           <Button
             variant="select"
             disabled={selectedIds.length === 0 || isAdding}
-            onClick={() => void handleAdd()}
+            onClick={() => void run(handleAdd)}
           >
             {isAdding
               ? t("addExportDialog.adding")

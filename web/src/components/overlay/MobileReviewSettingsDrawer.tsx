@@ -1,3 +1,5 @@
+import { queueRecordingExport } from "@/lib/fork/queue-export";
+import { lastHours, validExportRange } from "@/lib/fork/recording-range";
 import { useCallback, useRef, useState } from "react";
 import { baseUrl } from "@/api/baseUrl";
 import { wrapAsync } from "@/utils/promise";
@@ -38,7 +40,7 @@ import SaveExportOverlay from "./SaveExportOverlay";
 import { isMobile } from "react-device-detect";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
-import { ExportStreamSelection, StartExportResponse } from "@/types/export";
+import { ExportStreamSelection } from "@/types/export";
 import { ShareTimestampContent } from "./ShareTimestampDialog";
 import { useIsAdmin } from "@/hooks/use-is-admin";
 import { cn } from "@/lib/utils";
@@ -178,6 +180,21 @@ export default function MobileReviewSettingsDrawer({
     [range, setMode, setRange],
   );
 
+  const resetExport = useCallback(() => {
+    setName("");
+    setSelectedCaseId(undefined);
+    setSingleNewCaseName("");
+    setSingleNewCaseDescription("");
+    setBatchCaseSelection("new");
+    setNewCaseName("");
+    setNewCaseDescription("");
+    setStream("auto");
+    setExportTab("export");
+    setRange(undefined);
+    setMode("none");
+    setShowExportPreview(false);
+  }, [setMode, setRange, setShowExportPreview]);
+
   const onStartExport = useCallback(async () => {
     if (isStartingExport) {
       return false;
@@ -195,7 +212,7 @@ export default function MobileReviewSettingsDrawer({
       return false;
     }
 
-    if (range.before < range.after) {
+    if (!validExportRange(range)) {
       toast.error(
         t("export.toast.error.endTimeMustAfterStartTime", {
           ns: "components/dialog",
@@ -210,27 +227,16 @@ export default function MobileReviewSettingsDrawer({
     setIsStartingExport(true);
 
     try {
-      let exportCaseId: string | undefined = selectedCaseId;
-
-      if (selectedCaseId === "new" && singleNewCaseName.trim().length > 0) {
-        const caseResp = await axios.post("cases", {
-          name: singleNewCaseName.trim(),
-          description: singleNewCaseDescription.trim() || undefined,
-        });
-        exportCaseId = caseResp.data?.id;
-      } else if (selectedCaseId === "new" || selectedCaseId === "none") {
-        exportCaseId = undefined;
-      }
-
-      await axios.post<StartExportResponse>(
-        `export/${camera}/start/${Math.round(range.after)}/end/${Math.round(range.before)}`,
-        {
-          source: "recordings",
-          name,
-          export_case_id: exportCaseId,
-          stream,
-        },
-      );
+      await queueRecordingExport({
+        camera,
+        range,
+        name,
+        stream,
+        selectedCaseId,
+        singleNewCaseName,
+        singleNewCaseDescription,
+        setSelectedCaseId,
+      });
 
       toast.success(t("export.toast.queued", { ns: "components/dialog" }), {
         position: "top-center",
@@ -246,16 +252,8 @@ export default function MobileReviewSettingsDrawer({
           </a>
         ),
       });
-      setName("");
-      setSelectedCaseId(undefined);
-      setSingleNewCaseName("");
-      setSingleNewCaseDescription("");
-      setBatchCaseSelection("new");
-      setNewCaseName("");
-      setNewCaseDescription("");
-      setStream("auto");
-      setRange(undefined);
-      setMode("none");
+      resetExport();
+      setDrawerMode("none");
       return true;
     } catch (error) {
       const apiError = error as {
@@ -287,8 +285,7 @@ export default function MobileReviewSettingsDrawer({
     singleNewCaseDescription,
     singleNewCaseName,
     stream,
-    setRange,
-    setMode,
+    resetExport,
     t,
   ]);
 
@@ -381,6 +378,7 @@ export default function MobileReviewSettingsDrawer({
             className="flex w-full items-center justify-center gap-2"
             aria-label={t("export")}
             onClick={() => {
+              setRange(lastHours(latestTime));
               setExportTab("export");
               setDrawerMode("export");
               setMode("select");
@@ -517,22 +515,13 @@ export default function MobileReviewSettingsDrawer({
         setMode={(mode) => {
           setMode(mode);
 
-          if (mode == "timeline" || mode == "timeline_multi") {
+          if (mode !== "select") {
             setDrawerMode("none");
           }
         }}
         onSelectFromTimeline={onSelectFromTimeline}
         onCancel={() => {
-          setMode("none");
-          setRange(undefined);
-          setSelectedCaseId(undefined);
-          setSingleNewCaseName("");
-          setSingleNewCaseDescription("");
-          setBatchCaseSelection("new");
-          setNewCaseName("");
-          setNewCaseDescription("");
-          setStream("auto");
-          setExportTab("export");
+          resetExport();
           setDrawerMode("select");
         }}
       />
@@ -748,9 +737,7 @@ export default function MobileReviewSettingsDrawer({
             return;
           }
 
-          setExportTab("export");
-          setRange(undefined);
-          setMode("none");
+          resetExport();
         }}
         onPreview={() => setShowExportPreview(true)}
       />
@@ -774,6 +761,7 @@ export default function MobileReviewSettingsDrawer({
         open={drawerMode != "none"}
         onOpenChange={(open) => {
           if (!open) {
+            if (drawerMode === "export") resetExport();
             setDrawerMode("none");
           }
         }}

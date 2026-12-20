@@ -153,3 +153,74 @@ it("ignores seeks outside its playback window and pauses when previews are unava
   controller.scrubToTimestamp(HOUR + 71);
   expect(pause).toHaveBeenCalledOnce();
 });
+
+describe("deferred recording playback", () => {
+  it.each(["pause", "scrub", "seek", "same position", "no footage"])(
+    "does not restart on seeked or the WebKit fallback after %s",
+    (action) => {
+      vi.useFakeTimers();
+      vi.stubGlobal("ManagedMediaSource", class {});
+      try {
+        const { controller, video, pause, setNoRecording } = setup();
+        const play = vi.spyOn(video, "play").mockResolvedValue(undefined);
+        controller.seekToTimestamp(HOUR + 65, true);
+        expect(vi.getTimerCount()).toBe(1);
+
+        if (action === "pause") controller.pause();
+        if (action === "scrub") controller.scrubToTimestamp(HOUR + 67);
+        if (action === "seek") controller.seekToTimestamp(HOUR + 68);
+        if (action === "same position") controller.seekToTimestamp(HOUR + 65);
+        if (action === "no footage") {
+          controller.seekToTimestamp(HOUR + 90, true);
+          expect(setNoRecording).toHaveBeenLastCalledWith(true);
+        }
+
+        expect(pause).toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(0);
+        video.dispatchEvent(new Event("seeked"));
+        vi.advanceTimersByTime(1100);
+        expect(play).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("resumes once after replacing a pending seek", () => {
+    const { controller, video } = setup();
+    const play = vi.spyOn(video, "play").mockResolvedValue(undefined);
+    controller.seekToTimestamp(HOUR + 65, true);
+    controller.seekToTimestamp(HOUR + 75, true);
+    video.dispatchEvent(new Event("seeked"));
+    expect(video.currentTime).toBe(15);
+    expect(play).toHaveBeenCalledOnce();
+  });
+
+  it("honors a direct pause from the video controls", () => {
+    const { controller, video } = setup();
+    Object.defineProperty(video, "paused", { value: false });
+    const play = vi.spyOn(video, "play").mockResolvedValue(undefined);
+    controller.seekToTimestamp(HOUR + 65, true);
+    video.dispatchEvent(new Event("pause"));
+    video.dispatchEvent(new Event("seeked"));
+    expect(play).not.toHaveBeenCalled();
+  });
+
+  it("resumes on WebKit even without seeked and ignores a late event", () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("ManagedMediaSource", class {});
+    try {
+      const { controller, video } = setup();
+      const play = vi.spyOn(video, "play").mockResolvedValue(undefined);
+      controller.seekToTimestamp(HOUR + 65, true);
+      vi.advanceTimersByTime(1000);
+      expect(play).toHaveBeenCalledOnce();
+      video.dispatchEvent(new Event("seeked"));
+      expect(play).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+});
