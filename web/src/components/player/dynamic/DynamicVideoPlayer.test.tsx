@@ -11,6 +11,7 @@ const state = vi.hoisted(() => ({
   estimate: 10_000_000 as number | undefined,
   saveEstimate: vi.fn(),
   newPlayback: vi.fn(),
+  cancelPendingPlay: vi.fn(),
   getProgress: vi.fn((time: number) => time),
   codecSupported: true,
   config: { cameras: { front: { detect: {} }, back: { detect: {} } } },
@@ -67,6 +68,7 @@ vi.mock("./DynamicVideoController", () => ({
       state.newPlayback(...args);
     }
     seekToTimestamp() {}
+    cancelPendingPlay = state.cancelPendingPlay;
     getProgress(time: number) {
       return state.getProgress(time);
     }
@@ -154,6 +156,49 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   Reflect.deleteProperty(navigator, "connection");
+});
+
+it("cancels deferred playback when replacing a source or leaving the player", () => {
+  const { rerender, unmount } = render(
+    <DynamicVideoPlayer {...props} isScrubbing={false} />,
+  );
+  // The controller must be ready without waiting for another coverage poll.
+  expect(state.newPlayback).toHaveBeenCalled();
+  state.cancelPendingPlay.mockClear();
+  state.coverage = structuredClone(state.coverage);
+  rerender(
+    <DynamicVideoPlayer
+      {...props}
+      isScrubbing={false}
+      timeRange={{ after: 100, before: 205 }}
+    />,
+  );
+  expect(state.cancelPendingPlay).toHaveBeenCalled();
+  state.cancelPendingPlay.mockClear();
+  unmount();
+  expect(state.cancelPendingPlay).toHaveBeenCalled();
+});
+
+it("keeps empty coverage visible after the drag release timer fires", () => {
+  state.coverage.spans = [];
+  state.coverage.timelines = { auto: [], main: [], sub: [] };
+  const { rerender } = render(<DynamicVideoPlayer {...props} />);
+  rerender(<DynamicVideoPlayer {...props} isScrubbing={false} />);
+  act(() => {
+    vi.advanceTimersByTime(1100);
+  });
+  expect(screen.getByText("noRecordingsFoundForThisTime")).toBeInTheDocument();
+  expect(screen.queryByTestId("loading")).not.toBeInTheDocument();
+
+  const timeline = [{ start_time: 100, end_time: 200, duration: 100000 }];
+  state.coverage = {
+    ...state.coverage,
+    spans: [{ start_time: 100, end_time: 200, streams: ["main"] }],
+    timelines: { auto: timeline, main: timeline, sub: [] },
+  };
+  rerender(<DynamicVideoPlayer {...props} isScrubbing={false} />);
+  expect(screen.queryByText("noRecordingsFoundForThisTime")).toBeNull();
+  expect(state.player).toBeDefined();
 });
 
 it("clears a paused loading state when a settled timeline selection is cancelled", () => {

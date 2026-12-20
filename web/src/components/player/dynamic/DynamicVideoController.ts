@@ -5,8 +5,8 @@ import { TimeRange, TrackingDetailsSequence } from "@/types/timeline";
 import {
   calculateInpointOffset,
   calculateSeekPosition,
+  playWithTemporaryMuteFallback,
 } from "@/utils/videoUtil";
-import { playWithTemporaryMuteFallback } from "@/utils/videoUtil.ts";
 
 type PlayerMode = "playback" | "scrubbing";
 
@@ -28,6 +28,7 @@ export class DynamicVideoController {
   private timeRange: TimeRange = { after: 0, before: 0 };
   private inpointOffset: number = 0;
   private annotationOffset: number;
+  private pendingSeek: (() => void) | undefined;
 
   constructor(
     camera: string,
@@ -56,11 +57,20 @@ export class DynamicVideoController {
     );
   }
 
+  cancelPendingPlay() {
+    this.pendingSeek?.();
+  }
+
   play() {
-    void this.playerController.play();
+    this.cancelPendingPlay();
+    // A pause or source change can interrupt play before it resolves.
+    void playWithTemporaryMuteFallback(this.playerController).catch(
+      () => undefined,
+    );
   }
 
   pause() {
+    this.cancelPendingPlay();
     this.playerController.pause();
   }
 
@@ -91,6 +101,7 @@ export class DynamicVideoController {
     );
 
     if (seekSeconds === undefined) {
+      this.pause();
       this.setNoRecording(true);
       return;
     }
@@ -101,9 +112,9 @@ export class DynamicVideoController {
       // the play intent directly (this includes position 0, which the
       // player sits at before its first seek)
       if (play) {
-        void playWithTemporaryMuteFallback(this.playerController);
+        this.play();
       } else {
-        this.playerController.pause();
+        this.pause();
       }
       return;
     }
@@ -113,35 +124,46 @@ export class DynamicVideoController {
     if (play) {
       void this.waitAndPlay();
     } else {
-      this.playerController.pause();
+      this.pause();
     }
   }
 
   waitAndPlay() {
-    return new Promise((resolve) => {
+    // Only the latest seek can resume playback. A second seek can complete
+    // before the first one ever produces its own seeked event.
+    this.cancelPendingPlay();
+    return new Promise<void>((resolve) => {
       let fallback: NodeJS.Timeout | undefined;
-
-      const onSeekedHandler = () => {
+      const video = this.playerController;
+      const finish = () => {
         clearTimeout(fallback);
-        this.playerController.removeEventListener("seeked", onSeekedHandler);
-        void playWithTemporaryMuteFallback(this.playerController);
-        resolve(undefined);
+        video.removeEventListener("seeked", resume);
+        video.removeEventListener("pause", finish);
+        this.pendingSeek = undefined;
+        resolve();
       };
-
-      this.playerController.addEventListener("seeked", onSeekedHandler, {
-        once: true,
-      });
+      const resume = () => {
+        finish();
+        this.play();
+      };
+      this.pendingSeek = finish;
+      video.addEventListener("seeked", resume);
+      // HLS controls can pause the element directly. If it is already
+      // paused, a queued pause event belongs to an earlier action.
+      if (!video.paused) {
+        video.addEventListener("pause", finish);
+      }
 
       // iOS ManagedMediaSource pauses hls.js buffering, so `seeked` may
       // never fire; playing is what prompts WebKit to resume streaming
       if ("ManagedMediaSource" in window) {
-        fallback = setTimeout(onSeekedHandler, SEEK_PLAY_FALLBACK_MS);
+        fallback = setTimeout(resume, SEEK_PLAY_FALLBACK_MS);
       }
     });
   }
 
   seekToTimelineItem(timeline: TrackingDetailsSequence) {
-    this.playerController.pause();
+    this.pause();
     this.seekToTimestamp(timeline.timestamp + this.annotationOffset);
     this.setFocusedItem(timeline);
   }
@@ -182,7 +204,7 @@ export class DynamicVideoController {
     // the handlebar back and sometimes swallowing the release seek
     if (this.playerMode != "scrubbing") {
       this.playerMode = "scrubbing";
-      this.playerController.pause();
+      this.pause();
     }
   }
 

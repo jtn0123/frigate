@@ -152,6 +152,9 @@ export default function DynamicVideoPlayer({
   // controlling playback
 
   const playerRef = useRef<HTMLVideoElement | null>(null);
+  const [playerElement, setPlayerElement] = useState<HTMLVideoElement | null>(
+    null,
+  );
   const [previewController, setPreviewController] =
     useState<PreviewController | null>(null);
   const [noRecording, setNoRecording] = useState(false);
@@ -169,13 +172,13 @@ export default function DynamicVideoPlayer({
   const hasPreview =
     Boolean(previewForRange) || isCurrentOrPreviousHour(timeRange.before);
   const controller = useMemo(() => {
-    if (!config || !playerRef.current || !previewController) {
+    if (!config || !playerElement || !previewController) {
       return undefined;
     }
 
     return new DynamicVideoController(
       camera,
-      playerRef.current,
+      playerElement,
       previewController,
       (config.cameras[camera]?.detect?.annotation_offset || 0) / 1000,
       isScrubbing ? "scrubbing" : "playback",
@@ -184,7 +187,7 @@ export default function DynamicVideoPlayer({
     );
     // we only want to fire once when players are ready
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [camera, config, playerRef.current, previewController]);
+  }, [camera, config, playerElement, previewController]);
 
   useEffect(() => {
     if (!controller) {
@@ -210,6 +213,17 @@ export default function DynamicVideoPlayer({
   // Don't set source until recordings load - we need accurate startPosition
   // to avoid hls.js clamping to video end when startPosition exceeds duration
   const [source, setSource] = useState<HlsSource | undefined>(undefined);
+
+  // The video mounts after coverage arrives. A ref write alone does not
+  // rerender this component to initialize the controller.
+  useEffect(() => {
+    setPlayerElement(playerRef.current);
+  }, [source]);
+
+  // The same video element can be reused for a different playlist.
+  useEffect(() => {
+    return () => controller?.cancelPendingPlay();
+  }, [controller, source]);
 
   // start at correct time
 
@@ -782,6 +796,7 @@ export default function DynamicVideoPlayer({
     }
 
     sourceLoadedRef.current = false;
+    setNoRecording(false);
     setSource({
       playlist,
       startPosition,
@@ -865,13 +880,18 @@ export default function DynamicVideoPlayer({
     [onClipEnded, controller, recordings],
   );
 
+  // Releasing a drag can arm a loading timer after coverage has already
+  // reported an empty range. Keep that result visible until the next source.
+  const showPreview =
+    isScrubbing || (!noRecording && (isLoading || releaseHold) && hasPreview);
+
   return (
     <>
       {source && (
         <HlsVideoPlayer
           videoRef={playerRef}
           containerRef={containerRef}
-          visible={!(isScrubbing || ((isLoading || releaseHold) && hasPreview))}
+          visible={!showPreview && !noRecording}
           currentSource={source}
           hotKeys={hotKeys}
           supportsFullscreen={supportsFullscreen}
@@ -924,12 +944,7 @@ export default function DynamicVideoPlayer({
         />
       )}
       <PreviewPlayer
-        className={cn(
-          className,
-          isScrubbing || ((isLoading || releaseHold) && hasPreview)
-            ? "visible"
-            : "hidden",
-        )}
+        className={cn(className, showPreview ? "visible" : "hidden")}
         camera={camera}
         timeRange={timeRange}
         cameraPreviews={cameraPreviews}
@@ -942,7 +957,7 @@ export default function DynamicVideoPlayer({
       {!isScrubbing && (isLoading || isBuffering) && !noRecording && (
         <ActivityIndicator className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2" />
       )}
-      {!isScrubbing && !isLoading && noRecording && (
+      {!isScrubbing && noRecording && (
         <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2">
           {t("noRecordingsFoundForThisTime")}
         </div>
