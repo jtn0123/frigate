@@ -16,7 +16,11 @@ function timeline() {
   return element;
 }
 
-function setup(element: HTMLDivElement | null = timeline(), level = 1) {
+function setup(
+  element: HTMLDivElement | null = timeline(),
+  level = 1,
+  timelineDuration = 3600,
+) {
   const onZoomChange = vi.fn();
   const timelineRef = { current: element };
   const zoomSettings = LEVELS.at(level);
@@ -27,11 +31,16 @@ function setup(element: HTMLDivElement | null = timeline(), level = 1) {
       zoomLevels: LEVELS,
       onZoomChange,
       timelineRef,
-      timelineDuration: 3600,
+      timelineDuration,
     }),
   );
   // only the no-timeline test passes null, and it never reads the element
-  return { ...hook, onZoomChange, element: element as HTMLDivElement };
+  return {
+    ...hook,
+    onZoomChange,
+    timelineRef,
+    element: element as HTMLDivElement,
+  };
 }
 
 function touches(...points: [number, number][]) {
@@ -78,6 +87,109 @@ describe("useTimelineZoom", () => {
     });
     expect(result.current.isZooming).toBe(false);
     expect(result.current.zoomDirection).toBeNull();
+  });
+
+  it("keeps a reversed range centered through a loading skeleton", () => {
+    const { result, rerender, timelineRef, element, onZoomChange } = setup(
+      timeline(),
+      1,
+      -3600,
+    );
+    act(() => {
+      result.current.handleZoom(-1);
+      timelineRef.current = null;
+    });
+    act(() => {
+      vi.advanceTimersByTime(800);
+    });
+    expect(element.scrollTop).toBe(450);
+    const replacement = timeline();
+    replacement.scrollTop = 0;
+    timelineRef.current = replacement;
+    rerender();
+    expect(replacement.scrollTop).toBe(910);
+    expect(onZoomChange).toHaveBeenCalledExactlyOnceWith(2);
+  });
+
+  it("starts gestures at the level selected with the buttons", () => {
+    const timelineRef = { current: timeline() };
+    const onZoomChange = vi.fn();
+    const { result, rerender } = renderHook(
+      (level: number) => {
+        const zoomSettings = LEVELS.at(level);
+        if (!zoomSettings) throw new Error("invalid level");
+        return useTimelineZoom({
+          zoomSettings,
+          zoomLevels: LEVELS,
+          timelineRef,
+          timelineDuration: 3600,
+          onZoomChange,
+        });
+      },
+      { initialProps: 0, reactStrictMode: true },
+    );
+    rerender(2);
+    expect(result.current.zoomLevel).toBe(2);
+    act(() => result.current.handleZoom(1));
+    expect(onZoomChange).toHaveBeenCalledExactlyOnceWith(1);
+  });
+
+  it("does not write a non-finite scroll offset for an empty range", () => {
+    const { result, element } = setup(timeline(), 1, 0);
+    act(() => {
+      result.current.handleZoom(-1);
+      vi.advanceTimersByTime(0);
+    });
+    expect(element.scrollTop).toBe(450);
+  });
+
+  it("resets animation timing from the latest gesture", () => {
+    const { result } = setup();
+    act(() => result.current.handleZoom(-1));
+    act(() => {
+      vi.advanceTimersByTime(350);
+    });
+    act(() => result.current.handleZoom(1));
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(result.current.zoomDirection).toBe("out");
+    act(() => {
+      vi.advanceTimersByTime(350);
+    });
+    expect(result.current.isZooming).toBe(false);
+  });
+
+  it("drops queued gestures and animation timers on unmount", () => {
+    const { result, element, onZoomChange, unmount } = setup();
+    act(() => result.current.handleZoom(-1));
+    element.dispatchEvent(
+      new WheelEvent("wheel", { ctrlKey: true, deltaY: 250 }),
+    );
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+    act(() => {
+      vi.advanceTimersByTime(600);
+    });
+    expect(onZoomChange).toHaveBeenCalledExactlyOnceWith(2);
+  });
+
+  it("moves wheel handling to a replacement rail and drops old input", () => {
+    const { timelineRef, element, onZoomChange, rerender } = setup();
+    const wheel = (deltaY: number) =>
+      new WheelEvent("wheel", { ctrlKey: true, deltaY, cancelable: true });
+    element.dispatchEvent(wheel(250));
+    const replacement = timeline();
+    timelineRef.current = replacement;
+    rerender();
+    const oldEvent = wheel(250);
+    element.dispatchEvent(oldEvent);
+    expect(oldEvent.defaultPrevented).toBe(false);
+    act(() => {
+      replacement.dispatchEvent(wheel(-250));
+      vi.advanceTimersByTime(200);
+    });
+    expect(onZoomChange).toHaveBeenCalledExactlyOnceWith(2);
   });
 
   it("clamps at the outermost level without notifying", () => {

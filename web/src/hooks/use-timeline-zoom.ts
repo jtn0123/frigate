@@ -1,4 +1,10 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import {
+  useState,
+  useEffect,
+  useLayoutEffect,
+  useCallback,
+  useRef,
+} from "react";
 import { TimelineZoomDirection } from "@/types/review";
 
 type ZoomSettings = {
@@ -23,103 +29,104 @@ export function useTimelineZoom({
   timelineRef,
   timelineDuration,
 }: UseTimelineZoomProps) {
-  const [zoomLevel, setZoomLevel] = useState(
-    zoomLevels.findIndex(
-      (level) =>
-        level.segmentDuration === zoomSettings.segmentDuration &&
-        level.timestampSpread === zoomSettings.timestampSpread,
-    ),
+  const settingsLevel = zoomLevels.findIndex(
+    (level) =>
+      level.segmentDuration === zoomSettings.segmentDuration &&
+      level.timestampSpread === zoomSettings.timestampSpread,
   );
-  const [isZooming, setIsZooming] = useState(false);
+  const [zoomLevel, setZoomLevel] = useState(settingsLevel);
+  const levelRef = useRef(settingsLevel);
   const [zoomDirection, setZoomDirection] =
     useState<TimelineZoomDirection>(null);
   const touchStartDistanceRef = useRef(0);
-
-  const getPinchThreshold = useCallback(() => {
-    return (window.innerHeight * pinchThresholdPercent) / 100;
-  }, [pinchThresholdPercent]);
-
+  const pendingCenter = useRef<number | null>(null);
+  const animationTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
   const wheelDeltaRef = useRef(0);
-  const isZoomingRef = useRef(false);
-  const debounceTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const wheelTimer = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+
+  const cancelWheel = useCallback(() => {
+    clearTimeout(wheelTimer.current);
+    wheelTimer.current = undefined;
+    wheelDeltaRef.current = 0;
+  }, []);
+
+  // The buttons change the settings directly, outside the gesture handler.
+  useLayoutEffect(() => {
+    if (settingsLevel !== levelRef.current) {
+      cancelWheel();
+      pendingCenter.current = null;
+      levelRef.current = settingsLevel;
+      setZoomLevel(settingsLevel);
+    }
+  }, [settingsLevel, cancelWheel]);
+
+  // Read the ref after commit. A change in scale can replace the rail with
+  // a skeleton until the new motion samples arrive, then mount a new node.
+  useLayoutEffect(() => {
+    const element = timelineRef.current;
+    if (element && pendingCenter.current !== null) {
+      element.scrollTop = Math.max(
+        0,
+        pendingCenter.current - element.clientHeight / 2,
+      );
+      pendingCenter.current = null;
+    }
+  });
+
+  useEffect(() => {
+    return () => clearTimeout(animationTimer.current);
+  }, []);
 
   const handleZoom = useCallback(
     (delta: number) => {
-      setIsZooming(true);
+      cancelWheel();
       setZoomDirection(delta > 0 ? "out" : "in");
-      setZoomLevel((prevLevel) => {
-        const newLevel = Math.max(
-          0,
-          Math.min(zoomLevels.length - 1, prevLevel - delta),
-        );
-        if (newLevel !== prevLevel && timelineRef.current) {
-          const { scrollTop, clientHeight, scrollHeight } = timelineRef.current;
+      clearTimeout(animationTimer.current);
+      animationTimer.current = setTimeout(() => setZoomDirection(null), 500);
 
-          // get time at the center of the viewable timeline
-          const centerRatio = (scrollTop + clientHeight / 2) / scrollHeight;
-          const centerTime = centerRatio * timelineDuration;
+      const newLevel = Math.max(
+        0,
+        Math.min(zoomLevels.length - 1, levelRef.current - delta),
+      );
+      const level = zoomLevels[newLevel];
+      if (!level || newLevel === levelRef.current) return;
 
-          // calc the new total height based on the new zoom level
-          const newTotalHeight =
-            (timelineDuration / zoomLevels[newLevel].segmentDuration) * 8;
+      levelRef.current = newLevel;
+      setZoomLevel(newLevel);
+      const element = timelineRef.current;
+      if (!element) return;
 
-          // calc the new scroll position to keep the center time in view
-          const newScrollTop =
-            (centerTime / timelineDuration) * newTotalHeight - clientHeight / 2;
-
-          onZoomChange(newLevel);
-
-          // Apply new scroll position after a short delay to allow for DOM update
-          setTimeout(() => {
-            if (timelineRef.current) {
-              timelineRef.current.scrollTop = newScrollTop;
-            }
-          }, 0);
-        }
-        return newLevel;
-      });
-
-      setTimeout(() => {
-        setIsZooming(false);
-        setZoomDirection(null);
-      }, 500);
+      const { scrollTop, clientHeight, scrollHeight } = element;
+      // Recording and motion search supply the range in reverse time order.
+      const duration = Math.abs(timelineDuration);
+      if (scrollHeight > 0 && duration > 0 && level.segmentDuration > 0) {
+        const centerRatio = (scrollTop + clientHeight / 2) / scrollHeight;
+        pendingCenter.current =
+          centerRatio * (duration / level.segmentDuration) * 8;
+      }
+      onZoomChange(newLevel);
     },
-    [zoomLevels, onZoomChange, timelineRef, timelineDuration],
+    [cancelWheel, zoomLevels, onZoomChange, timelineRef, timelineDuration],
   );
-
-  const debouncedZoom = useCallback(() => {
-    if (Math.abs(wheelDeltaRef.current) >= 200) {
-      handleZoom(wheelDeltaRef.current > 0 ? 1 : -1);
-      wheelDeltaRef.current = 0;
-      isZoomingRef.current = false;
-    } else {
-      isZoomingRef.current = false;
-    }
-  }, [handleZoom]);
 
   const handleWheel = useCallback(
     (event: WheelEvent) => {
-      if (event.ctrlKey) {
-        event.preventDefault();
+      if (!event.ctrlKey) return;
+      event.preventDefault();
+      if (wheelTimer.current !== undefined) return;
 
-        if (!isZoomingRef.current) {
-          wheelDeltaRef.current += event.deltaY;
-
-          if (Math.abs(wheelDeltaRef.current) >= 200) {
-            isZoomingRef.current = true;
-
-            if (debounceTimeoutRef.current) {
-              clearTimeout(debounceTimeoutRef.current);
-            }
-
-            debounceTimeoutRef.current = setTimeout(() => {
-              debouncedZoom();
-            }, 200);
-          }
-        }
+      wheelDeltaRef.current += event.deltaY;
+      if (Math.abs(wheelDeltaRef.current) >= 200) {
+        wheelTimer.current = setTimeout(() => {
+          handleZoom(wheelDeltaRef.current > 0 ? 1 : -1);
+        }, 200);
       }
     },
-    [debouncedZoom],
+    [handleZoom],
   );
 
   const handleTouchStart = useCallback((event: TouchEvent) => {
@@ -147,7 +154,8 @@ export function useTimelineZoom({
         );
 
         const distanceDelta = currentDistance - touchStartDistanceRef.current;
-        const pinchThreshold = getPinchThreshold();
+        const pinchThreshold =
+          (window.innerHeight * pinchThresholdPercent) / 100;
 
         if (Math.abs(distanceDelta) > pinchThreshold) {
           handleZoom(distanceDelta > 0 ? -1 : 1);
@@ -155,34 +163,41 @@ export function useTimelineZoom({
         }
       }
     },
-    [handleZoom, getPinchThreshold],
+    [handleZoom, pinchThresholdPercent],
   );
 
-  useEffect(() => {
-    const timelineElement = timelineRef.current;
+  const binding = useRef<{
+    element: HTMLDivElement;
+    controller: AbortController;
+  } | null>(null);
+  const detach = useCallback(() => {
+    binding.current?.controller.abort();
+    binding.current = null;
+    cancelWheel();
+  }, [cancelWheel]);
 
-    if (timelineElement) {
-      timelineElement.addEventListener("wheel", handleWheel, {
-        passive: false,
-      });
-      timelineElement.addEventListener("touchstart", handleTouchStart, {
-        passive: false,
-      });
-      timelineElement.addEventListener("touchmove", handleTouchMove, {
-        passive: false,
-      });
-    }
+  // Clean up the old closures before the next binding, or on unmount.
+  useLayoutEffect(
+    () => detach,
+    [detach, handleWheel, handleTouchMove, handleTouchStart],
+  );
+  useLayoutEffect(() => {
+    const element = timelineRef.current;
+    if (element === (binding.current?.element ?? null)) return;
+    detach();
+    if (!element) return;
+    const controller = new AbortController();
+    const options = { passive: false, signal: controller.signal };
+    element.addEventListener("wheel", handleWheel, options);
+    element.addEventListener("touchstart", handleTouchStart, options);
+    element.addEventListener("touchmove", handleTouchMove, options);
+    binding.current = { element, controller };
+  });
 
-    return () => {
-      if (timelineElement) {
-        timelineElement.removeEventListener("wheel", handleWheel);
-        timelineElement.removeEventListener("touchstart", handleTouchStart);
-        timelineElement.removeEventListener("touchmove", handleTouchMove);
-      }
-    };
-    // we know that these deps are correct
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [handleWheel, handleTouchStart, handleTouchMove, timelineRef.current]);
-
-  return { zoomLevel, handleZoom, isZooming, zoomDirection };
+  return {
+    zoomLevel,
+    handleZoom,
+    isZooming: zoomDirection !== null,
+    zoomDirection,
+  };
 }
