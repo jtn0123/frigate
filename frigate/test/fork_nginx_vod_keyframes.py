@@ -88,10 +88,10 @@ def _vod_settings(conf: str) -> str:
     first = conf[first_start : conf.index(first_end_marker) + len(first_end_marker)]
 
     second_start = conf.index("vod_open_file_thread_pool default;")
-    second_end_marker = "vod_mapping_cache mapping_cache 5m 10m;"
+    second_end_marker = "vod_metadata_cache metadata_cache 512m;"
     second = conf[second_start : conf.index(second_end_marker) + len(second_end_marker)]
     second = second.replace(
-        "vod_metadata_cache metadata_cache 512m;",
+        second_end_marker,
         "vod_metadata_cache metadata_cache 16m;",
     )
     return f"{first}\n        {second}"

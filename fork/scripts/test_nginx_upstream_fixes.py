@@ -80,6 +80,13 @@ class TestNginxUpstreamFixes(unittest.TestCase):
         self.assertIn("$go2rtc_stream_proxy", auth)
         self.assertIn("uninitialized_variable_warn off;", auth)
 
+    def test_vod_mapping_rechecks_camera_access(self):
+        # The nginx-vod mapping cache has no per-user key (#25309).
+        self.assertNotRegex(self.nginx, r"(?m)^\s*vod_mapping_cache\s")
+        mapping = block(self.nginx, "location /api/vod/ {")
+        self.assertIn("include auth_request.conf;", mapping)
+        self.assertIn("proxy_cache off;", mapping)
+
     def test_all_clips_skip_the_open_file_cache(self):
         # Both in-place rewrites and replacements must be visible (#25264).
         self.assertIn("open_file_cache max=", self.nginx)
