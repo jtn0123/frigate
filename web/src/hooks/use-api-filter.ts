@@ -46,7 +46,8 @@ export default function useApiFilter<
 }
 
 export function useApiFilterArgs<F extends FilterType>(
-  arrayKeys: string[],
+  arrayKeys: readonly string[],
+  stringKeys?: readonly string[],
 ): useApiFilterReturn<F> {
   const [rawParams, setRawParams] = useSearchParams();
 
@@ -68,6 +69,9 @@ export function useApiFilterArgs<F extends FilterType>(
     rawParams.forEach((value, key) => {
       if (arrayKeySet.has(key)) {
         filter[key] = value.includes(",") ? value.split(",") : [value];
+      } else if (stringKeys?.includes(key)) {
+        // A time range or free-text query may contain commas or look numeric.
+        filter[key] = value;
       } else {
         const isValidNumber = /^-?\d+(\.\d+)?(?!.)/.test(value);
         const isValidEventID = /^\d+\.\d+-[a-zA-Z0-9]+$/.test(value);
@@ -90,7 +94,7 @@ export function useApiFilterArgs<F extends FilterType>(
     });
 
     return filter as F;
-  }, [rawParams, arrayKeys]);
+  }, [rawParams, arrayKeys, stringKeys]);
 
   const searchParams = useMemo(() => {
     if (filter == undefined || Object.keys(filter).length == 0) {

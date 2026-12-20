@@ -157,7 +157,15 @@ test.describe("Rail search @high", () => {
     await search.fill("red car");
     await expect(search).toHaveValue("red car");
     await frigateApp.page.getByTestId("footage-see-all").click();
-    await expect(frigateApp.page).toHaveURL(/\/explore\?query=red\+car/);
+    // Explore preserves the original link, including its encoding of spaces.
+    await expect(frigateApp.page).toHaveURL(
+      (url) =>
+        url.pathname === "/explore" &&
+        url.searchParams.get("query") === "red car",
+    );
+    await expect(
+      frigateApp.page.locator("#pageRoot input[cmdk-input]"),
+    ).toHaveValue("red car");
   });
 
   test("a completed query requests footage once @mobile", async ({

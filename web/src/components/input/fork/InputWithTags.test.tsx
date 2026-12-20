@@ -331,13 +331,58 @@ describe("InputWithTags suggestion clicks", () => {
     fixture.language = "de";
     const { input } = renderInput();
     type(input, "has_clip:");
-    expect(screen.getAllByText(/button\.yes|button\.no/)).toHaveLength(2);
+    expect(screen.getByText("yes (button.yes)")).toBeInTheDocument();
+    expect(screen.getByText("no (button.no)")).toBeInTheDocument();
     type(input, "search_type:");
     expect(
       screen.getByText(/filter\.searchType\.thumbnail/),
     ).toBeInTheDocument();
     type(input, "time_range:");
     expect(screen.getByText(/15:00 - 16:00/)).toBeInTheDocument();
+  });
+
+  it("formats raw score, date and 12-hour suggestions before applying them", () => {
+    fixture.language = "de";
+    fixture.is24Hour = false;
+    const { input } = renderInput({
+      allSuggestions: {
+        ...allSuggestions,
+        min_score: ["50"],
+        after: ["01022024"],
+        time_range: ["3:00PM-4:00PM"],
+      },
+    });
+    type(input, "min_score:");
+    expect(screen.getByText("50 (50%)")).toBeInTheDocument();
+    type(input, "after:");
+    const date = new Date(convertLocalDateToTimestamp("01022024"));
+    expect(
+      screen.getByText(`01022024 (${date.toLocaleDateString()})`),
+    ).toBeInTheDocument();
+    type(input, "time_range:3:00");
+    expect(
+      screen.getByText("3:00PM-4:00PM (3:00PM - 4:00PM)"),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps filter suggestions separate from saved search names", () => {
+    fixture.history = [{ name: "front_door", search: "cars", filter: {} }];
+    const { input } = renderInput();
+    type(input, "cameras:");
+    expect(screen.getByText("camera-name:front_door")).toBeInTheDocument();
+  });
+
+  it("keeps no active and allows editing an existing yes filter", () => {
+    const { input, props } = renderInput({
+      filters: { has_clip: 0, has_snapshot: 1, is_submitted: 1 },
+    });
+    expect(screen.queryByText("has_clip")).toBeNull();
+    type(input, "has_snapshot:");
+    fireEvent.click(screen.getByText("no"));
+    expect(props.setFilters).toHaveBeenCalledWith({
+      has_clip: 0,
+      has_snapshot: 0,
+    });
   });
 
   it("falls back to general suggestions for unknown filter types", () => {
@@ -391,11 +436,32 @@ describe("InputWithTags typed filters", () => {
     expect(input).toHaveValue("red car");
   });
 
+  it("preserves draft text after the applied tag returns from the URL", () => {
+    const { props, input, rerender } = renderInput();
+    type(input, "red car labels:person ");
+    rerender(
+      <TooltipProvider>
+        <InputWithTags {...props} filters={{ labels: ["person"] }} />
+      </TooltipProvider>,
+    );
+    expect(input).toHaveValue("red car");
+  });
+
+  it("removes punctuation in typed filter values literally", () => {
+    const { input, props } = renderInput({
+      allSuggestions: { ...allSuggestions, sub_labels: ["[guest"] },
+    });
+    type(input, "red car sub_labels:[guest ");
+    expect(input).toHaveValue("red car");
+    expect(props.setFilters).toHaveBeenCalledWith({ sub_labels: ["[guest"] });
+  });
+
   it("adds to existing array filters without duplicates", () => {
     const { props, input } = renderInput({
       filters: { labels: ["bark"], search_type: ["thumbnail"] },
     });
     type(input, "labels:person ");
+    expect(props.filters).toMatchObject({ labels: ["bark"] });
     expect(props.setFilters).toHaveBeenLastCalledWith({
       labels: ["bark", "person"],
       search_type: ["thumbnail"],
@@ -539,8 +605,21 @@ describe("InputWithTags active filters", () => {
       "trackedObjectId: abc",
     );
     expect(chip("Remove sort:date_asc filter")).toHaveTextContent(
-      "filter.label.sort: date asc",
+      "sort.label: date asc",
     );
+  });
+
+  it("keeps scalar queries out of chips and cameras named similarity visible", () => {
+    renderInput({
+      filters: { query: "0", cameras: ["similarity"] },
+      search: "0",
+    });
+    expect(
+      screen.queryByRole("button", { name: "Remove query:0 filter" }),
+    ).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Remove cameras:similarity filter" }),
+    ).toBeInTheDocument();
   });
 
   it("shows 12 hour time ranges and imperial speed units", () => {
@@ -629,6 +708,15 @@ describe("InputWithTags active filters", () => {
     expect(props.setFilters).toHaveBeenCalledWith({});
   });
 
+  it("clears an unfinished tag when the submitted search is already empty", () => {
+    const { input, props } = renderInput({ filters: { has_clip: 1 } });
+    type(input, "cameras:");
+    fireEvent.click(screen.getByRole("button", { name: "button.clear" }));
+    expect(props.setFilters).toHaveBeenCalledWith({});
+    expect(input).toHaveValue("");
+    expect(screen.getByText("filter.header.noFilters")).toBeInTheDocument();
+  });
+
   it("clears the search, filters and focus from the clear icon", () => {
     const { container, props, input } = renderInput({
       search: "car",
@@ -637,7 +725,8 @@ describe("InputWithTags active filters", () => {
     expect(input).toHaveValue("car");
     fireEvent.click(tooltipIcon(container, 0));
     expect(props.setInputFocused).toHaveBeenCalledWith(false);
-    expect(props.setSearch).toHaveBeenCalledWith("");
+    expect(props.setFilters).toHaveBeenCalledTimes(1);
+    expect(props.setSearch).not.toHaveBeenCalled();
     expect(props.setFilters).toHaveBeenCalledWith({});
     expect(input).toHaveValue("");
   });
@@ -660,7 +749,7 @@ describe("InputWithTags saved searches", () => {
     const dialog = screen.getByRole("dialog");
     fireEvent.change(
       within(dialog).getByPlaceholderText("search.saveSearch.placeholder"),
-      { target: { value: "night" } },
+      { target: { value: " night " } },
     );
     expect(
       within(dialog).getByText(
@@ -706,17 +795,12 @@ describe("InputWithTags saved searches", () => {
 
   it("does not save before persistence has loaded", () => {
     fixture.loaded = false;
-    const { container } = renderInput({ search: "trucks" });
-    fireEvent.click(tooltipIcon(container, 1));
-    fireEvent.change(
-      screen.getByPlaceholderText("search.saveSearch.placeholder"),
-      { target: { value: "x" } },
-    );
-    fireEvent.click(
-      screen.getByRole("button", {
-        name: "search.saveSearch.button.save.label",
-      }),
-    );
+    renderInput({ search: "trucks" });
+    const save = screen.getByRole("button", { name: "button.save" });
+    expect(save).toBeDisabled();
+    fireEvent.click(save);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(fixture.toastSuccess).not.toHaveBeenCalled();
     expect(fixture.setHistory).not.toHaveBeenCalled();
   });
 
@@ -726,8 +810,12 @@ describe("InputWithTags saved searches", () => {
     expect(screen.getByText("savedSearches")).toBeInTheDocument();
     expect(screen.getAllByText("night")).toHaveLength(1);
     fireEvent.click(screen.getByText("night"));
-    expect(props.setFilters).toHaveBeenCalledWith({ cameras: ["front_door"] });
-    expect(props.setSearch).toHaveBeenCalledWith("cars");
+    expect(props.setFilters).toHaveBeenCalledWith({
+      cameras: ["front_door"],
+      query: "cars",
+    });
+    expect(props.setFilters).toHaveBeenCalledTimes(1);
+    expect(props.setSearch).not.toHaveBeenCalled();
   });
 
   it("deletes a saved search after confirmation", () => {

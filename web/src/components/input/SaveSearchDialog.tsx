@@ -48,7 +48,7 @@ export function SaveSearchDialog({
   };
 
   const overwrite = useMemo(
-    () => existingNames.includes(searchName),
+    () => existingNames.includes(searchName.trim()),
     [existingNames, searchName],
   );
 
@@ -74,7 +74,9 @@ export function SaveSearchDialog({
         />
         {overwrite && (
           <div className="ml-1 text-sm text-danger">
-            {t("search.saveSearch.overwrite", { searchName })}
+            {t("search.saveSearch.overwrite", {
+              searchName: searchName.trim(),
+            })}
           </div>
         )}
         <DialogFooter>
@@ -86,6 +88,7 @@ export function SaveSearchDialog({
           </Button>
           <Button
             onClick={handleSave}
+            disabled={!searchName.trim()}
             variant="select"
             aria-label={t("search.saveSearch.button.save.label")}
           >

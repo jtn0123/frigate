@@ -6,14 +6,14 @@ import {
 } from "@/api/ws";
 import ActivityIndicator from "@/components/indicators/activity-indicator";
 import AnimatedCircularProgressBar from "@/components/ui/circular-progress-bar";
-import { useApiFilterArgs } from "@/hooks/use-api-filter";
+import { useExploreSearch } from "@/hooks/fork/use-explore-search";
 import { useTimezone } from "@/hooks/use-date-utils";
 import { useUserPersistence } from "@/hooks/use-user-persistence";
-import { SearchFilter, SearchQuery, SearchResult } from "@/types/search";
+import { SearchQuery, SearchResult } from "@/types/search";
 import { ModelState } from "@/types/ws";
 import { formatSecondsToDuration } from "@/utils/dateUtil";
 import SearchView from "@/views/search/SearchView";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import { isMobileOnly } from "react-device-detect";
 import { useTranslation } from "react-i18next";
 import { LuCheck, LuExternalLink, LuX } from "react-icons/lu";
@@ -28,16 +28,6 @@ import { JINA_EMBEDDING_MODELS } from "@/lib/const";
 import { useDateLocale } from "@/hooks/use-date-locale";
 
 const API_LIMIT = 25;
-
-// always parse these as string arrays
-const SEARCH_FILTER_ARRAY_KEYS = [
-  "cameras",
-  "labels",
-  "sub_labels",
-  "attributes",
-  "recognized_license_plate",
-  "zones",
-];
 
 export default function Explore() {
   // search field handler
@@ -73,37 +63,14 @@ export default function Explore() {
 
   const timezone = useTimezone(config);
 
-  const [search, setSearch] = useState("");
-
-  const [searchFilter, setSearchFilter, searchSearchParams] =
-    useApiFilterArgs<SearchFilter>(SEARCH_FILTER_ARRAY_KEYS);
-
-  const searchTerm = useMemo(
-    () => searchSearchParams?.["query"] || "",
-    [searchSearchParams],
-  );
-
-  const similaritySearch = useMemo(
-    () => searchSearchParams["search_type"] == "similarity",
-    [searchSearchParams],
-  );
-
-  useEffect(() => {
-    if (!searchTerm && !search) {
-      return;
-    }
-
-    // switch back to normal search when query is entered
-    setSearchFilter({
-      ...searchFilter,
-      search_type:
-        similaritySearch && search ? undefined : searchFilter?.search_type,
-      event_id: similaritySearch && search ? undefined : searchFilter?.event_id,
-      query: search.length > 0 ? search : undefined,
-    });
-    // only update when search is updated
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [search]);
+  const {
+    searchFilter,
+    setSearchFilter,
+    searchSearchParams,
+    searchTerm,
+    setSearch,
+    similaritySearch,
+  } = useExploreSearch();
 
   const searchQuery: SearchQuery = useMemo(() => {
     // no search parameters
@@ -154,10 +121,6 @@ export default function Explore() {
     }
 
     // parameters and search term
-    if (!similaritySearch) {
-      setSearch(searchTerm);
-    }
-
     return [
       "events/search",
       {
@@ -537,7 +500,7 @@ export default function Explore() {
         </div>
       ) : (
         <SearchView
-          search={search}
+          search={searchTerm}
           searchTerm={searchTerm}
           searchFilter={searchFilter}
           searchResults={searchResults}

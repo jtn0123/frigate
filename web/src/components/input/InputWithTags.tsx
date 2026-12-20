@@ -125,7 +125,8 @@ export default function InputWithTags({
   const [currentFilterType, setCurrentFilterType] = useState<FilterType | null>(
     null,
   );
-  const [isSimilaritySearch, setIsSimilaritySearch] = useState(false);
+  const isSimilaritySearch =
+    filters.search_type?.includes("similarity") ?? false;
   const inputRef = useRef<HTMLInputElement>(null);
   const commandRef = useRef<HTMLDivElement>(null);
 
@@ -166,12 +167,16 @@ export default function InputWithTags({
           (entry) => entry.name === name,
         );
         if (savedSearchEntry) {
-          setFilters(savedSearchEntry.filter!);
-          setSearch(savedSearchEntry.search);
+          const { filter, search } = savedSearchEntry;
+          setCurrentFilterType(null);
+          setInputValue(
+            filter?.search_type?.includes("similarity") ? "" : search,
+          );
+          setFilters({ ...filter, query: search || undefined });
         }
       }
     },
-    [searchHistory, searchHistoryLoaded, setFilters, setSearch],
+    [searchHistory, searchHistoryLoaded, setFilters],
   );
 
   const handleDeleteSearch = useCallback((name: string) => {
@@ -194,7 +199,6 @@ export default function InputWithTags({
   const { suggestions, updateSuggestions } = useSuggestions(
     filters,
     allSuggestions,
-    searchHistory,
   );
 
   const resetSuggestions = useCallback(
@@ -379,14 +383,15 @@ export default function InputWithTags({
                 value as SearchSource,
               )
             ) {
-              (newFilters.search_type as SearchSource[]).push(
+              newFilters.search_type = [
+                ...newFilters.search_type,
                 value as SearchSource,
-              );
+              ];
             }
             break;
           case "has_snapshot":
-            if (!newFilters.has_snapshot) newFilters.has_snapshot = undefined;
             newFilters.has_snapshot = value == "yes" ? 1 : 0;
+            if (!newFilters.has_snapshot) delete newFilters.is_submitted;
             break;
           case "is_submitted":
             if (!newFilters.is_submitted) newFilters.is_submitted = undefined;
@@ -407,14 +412,22 @@ export default function InputWithTags({
             newFilters[type] ??= [];
             if (Array.isArray(newFilters[type])) {
               if (!(newFilters[type] as string[]).includes(value)) {
-                (newFilters[type] as string[]).push(value);
+                newFilters[type] = [...newFilters[type], value];
               }
             }
             break;
         }
 
         setFilters(newFilters);
-        setInputValue((prev) => prev.replace(`${type}:${value}`, "").trim());
+        // Remove only the token being edited. Its value may contain punctuation
+        // or have been normalized before reaching this point.
+        setInputValue((prev) =>
+          prev
+            .slice(0, prev.lastIndexOf(type + ":"))
+            .trim()
+            .replace(/,$/, "")
+            .trim(),
+        );
         setCurrentFilterType(null);
       }
     },
@@ -426,6 +439,11 @@ export default function InputWithTags({
     filterValues: number | string,
   ): string {
     if (filterType === "before" || filterType === "after") {
+      if (typeof filterValues === "string") {
+        return new Date(
+          convertLocalDateToTimestamp(filterValues),
+        ).toLocaleDateString();
+      }
       return new Date(
         (filterType === "before"
           ? (filterValues as number) + 1
@@ -435,11 +453,18 @@ export default function InputWithTags({
       const [startTime, endTime] = (filterValues as string)
         .replace("-", ",")
         .split(",");
+      if (!endTime) return String(filterValues);
+      if (/AM|PM/i.test(startTime)) return `${startTime} - ${endTime}`;
       return `${is24Hour ? startTime : convertTo12Hour(startTime)} - ${
         is24Hour ? endTime : convertTo12Hour(endTime)
       }`;
     } else if (filterType === "min_score" || filterType === "max_score") {
-      return Math.round(Number(filterValues) * 100).toString() + "%";
+      // Suggestions already use percentages. Applied scores are fractions.
+      const percentage =
+        typeof filterValues === "number"
+          ? Math.round(filterValues * 100)
+          : filterValues;
+      return `${percentage}%`;
     } else if (filterType === "min_speed" || filterType === "max_speed") {
       return (
         filterValues +
@@ -453,7 +478,7 @@ export default function InputWithTags({
       filterType === "has_snapshot" ||
       filterType === "is_submitted"
     ) {
-      return filterValues
+      return filterValues === 1 || filterValues === "yes"
         ? t("button.yes", { ns: "common" })
         : t("button.no", { ns: "common" });
     } else if (filterType === "labels") {
@@ -499,16 +524,6 @@ export default function InputWithTags({
                 .join(",")
             : trimmedValue,
         );
-        setInputValue((prev) => {
-          const regex = new RegExp(
-            `${filterType}:${filterValue.trim()}[,\\s]*`,
-          );
-          const newValue = prev.replace(regex, "").trim();
-          return newValue.endsWith(",")
-            ? newValue.slice(0, -1).trim()
-            : newValue;
-        });
-        setCurrentFilterType(null);
       }
     },
     [allSuggestions, createFilter, resolvedTimeFormat],
@@ -535,10 +550,10 @@ export default function InputWithTags({
         ];
 
         // Check if filter type is valid
-        if (filterType in allSuggestions) {
+        if (Object.hasOwn(allSuggestions, filterType)) {
           setCurrentFilterType(filterType);
 
-          updateSuggestions(filterValue, filterType);
+          updateSuggestions(value, filterType);
 
           // Check if the last character is a space or comma
           if (isLastCharSpaceOrComma) {
@@ -562,12 +577,9 @@ export default function InputWithTags({
     setInputFocused(false);
     setInputValue("");
     resetSuggestions("");
-    setSearch("");
     inputRef?.current?.blur();
     setFilters({});
-    setCurrentFilterType(null);
-    setIsSimilaritySearch(false);
-  }, [setFilters, resetSuggestions, setSearch, setInputFocused]);
+  }, [setFilters, resetSuggestions, setInputFocused]);
 
   const handleClearSimilarity = useCallback(() => {
     const newFilters = { ...filters };
@@ -602,11 +614,7 @@ export default function InputWithTags({
             .join(",");
         }
         createFilter(currentFilterType, suggestion);
-        setInputValue((prev) => {
-          const regex = new RegExp(`${currentFilterType}:[^\\s,]*`, "g");
-          return prev.replace(regex, "").trim();
-        });
-      } else if (suggestion in allSuggestions) {
+      } else if (Object.hasOwn(allSuggestions, suggestion)) {
         // Set the suggestion as a new filter type
         setCurrentFilterType(suggestion as FilterType);
         setInputValue((prev) => {
@@ -674,14 +682,10 @@ export default function InputWithTags({
   }, [currentFilterType, inputValue, updateSuggestions]);
 
   useEffect(() => {
-    if (filters?.search_type?.includes("similarity")) {
-      setIsSimilaritySearch(true);
-      setInputValue("");
-    } else {
-      setIsSimilaritySearch(false);
-      setInputValue(search || "");
-    }
-  }, [filters, search]);
+    // Applying a tag must preserve any unsubmitted search words.
+    setInputValue(isSimilaritySearch ? "" : search);
+    setCurrentFilterType(null);
+  }, [isSimilaritySearch, search]);
 
   return (
     <>
@@ -704,11 +708,11 @@ export default function InputWithTags({
           <div className="absolute right-3 top-0 flex h-full flex-row items-center justify-center gap-5">
             {(search || Object.keys(filters).length > 0) && (
               <Tooltip>
-                <TooltipTrigger>
-                  <LuX
-                    className="size-4 cursor-pointer text-secondary-foreground"
-                    onClick={handleClearInput}
-                  />
+                <TooltipTrigger
+                  aria-label={t("button.clear")}
+                  onClick={handleClearInput}
+                >
+                  <LuX className="size-4 cursor-pointer text-secondary-foreground" />
                 </TooltipTrigger>
                 <TooltipPortal>
                   <TooltipContent>{t("button.clear")}</TooltipContent>
@@ -718,11 +722,12 @@ export default function InputWithTags({
 
             {(search || Object.keys(filters).length > 0) && (
               <Tooltip>
-                <TooltipTrigger>
-                  <LuStar
-                    className="size-4 cursor-pointer text-secondary-foreground"
-                    onClick={handleSetSearchHistory}
-                  />
+                <TooltipTrigger
+                  aria-label={t("button.save")}
+                  disabled={!searchHistoryLoaded}
+                  onClick={handleSetSearchHistory}
+                >
+                  <LuStar className="size-4 cursor-pointer text-secondary-foreground" />
                 </TooltipTrigger>
                 <TooltipPortal>
                   <TooltipContent>{t("button.save")}</TooltipContent>
@@ -788,8 +793,8 @@ export default function InputWithTags({
                   <p className="text-sm text-muted-foreground">
                     {t("filter.tips.desc.exampleLabel")}{" "}
                     <code className="text-primary">
-                      cameras:front_door label:person before:01012024
-                      time_range:3:00PM-4:00PM
+                      cameras:front_door labels:person time_range:
+                      {is24Hour ? "15:00-16:00" : "3:00PM-4:00PM"}
                     </code>
                   </p>
                 </div>
@@ -855,7 +860,12 @@ export default function InputWithTags({
                   Array.isArray(filterValues)
                     ? filterValues
                         .filter(() => filterType !== "query")
-                        .filter(() => !filterValues.includes("similarity"))
+                        .filter(
+                          () =>
+                            !(
+                              filterType === "search_type" && isSimilaritySearch
+                            ),
+                        )
                         .map((value, index) => (
                           <span
                             key={`${filterType}-${index}`}
@@ -882,18 +892,21 @@ export default function InputWithTags({
                             </button>
                           </span>
                         ))
-                    : !(filterType == "event_id" && isSimilaritySearch) && (
+                    : filterType !== "query" &&
+                      !(filterType == "event_id" && isSimilaritySearch) && (
                         <span
                           key={filterType}
                           className="inline-flex items-center whitespace-nowrap rounded-full bg-green-100 px-2 py-0.5 text-sm text-green-800 smart-capitalize"
                         >
                           {filterType === "event_id"
                             ? t("trackedObjectId")
-                            : filterType === "is_submitted"
-                              ? t("features.submittedToFrigatePlus.label", {
-                                  ns: "components/filter",
-                                })
-                              : t("filter.label." + filterType)}
+                            : filterType === "sort"
+                              ? t("sort.label", { ns: "components/filter" })
+                              : filterType === "is_submitted"
+                                ? t("features.submittedToFrigatePlus.label", {
+                                    ns: "components/filter",
+                                  })
+                                : t("filter.label." + filterType)}
                           : {formatFilterValues(filterType, filterValues)}
                           <button
                             onClick={() =>
@@ -929,6 +942,7 @@ export default function InputWithTags({
                     <Tooltip>
                       <TooltipTrigger asChild>
                         <button
+                          aria-label={t("button.delete")}
                           onClick={(e) => {
                             e.stopPropagation();
                             handleDeleteSearch(suggestion.name);
@@ -953,51 +967,46 @@ export default function InputWithTags({
                 : t("filter.header.noFilters")
             }
           >
-            {filterSuggestions(suggestions)
-              .filter(
-                (item) =>
-                  !searchHistory?.some((history) => history.name === item),
-              )
-              .map((suggestion, index) => (
-                <CommandItem
-                  key={index + (searchHistory?.length ?? 0)}
-                  className="cursor-pointer"
-                  onSelect={() => handleSuggestionClick(suggestion)}
-                >
-                  {i18n.language === "en" ? (
-                    currentFilterType && currentFilterType === "cameras" ? (
-                      <>
-                        {suggestion} {" ("}{" "}
-                        <CameraNameLabel camera={suggestion} />
-                        {")"}
-                      </>
-                    ) : currentFilterType === "zones" ? (
-                      <>
-                        {suggestion} {" ("} <ZoneNameLabel zone={suggestion} />
-                        {")"}
-                      </>
-                    ) : (
-                      suggestion
-                    )
-                  ) : (
+            {filterSuggestions(suggestions).map((suggestion, index) => (
+              <CommandItem
+                key={index + (searchHistory?.length ?? 0)}
+                className="cursor-pointer"
+                onSelect={() => handleSuggestionClick(suggestion)}
+              >
+                {i18n.language === "en" ? (
+                  currentFilterType && currentFilterType === "cameras" ? (
                     <>
-                      {suggestion} {" ("}
-                      {currentFilterType ? (
-                        currentFilterType === "cameras" ? (
-                          <CameraNameLabel camera={suggestion} />
-                        ) : currentFilterType === "zones" ? (
-                          <ZoneNameLabel zone={suggestion} />
-                        ) : (
-                          formatFilterValues(currentFilterType, suggestion)
-                        )
-                      ) : (
-                        t("filter.label." + suggestion)
-                      )}
+                      {suggestion} {" ("}{" "}
+                      <CameraNameLabel camera={suggestion} />
                       {")"}
                     </>
-                  )}
-                </CommandItem>
-              ))}
+                  ) : currentFilterType === "zones" ? (
+                    <>
+                      {suggestion} {" ("} <ZoneNameLabel zone={suggestion} />
+                      {")"}
+                    </>
+                  ) : (
+                    suggestion
+                  )
+                ) : (
+                  <>
+                    {suggestion} {" ("}
+                    {currentFilterType ? (
+                      currentFilterType === "cameras" ? (
+                        <CameraNameLabel camera={suggestion} />
+                      ) : currentFilterType === "zones" ? (
+                        <ZoneNameLabel zone={suggestion} />
+                      ) : (
+                        formatFilterValues(currentFilterType, suggestion)
+                      )
+                    ) : (
+                      t("filter.label." + suggestion)
+                    )}
+                    {")"}
+                  </>
+                )}
+              </CommandItem>
+            ))}
           </CommandGroup>
         </CommandList>
       </Command>
