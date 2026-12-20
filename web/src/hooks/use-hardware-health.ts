@@ -6,7 +6,7 @@ import type {
   HwaccelRecommendation,
 } from "@/types/hardware";
 import type { FrigateConfig } from "@/types/frigateConfig";
-import { useAutoFrigateStats } from "@/hooks/use-stats";
+import { useAutoFrigateStatsState } from "@/hooks/use-stats";
 import {
   cameraConnectionCells,
   detectionRows,
@@ -28,9 +28,15 @@ export function useHardwareHealth() {
     "hardware/hwaccel",
     { revalidateOnFocus: false },
   );
-  const stats = useAutoFrigateStats();
+  const { stats, pending } = useAutoFrigateStatsState();
   const rows = useMemo(() => {
-    if (!config) {
+    // A pending probe must not be mistaken for missing hardware (#25260).
+    if (
+      !config ||
+      pending ||
+      (hardware === undefined && !probeError) ||
+      (hwaccel === undefined && !hwaccelError)
+    ) {
       return undefined;
     }
 
@@ -61,7 +67,7 @@ export function useHardwareHealth() {
       }),
       cameras: cameraConnectionCells(config, stats),
     };
-  }, [config, hardware, probeError, hwaccel, hwaccelError, stats, t]);
+  }, [config, hardware, probeError, hwaccel, hwaccelError, stats, pending, t]);
 
   return { rows, statsLoaded: !!stats };
 }

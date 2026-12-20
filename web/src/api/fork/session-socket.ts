@@ -22,13 +22,12 @@ import {
   setRedirectingToLogin,
 } from "@/api/auth-redirect";
 import { isForkEnabled } from "@/fork/flags";
+import { getNotificationRegistration } from "./notification-worker";
 
 /** The close code the server sends when the session ended. */
 export const SESSION_ENDED_CLOSE_CODE = 4401;
 /** Long enough for a password change's new cookie to arrive first. */
 export const SESSION_CHECK_DELAY_MS = 1000;
-// the worker the notification settings register for push
-const NOTIFICATION_SERVICE_WORKER = "/notifications-worker.js";
 
 function goTo(url: string) {
   window.location.href = url;
@@ -61,9 +60,7 @@ export async function linkPushSubscription(): Promise<void> {
   }
 
   try {
-    const registration = await navigator.serviceWorker.getRegistration(
-      NOTIFICATION_SERVICE_WORKER,
-    );
+    const registration = await getNotificationRegistration();
     const subscription = await registration?.pushManager.getSubscription();
 
     if (subscription) {

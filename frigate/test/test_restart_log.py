@@ -289,7 +289,7 @@ class TestWatchdogResetHook(unittest.TestCase):
         history: list[dict] = []
         return SimpleNamespace(
             config=SimpleNamespace(name="back"),
-            detect_process_records_sub=False,
+            detect_process_record_streams=[],
             logger=logger,
             logpipe=FakeLogPipe(lines),
             restart_log=RestartLog("back", logger, history),

@@ -85,9 +85,10 @@ def watchdog(steps, stale_age=1000):
         _hwaccel_fallback_expired=MagicMock(return_value=False),  # fork (B5)
         reset_capture_thread=MagicMock(),
         was_enabled=True,
+        was_record_enabled=True,
         was_record_enabled_in_config=True,
         was_record_sub_enabled=False,
-        detect_process_records_sub=False,
+        detect_process_record_streams=[],
         hwaccel_fallback=MagicMock(),
         _publish_hwaccel_fallback=MagicMock(),
         logpipe=MagicMock(),
@@ -118,6 +119,7 @@ def watchdog(steps, stale_age=1000):
         record_stale_threshold={"main": 150, "sub": 150},
         record_enable_time=None,
         stream_grace_until={},
+        stream_watch_start={},
         latest_valid_segment_time=defaultdict(float, main=stale_time),
         latest_invalid_segment_time=defaultdict(float),
         latest_cache_segment_time=defaultdict(float, main=stale_time),
@@ -134,6 +136,7 @@ def watchdog(steps, stale_age=1000):
         "_check_detect_process",
         "_no_frames_received",
         "_check_record_processes",
+        "_check_shared_record_streams",
         "_stream_staleness",
         "_grant_restart_grace",
         "_reset_segment_times",
@@ -229,6 +232,43 @@ class TestRecordRestartThrash(unittest.TestCase):
         CameraWatchdog.run(dog)
 
         self.start_ffmpeg.assert_not_called()
+
+    def test_shared_main_restarts_when_only_recording_stalls(self):
+        dog = watchdog([95, 1])
+        dog.ffmpeg_other_processes = []
+        dog.detect_process_record_streams = ["main"]
+        dog._last_detect_status = "online"
+        dog._no_frames_received = MagicMock(return_value=False)
+
+        CameraWatchdog.run(dog)
+
+        dog.reset_capture_thread.assert_called_once_with(
+            cause="No new recording segments were created"
+        )
+        dog._send_record_status.assert_called_once_with(
+            "main", "offline", START.timestamp() + 95
+        )
+
+    def test_record_toggle_grants_grace_before_checking_shared_main(self):
+        dog = watchdog([95, 1])
+        dog.ffmpeg_other_processes = []
+        dog.detect_process_record_streams = ["main"]
+        dog._last_detect_status = "online"
+        dog._no_frames_received = MagicMock(return_value=False)
+        states = iter([False, True])
+
+        def toggle_recording():
+            dog.config.record.enabled = next(states)
+            return {}
+
+        dog._check_config_updates.side_effect = toggle_recording
+
+        CameraWatchdog.run(dog)
+
+        dog.reset_capture_thread.assert_not_called()
+        dog._send_record_status.assert_called_once_with(
+            "main", "online", START.timestamp() + 96
+        )
 
 
 if __name__ == "__main__":

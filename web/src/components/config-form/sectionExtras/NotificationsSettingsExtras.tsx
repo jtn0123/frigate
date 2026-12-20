@@ -63,7 +63,10 @@ import { sanitizeSectionData } from "@/utils/configUtil";
 import { isReplayCamera } from "@/utils/cameraUtil";
 import type { SectionRendererProps } from "./registry";
 
-const NOTIFICATION_SERVICE_WORKER = "/notifications-worker.js";
+import {
+  getNotificationRegistration,
+  NOTIFICATION_SERVICE_WORKER,
+} from "@/api/fork/notification-worker";
 import {
   SettingsGroupCard,
   SPLIT_ROW_CLASS_NAME,
@@ -129,8 +132,7 @@ export default function NotificationsSettingsExtras({
     if (!("Notification" in window) || !window.isSecureContext) {
       return;
     }
-    navigator.serviceWorker
-      .getRegistration(NOTIFICATION_SERVICE_WORKER)
+    getNotificationRegistration()
       .then((worker) => {
         if (worker) {
           // Trigger a check for an updated service worker script

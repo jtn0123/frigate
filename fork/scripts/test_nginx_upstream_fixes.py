@@ -80,14 +80,28 @@ class TestNginxUpstreamFixes(unittest.TestCase):
         self.assertIn("$go2rtc_stream_proxy", auth)
         self.assertIn("uninitialized_variable_warn off;", auth)
 
-    def test_review_thumbnails_skip_the_open_file_cache(self):
-        # review thumbnails are rewritten in place, and a cached file size
-        # served them truncated or aborted mid-transfer (upstream #24727)
+    def test_all_clips_skip_the_open_file_cache(self):
+        # Both in-place rewrites and replacements must be visible (#25264).
         self.assertIn("open_file_cache max=", self.nginx)
         clips = block(self.nginx, "location /clips/ {")
         self.assertIn("include auth_request.conf;", clips)
-        review = block(clips, "location /clips/review/ {")
-        self.assertIn("open_file_cache off;", review)
+        self.assertIn("open_file_cache off;", _strip_nested_locations(clips))
+
+    def test_gzip_types_are_inherited_and_logs_bypass_caching(self):
+        # A server-level gzip_types list replaces the http list (#25243).
+        types = re.findall(r"^\s*gzip_types\s+([^;]+);", self.nginx, re.MULTILINE)
+        self.assertEqual(len(types), 1)
+        for mime in ("application/json", "text/css", "application/vnd.apple.mpegurl"):
+            self.assertIn(mime, types[0].split())
+        self.assertIn("gzip_proxied any;", self.nginx)
+        logs = block(self.nginx, "location /api/logs/ {")
+        for directive in (
+            "include auth_request.conf;",
+            "proxy_cache off;",
+            "proxy_pass http://frigate_api/logs/;",
+            'add_header Cache-Control "no-store";',
+        ):
+            self.assertIn(directive, logs)
 
     def _upgrade_regex(self) -> re.Pattern[str]:
         upgrade_map = block(

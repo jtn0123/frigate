@@ -507,7 +507,7 @@ export function useFrigateReviews(): FrigateReview {
   );
 }
 
-export function useFrigateStats(): FrigateStats {
+export function useFrigateStats(): FrigateStats | undefined {
   const {
     value: { payload },
   } = useWs("stats", "");

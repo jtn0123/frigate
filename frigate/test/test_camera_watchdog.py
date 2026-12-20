@@ -17,7 +17,9 @@ from frigate.video.ffmpeg import (
 
 
 def build_watchdog(
-    sub_enabled: bool = True, output_args: dict | None = None
+    sub_enabled: bool = True,
+    output_args: dict | None = None,
+    inputs: list[dict] | None = None,
 ) -> CameraWatchdog:
     config = FrigateConfig(
         **{
@@ -26,7 +28,8 @@ def build_watchdog(
                 "front_door": {
                     "ffmpeg": {
                         "output_args": output_args or {},
-                        "inputs": [
+                        "inputs": inputs
+                        or [
                             {
                                 "path": "rtsp://10.0.0.1:554/video",
                                 "roles": ["record"],
@@ -232,7 +235,7 @@ class TestCameraWatchdogStreamHealth(unittest.TestCase):
 
     def test_detect_reset_grants_the_shared_sub_stream_grace(self):
         watchdog = self._build_watchdog()
-        watchdog.detect_process_records_sub = True
+        watchdog.detect_process_record_streams = [STREAM_TYPE_SUB]
         watchdog.ffmpeg_detect_process = MagicMock()
         watchdog.capture_thread = MagicMock()
         watchdog.capture_thread.is_alive.return_value = False
@@ -257,16 +260,16 @@ class TestCameraWatchdogStreamHealth(unittest.TestCase):
         """B42 (upstream #24544): the sub stream recorded by the detect
         process reports offline with detect, not once its segments go stale."""
         watchdog = self._build_watchdog()
-        watchdog.detect_process_records_sub = True
+        watchdog.detect_process_record_streams = [STREAM_TYPE_SUB]
         watchdog.reset_capture_thread = MagicMock()
         now = datetime.now().astimezone(UTC)
         watchdog.latest_cache_segment_time[STREAM_TYPE_SUB] = now.timestamp()
         watchdog.latest_valid_segment_time[STREAM_TYPE_SUB] = now.timestamp()
 
         watchdog._send_detect_status("online", 100.0)
-        assert watchdog._check_shared_sub_stream(100.0, True) is False
+        assert watchdog._check_shared_record_streams(100.0, True) is False
         watchdog._send_detect_status("offline", 101.0)
-        assert watchdog._check_shared_sub_stream(101.0, True) is False
+        assert watchdog._check_shared_record_streams(101.0, True) is False
 
         watchdog.requestor.send_data.assert_any_call(
             "front_door/status/record_sub", "online"
@@ -279,18 +282,20 @@ class TestCameraWatchdogStreamHealth(unittest.TestCase):
 
     def test_stale_shared_sub_restarts_detect_while_detect_is_online(self):
         watchdog = self._build_watchdog()
-        watchdog.detect_process_records_sub = True
+        watchdog.detect_process_record_streams = [STREAM_TYPE_SUB]
         watchdog.reset_capture_thread = MagicMock()
         stale = (datetime.now().astimezone(UTC) - timedelta(hours=1)).timestamp()
         watchdog.latest_cache_segment_time[STREAM_TYPE_SUB] = stale
         watchdog.latest_valid_segment_time[STREAM_TYPE_SUB] = stale
         watchdog._send_detect_status("online", 100.0)
 
-        assert watchdog._check_shared_sub_stream(100.0, False) is False
+        assert watchdog._check_shared_record_streams(100.0, False) is False
         watchdog.reset_capture_thread.assert_not_called()
 
-        assert watchdog._check_shared_sub_stream(100.0, True) is True
-        watchdog.reset_capture_thread.assert_called_once_with()
+        assert watchdog._check_shared_record_streams(100.0, True) is True
+        watchdog.reset_capture_thread.assert_called_once_with(
+            cause="No new recording segments were created"
+        )
         assert watchdog.requestor.send_data.call_args_list[-1].args == (
             "front_door/status/record_sub",
             "offline",
@@ -298,7 +303,7 @@ class TestCameraWatchdogStreamHealth(unittest.TestCase):
 
     def test_detect_reset_leaves_sub_alone_when_not_shared(self):
         watchdog = self._build_watchdog()
-        watchdog.detect_process_records_sub = False
+        watchdog.detect_process_record_streams = []
         watchdog.ffmpeg_detect_process = MagicMock()
         watchdog.capture_thread = MagicMock()
         watchdog.capture_thread.is_alive.return_value = False
@@ -326,6 +331,68 @@ class TestCameraWatchdogStreamHealth(unittest.TestCase):
 
         assert watchdog.record_stale_threshold[STREAM_TYPE_MAIN] == 120
         assert watchdog.record_stale_threshold[STREAM_TYPE_SUB] == 150
+
+
+class TestSharedDetectRecording(unittest.TestCase):
+    """Upstream #25291: watch main recording even on single-input cameras."""
+
+    def test_single_input_detect_tracks_healthy_main_and_grants_restart_grace(self):
+        watchdog = build_watchdog(
+            sub_enabled=False,
+            inputs=[{"path": "rtsp://10.0.0.1/video", "roles": ["detect", "record"]}],
+        )
+        with (
+            patch("frigate.video.ffmpeg.start_or_restart_ffmpeg"),
+            patch("frigate.video.ffmpeg.CameraCaptureRunner"),
+        ):
+            watchdog.start_ffmpeg_detect()
+            self.assertEqual(watchdog.detect_process_record_streams, [STREAM_TYPE_MAIN])
+            now = datetime.now(UTC)
+            watchdog.latest_cache_segment_time[STREAM_TYPE_MAIN] = now.timestamp()
+            watchdog.latest_valid_segment_time[STREAM_TYPE_MAIN] = now.timestamp()
+            self.assertFalse(watchdog._check_shared_record_streams(100.0, True))
+            watchdog.requestor.send_data.assert_any_call(
+                "front_door/status/record", "online"
+            )
+            watchdog.capture_thread.is_alive.return_value = False
+            watchdog.reset_capture_thread(terminate=False)
+            self.assertIn(STREAM_TYPE_MAIN, watchdog.stream_grace_until)
+
+    def test_no_segments_age_independently_and_restart_gets_a_fresh_clock(self):
+        watchdog = build_watchdog()
+        now = datetime.now(UTC)
+        window = timedelta(seconds=watchdog.record_stale_threshold[STREAM_TYPE_MAIN])
+        later = now + window + timedelta(seconds=1)
+        self.assertIsNone(watchdog._stream_staleness(STREAM_TYPE_MAIN, now))
+        self.assertIsNone(watchdog._stream_staleness(STREAM_TYPE_SUB, later))
+        self.assertEqual(
+            watchdog._stream_staleness(STREAM_TYPE_MAIN, later),
+            "No new recording segments were created",
+        )
+        watchdog._grant_restart_grace([STREAM_TYPE_MAIN], later)
+        resumed = watchdog.stream_grace_until[STREAM_TYPE_MAIN]
+        self.assertIsNone(watchdog._stream_staleness(STREAM_TYPE_MAIN, resumed))
+        self.assertIsNotNone(
+            watchdog._stream_staleness(
+                STREAM_TYPE_MAIN, resumed + window + timedelta(seconds=1)
+            )
+        )
+        watchdog._reset_segment_times()
+        self.assertFalse(watchdog.stream_watch_start)
+
+    def test_cache_without_any_valid_segment_goes_stale(self):
+        watchdog = build_watchdog()
+        now = datetime.now(UTC)
+        later = now + timedelta(
+            seconds=watchdog.record_stale_threshold[STREAM_TYPE_MAIN] + 1
+        )
+        watchdog.latest_cache_segment_time[STREAM_TYPE_MAIN] = now.timestamp()
+        self.assertIsNone(watchdog._stream_staleness(STREAM_TYPE_MAIN, now))
+        watchdog.latest_cache_segment_time[STREAM_TYPE_MAIN] = later.timestamp()
+        self.assertEqual(
+            watchdog._stream_staleness(STREAM_TYPE_MAIN, later),
+            "No new valid recording segments were created",
+        )
 
 
 class TestRecordStatusRecovery(unittest.TestCase):

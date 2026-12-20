@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { baseUrl } from "@/api/baseUrl";
 import {
   isRedirectingToLogin,
   setRedirectingToLogin,
@@ -41,8 +42,9 @@ function unauthorized() {
   );
 }
 
-function serviceWorkers(subscription: unknown) {
+function serviceWorkers(subscription: unknown, scope = baseUrl) {
   const getRegistration = vi.fn().mockResolvedValue({
+    scope,
     pushManager: {
       getSubscription: vi
         .fn()
@@ -112,10 +114,18 @@ describe("linkPushSubscription", () => {
 
     await linkPushSubscription();
 
-    expect(getRegistration).toHaveBeenCalledWith("/notifications-worker.js");
+    expect(getRegistration).toHaveBeenCalledWith(
+      `${baseUrl}notifications-worker.js`,
+    );
     expect(mocks.put).toHaveBeenCalledWith("fork/sessions/push", {
       sub: SUBSCRIPTION,
     });
+  });
+
+  it("does not link a subscription from another app scope", async () => {
+    serviceWorkers(SUBSCRIPTION, `${baseUrl}other/`);
+    await linkPushSubscription();
+    expect(mocks.put).not.toHaveBeenCalled();
   });
 
   it("sends nothing without a subscription or service workers", async () => {

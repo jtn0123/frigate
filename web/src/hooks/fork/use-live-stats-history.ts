@@ -36,8 +36,7 @@ export function useLiveStatsHistory({
   setLastUpdated,
 }: LiveStatsHistoryOptions) {
   const [statsHistory, setStatsHistory] = useState<FrigateStats[]>([]);
-  // undefined until the first stats frame, whatever the hook's type says
-  const updatedStats = useFrigateStats() as FrigateStats | undefined;
+  const updatedStats = useFrigateStats();
 
   useEffect(() => {
     if (initialStats == undefined) {
