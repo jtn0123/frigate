@@ -5,7 +5,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "../ui/popover";
 import { SelectSeparator } from "../ui/select";
 import { TimeRange } from "@/types/timeline";
 import { useFormattedTimestamp, use24HourTime } from "@/hooks/use-date-utils";
-import { getUTCOffset } from "@/utils/dateUtil";
+import { rangeEndpoint } from "@/lib/fork/time-input";
 import { TimezoneAwareCalendar } from "./ReviewActivityCalendar";
 import { FaArrowRight, FaCalendarAlt } from "react-icons/fa";
 import { isDesktop } from "react-device-detect";
@@ -32,44 +32,9 @@ export function CustomTimeSelector({
   const { data: config } = useSWR<FrigateConfig>("config");
 
   // times
-  const timezoneOffset = useMemo(
-    () =>
-      config?.ui.timezone
-        ? Math.round(getUTCOffset(new Date(), config.ui.timezone))
-        : undefined,
-    [config?.ui.timezone],
-  );
-  const localTimeOffset = useMemo(
-    () =>
-      Math.round(
-        getUTCOffset(
-          new Date(),
-          Intl.DateTimeFormat().resolvedOptions().timeZone,
-        ),
-      ),
-    [],
-  );
-
-  const startTime = useMemo(() => {
-    let time = range?.after || latestTime - 3600;
-
-    if (timezoneOffset) {
-      time = time + (timezoneOffset - localTimeOffset) * 60;
-    }
-
-    return time;
-  }, [range, latestTime, timezoneOffset, localTimeOffset]);
-
-  const endTime = useMemo(() => {
-    let time = range?.before || latestTime;
-
-    if (timezoneOffset) {
-      time = time + (timezoneOffset - localTimeOffset) * 60;
-    }
-
-    return time;
-  }, [range, latestTime, timezoneOffset, localTimeOffset]);
-
+  const timezone = config?.ui.timezone;
+  const startTime = range?.after ?? latestTime - 3600;
+  const endTime = range?.before ?? latestTime;
   const is24Hour = use24HourTime(config);
 
   const formattedStart = useFormattedTimestamp(
@@ -77,6 +42,7 @@ export function CustomTimeSelector({
     is24Hour
       ? t("time.formattedTimestamp.24hour")
       : t("time.formattedTimestamp.12hour"),
+    timezone,
   );
 
   const formattedEnd = useFormattedTimestamp(
@@ -84,17 +50,17 @@ export function CustomTimeSelector({
     is24Hour
       ? t("time.formattedTimestamp.24hour")
       : t("time.formattedTimestamp.12hour"),
+    timezone,
   );
 
-  const startClock = useMemo(() => {
-    const date = new Date(startTime * 1000);
-    return `${date.getHours().toString().padStart(2, "0")}:${date.getMinutes().toString().padStart(2, "0")}:${date.getSeconds().toString().padStart(2, "0")}`;
-  }, [startTime]);
-
-  const endClock = useMemo(() => {
-    const date = new Date(endTime * 1000);
-    return `${date.getHours().toString().padStart(2, "0")}:${date.getMinutes().toString().padStart(2, "0")}:${date.getSeconds().toString().padStart(2, "0")}`;
-  }, [endTime]);
+  const start = useMemo(
+    () => rangeEndpoint(startTime, timezone),
+    [startTime, timezone],
+  );
+  const end = useMemo(
+    () => rangeEndpoint(endTime, timezone),
+    [endTime, timezone],
+  );
 
   // calendars
   const [startOpen, setStartOpen] = useState(false);
@@ -131,7 +97,7 @@ export function CustomTimeSelector({
           <PopoverContent className="flex flex-col items-center">
             <TimezoneAwareCalendar
               timezone={config?.ui.timezone}
-              selectedDay={new Date(startTime * 1000)}
+              selectedDay={start.day}
               onSelect={(day) => {
                 if (!day) {
                   return;
@@ -139,7 +105,7 @@ export function CustomTimeSelector({
 
                 setRange({
                   before: endTime,
-                  after: day.getTime() / 1000 + 1,
+                  after: start.withDay(day),
                 });
               }}
             />
@@ -147,7 +113,8 @@ export function CustomTimeSelector({
             <TimeInput
               id="startTime"
               label={startLabel}
-              value={startClock}
+              value={start.clock}
+              timezone={timezone}
               timestamp={startTime}
               onChange={(after) => setRange({ before: endTime, after })}
             />
@@ -179,7 +146,7 @@ export function CustomTimeSelector({
           <PopoverContent className="flex flex-col items-center">
             <TimezoneAwareCalendar
               timezone={config?.ui.timezone}
-              selectedDay={new Date(endTime * 1000)}
+              selectedDay={end.day}
               onSelect={(day) => {
                 if (!day) {
                   return;
@@ -187,7 +154,7 @@ export function CustomTimeSelector({
 
                 setRange({
                   after: startTime,
-                  before: day.getTime() / 1000,
+                  before: end.withDay(day),
                 });
               }}
             />
@@ -195,7 +162,8 @@ export function CustomTimeSelector({
             <TimeInput
               id="endTime"
               label={endLabel}
-              value={endClock}
+              value={end.clock}
+              timezone={timezone}
               timestamp={endTime}
               onChange={(before) => setRange({ after: startTime, before })}
             />

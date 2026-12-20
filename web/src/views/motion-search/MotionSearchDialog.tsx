@@ -52,7 +52,7 @@ import {
   use24HourTime,
   useTimezone,
 } from "@/hooks/use-date-utils";
-import { getUTCOffset } from "@/utils/dateUtil";
+import { rangeEndpoint } from "@/lib/fork/time-input";
 import useSWR from "swr";
 import { cn } from "@/lib/utils";
 import MotionSearchROICanvas from "./MotionSearchROICanvas";
@@ -530,43 +530,9 @@ function SearchRangeSelector({
   const [startOpen, setStartOpen] = useState(false);
   const [endOpen, setEndOpen] = useState(false);
 
-  const timezoneOffset = useMemo(
-    () =>
-      timezone ? Math.round(getUTCOffset(new Date(), timezone)) : undefined,
-    [timezone],
-  );
-  const localTimeOffset = useMemo(
-    () =>
-      Math.round(
-        getUTCOffset(
-          new Date(),
-          Intl.DateTimeFormat().resolvedOptions().timeZone,
-        ),
-      ),
-    [],
-  );
-
-  const startTime = useMemo(() => {
-    let time = range?.after ?? defaultRange.after;
-
-    if (timezoneOffset !== undefined) {
-      time = time + (timezoneOffset - localTimeOffset) * 60;
-    }
-
-    return time;
-  }, [range, defaultRange, timezoneOffset, localTimeOffset]);
-
-  const endTime = useMemo(() => {
-    let time = range?.before ?? defaultRange.before;
-
-    if (timezoneOffset !== undefined) {
-      time = time + (timezoneOffset - localTimeOffset) * 60;
-    }
-
-    return time;
-  }, [range, defaultRange, timezoneOffset, localTimeOffset]);
-
   const { data: config } = useSWR<FrigateConfig>("config");
+  const startTime = range?.after ?? defaultRange.after;
+  const endTime = range?.before ?? defaultRange.before;
   const is24Hour = use24HourTime(config);
 
   const formattedStart = useFormattedTimestamp(
@@ -574,29 +540,24 @@ function SearchRangeSelector({
     is24Hour
       ? t("time.formattedTimestamp.24hour", { ns: "common" })
       : t("time.formattedTimestamp.12hour", { ns: "common" }),
+    timezone,
   );
   const formattedEnd = useFormattedTimestamp(
     endTime,
     is24Hour
       ? t("time.formattedTimestamp.24hour", { ns: "common" })
       : t("time.formattedTimestamp.12hour", { ns: "common" }),
+    timezone,
   );
 
-  const startClock = useMemo(() => {
-    const date = new Date(startTime * 1000);
-    return `${date.getHours().toString().padStart(2, "0")}:${date
-      .getMinutes()
-      .toString()
-      .padStart(2, "0")}:${date.getSeconds().toString().padStart(2, "0")}`;
-  }, [startTime]);
-
-  const endClock = useMemo(() => {
-    const date = new Date(endTime * 1000);
-    return `${date.getHours().toString().padStart(2, "0")}:${date
-      .getMinutes()
-      .toString()
-      .padStart(2, "0")}:${date.getSeconds().toString().padStart(2, "0")}`;
-  }, [endTime]);
+  const start = useMemo(
+    () => rangeEndpoint(startTime, timezone),
+    [startTime, timezone],
+  );
+  const end = useMemo(
+    () => rangeEndpoint(endTime, timezone),
+    [endTime, timezone],
+  );
 
   return (
     <div className="grid gap-2">
@@ -630,7 +591,7 @@ function SearchRangeSelector({
               <TimezoneAwareCalendar
                 timezone={timezone}
                 recordingsSummary={recordingsSummary}
-                selectedDay={new Date(startTime * 1000)}
+                selectedDay={start.day}
                 onSelect={(day) => {
                   if (!day) {
                     return;
@@ -638,7 +599,7 @@ function SearchRangeSelector({
 
                   setRange({
                     before: endTime,
-                    after: day.getTime() / 1000 + 1,
+                    after: start.withDay(day),
                   });
                 }}
               />
@@ -646,7 +607,8 @@ function SearchRangeSelector({
               <TimeInput
                 id="startTime"
                 label={t("timeRange.start")}
-                value={startClock}
+                value={start.clock}
+                timezone={timezone}
                 timestamp={startTime}
                 onChange={(after) => setRange({ before: endTime, after })}
               />
@@ -679,7 +641,7 @@ function SearchRangeSelector({
               <TimezoneAwareCalendar
                 timezone={timezone}
                 recordingsSummary={recordingsSummary}
-                selectedDay={new Date(endTime * 1000)}
+                selectedDay={end.day}
                 onSelect={(day) => {
                   if (!day) {
                     return;
@@ -687,7 +649,7 @@ function SearchRangeSelector({
 
                   setRange({
                     after: startTime,
-                    before: day.getTime() / 1000,
+                    before: end.withDay(day),
                   });
                 }}
               />
@@ -695,7 +657,8 @@ function SearchRangeSelector({
               <TimeInput
                 id="endTime"
                 label={t("timeRange.end")}
-                value={endClock}
+                value={end.clock}
+                timezone={timezone}
                 timestamp={endTime}
                 onChange={(before) => setRange({ after: startTime, before })}
               />

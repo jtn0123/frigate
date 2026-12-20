@@ -6,6 +6,7 @@ type TimeInputProps = {
   label: string;
   value: string;
   timestamp: number;
+  timezone?: string;
   onChange: (timestamp: number) => void;
 };
 
@@ -14,6 +15,7 @@ export function TimeInput({
   label,
   value,
   timestamp,
+  timezone,
   onChange,
 }: Readonly<TimeInputProps>) {
   return (
@@ -25,7 +27,12 @@ export function TimeInput({
       value={value}
       step={isIOS ? "60" : "1"}
       onChange={(event) => {
-        const time = parseTimeInput(event.target.value, timestamp, isIOS);
+        const time = parseTimeInput(
+          event.target.value,
+          timestamp,
+          isIOS,
+          timezone,
+        );
         if (time !== null) onChange(time);
       }}
     />

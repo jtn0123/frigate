@@ -1,3 +1,4 @@
+import { lastHours } from "@/lib/fork/recording-range";
 import ActivityIndicator from "@/components/indicators/activity-indicator";
 import { getStringifiedArgs } from "@/hooks/use-api-filter";
 import { useAllowedCameras } from "@/hooks/use-allowed-cameras";
@@ -332,7 +333,7 @@ export default function Events() {
 
   const [beforeTs, setBeforeTs] = useState(Math.ceil(Date.now() / 1000));
   const last24Hours = useMemo(() => {
-    return { before: beforeTs, after: getHoursAgo(24) };
+    return lastHours(beforeTs, 24);
   }, [beforeTs]);
   const selectedTimeRange = useMemo(() => {
     if (reviewSearchParams["after"] == undefined) {
@@ -767,10 +768,4 @@ export default function Events() {
       />
     );
   }
-}
-
-function getHoursAgo(hours: number): number {
-  const now = new Date();
-  now.setHours(now.getHours() - hours);
-  return Math.ceil(now.getTime() / 1000);
 }

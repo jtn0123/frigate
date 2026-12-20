@@ -1,3 +1,5 @@
+import { queueRecordingExport } from "@/lib/fork/queue-export";
+import { lastHours, validExportRange } from "@/lib/fork/recording-range";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { wrapAsync } from "@/utils/promise";
 import {
@@ -26,7 +28,6 @@ import {
   CameraActivity,
   ExportCase,
   ExportStreamSelection,
-  StartExportResponse,
 } from "@/types/export";
 import {
   Select,
@@ -94,6 +95,7 @@ type ExportDialogProps = {
   range?: TimeRange;
   mode: ExportMode;
   showPreview: boolean;
+  showTrigger?: boolean;
   setRange: (range: TimeRange | undefined) => void;
   setMode: (mode: ExportMode) => void;
   setShowPreview: (showPreview: boolean) => void;
@@ -107,6 +109,7 @@ export default function ExportDialog({
   range,
   mode,
   showPreview,
+  showTrigger = !isDesktop,
   setRange,
   setMode,
   setShowPreview,
@@ -155,7 +158,7 @@ export default function ExportDialog({
       return false;
     }
 
-    if (range.before < range.after) {
+    if (!validExportRange(range)) {
       toast.error(t("export.toast.error.endTimeMustAfterStartTime"), {
         position: "top-center",
       });
@@ -165,27 +168,16 @@ export default function ExportDialog({
     setIsStartingExport(true);
 
     try {
-      let exportCaseId: string | undefined = selectedCaseId;
-
-      if (selectedCaseId === "new" && singleNewCaseName.trim().length > 0) {
-        const caseResp = await axios.post("cases", {
-          name: singleNewCaseName.trim(),
-          description: singleNewCaseDescription.trim() || undefined,
-        });
-        exportCaseId = caseResp.data?.id;
-      } else if (selectedCaseId === "new" || selectedCaseId === "none") {
-        exportCaseId = undefined;
-      }
-
-      await axios.post<StartExportResponse>(
-        `export/${camera}/start/${Math.round(range.after)}/end/${Math.round(range.before)}`,
-        {
-          source: "recordings",
-          name,
-          export_case_id: exportCaseId,
-          stream,
-        },
-      );
+      await queueRecordingExport({
+        camera,
+        range,
+        name,
+        stream,
+        selectedCaseId,
+        singleNewCaseName,
+        singleNewCaseDescription,
+        setSelectedCaseId,
+      });
 
       toast.success(t("export.toast.queued"), {
         position: "top-center",
@@ -313,20 +305,14 @@ export default function ExportDialog({
           }
         }}
       >
-        {!isDesktop && (
+        {showTrigger && (
           <Trigger asChild>
             <Button
               className="flex items-center gap-2"
               aria-label={t("menu.export", { ns: "common" })}
               size="sm"
               onClick={() => {
-                const now = new Date(latestTime * 1000);
-                now.setHours(now.getHours() - 1);
-                setActiveTab("export");
-                setRange({
-                  before: latestTime,
-                  after: now.getTime() / 1000,
-                });
+                setRange(lastHours(latestTime));
                 setMode("select");
               }}
             >
@@ -445,7 +431,11 @@ export function ExportContent({
   const isAdmin = useIsAdmin();
   const locale = useDateLocale();
   const [selectedOption, setSelectedOption] = useState<ExportOption>("1");
-  const { data: cases } = useSWR<ExportCase[]>(isAdmin ? "cases" : null);
+  const { data: caseList } = useSWR<ExportCase[]>(isAdmin ? "cases" : null);
+  const cases = useMemo(
+    () => caseList?.slice().sort((a, b) => a.name.localeCompare(b.name)),
+    [caseList],
+  );
   const { data: config } = useSWR<FrigateConfig>("config");
   const [debouncedRange, setDebouncedRange] = useState<TimeRange | undefined>(
     range,
@@ -669,7 +659,7 @@ export function ExportContent({
 
   const batchRangeError = !range
     ? t("export.toast.error.noValidTimeSelected")
-    : range.before <= range.after
+    : !validExportRange(range)
       ? t("export.toast.error.endTimeMustAfterStartTime")
       : undefined;
   const batchCameraError =
@@ -807,7 +797,7 @@ export function ExportContent({
       return;
     }
 
-    if (range.before <= range.after) {
+    if (!validExportRange(range)) {
       toast.error(t("export.toast.error.endTimeMustAfterStartTime"), {
         position: "top-center",
       });
@@ -901,6 +891,9 @@ export function ExportContent({
 
       if (successfulResults.length > 0) {
         setName("");
+        setSingleNewCaseName("");
+        setSingleNewCaseDescription("");
+        setStream("auto");
         setSelectedCaseId(undefined);
         setBatchCaseSelection("new");
         setNewCaseName("");
@@ -946,6 +939,9 @@ export function ExportContent({
     setNewCaseName,
     setRange,
     setSelectedCaseId,
+    setSingleNewCaseName,
+    setSingleNewCaseDescription,
+    setStream,
     t,
   ]);
 
@@ -1071,13 +1067,11 @@ export function ExportContent({
                   <SelectItem value="none">
                     {t("label.none", { ns: "common" })}
                   </SelectItem>
-                  {cases
-                    ?.sort((a, b) => a.name.localeCompare(b.name))
-                    .map((caseItem) => (
-                      <SelectItem key={caseItem.id} value={caseItem.id}>
-                        {caseItem.name}
-                      </SelectItem>
-                    ))}
+                  {cases?.map((caseItem) => (
+                    <SelectItem key={caseItem.id} value={caseItem.id}>
+                      {caseItem.name}
+                    </SelectItem>
+                  ))}
                   <SelectSeparator />
                   <SelectItem value="new">
                     {t("export.case.newCaseOption")}
@@ -1372,13 +1366,11 @@ export function ExportContent({
                   <SelectItem value="none">
                     {t("label.none", { ns: "common" })}
                   </SelectItem>
-                  {cases
-                    ?.sort((a, b) => a.name.localeCompare(b.name))
-                    .map((caseItem) => (
-                      <SelectItem key={caseItem.id} value={caseItem.id}>
-                        {caseItem.name}
-                      </SelectItem>
-                    ))}
+                  {cases?.map((caseItem) => (
+                    <SelectItem key={caseItem.id} value={caseItem.id}>
+                      {caseItem.name}
+                    </SelectItem>
+                  ))}
                   <SelectSeparator />
                   <SelectItem value="new">
                     {t("export.case.newCaseOption")}
