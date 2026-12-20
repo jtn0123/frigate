@@ -214,6 +214,8 @@ describe("SearchFilterDialog trigger", () => {
     ["max speed", { max_speed: 20 }],
     ["snapshot", { has_snapshot: 1 }],
     ["clip", { has_clip: 1 }],
+    ["no clip", { has_clip: 0 }],
+    ["no snapshot", { has_snapshot: 0 }],
     ["sub labels", { sub_labels: ["bob"] }],
     ["plates", { recognized_license_plate: ["ABC"] }],
   ])("highlights for %s", (_name, filter) => {
@@ -464,6 +466,10 @@ describe("SearchFilterDialog content", () => {
       min_score: 0.7,
       max_speed: 30,
       has_clip: 1,
+      has_snapshot: 1,
+      is_submitted: 1,
+      search_type: ["similarity"],
+      event_id: "abc",
       recognized_license_plate: ["ABC"],
     };
     const { props } = renderDialog({
@@ -475,6 +481,8 @@ describe("SearchFilterDialog content", () => {
     apply();
     expect(props.onUpdateFilter).toHaveBeenLastCalledWith({
       cameras: ["front_door"],
+      search_type: ["similarity"],
+      event_id: "abc",
     });
   });
 

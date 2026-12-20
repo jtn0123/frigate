@@ -71,9 +71,8 @@ RUFF ?= $(if $(shell command -v uvx),uvx -q ruff@$(shell sed -n 's/^ruff *== *//
 
 # One list of Python paths for every gate (fork/scripts/targets.sh).
 PY_LINT_TARGETS := $(shell fork/scripts/targets.sh py-lint)
-# Written by `make wt`; the check runner and Playwright reserve one if absent.
-E2E_PORT ?= $(shell cat web/.e2e-port 2>/dev/null)
-export E2E_PORT
+# check.sh and Playwright read web/.e2e-port in the worktree they test.
+# Exporting this checkout's saved port would force local CI to reuse it.
 
 fork-test-image: version
 	docker build -q -f fork/Dockerfile.test --build-arg BASE=$(FORK_TEST_BASE) -t $(FORK_TEST_IMAGE) .

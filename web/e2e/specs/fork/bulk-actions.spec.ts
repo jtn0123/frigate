@@ -180,6 +180,38 @@ test.describe("Explore bulk actions @high", () => {
 
 test.describe("Review mark-as-reviewed undo @high", () => {
   test(
+    "Control-click selects, reload stays available and switching tabs clears selection",
+    { tag: "@desktop-only" },
+    async ({ frigateApp }) => {
+      await frigateApp.goto("/review");
+      const { page } = frigateApp;
+      const items = page.locator(".review-item");
+      await expect(items).toHaveCount(1);
+      await items.first().click({ modifiers: ["Control"] });
+      const selected = page.getByText("1 selected", { exact: true });
+      await expect(selected).toBeVisible();
+      // A synthetic shortcut checks preventDefault without reloading the tab.
+      const unhandled = await page.evaluate(() =>
+        document.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "r",
+            ctrlKey: true,
+            cancelable: true,
+          }),
+        ),
+      );
+      expect(unhandled).toBe(true);
+      await expect(selected).toBeVisible();
+      await page.getByLabel("Detections").click();
+      await expect(items).toHaveCount(2);
+      await expect(selected).toBeHidden();
+      await page.getByLabel("Alerts").click();
+      await expect(items).toHaveCount(1);
+      await expect(selected).toBeHidden();
+    },
+  );
+
+  test(
     "marking selected items reviewed offers an Undo that reverts",
     { tag: "@desktop-only" },
     async ({ frigateApp }) => {

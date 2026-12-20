@@ -83,6 +83,10 @@ vi.mock("sonner", () => ({
   },
 }));
 
+vi.mock("@/api/baseUrl", () => ({
+  baseUrl: "https://example.test/ingress/frigate/",
+}));
+
 vi.mock("@/api/ws", () => ({
   useNotifications: (camera: string) => ({
     payload: h.notificationState[camera] ?? "ON",
@@ -223,6 +227,7 @@ function makeConfig(overrides: Partial<ConfigFixture> = {}): ConfigFixture {
 type FakeSubscription = { unsubscribe: ReturnType<typeof vi.fn> };
 
 type FakeRegistration = {
+  scope: string;
   active: object | null;
   update: ReturnType<typeof vi.fn>;
   unregister: ReturnType<typeof vi.fn>;
@@ -240,6 +245,7 @@ function fakeRegistration(active: boolean): {
     unsubscribe: vi.fn(() => Promise.resolve(true)),
   };
   const registration: FakeRegistration = {
+    scope: "https://example.test/ingress/frigate/",
     active: active ? {} : null,
     update: vi.fn(() => Promise.resolve()),
     unregister: vi.fn(() => Promise.resolve(true)),
@@ -751,7 +757,7 @@ describe("NotificationsSettingsExtras", () => {
     renderExtras();
     await flush();
     expect(serviceWorker.getRegistration).toHaveBeenCalledWith(
-      "/notifications-worker.js",
+      "https://example.test/ingress/frigate/notifications-worker.js",
     );
 
     fireEvent.click(
@@ -763,7 +769,7 @@ describe("NotificationsSettingsExtras", () => {
       }),
     );
     expect(serviceWorker.register).toHaveBeenCalledWith(
-      "/notifications-worker.js",
+      "https://example.test/ingress/frigate/notifications-worker.js",
       { updateViaCache: "none" },
     );
     expect(registration.pushManager.subscribe).toHaveBeenCalledWith({
@@ -874,6 +880,18 @@ describe("NotificationsSettingsExtras", () => {
     await flush();
     expect(requestPermission).toHaveBeenCalled();
     expect(serviceWorker.register).not.toHaveBeenCalled();
+  });
+
+  it("ignores a parent worker covering the app path", async () => {
+    const { registration } = fakeRegistration(true);
+    registration.scope = "https://example.test/";
+    serviceWorker.getRegistration.mockResolvedValue(registration);
+    renderExtras();
+    await flush();
+    expect(registration.update).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("button", { name: "notification.registerDevice" }),
+    ).toBeInTheDocument();
   });
 
   it("unregisters an existing registration", async () => {

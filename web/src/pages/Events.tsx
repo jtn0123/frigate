@@ -9,7 +9,6 @@ import { RecordingStartingPoint } from "@/types/record";
 import { wrapAsync } from "@/utils/promise";
 import {
   RecordingsSummary,
-  REVIEW_PADDING,
   ReviewFilter,
   ReviewSegment,
   ReviewSeverity,
@@ -34,7 +33,9 @@ import axios from "axios";
 import {
   changedReviewIds,
   markReviewedWithUndo,
+  markSavedReviews,
 } from "@/lib/fork/bulk-actions";
+import { reviewPlaybackStart } from "@/lib/fork/review-grid";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -160,8 +161,9 @@ export default function Events() {
       .get(`review/${reviewId}`)
       .then((resp) => {
         if (resp.status == 200 && resp.data) {
-          const startTime = resp.data.start_time - REVIEW_PADDING;
-          const date = new Date(startTime * 1000);
+          const start = Number(resp.data.start_time);
+          const bounds = getReviewDayBounds(new Date(start * 1000));
+          const startTime = reviewPlaybackStart(start, bounds.after);
 
           // One history write: a separate setReviewFilter is overwritten by
           // this one, which still spreads the state from before it (UI67).
@@ -173,7 +175,7 @@ export default function Events() {
               timelineType: notificationTab,
             },
             true,
-            { reviewFilter: getReviewDayBounds(date) },
+            { reviewFilter: bounds },
           );
         }
       })
@@ -555,51 +557,29 @@ export default function Events() {
         return;
       }
 
-      const severity = currentItems[0].severity;
-      // fork (UI87): note what is unreviewed before the cache is marked
-      const changed = new Set(
-        changedReviewIds(itemsToMarkReviewed ?? currentItems, true),
+      const ids = changedReviewIds(
+        itemsToMarkReviewed ?? currentItems.filter((seg) => seg.end_time),
+        true,
       );
-      void updateSegments(
-        (data: ReviewSegment[] | undefined) => {
-          if (!data) {
-            return data;
-          }
+      if (ids.length === 0) {
+        return;
+      }
 
-          const newData = [...data];
-
-          newData.forEach((seg) => {
-            if (seg.end_time && seg.severity == severity) {
-              seg.has_been_reviewed = true;
-            }
-          });
-
-          return newData;
-        },
-        { revalidate: false, populateCache: true },
-      );
-
-      const reviewList =
-        itemsToMarkReviewed?.map((seg) => seg.id) ||
-        currentItems?.filter((seg) => seg.end_time)?.map((seg) => seg.id) ||
-        [];
-
-      // fork (UI87): send only the items this changes, so Undo leaves the
-      // ones that were already reviewed
-      const changedList = reviewList.filter((id) => changed.has(id));
-
-      if (changedList.length > 0) {
-        // fork (UI80): a date range keeps the list key, so undo clears and
-        // refetches the list itself
-        await markReviewedWithUndo(changedList, true, () => {
-          reloadData();
-          void updateSegments(undefined);
-        });
+      const saved = await markReviewedWithUndo(ids, true, () => {
         reloadData();
+        void updateSegments(undefined);
+      });
+      if (!saved) {
+        return;
+      }
 
-        if (reviewSearchParams["after"] != undefined) {
-          void updateSegments();
-        }
+      void updateSegments((data) => markSavedReviews(data, ids), {
+        revalidate: false,
+        populateCache: true,
+      });
+      reloadData();
+      if (reviewSearchParams["after"] != undefined) {
+        void updateSegments();
       }
     },
     [reloadData, updateSegments, reviewSearchParams],

@@ -275,6 +275,7 @@ class CameraWatchdog(threading.Thread):
         self.was_enabled = self.config.enabled
         self.was_record_enabled_in_config = self.config.record.enabled_in_config
         self.was_record_sub_enabled = self.config.record.sub.enabled
+        self.was_record_enabled = self.config.record.enabled
 
         self.segment_subscriber = RecordingsDataSubscriber(RecordingsDataTypeEnum.all)
         self.latest_valid_segment_time: dict[str, float] = defaultdict(float)
@@ -282,6 +283,7 @@ class CameraWatchdog(threading.Thread):
         self.latest_cache_segment_time: dict[str, float] = defaultdict(float)
         self.record_enable_time: datetime | None = None
         self.stream_grace_until: dict[str, datetime] = {}
+        self.stream_watch_start: dict[str, datetime] = {}
 
         # `valid` segments are published with the segment's start time, so the
         # gap between consecutive publishes can reach 2 * segment_time. Pad the
@@ -293,10 +295,9 @@ class CameraWatchdog(threading.Thread):
             for stream_type in RECORD_STREAM_TYPES
         }
 
-        # the sub stream usually shares its input, and therefore its ffmpeg
-        # process, with detect, so it isn't in ffmpeg_other_processes and needs
-        # its own staleness check
-        self.detect_process_records_sub = False
+        # The detect process is outside ffmpeg_other_processes. On single-input
+        # cameras it also writes the main recording (upstream #25291).
+        self.detect_process_record_streams: list[str] = []
 
         # Stall tracking (based on last processed frame)
         self._stall_timestamps: deque[float] = deque()
@@ -411,6 +412,7 @@ class CameraWatchdog(threading.Thread):
         self.latest_invalid_segment_time.clear()
         self.latest_cache_segment_time.clear()
         self.stream_grace_until.clear()
+        self.stream_watch_start.clear()
 
     def _grant_restart_grace(self, stream_types: list[str], now_utc: datetime) -> None:
         for stream_type in stream_types:
@@ -419,6 +421,7 @@ class CameraWatchdog(threading.Thread):
                     RECORD_GRACE_SECONDS, self.record_stale_threshold[stream_type]
                 )
             )
+            self.stream_watch_start.pop(stream_type, None)
 
     def _stream_staleness(self, stream_type: str, now_utc: datetime) -> str | None:
         """Return why the stream's segments are stale, or None if they're healthy."""
@@ -436,12 +439,14 @@ class CameraWatchdog(threading.Thread):
         latest_cache = self.latest_cache_segment_time[stream_type]
         latest_valid = self.latest_valid_segment_time[stream_type]
         latest_invalid = self.latest_invalid_segment_time[stream_type]
+        watch_start = self.stream_watch_start.setdefault(stream_type, now_utc)
 
         def as_dt(timestamp: float) -> datetime:
             if timestamp > 0:
                 return datetime.fromtimestamp(timestamp, tz=UTC)
 
-            return now_utc - timedelta(seconds=1)
+            # No segment yet. Age from the first check after startup grace.
+            return watch_start
 
         stale_window = timedelta(seconds=self.record_stale_threshold[stream_type])
 
@@ -543,10 +548,11 @@ class CameraWatchdog(threading.Thread):
         self.logger.info("Restarting ffmpeg...")
         self.start_ffmpeg_detect()
 
-        # this process produces the sub stream's segments too, so it gets the
-        # same startup grace however the reset was triggered
-        if self.detect_process_records_sub:
-            self._grant_restart_grace([STREAM_TYPE_SUB], datetime.now().astimezone(UTC))
+        # Every recording on this input restarts with detect.
+        if self.detect_process_record_streams:
+            self._grant_restart_grace(
+                self.detect_process_record_streams, datetime.now().astimezone(UTC)
+            )
 
     def _drain_segment_updates(self) -> None:
         """Consume pending recording timestamps for this camera."""
@@ -576,9 +582,9 @@ class CameraWatchdog(threading.Thread):
                 )
                 self.latest_valid_segment_time[stream_type] = segment_time
             elif topic.endswith(RecordingsDataTypeEnum.latest.value):
-                self.latest_cache_segment_time[stream_type] = (
-                    segment_time if segment_time is not None else 0
-                )
+                # An empty cache must not erase the last known segment time.
+                if segment_time is not None:
+                    self.latest_cache_segment_time[stream_type] = segment_time
 
     def _check_detect_process(self, now: float, can_restart: bool) -> bool:
         """Check capture health and report whether detect was restarted."""
@@ -658,24 +664,31 @@ class CameraWatchdog(threading.Thread):
         # status resend clocks are monotonic, like the watchdog loop's
         _send_roles_offline(self, process["roles"], time.monotonic())
 
-    def _check_shared_sub_stream(self, now: float, can_restart: bool) -> bool:
-        """Report the sub stream the detect process records, True if restarted."""
+    def _check_shared_record_streams(self, now: float, can_restart: bool) -> bool:
+        """Report streams recorded by detect and restart the process at most once."""
         now_utc = datetime.now().astimezone(UTC)
-        stale_reason = self._stream_staleness(STREAM_TYPE_SUB, now_utc)
+        for stream_type in self.detect_process_record_streams:
+            if not self.config.record.stream_enabled(stream_type):
+                continue
+            if self._last_detect_status == "offline":
+                # B42: all streams on this input go offline with detect.
+                self._send_record_status(stream_type, "offline", now)
+                continue
 
-        if self._last_detect_status == "offline":
-            # B42 (upstream #24544): the sub stream is down whenever the detect
-            # process is, so it goes offline with detect instead of going stale
-            self._send_record_status(STREAM_TYPE_SUB, "offline", now)
-        elif stale_reason is None:
-            self._send_record_status(STREAM_TYPE_SUB, "online", now)
-        elif can_restart:
-            self.logger.error(
-                f"{stale_reason} for {self.config.name} (sub, shared with detect) in the last {self.record_stale_threshold[STREAM_TYPE_SUB]}s. Restarting ffmpeg..."
-            )
-            self._send_record_status(STREAM_TYPE_SUB, "offline", now)
-            self.reset_capture_thread()
-            return True
+            stale_reason = self._stream_staleness(stream_type, now_utc)
+            if stale_reason is None:
+                self._send_record_status(stream_type, "online", now)
+            elif can_restart:
+                self.logger.error(
+                    "%s for %s (%s, shared with detect) in the last %ss. Restarting ffmpeg",
+                    stale_reason,
+                    self.config.name,
+                    stream_type,
+                    self.record_stale_threshold[stream_type],
+                )
+                self._send_record_status(stream_type, "offline", now)
+                self.reset_capture_thread(cause=stale_reason)
+                return True
 
         return False
 
@@ -818,6 +831,15 @@ class CameraWatchdog(threading.Thread):
             if not enabled:
                 continue
 
+            # Segments are not validated while recording is off. Allow time for
+            # a new validation when recording resumes without restarting ffmpeg.
+            record_enabled = self.config.record.enabled
+            if record_enabled != self.was_record_enabled:
+                if record_enabled:
+                    self.record_enable_time = datetime.now().astimezone(UTC)
+                    self.stream_watch_start.clear()
+                self.was_record_enabled = record_enabled
+
             self._drain_segment_updates()
 
             # monotonic so a wall clock step can't trigger or block restarts
@@ -832,11 +854,7 @@ class CameraWatchdog(threading.Thread):
             if self._check_record_processes(now, can_restart):
                 last_restart_time = now
 
-            if (
-                self.detect_process_records_sub
-                and self.config.record.stream_enabled(STREAM_TYPE_SUB)
-                and self._check_shared_sub_stream(now, can_restart)
-            ):
+            if self._check_shared_record_streams(now, can_restart):
                 last_restart_time = now
 
             # Prune expired reconnect timestamps. wall clock from here on,
@@ -884,7 +902,12 @@ class CameraWatchdog(threading.Thread):
     def start_ffmpeg_detect(self):
         detect_cmd = [c for c in self.config.ffmpeg_cmds if "detect" in c["roles"]][0]
         ffmpeg_cmd = self.hwaccel_fallback.detect_cmd() or detect_cmd["cmd"]
-        self.detect_process_records_sub = "record_sub" in detect_cmd["roles"]
+        # Roles remain attached when recording is temporarily switched off.
+        self.detect_process_record_streams = [
+            stream_type
+            for role, stream_type in ROLE_TO_STREAM_TYPE.items()
+            if role in detect_cmd["roles"]
+        ]
         self.ffmpeg_detect_process = start_or_restart_ffmpeg(
             ffmpeg_cmd, self.logger, self.logpipe, self.frame_size
         )

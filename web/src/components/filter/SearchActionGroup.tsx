@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback } from "react";
 import axios from "axios";
 import { Button, buttonVariants } from "../ui/button";
 import { isDesktop } from "react-device-detect";
@@ -14,7 +14,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "../ui/alert-dialog";
-import useKeyboardListener from "@/hooks/use-keyboard-listener";
+import { useDeleteConfirmation } from "@/hooks/fork/use-delete-confirmation";
 import { toast } from "sonner";
 import { Trans, useTranslation } from "react-i18next";
 import { useIsAdmin } from "@/hooks/use-is-admin";
@@ -64,28 +64,12 @@ export default function SearchActionGroup({
       });
   }, [selectedObjects, setSelectedObjects, pullLatestData, t]);
 
-  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
-  const [bypassDialog, setBypassDialog] = useState(false);
-
-  useKeyboardListener(["Shift"], (_, modifiers) => {
-    setBypassDialog(modifiers.shift);
-    return false;
-  });
-
-  const handleDelete = useCallback(() => {
-    if (bypassDialog) {
-      void onDelete();
-    } else {
-      setDeleteDialogOpen(true);
-    }
-  }, [bypassDialog, onDelete]);
+  const { deleteDialogOpen, setDeleteDialogOpen, shiftHeld, handleDelete } =
+    useDeleteConfirmation(onDelete);
 
   return (
     <>
-      <AlertDialog
-        open={deleteDialogOpen}
-        onOpenChange={() => setDeleteDialogOpen(!deleteDialogOpen)}
-      >
+      <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
@@ -154,7 +138,7 @@ export default function SearchActionGroup({
               <HiTrash className="text-secondary-foreground" />
               {isDesktop && (
                 <div className="text-primary">
-                  {bypassDialog
+                  {shiftHeld
                     ? t("button.deleteNow", { ns: "common" })
                     : t("button.delete", { ns: "common" })}
                 </div>

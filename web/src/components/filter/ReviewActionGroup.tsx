@@ -1,5 +1,5 @@
 import { FaCircleCheck, FaCircleXmark } from "react-icons/fa6";
-import { useCallback, useState } from "react";
+import { useCallback } from "react";
 import axios from "axios";
 import { Button, buttonVariants } from "../ui/button";
 import { isDesktop } from "react-device-detect";
@@ -18,7 +18,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "../ui/alert-dialog";
-import useKeyboardListener from "@/hooks/use-keyboard-listener";
+import { useDeleteConfirmation } from "@/hooks/fork/use-delete-confirmation";
 import { Trans, useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { useIsAdmin } from "@/hooks/use-is-admin";
@@ -63,9 +63,10 @@ export default function ReviewActionGroup({
     // fork (UI87): only the ids this changes, so Undo cannot unmark items
     // that were already reviewed
     const ids = changedReviewIds(selectedReviews, !allReviewed);
-    await markReviewedWithUndo(ids, !allReviewed, pullLatestData);
-    setSelectedReviews([]);
-    pullLatestData();
+    if (await markReviewedWithUndo(ids, !allReviewed, pullLatestData)) {
+      setSelectedReviews([]);
+      pullLatestData();
+    }
   }, [selectedReviews, setSelectedReviews, pullLatestData, allReviewed]);
 
   const onDelete = useCallback(() => {
@@ -97,28 +98,12 @@ export default function ReviewActionGroup({
       });
   }, [selectedReviews, setSelectedReviews, pullLatestData, t]);
 
-  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
-  const [bypassDialog, setBypassDialog] = useState(false);
-
-  useKeyboardListener(["Shift"], (_, modifiers) => {
-    setBypassDialog(modifiers.shift);
-    return false;
-  });
-
-  const handleDelete = useCallback(() => {
-    if (bypassDialog) {
-      onDelete();
-    } else {
-      setDeleteDialogOpen(true);
-    }
-  }, [bypassDialog, onDelete]);
+  const { deleteDialogOpen, setDeleteDialogOpen, shiftHeld, handleDelete } =
+    useDeleteConfirmation(onDelete);
 
   return (
     <>
-      <AlertDialog
-        open={deleteDialogOpen}
-        onOpenChange={() => setDeleteDialogOpen(!deleteDialogOpen)}
-      >
+      <AlertDialog open={deleteDialogOpen} onOpenChange={setDeleteDialogOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
@@ -254,7 +239,7 @@ export default function ReviewActionGroup({
               <HiTrash className="text-secondary-foreground" />
               {isDesktop && (
                 <div className="text-primary">
-                  {bypassDialog
+                  {shiftHeld
                     ? t("recording.button.deleteNow")
                     : t("button.delete", { ns: "common" })}
                 </div>

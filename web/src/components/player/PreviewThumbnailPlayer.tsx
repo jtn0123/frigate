@@ -24,6 +24,7 @@ import { TimeRange } from "@/types/timeline";
 import { cn } from "@/lib/utils";
 import { InProgressPreview, VideoPreview } from "../preview/ScrubbablePreview";
 import { Preview } from "@/types/preview";
+import { previewForReview } from "@/lib/fork/review-grid";
 import { baseUrl } from "@/api/baseUrl";
 import { useTranslation } from "react-i18next";
 import { FaExclamationTriangle } from "react-icons/fa";
@@ -62,7 +63,7 @@ export default function PreviewThumbnailPlayer({
   const handleOnClick = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
       if (!ignoreClick) {
-        onClick(review, e.metaKey, false);
+        onClick(review, e.ctrlKey || e.metaKey, false);
       }
     },
     [ignoreClick, review, onClick],
@@ -90,51 +91,10 @@ export default function PreviewThumbnailPlayer({
 
   // playback
 
-  const relevantPreview = useMemo(() => {
-    if (!allPreviews) {
-      return undefined;
-    }
-
-    let multiHour = false;
-    const firstIndex = Object.values(allPreviews).findIndex((preview) => {
-      if (preview.camera != review.camera || preview.end < review.start_time) {
-        return false;
-      }
-
-      if ((review.end_time ?? timeRange.before) > preview.end) {
-        multiHour = true;
-      }
-
-      return true;
-    });
-
-    if (firstIndex == -1) {
-      return undefined;
-    }
-
-    if (!multiHour) {
-      return allPreviews[firstIndex];
-    }
-
-    const firstPrev = allPreviews[firstIndex];
-    const firstDuration = firstPrev.end - review.start_time;
-    const secondDuration =
-      (review.end_time ?? timeRange.before) - firstPrev.end;
-
-    if (firstDuration > secondDuration) {
-      // the first preview is longer than the second, return the first
-      return firstPrev;
-    } else {
-      // the second preview is longer, return the second if it exists
-      if (firstIndex < allPreviews.length - 1) {
-        return allPreviews.find(
-          (preview, idx) => idx > firstIndex && preview.camera == review.camera,
-        );
-      }
-
-      return undefined;
-    }
-  }, [allPreviews, review, timeRange]);
+  const relevantPreview = useMemo(
+    () => previewForReview(allPreviews, review, timeRange.before),
+    [allPreviews, review, timeRange.before],
+  );
 
   // Hover Playback
 
@@ -209,9 +169,9 @@ export default function PreviewThumbnailPlayer({
       onClick={handleOnClick}
       role="button"
       tabIndex={0}
-      onKeyDown={onActivate(() => {
+      onKeyDown={onActivate((e) => {
         if (!ignoreClick) {
-          onClick(review, false, false);
+          onClick(review, e.ctrlKey || e.metaKey, false);
         }
       })}
       onAuxClick={(e) => {

@@ -263,19 +263,14 @@ export default function useStats(stats: FrigateStats | undefined) {
   return { potentialProblems };
 }
 
-export function useAutoFrigateStats() {
-  const { data: initialStats } = useApi("/stats", {
+export function useAutoFrigateStats(): FrigateStats | undefined {
+  return useAutoFrigateStatsState().stats;
+}
+
+export function useAutoFrigateStatsState() {
+  const { data: initialStats, error } = useApi("/stats", {
     revalidateOnFocus: false,
   });
-  const latestStats = useFrigateStats();
-
-  const stats = useMemo(() => {
-    if (latestStats) {
-      return latestStats;
-    }
-
-    return initialStats;
-  }, [initialStats, latestStats]);
-
-  return stats;
+  const stats = useFrigateStats() ?? initialStats;
+  return { stats, pending: !stats && !error };
 }

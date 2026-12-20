@@ -9,19 +9,20 @@ from frigate.test.test_record_watchdog import START, FakeDatetime, watchdog
 
 
 class WatchdogChecksTests(unittest.TestCase):
-    def test_segment_updates_ignore_other_cameras_and_clear_missing_latest(self):
+    def test_segment_updates_ignore_other_cameras_and_retain_last_cache_time(self):
         dog = watchdog([])
         dog.segment_subscriber.check_for_update.side_effect = [
             ("recordings/valid", ("other", "main", 999, None)),
             ("recordings/invalid", ("back", "main", 12, None)),
             ("recordings/valid", ("back", "main", 15, None)),
+            ("recordings/latest", ("back", "main", 20, None)),
             ("recordings/latest", ("back", "main", None, None)),
             (None, None),
         ]
         dog._drain_segment_updates()
         self.assertEqual(dog.latest_invalid_segment_time["main"], 12)
         self.assertEqual(dog.latest_valid_segment_time["main"], 15)
-        self.assertEqual(dog.latest_cache_segment_time["main"], 0)
+        self.assertEqual(dog.latest_cache_segment_time["main"], 20)
 
     def test_dead_capture_logs_once_and_waits_for_backoff(self):
         dog = watchdog([])

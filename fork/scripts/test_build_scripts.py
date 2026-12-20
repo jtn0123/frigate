@@ -4,7 +4,10 @@ These read docker/main and fork/LOCAL-CI.md, which the thin coverage image
 does not carry, so this file is not in targets.sh's py_script_tests.
 """
 
+import os
 import re
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -28,6 +31,45 @@ def shell_options(text: str) -> set[str]:
                 letters = letters[:-1]
             options |= {names.get(letter, letter) for letter in letters}
     return options
+
+
+class TestMakePreviewPort(unittest.TestCase):
+    def test_ci_forwards_only_explicit_preview_ports(self):
+        # Run the real recipes against a stand-in runner, without fetching a PR.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, content in {
+                "docker/main/test.mk": "",
+                "fork/runtime-base.env": "",
+                "fork/scripts/targets.sh": "#!/bin/sh\n",
+                "fork/scripts/local_ci.py": 'import os\nprint(os.getenv("E2E_PORT", ""))\n',
+                "web/.e2e-port": "4190\n",
+            }.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content)
+            (root / "fork/scripts/targets.sh").chmod(0o755)
+            for target in ("ci", "ci-watch"):
+                for override in ("", "4201"):
+                    with self.subTest(target=target, override=override):
+                        result = subprocess.run(
+                            [
+                                "make",
+                                "-s",
+                                "-f",
+                                str(ROOT / "Makefile"),
+                                target,
+                                "PR=1",
+                                "COMMIT_HASH=test",
+                                *([f"E2E_PORT={override}"] if override else []),
+                            ],
+                            cwd=root,
+                            env={"PATH": os.environ["PATH"]},
+                            check=True,
+                            capture_output=True,
+                            text=True,
+                        )
+                        self.assertEqual(result.stdout.strip(), override)
 
 
 class TestBuildScripts(unittest.TestCase):

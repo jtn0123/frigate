@@ -600,6 +600,8 @@ class TestSystemEndpoints(_AppHttpTestCase):
             page = client.get("/logs/frigate", params={"start": 1, "end": 2})
             downloaded = client.get("/logs/frigate", params={"download": "1"})
             missing = client.get("/logs/nginx")
+            # The missing file ends the stream without polling a live log.
+            stream = client.get("/logs/nginx", params={"stream": "true"})
             downloaded_missing = client.get("/logs/go2rtc", params={"download": "1"})
             invalid = client.get("/logs/bogus")
 
@@ -608,6 +610,8 @@ class TestSystemEndpoints(_AppHttpTestCase):
         assert len(page.json()["lines"]) == 1
         assert "[INFO] two" in downloaded.json()
         assert missing.status_code == 500
+        assert stream.headers["X-Accel-Buffering"] == "no"
+        assert stream.text == "Log file not found.\n"
         assert downloaded_missing.status_code == 500
         assert invalid.status_code == 404
 

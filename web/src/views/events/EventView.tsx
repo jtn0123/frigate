@@ -106,6 +106,10 @@ import { EmptyCard } from "@/components/card/EmptyCard";
 import { EmptyCardData } from "@/types/card";
 // fork (UI116): the mark-reviewed bar replaces the centered button
 import MarkReviewedBar from "@/components/fork/review/MarkReviewedBar";
+import {
+  reviewPlaybackStart,
+  visibleReviewSelection,
+} from "@/lib/fork/review-grid";
 import { markableReviewCount } from "@/lib/fork/bulk-actions";
 
 type EventViewProps = {
@@ -216,7 +220,20 @@ export default function EventView({
 
   // review interaction
 
-  const [selectedReviews, setSelectedReviews] = useState<ReviewSegment[]>([]);
+  const [selection, setSelectedReviews] = useState<ReviewSegment[]>([]);
+  const selectedReviews = useMemo(
+    () =>
+      visibleReviewSelection(
+        selection,
+        severity === "significant_motion" ? null : currentReviewItems,
+      ),
+    [selection, currentReviewItems, severity],
+  );
+  useEffect(() => {
+    if (selection.length !== selectedReviews.length) {
+      setSelectedReviews(selectedReviews);
+    }
+  }, [selection, selectedReviews]);
   const onSelectReview = useCallback(
     (review: ReviewSegment, ctrl: boolean, detail: boolean) => {
       if (selectedReviews.length > 0 || ctrl) {
@@ -238,16 +255,9 @@ export default function EventView({
           setSelectedReviews(copy);
         }
       } else {
-        // If a specific date is selected in the calendar and it's after the event start,
-        // use the selected date instead of the event start time
-        const effectiveStartTime =
-          timeRange.after > review.start_time
-            ? timeRange.after
-            : review.start_time;
-
         onOpenRecording({
           camera: review.camera,
-          startTime: effectiveStartTime - REVIEW_PADDING,
+          startTime: reviewPlaybackStart(review.start_time, timeRange.after),
           severity: review.severity,
           timelineType: detail ? "detail" : undefined,
         });
@@ -390,9 +400,12 @@ export default function EventView({
             type="single"
             size="sm"
             value={severityToggle}
-            onValueChange={(value: ReviewSeverity) =>
-              value ? setSeverityToggle(value) : null
-            } // don't allow the severity to be unselected
+            onValueChange={(value: ReviewSeverity) => {
+              if (value) {
+                setSelectedReviews([]);
+                setSeverityToggle(value);
+              }
+            }}
           >
             <ToggleGroupItem
               className={cn(
@@ -807,7 +820,11 @@ function DetectionReview({
           }
           break;
         case "r":
-          if (selectedReviews.length > 0 && !modifiers.repeat) {
+          if (
+            selectedReviews.length > 0 &&
+            !modifiers.ctrl &&
+            !modifiers.repeat
+          ) {
             markItemsAsReviewed(currentItems || [], selectedReviews);
             setSelectedReviews([]);
             return true;

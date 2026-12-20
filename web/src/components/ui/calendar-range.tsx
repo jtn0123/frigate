@@ -14,7 +14,7 @@ import { Switch } from "./switch";
 import { cn } from "@/lib/utils";
 import { LuCheck } from "react-icons/lu";
 import { TZDate } from "react-day-picker";
-import { t } from "i18next";
+import { useTranslation } from "react-i18next";
 
 export interface DateRangePickerProps {
   /** Click handler for applying the updates from DateRangePicker. */
@@ -37,7 +37,7 @@ export interface DateRangePickerProps {
   /** timezone */
   timezone?: string;
   /** First day of the week: 0 = Sunday, 1 = Monday */
-  weekStartsOn?: number;
+  weekStartsOn?: 0 | 1;
 }
 
 const getDateAdjustedForTimezone = (
@@ -67,19 +67,6 @@ interface Preset {
   label: string;
 }
 
-// Define presets
-const PRESETS: Preset[] = [
-  { name: "today", label: t("time.today", { ns: "common" }) },
-  { name: "yesterday", label: t("time.yesterday", { ns: "common" }) },
-  { name: "last7", label: t("time.last7", { ns: "common" }) },
-  { name: "last14", label: t("time.last14", { ns: "common" }) },
-  { name: "last30", label: t("time.last30", { ns: "common" }) },
-  { name: "thisWeek", label: t("time.thisWeek", { ns: "common" }) },
-  { name: "lastWeek", label: t("time.lastWeek", { ns: "common" }) },
-  { name: "thisMonth", label: t("time.thisMonth", { ns: "common" }) },
-  { name: "lastMonth", label: t("time.lastMonth", { ns: "common" }) },
-];
-
 /** The DateRangePicker component allows a user to select a range of dates */
 export function DateRangePicker({
   timezone,
@@ -96,6 +83,18 @@ export function DateRangePicker({
   showCompare = true,
   weekStartsOn = 0,
 }: Readonly<DateRangePickerProps>) {
+  const { t } = useTranslation(["common", "components/filter"]);
+  const presets: Preset[] = [
+    { name: "today", label: t("time.today") },
+    { name: "yesterday", label: t("time.yesterday") },
+    { name: "last7", label: t("time.last7") },
+    { name: "last14", label: t("time.last14") },
+    { name: "last30", label: t("time.last30") },
+    { name: "thisWeek", label: t("time.thisWeek") },
+    { name: "lastWeek", label: t("time.lastWeek") },
+    { name: "thisMonth", label: t("time.thisMonth") },
+    { name: "lastMonth", label: t("time.lastMonth") },
+  ];
   const [isOpen, setIsOpen] = useState(false);
 
   const [range, setRange] = useState<DateRange>({
@@ -135,6 +134,9 @@ export function DateRangePicker({
   const [isSmallScreen, setIsSmallScreen] = useState(
     typeof window !== "undefined" ? window.innerWidth < 960 : false,
   );
+  // Move to day one in the same operation so March 31 cannot skip February.
+  const defaultMonth = new TZDate(new Date(), timezone);
+  defaultMonth.setMonth(defaultMonth.getMonth() - (isSmallScreen ? 0 : 1), 1);
 
   useEffect(() => {
     const handleResize = (): void => {
@@ -150,7 +152,7 @@ export function DateRangePicker({
   }, []);
 
   const getPresetRange = (presetName: string): DateRange => {
-    const preset = PRESETS.find(({ name }) => name === presetName);
+    const preset = presets.find(({ name }) => name === presetName);
     if (!preset) throw new Error(`Unknown date range preset: ${presetName}`);
     const from = new TZDate(new Date(), timezone);
     const to = new TZDate(new Date(), timezone);
@@ -201,8 +203,7 @@ export function DateRangePicker({
         to.setHours(23, 59, 59, 999);
         break;
       case "lastMonth":
-        from.setMonth(from.getMonth() - 1);
-        from.setDate(1);
+        from.setMonth(from.getMonth() - 1, 1);
         from.setHours(0, 0, 0, 0);
         to.setDate(0);
         to.setHours(23, 59, 59, 999);
@@ -237,7 +238,7 @@ export function DateRangePicker({
   };
 
   const checkPreset = (): void => {
-    for (const preset of PRESETS) {
+    for (const preset of presets) {
       const presetRange = getPresetRange(preset.name);
 
       const normalizedRangeFrom = new TZDate(range.from, timezone);
@@ -301,7 +302,7 @@ export function DateRangePicker({
 
   useEffect(() => {
     checkPreset();
-  }, [range]);
+  }, [range, timezone, weekStartsOn]);
 
   const PresetButton = ({
     preset,
@@ -396,7 +397,7 @@ export function DateRangePicker({
             </div>
             {isSmallScreen && (
               <Select
-                defaultValue={selectedPreset}
+                value={selectedPreset ?? ""}
                 onValueChange={(value) => {
                   setPreset(value);
                 }}
@@ -409,7 +410,7 @@ export function DateRangePicker({
                   />
                 </SelectTrigger>
                 <SelectContent>
-                  {PRESETS.map((preset) => (
+                  {presets.map((preset) => (
                     <SelectItem key={preset.name} value={preset.name}>
                       {preset.label}
                     </SelectItem>
@@ -427,13 +428,8 @@ export function DateRangePicker({
                 }}
                 selected={range}
                 numberOfMonths={isSmallScreen ? 1 : 2}
-                defaultMonth={
-                  new Date(
-                    new Date().setMonth(
-                      new Date().getMonth() - (isSmallScreen ? 0 : 1),
-                    ),
-                  )
-                }
+                defaultMonth={defaultMonth}
+                weekStartsOn={weekStartsOn}
                 timeZone={timezone}
               />
             </div>
@@ -442,7 +438,7 @@ export function DateRangePicker({
         {!isSmallScreen && (
           <div className="flex flex-col items-stretch gap-1 pb-6 pl-6 pr-2">
             <div className="flex w-full flex-col items-stretch gap-1 pb-6 pl-6 pr-2">
-              {PRESETS.map((preset) => (
+              {presets.map((preset) => (
                 <PresetButton
                   key={preset.name}
                   preset={preset.name}

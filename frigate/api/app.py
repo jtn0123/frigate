@@ -1422,7 +1422,12 @@ async def logs(
         return await asyncio.to_thread(download_logs, service_location)
 
     if stream:
-        return StreamingResponse(stream_logs(service_location), media_type=_TEXT_PLAIN)
+        # Let nginx flush each compressed log chunk as it arrives.
+        return StreamingResponse(
+            stream_logs(service_location),
+            media_type=_TEXT_PLAIN,
+            headers={"X-Accel-Buffering": "no"},
+        )
 
     # For full logs initially
     try:

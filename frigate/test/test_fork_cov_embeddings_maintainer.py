@@ -132,7 +132,9 @@ def make_camera(
 
 def make_model(name: str, enabled: bool = True, state: bool = False) -> SimpleNamespace:
     return SimpleNamespace(
-        name=name, enabled=enabled, state_config=object() if state else None
+        name=name,
+        enabled=enabled,
+        state_config=SimpleNamespace(cameras={CAMERA: {}}) if state else None,
     )
 
 
@@ -1033,7 +1035,7 @@ class TestProcessFrameUpdates(MaintainerMixin):
         self.m.frame_manager.close.assert_not_called()
 
     def test_custom_state_model_without_motion(self) -> None:
-        self.m.config.classification.custom = {"door": make_model("door")}
+        self.m.config.classification.custom = {"door": make_model("door", state=True)}
 
         self.detection(CAMERA, [])
 
