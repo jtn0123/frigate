@@ -43,6 +43,10 @@
     "all": "All Attributes"
   },
   "score": "Score",
+  "minimumScore": "Minimum score (%)",
+  "maximumScore": "Maximum score (%)",
+  "minimumSpeed": "Minimum speed",
+  "maximumSpeed": "Maximum speed",
   "estimatedSpeed": "Estimated Speed ({{unit}})",
   "features": {
     "label": "Features",

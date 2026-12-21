@@ -216,6 +216,10 @@ export function useHashState<S extends string>(): [
   return [hash, setHash];
 }
 
+// Effects on a page share a router location. Collect the keys handled during
+// that render so one cleanup cannot discard a sibling still waiting for data.
+const handledParams = new WeakMap<object, Set<string>>();
+
 export function useSearchEffect(
   key: string,
   callback: (value: string) => boolean,
@@ -224,12 +228,17 @@ export function useSearchEffect(
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const [pendingRemoval, setPendingRemoval] = useState<{
+    location: typeof location;
     pathname: string;
     search: string;
     historyKey?: string;
     historyPath: string;
   } | null>(null);
-  const processedRef = useRef<string | null>(null);
+  const processedRef = useRef<{
+    value: string;
+    search: string;
+    pathname: string;
+  } | null>(null);
 
   // the strip navigate below has to read the location as it is when that
   // navigate actually runs: an async callback can write location state after
@@ -241,27 +250,40 @@ export function useSearchEffect(
 
   // Process the param via callback (once per unique param value)
   useEffect(() => {
-    if (currentParam == null || currentParam === processedRef.current) {
-      return;
-    }
+    if (currentParam == null) return;
+    const previous = processedRef.current;
+    const alreadyHandled =
+      previous?.value === currentParam &&
+      previous.pathname === location.pathname;
+    if (alreadyHandled && previous.search === location.search) return;
 
-    const decoded = decodeURIComponent(currentParam);
     const source = {
+      location: locationRef.current,
       pathname: locationRef.current.pathname,
       search: locationRef.current.search,
       historyKey: (window.history.state as { key?: string } | null)?.key,
       historyPath: window.location.pathname + window.location.search,
     };
-    const shouldRemove = callback(decoded);
+    // URLSearchParams already decoded the value, including literal percent signs.
+    // A sibling can navigate with the same value in a different query.
+    // Queue cleanup against the new URL without replaying its action.
+    const shouldRemove = alreadyHandled || callback(currentParam);
 
     if (shouldRemove) {
-      processedRef.current = currentParam;
+      processedRef.current = {
+        value: currentParam,
+        search: location.search,
+        pathname: location.pathname,
+      };
+      const handled = handledParams.get(source.location) ?? new Set<string>();
+      handled.add(key);
+      handledParams.set(source.location, handled);
       // react-router v7 wraps navigation in startTransition, so this flag has
       // to land in the same transition or it flushes before the callback's
       // navigation is reflected in location.state
       startTransition(() => setPendingRemoval(source));
     }
-  }, [currentParam, callback, key]);
+  }, [currentParam, callback, key, location.search, location.pathname]);
 
   // Remove the search param in a separate render cycle so that any state
   // changes from the callback (e.g., overlay state navigations) are already
@@ -295,10 +317,17 @@ export function useSearchEffect(
     // location.state is loosely typed upstream, so name the type here rather
     // than let it widen into the assignment
     const liveState: unknown = history?.usr ?? loc.state;
-    void navigate(loc.pathname + loc.hash, {
-      state: liveState,
-      replace: true,
-    });
+    const remaining = new URLSearchParams(loc.search);
+    for (const name of handledParams.get(pendingRemoval.location) ?? []) {
+      remaining.delete(name);
+    }
+    void navigate(
+      { pathname: loc.pathname, search: remaining.toString(), hash: loc.hash },
+      {
+        state: liveState,
+        replace: true,
+      },
+    );
     // locationRef is stable so we don't need it in deps
   }, [pendingRemoval, navigate]);
 

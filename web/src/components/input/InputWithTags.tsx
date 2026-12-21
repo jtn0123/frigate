@@ -275,45 +275,45 @@ export default function InputWithTags({
 
         switch (type) {
           case "before":
-          case "after":
+          case "after": {
             timestamp = convertLocalDateToTimestamp(value);
-            if (timestamp > 0) {
-              // Check for conflicts with existing before/after filters
-              if (
-                type === "before" &&
-                filters.after &&
-                timestamp <= filters.after * 1000
-              ) {
-                toast.error(t("filter.toast.error.beforeDateBeLaterAfter"), {
-                  position: "top-center",
-                });
-                return;
-              }
-              if (
-                type === "after" &&
-                filters.before &&
-                timestamp >= filters.before * 1000
-              ) {
-                toast.error(t("filter.toast.error.afterDatebeEarlierBefore"), {
-                  position: "top-center",
-                });
-                return;
-              }
-              if (type === "before") {
-                timestamp -= 1;
-              }
-              newFilters[type] = timestamp / 1000;
+            if (!timestamp) return;
+            // Check for conflicts with existing before/after filters
+            if (
+              type === "before" &&
+              filters.after &&
+              timestamp <= filters.after * 1000
+            ) {
+              toast.error(t("filter.toast.error.beforeDateBeLaterAfter"), {
+                position: "top-center",
+              });
+              return;
             }
+            if (
+              type === "after" &&
+              filters.before &&
+              timestamp >= filters.before * 1000
+            ) {
+              toast.error(t("filter.toast.error.afterDatebeEarlierBefore"), {
+                position: "top-center",
+              });
+              return;
+            }
+            if (type === "before") {
+              timestamp -= 1;
+            }
+            newFilters[type] = timestamp / 1000;
             break;
+          }
           case "min_score":
           case "max_score":
-            score = Number.parseInt(value);
+            score = Number(value);
             if (score >= 0) {
               // Check for conflicts between min_score and max_score
               if (
                 type === "min_score" &&
                 filters.max_score !== undefined &&
-                score > filters.max_score * 100
+                score / 100 > filters.max_score
               ) {
                 toast.error(
                   t("filter.toast.error.minScoreMustBeLessOrEqualMaxScore"),
@@ -326,7 +326,7 @@ export default function InputWithTags({
               if (
                 type === "max_score" &&
                 filters.min_score !== undefined &&
-                score < filters.min_score * 100
+                score / 100 < filters.min_score
               ) {
                 toast.error(
                   t("filter.toast.error.maxScoreMustBeGreaterOrEqualMinScore"),
@@ -462,7 +462,7 @@ export default function InputWithTags({
       // Suggestions already use percentages. Applied scores are fractions.
       const percentage =
         typeof filterValues === "number"
-          ? Math.round(filterValues * 100)
+          ? Number((filterValues * 100).toFixed(8))
           : filterValues;
       return `${percentage}%`;
     } else if (filterType === "min_speed" || filterType === "max_speed") {
@@ -504,13 +504,14 @@ export default function InputWithTags({
           isValidTimeRange(
             trimmedValue.replace("-", ","),
             resolvedTimeFormat,
+            true,
           )) ||
         ((filterType === "min_score" || filterType === "max_score") &&
-          !Number.isNaN(Number(trimmedValue)) &&
+          /^\d+(?:\.\d+)?$/.test(trimmedValue) &&
           Number(trimmedValue) >= 50 &&
           Number(trimmedValue) <= 100) ||
         ((filterType === "min_speed" || filterType === "max_speed") &&
-          !Number.isNaN(Number(trimmedValue)) &&
+          /^\d+(?:\.\d+)?$/.test(trimmedValue) &&
           Number(trimmedValue) >= 1 &&
           Number(trimmedValue) <= 150)
       ) {
@@ -657,18 +658,30 @@ export default function InputWithTags({
         event.setSelectionRange(position, position);
       }
 
-      if (
-        e.key === "Enter" &&
-        inputValue.trim() !== "" &&
-        filterSuggestions(suggestions).length == 0
-      ) {
+      if (e.key !== "Enter") return;
+      if (e.nativeEvent.isComposing || e.keyCode === 229) {
+        e.stopPropagation();
+        return;
+      }
+      if (inputValue.trim() && filterSuggestions(suggestions).length === 0) {
+        // Without a matching command item, Enter completes the typed filter.
         e.preventDefault();
-        handleSearch(inputValue);
+        e.stopPropagation();
+        if (currentFilterType) {
+          const prefix = currentFilterType + ":";
+          handleFilterCreation(
+            currentFilterType,
+            inputValue.slice(inputValue.lastIndexOf(prefix) + prefix.length),
+          );
+        } else {
+          handleSearch(inputValue);
+        }
       }
     },
     [
       inputValue,
       handleSearch,
+      handleFilterCreation,
       filterSuggestions,
       suggestions,
       currentFilterType,

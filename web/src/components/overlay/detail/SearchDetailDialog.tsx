@@ -424,6 +424,7 @@ function DialogContentComponent({
           />
           <div className="scrollbar-container min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-4">
             <ObjectDetailsTab
+              key={search.id}
               search={search}
               config={config}
               setSearch={setSearch}
@@ -441,6 +442,7 @@ function DialogContentComponent({
     <>
       {snapshotElement}
       <ObjectDetailsTab
+        key={search.id}
         search={search}
         config={config}
         setSearch={setSearch}
@@ -746,7 +748,7 @@ type ObjectDetailsTabProps = {
 function ObjectDetailsTab({
   search,
   config,
-  setSearch,
+  setSearch: updateSearch,
   setInputFocused,
   setShowNavigationButtons,
 }: Readonly<ObjectDetailsTabProps>) {
@@ -779,7 +781,7 @@ function ObjectDetailsTab({
       currentData: SearchResult[][] | SearchResult[] | undefined,
       fn: (event: SearchResult) => SearchResult,
     ) => {
-      if (!currentData) return currentData;
+      if (!Array.isArray(currentData)) return currentData;
       if (Array.isArray(currentData[0])) {
         return (currentData as SearchResult[][]).map((page) => page.map(fn));
       }
@@ -794,12 +796,29 @@ function ObjectDetailsTab({
 
   // data
 
-  const [desc, setDesc] = useState(search?.data.description);
+  // This tab is keyed by event. Late saves still update the shared cache,
+  // but must not reopen a closed event or navigate away from its successor.
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const setSearch = useCallback(
+    (event: SearchResult) => {
+      if (mounted.current) updateSearch(event);
+    },
+    [updateSearch],
+  );
+
+  const [draft, setDraft] = useState<string>();
+  const [saving, setSaving] = useState(false);
+  const desc = draft ?? search.data.description ?? "";
   const [isSubLabelDialogOpen, setIsSubLabelDialogOpen] = useState(false);
   const [isLPRDialogOpen, setIsLPRDialogOpen] = useState(false);
   const [isAttributesDialogOpen, setIsAttributesDialogOpen] = useState(false);
-  const [isEditingDesc, setIsEditingDesc] = useState(false);
-  const originalDescRef = useRef<string | null>(null);
+  const isEditingDesc = isAdmin && draft !== undefined;
 
   const handleDescriptionFocus = useCallback(() => {
     setInputFocused(true);
@@ -808,11 +827,6 @@ function ObjectDetailsTab({
   const handleDescriptionBlur = useCallback(() => {
     setInputFocused(false);
   }, [setInputFocused]);
-
-  // we have to make sure the current selected search item stays in sync
-  useEffect(() => setDesc(search?.data.description ?? ""), [search]);
-
-  useEffect(() => setIsAttributesDialogOpen(false), [search?.id]);
 
   useEffect(() => {
     const anyDialogOpen =
@@ -956,9 +970,8 @@ function ObjectDetailsTab({
   }, []);
 
   const updateDescription = useCallback(() => {
-    if (!search) {
-      return;
-    }
+    if (saving || !isEditingDesc) return;
+    setSaving(true);
 
     axios
       .post(`events/${search.id}/description`, { description: desc })
@@ -977,12 +990,11 @@ function ObjectDetailsTab({
                 : event,
             ),
           {
-            optimisticData: true,
-            rollbackOnError: true,
             revalidate: false,
           },
         );
         setSearch({ ...search, data: { ...search.data, description: desc } });
+        setDraft(undefined);
       })
       .catch((error) => {
         const errorMessage =
@@ -997,9 +1009,19 @@ function ObjectDetailsTab({
             position: "top-center",
           },
         );
-        setDesc(search.data.description);
-      });
-  }, [desc, search, mutate, t, mapSearchResults, isEventsKey, setSearch]);
+      })
+      .finally(() => setSaving(false));
+  }, [
+    saving,
+    isEditingDesc,
+    desc,
+    search,
+    mutate,
+    t,
+    mapSearchResults,
+    isEventsKey,
+    setSearch,
+  ]);
 
   const regenerateDescription = useCallback(
     (source: "snapshot" | "thumbnails") => {
@@ -1294,17 +1316,12 @@ function ObjectDetailsTab({
 
   type SubmissionState = "reviewing" | "uploading" | "submitted";
   const [state, setState] = useState<SubmissionState>(
-    search?.plus_id ? "submitted" : "reviewing",
+    search.plus_id ? "submitted" : "reviewing",
   );
 
-  // a submission request outlives the object it was made for, so the
-  // response handler needs to know which object is on screen now
-  const displayedIdRef = useRef(search?.id);
-
   useEffect(() => {
-    displayedIdRef.current = search?.id;
-    setState(search?.plus_id ? "submitted" : "reviewing");
-  }, [search]);
+    if (search.plus_id) setState("submitted");
+  }, [search.plus_id]);
 
   const onSubmitToPlus = useCallback(
     async (falsePositive: boolean) => {
@@ -1325,7 +1342,7 @@ function ObjectDetailsTab({
           throw new Error();
         }
 
-        if (displayedIdRef.current === eventId) {
+        if (mounted.current) {
           setState("submitted");
         }
 
@@ -1344,7 +1361,7 @@ function ObjectDetailsTab({
           },
         );
       } catch (error) {
-        if (displayedIdRef.current === eventId) {
+        if (mounted.current) {
           setState("reviewing");
         }
 
@@ -1362,10 +1379,10 @@ function ObjectDetailsTab({
 
   const popoverContainerRef = useRef<HTMLDivElement | null>(null);
   const canRegenerate = !!(
-    config?.cameras[search.camera].objects.genai.enabled && search.end_time
+    config?.cameras[search.camera]?.objects.genai.enabled && search.end_time
   );
   const showGenAIPlaceholder = !!(
-    config?.cameras[search.camera].objects.genai.enabled &&
+    config?.cameras[search.camera]?.objects.genai.enabled &&
     !search.end_time &&
     (config.cameras[search.camera].objects.genai.required_zones.length === 0 ||
       search.zones.some((zone) =>
@@ -1696,29 +1713,29 @@ function ObjectDetailsTab({
             {t("details.description.label")}
           </div>
           <div className="flex items-center gap-3">
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  aria-label={t("button.edit", { ns: "common" })}
-                  // fork: 44 px hit area on a phone
-                  className={cn(
-                    "text-primary/40 hover:text-primary/80",
-                    phoneHitArea,
-                  )}
-                  onClick={() => {
-                    originalDescRef.current = desc ?? "";
-                    setIsEditingDesc(true);
-                  }}
-                >
-                  <FaPencilAlt className="size-4" />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent>
-                {t("button.edit", { ns: "common" })}
-              </TooltipContent>
-            </Tooltip>
+            {isAdmin && !isEditingDesc && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    aria-label={t("button.edit", { ns: "common" })}
+                    // fork: 44 px hit area on a phone
+                    className={cn(
+                      "text-primary/40 hover:text-primary/80",
+                      phoneHitArea,
+                    )}
+                    onClick={() => setDraft(desc)}
+                  >
+                    <FaPencilAlt className="size-4" />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {t("button.edit", { ns: "common" })}
+                </TooltipContent>
+              </Tooltip>
+            )}
 
-            {config?.cameras[search?.camera].audio_transcription.enabled &&
+            {isAdmin &&
+              config?.cameras[search.camera]?.audio_transcription.enabled &&
               search?.label == "speech" &&
               search?.end_time &&
               search?.has_clip && (
@@ -1748,7 +1765,7 @@ function ObjectDetailsTab({
                 </Tooltip>
               )}
 
-            {canRegenerate && (
+            {isAdmin && canRegenerate && (
               <div className="relative">
                 <DropdownMenu>
                   <Tooltip>
@@ -1800,7 +1817,7 @@ function ObjectDetailsTab({
             </div>
           ) : (
             <div className="overflow-auto text-sm text-primary">
-              {desc || t("label.none", { ns: "common" })}
+              {search.data.description || t("label.none", { ns: "common" })}
             </div>
           )
         ) : (
@@ -1809,7 +1826,8 @@ function ObjectDetailsTab({
               className="h-32 md:text-sm"
               placeholder={t("details.description.placeholder")}
               value={desc}
-              onChange={(e) => setDesc(e.target.value)}
+              disabled={saving}
+              onChange={(e) => setDraft(e.target.value)}
               onFocus={handleDescriptionFocus}
               onBlur={handleDescriptionBlur}
             />
@@ -1819,10 +1837,8 @@ function ObjectDetailsTab({
                   <button
                     aria-label={t("button.cancel", { ns: "common" })}
                     className="text-primary/40 hover:text-primary"
-                    onClick={() => {
-                      setIsEditingDesc(false);
-                      setDesc(originalDescRef.current ?? "");
-                    }}
+                    disabled={saving}
+                    onClick={() => setDraft(undefined)}
                   >
                     <FaTimes className="size-5" />
                   </button>
@@ -1837,10 +1853,8 @@ function ObjectDetailsTab({
                   <button
                     aria-label={t("button.save", { ns: "common" })}
                     className="text-primary/40 hover:text-primary/80"
-                    onClick={() => {
-                      setIsEditingDesc(false);
-                      updateDescription();
-                    }}
+                    disabled={saving}
+                    onClick={updateDescription}
                   >
                     <FaCheck className="size-5" />
                   </button>

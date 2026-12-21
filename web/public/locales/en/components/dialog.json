@@ -157,6 +157,10 @@
     "debugView": "Debug View"
   },
   "search": {
+    "deleteSearch": {
+      "title": "Delete saved search?",
+      "description": "This will permanently delete the saved search “{{searchName}}”."
+    },
     "saveSearch": {
       "label": "Save Search",
       "desc": "Provide a name for this saved search.",

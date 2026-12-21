@@ -39,18 +39,14 @@ export function markableReviewCount(
   ).length;
 }
 
-// The grid keeps its current row references so watching a preview does not
-// remove its card. Update only the IDs the server just acknowledged.
+// Keep old SWR snapshots intact so subscribers detect the change.
 export function markSavedReviews(
   rows: ReviewSegment[] | undefined,
   ids: readonly string[],
 ) {
   const saved = new Set(ids);
   return rows?.map((row) => {
-    if (saved.has(row.id)) {
-      row.has_been_reviewed = true;
-    }
-    return row;
+    return saved.has(row.id) ? { ...row, has_been_reviewed: true } : row;
   });
 }
 

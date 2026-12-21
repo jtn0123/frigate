@@ -107,6 +107,7 @@ import { EmptyCardData } from "@/types/card";
 // fork (UI116): the mark-reviewed bar replaces the centered button
 import MarkReviewedBar from "@/components/fork/review/MarkReviewedBar";
 import {
+  reviewDayKey,
   reviewPlaybackStart,
   visibleReviewSelection,
 } from "@/lib/fork/review-grid";
@@ -180,9 +181,8 @@ export default function EventView({
     if (filter?.before == undefined) {
       summary = reviewSummary[LAST_24_HOURS_KEY];
     } else {
-      const day = new Date(filter.before * 1000);
-      const key = `${day.getFullYear()}-${("0" + (day.getMonth() + 1)).slice(-2)}-${("0" + day.getDate()).slice(-2)}`;
-      summary = reviewSummary[key];
+      summary =
+        reviewSummary[reviewDayKey(filter.before, config?.ui?.timezone)];
     }
 
     if (!summary) {
@@ -200,7 +200,7 @@ export default function EventView({
         detection: summary.total_detection - summary.reviewed_detection,
       };
     }
-  }, [filter, showReviewed, reviewSummary]);
+  }, [filter, showReviewed, reviewSummary, config?.ui?.timezone]);
 
   const emptyCardData: EmptyCardData = useMemo(() => {
     if (
@@ -262,7 +262,6 @@ export default function EventView({
           timelineType: detail ? "detail" : undefined,
         });
 
-        review.has_been_reviewed = true;
         markItemAsReviewed(review);
       }
     },

@@ -445,7 +445,11 @@ export const convertLocalDateToTimestamp = (dateString: string): number => {
   const localDate = new Date(`${year}-${month}-${day}T00:00:00`);
 
   // Check if the date is valid
-  if (Number.isNaN(localDate.getTime())) {
+  if (
+    Number.isNaN(localDate.getTime()) ||
+    localDate.getDate() !== Number(day) ||
+    localDate.getMonth() + 1 !== Number(month)
+  ) {
     return 0;
   }
 
@@ -506,6 +510,7 @@ export function to24Hour(
 export function isValidTimeRange(
   rangeString: string,
   time_format?: "12hour" | "24hour" | "browser",
+  allowOvernight = false,
 ): boolean {
   const range = rangeString.split(",");
   if (range.length !== 2) {
@@ -532,14 +537,17 @@ export function isValidTimeRange(
   return (
     isValidTime(startTime) &&
     isValidTime(endTime) &&
-    toMinutes(startTime) < toMinutes(endTime)
+    startTime !== "24:00" &&
+    (allowOvernight
+      ? toMinutes(startTime) !== toMinutes(endTime)
+      : toMinutes(startTime) < toMinutes(endTime))
   );
 }
 
 export function convertTo12Hour(time: string) {
   const [hours, minutes] = time.split(":");
   const hour = Number.parseInt(hours, 10);
-  const ampm = hour >= 12 ? "PM" : "AM";
+  const ampm = hour >= 12 && hour < 24 ? "PM" : "AM";
   const hour12 = hour % 12 || 12;
   return `${hour12}:${minutes} ${ampm}`;
 }

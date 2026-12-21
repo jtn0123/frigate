@@ -111,7 +111,7 @@ export function useFormattedHour(
     const hourNum = Number.parseInt(hour);
 
     const adjustedHour = hourNum % 12 || 12;
-    const period = hourNum < 12 ? "AM" : "PM";
+    const period = hourNum < 12 || hourNum === 24 ? "AM" : "PM";
 
     return `${adjustedHour}:${minute} ${period}`;
   }, [hour24, time]);

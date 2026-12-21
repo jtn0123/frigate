@@ -37,6 +37,7 @@ vi.mock("react-i18next", async (importOriginal) => ({
 function item(id: string, eligible = true): SearchResult {
   return {
     id,
+    end_time: 10,
     has_snapshot: eligible,
     plus_id: eligible ? undefined : "already-submitted",
     data: { type: "object" },
@@ -120,6 +121,35 @@ describe("BulkActionBar", () => {
     });
     expect(selection.clear).not.toHaveBeenCalled();
     expect(onChanged).not.toHaveBeenCalled();
+  });
+
+  it("closes confirmation if the target changes, even at the same count", () => {
+    const { rerender } = render(
+      <BulkActionBar bulk={bulk()} onChanged={vi.fn()} />,
+    );
+    fireEvent.click(screen.getByTestId("bulk-delete"));
+    expect(screen.getByTestId("bulk-confirm")).toBeInTheDocument();
+    const changed = bulk({
+      selectedItems: [item("one"), item("two"), item("four")],
+      selectedIds: ["one", "two", "four"],
+    });
+    rerender(<BulkActionBar bulk={changed} onChanged={vi.fn()} />);
+    expect(screen.queryByTestId("bulk-confirm")).not.toBeInTheDocument();
+    expect(axiosDelete).not.toHaveBeenCalled();
+  });
+
+  it("only offers completed snapshots to admins", () => {
+    const ongoing = item("one");
+    delete ongoing.end_time;
+    const current = bulk({ selectedItems: [ongoing], selectedIds: ["one"] });
+    const { rerender } = render(
+      <BulkActionBar bulk={current} onChanged={vi.fn()} />,
+    );
+    expect(screen.queryByTestId("bulk-plus")).not.toBeInTheDocument();
+    isAdmin = false;
+    rerender(<BulkActionBar bulk={bulk()} onChanged={vi.fn()} />);
+    expect(screen.queryByTestId("bulk-plus")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("bulk-delete")).not.toBeInTheDocument();
   });
 
   it("does not offer privileged actions to a non-admin without Plus", () => {

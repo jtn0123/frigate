@@ -138,3 +138,56 @@ it("does not navigate back to the old path when a newer link changes it", async 
   await waitFor(() => expect(window.location.search).toBe(""));
   expect(window.location.pathname).toBe("/live");
 });
+
+it("leaves a deferred camera link intact while consuming the page and tab", async () => {
+  window.history.replaceState(
+    null,
+    "",
+    "/settings?page=general&camera=porch&tab=live#top",
+  );
+  const select = vi.fn();
+  function Link({ ready }: { ready: boolean }) {
+    useSearchEffect("page", () => true);
+    useSearchEffect("tab", () => true);
+    useSearchEffect("camera", (camera) => {
+      if (!ready) return false;
+      select(camera);
+      return true;
+    });
+    return null;
+  }
+  const view = render(
+    <BrowserRouter>
+      <Link ready={false} />
+    </BrowserRouter>,
+  );
+  expect(window.location.search).toBe("?camera=porch");
+  view.rerender(
+    <BrowserRouter>
+      <Link ready />
+    </BrowserRouter>,
+  );
+  await waitFor(() => expect(select).toHaveBeenCalledExactlyOnceWith("porch"));
+  expect(window.location.search).toBe("");
+  expect(window.location.hash).toBe("#top");
+});
+
+it.each(["50%", "literal%20value"])("decodes %s exactly once", (group) => {
+  window.history.replaceState(
+    null,
+    "",
+    "/live?group=" + encodeURIComponent(group),
+  );
+  const select = vi.fn(() => true);
+  function Link() {
+    useSearchEffect("group", select);
+    return null;
+  }
+  render(
+    <BrowserRouter>
+      <Link />
+    </BrowserRouter>,
+  );
+  expect(select).toHaveBeenCalledExactlyOnceWith(group);
+  expect(window.location.search).toBe("");
+});

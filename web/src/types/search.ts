@@ -88,7 +88,7 @@ export type SearchFilter = {
 };
 
 export const DEFAULT_TIME_RANGE_AFTER = "00:00";
-export const DEFAULT_TIME_RANGE_BEFORE = "23:59";
+export const DEFAULT_TIME_RANGE_BEFORE = "24:00";
 
 export type SearchQueryParams = {
   cameras?: string[];

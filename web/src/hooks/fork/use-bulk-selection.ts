@@ -126,6 +126,24 @@ export function useBulkSelection<T>({
     return list.filter((item) => set.has(getId(item)));
   }, [list, selectedIds, getId]);
 
+  // A refresh can move an event off a summary row or remove it entirely.
+  // Keep hidden IDs out of destructive actions and future range selections.
+  useEffect(() => {
+    if (
+      !enabled ||
+      !selectedIds.length ||
+      selectedItems.length === selectedIds.length
+    )
+      return;
+    setSelectedIds(selectedItems.map(getId));
+  }, [enabled, selectedItems, selectedIds, getId, setSelectedIds]);
+
+  useEffect(() => {
+    if (anchorRef.current && !selectedIds.includes(anchorRef.current)) {
+      anchorRef.current = null;
+    }
+  }, [selectedIds]);
+
   return useMemo(
     () => ({
       enabled,

@@ -36,8 +36,8 @@ import {
   markReviewedWithUndo,
   markSavedReviews,
 } from "@/lib/fork/bulk-actions";
-import { reviewPlaybackStart } from "@/lib/fork/review-grid";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { reviewPlaybackStart, reviewedSummary } from "@/lib/fork/review-grid";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import useSWR from "swr";
@@ -140,7 +140,16 @@ export default function Events() {
     setMotionSearchDay(normalizedDay);
   }, []);
 
-  const [notificationTab, setNotificationTab] = useState<TimelineType>();
+  // Search callbacks run together before React can commit state updates.
+  const notificationTab = useRef<TimelineType | undefined>(undefined);
+  const requestedReview = useRef(0);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   const getReviewDayBounds = useCallback((date: Date) => {
     const now = Date.now() / 1000;
@@ -152,15 +161,19 @@ export default function Events() {
 
   useSearchEffect("tab", (tab: string) => {
     if (tab === "timeline" || tab === "events" || tab === "detail") {
-      setNotificationTab(tab as TimelineType);
+      notificationTab.current = tab;
     }
     return true;
   });
 
   useSearchEffect("id", (reviewId: string) => {
+    const request = ++requestedReview.current;
+    const timelineType = notificationTab.current;
+    notificationTab.current = undefined;
     axios
       .get(`review/${reviewId}`)
       .then((resp) => {
+        if (!mounted.current || request !== requestedReview.current) return;
         if (resp.status == 200 && resp.data) {
           const start = Number(resp.data.start_time);
           const bounds = getReviewDayBounds(new Date(start * 1000));
@@ -173,14 +186,20 @@ export default function Events() {
               camera: resp.data.camera,
               startTime,
               severity: resp.data.severity,
-              timelineType: notificationTab,
+              timelineType,
             },
             true,
-            { reviewFilter: bounds },
+            { reviewFilter: bounds, ...(timelineType && { timelineType }) },
           );
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        if (mounted.current && request === requestedReview.current) {
+          toast.error(t("errorState.title", { ns: "fork" }), {
+            position: "top-center",
+          });
+        }
+      });
 
     return true;
   });
@@ -307,6 +326,9 @@ export default function Events() {
       return true;
     }
 
+    requestedReview.current++;
+    const timelineType = notificationTab.current;
+    notificationTab.current = undefined;
     setRecording(
       {
         camera: reviewLink.camera,
@@ -314,11 +336,12 @@ export default function Events() {
         // severity not actually applicable here, but the type requires it
         // this pattern is also used LiveCameraView to enter recording view
         severity: "alert",
-        timelineType: notificationTab,
+        timelineType,
         navigationSource: "shared-link",
       },
       true,
       {
+        ...(timelineType && { timelineType }),
         reviewFilter: {
           ...reviewFilter,
           ...getReviewDayBounds(new Date(reviewLink.timestamp * 1000)),
@@ -428,62 +451,43 @@ export default function Events() {
 
   // update review items in place when a review segment ends
   const reviewUpdate = useFrigateReviews();
-  const [endedReviews, setEndedReviews] = useState(
-    new Map<string, ReviewSegment>(),
-  );
-
   useEffect(() => {
-    if (reviewUpdate?.type === "end" && reviews) {
-      void updateSegments(
-        (data) => {
-          if (!data) return data;
-          return data.map((seg) =>
-            seg.id === reviewUpdate.after.id ? reviewUpdate.after : seg,
-          );
-        },
-        { revalidate: false, populateCache: true },
-      );
-      setEndedReviews((prev) =>
-        new Map(prev).set(reviewUpdate.after.id, reviewUpdate.after),
-      );
-    }
-    // reviews is intentionally excluded - only used to guard against
-    // updating the SWR cache before data has loaded
+    if (
+      reviewUpdate?.type !== "end" ||
+      !reviews?.some((row) => row.id === reviewUpdate.after.id)
+    )
+      return;
+    const ended = reviewUpdate.after;
+    // The broadcast is shared by all users. Only the API knows who watched it.
+    void updateSegments(
+      (data) =>
+        data?.map((row) =>
+          row.id === ended.id
+            ? { ...ended, has_been_reviewed: row.has_been_reviewed }
+            : row,
+        ),
+      { revalidate: false, populateCache: true },
+    );
+    // Only consume each broadcast once. A later API result supersedes it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reviewUpdate, updateSegments]);
 
+  // Keep previewed cards in place until the grid changes or is refreshed.
+  // A refetch with the same row count must still replace stale cards.
+  const [previewed, setPreviewed] = useState<ReadonlySet<string>>();
+  useEffect(() => {
+    setPreviewed(undefined);
+  }, [severity, reviewFilter, showReviewed, beforeTs]);
+
   const currentItems = useMemo(() => {
-    if (!reviewItems || !severity) {
-      return null;
-    }
-
-    let current;
-
-    if (reviewFilter?.showAll) {
-      current = reviewItems.all;
-    } else {
-      current = reviewItems[severity];
-    }
-
-    if (!current || current.length == 0) {
-      return [];
-    }
-
-    if (!showReviewed) {
-      return current.filter((seg) => !seg.has_been_reviewed);
-    } else {
-      return current;
-    }
-    // only refresh when severity or filter changes
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [severity, reviewFilter, showReviewed, reviewItems?.all.length]);
-
-  // overlay end_time updates onto currentItems without re-running
-  // the has_been_reviewed filter, so hover-reviewed items stay visible
-  const displayItems = useMemo(() => {
-    if (!currentItems || endedReviews.size === 0) return currentItems;
-    return currentItems.map((seg) => endedReviews.get(seg.id) ?? seg);
-  }, [currentItems, endedReviews]);
+    if (!reviewItems || !severity) return null;
+    const rows = reviewFilter?.showAll
+      ? reviewItems.all
+      : reviewItems[severity];
+    return showReviewed
+      ? rows
+      : rows.filter((row) => !row.has_been_reviewed || previewed?.has(row.id));
+  }, [severity, reviewFilter, showReviewed, reviewItems, previewed]);
 
   // review summary
 
@@ -509,7 +513,9 @@ export default function Events() {
   const reloadData = useCallback(() => {
     setBeforeTs(Date.now() / 1000);
     void updateSummary();
-  }, [updateSummary]);
+    // A fixed day keeps the same SWR key when beforeTs changes.
+    if (reviewSearchParams["after"] != undefined) void updateSegments();
+  }, [updateSummary, reviewSearchParams, updateSegments]);
 
   // recordings summary
 
@@ -566,10 +572,7 @@ export default function Events() {
         return;
       }
 
-      const saved = await markReviewedWithUndo(ids, true, () => {
-        reloadData();
-        void updateSegments(undefined);
-      });
+      const saved = await markReviewedWithUndo(ids, true, reloadData);
       if (!saved) {
         return;
       }
@@ -578,86 +581,55 @@ export default function Events() {
         revalidate: false,
         populateCache: true,
       });
-      reloadData();
       if (reviewSearchParams["after"] != undefined) {
-        void updateSegments();
+        // Keep the acknowledged cards in this fixed grid until Undo or refresh.
+        // Reading the day again immediately can replace the just-saved status.
+        setPreviewed((previous) => new Set([...(previous ?? []), ...ids]));
+        void updateSummary();
+      } else {
+        reloadData();
       }
     },
-    [reloadData, updateSegments, reviewSearchParams],
+    [reloadData, reviewSearchParams, updateSegments, updateSummary],
   );
 
+  const pendingReviews = useRef(new Set<string>());
+  const latestReviews = useRef(reviews);
+  useEffect(() => {
+    latestReviews.current = reviews;
+  }, [reviews]);
   const markItemAsReviewed = useCallback(
     async (review: ReviewSegment) => {
-      const resp = await axios.post(`reviews/viewed`, {
-        ids: [review.id],
-        reviewed: true,
-      });
+      const { id } = review;
+      if (review.has_been_reviewed || pendingReviews.current.has(id)) return;
 
-      if (resp.status == 200) {
-        void updateSegments(
-          (data: ReviewSegment[] | undefined) => {
-            if (!data) {
-              return data;
-            }
-
-            const reviewIndex = data.findIndex((item) => item.id == review.id);
-            if (reviewIndex == -1) {
-              return data;
-            }
-
-            const newData = [
-              ...data.slice(0, reviewIndex),
-              { ...data[reviewIndex], has_been_reviewed: true },
-              ...data.slice(reviewIndex + 1),
-            ];
-
-            return newData;
-          },
-          { revalidate: false, populateCache: true },
-        );
-
-        void updateSummary(
-          (data: ReviewSummary | undefined) => {
-            if (!data) {
-              return data;
-            }
-
-            const day = new Date(review.start_time * 1000);
-            const today = new Date();
-            today.setHours(0, 0, 0, 0);
-
-            let key;
-            if (day.getTime() > today.getTime()) {
-              key = "last24Hours";
-            } else {
-              key = `${day.getFullYear()}-${("0" + (day.getMonth() + 1)).slice(-2)}-${("0" + day.getDate()).slice(-2)}`;
-            }
-
-            if (!Object.keys(data).includes(key)) {
-              return data;
-            }
-
-            const item = data[key];
-            return {
-              ...data,
-              [key]: {
-                ...item,
-                reviewed_alert:
-                  review.severity == "alert"
-                    ? item.reviewed_alert + 1
-                    : item.reviewed_alert,
-                reviewed_detection:
-                  review.severity == "detection"
-                    ? item.reviewed_detection + 1
-                    : item.reviewed_detection,
-              },
-            };
-          },
-          { revalidate: false, populateCache: true },
-        );
+      pendingReviews.current.add(id);
+      try {
+        await axios.post("reviews/viewed", { ids: [id], reviewed: true });
+      } catch {
+        toast.error(t("spotlights.toast.failed", { ns: "fork" }), {
+          position: "top-center",
+        });
+        return;
+      } finally {
+        pendingReviews.current.delete(id);
       }
+
+      // SWR's bound mutations follow the active key, even if the filter
+      // changed while this request was in flight.
+      const current = latestReviews.current?.find((row) => row.id === id);
+      if (!mounted.current || !current || current.has_been_reviewed) return;
+      setPreviewed((previous) => new Set(previous).add(id));
+      void updateSegments((data) => markSavedReviews(data, [id]), {
+        revalidate: false,
+        populateCache: true,
+      });
+      void updateSummary((data) => reviewedSummary(data, current, timezone), {
+        revalidate: false,
+        populateCache: true,
+      });
     },
-    [updateSegments, updateSummary],
+    [t, timezone, updateSegments, updateSummary],
   );
 
   // selected items
@@ -693,7 +665,16 @@ export default function Events() {
   }
 
   if (recording) {
-    if (selectedReviewData) {
+    if (!selectedReviewData) {
+      return reviewsError ? (
+        <ErrorState
+          error={reviewsError}
+          onRetry={wrapAsync(() => updateSegments())}
+        />
+      ) : (
+        <ActivityIndicator />
+      );
+    } else {
       return (
         <RecordingView
           key={selectedTimeRange.before}
@@ -744,7 +725,7 @@ export default function Events() {
     ) : (
       <EventView
         reviewItems={reviewItems}
-        currentReviewItems={displayItems}
+        currentReviewItems={currentItems}
         reviewSummary={reviewSummary}
         recordingsSummary={recordingsSummary}
         relevantPreviews={allPreviews}
@@ -757,7 +738,10 @@ export default function Events() {
         setSeverity={setSeverity}
         markItemAsReviewed={wrapAsync(markItemAsReviewed)}
         markItemsAsReviewed={wrapAsync(markItemsAsReviewed)}
-        onOpenRecording={setRecording}
+        onOpenRecording={(start) => {
+          requestedReview.current++;
+          setRecording(start);
+        }}
         motionPreviewsCamera={motionPreviewsCamera ?? null}
         setMotionPreviewsCamera={(camera) =>
           setMotionPreviewsCamera(camera ?? undefined)

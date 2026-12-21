@@ -24,7 +24,7 @@ import { Label } from "@/components/ui/label";
 import { DropdownMenuSeparator } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 import { DualThumbSlider } from "@/components/ui/slider";
-import { Input } from "@/components/ui/input";
+import { FilterBoundInput } from "./fork/FilterBoundInput";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
@@ -77,9 +77,7 @@ export default function SearchFilterDialog({
   );
 
   useEffect(() => {
-    if (filter) {
-      setCurrentFilter(filter);
-    }
+    setCurrentFilter(filter ?? {});
   }, [filter]);
 
   // state
@@ -90,12 +88,13 @@ export default function SearchFilterDialog({
     () =>
       currentFilter &&
       (currentFilter.time_range ||
-        (currentFilter.min_score ?? 0) > 0.5 ||
-        (currentFilter.min_speed ?? 1) > 1 ||
+        currentFilter.min_score !== undefined ||
+        currentFilter.min_speed !== undefined ||
+        currentFilter.is_submitted !== undefined ||
         currentFilter.has_snapshot !== undefined ||
         currentFilter.has_clip !== undefined ||
-        (currentFilter.max_score ?? 1) < 1 ||
-        (currentFilter.max_speed ?? 150) < 150 ||
+        currentFilter.max_score !== undefined ||
+        currentFilter.max_speed !== undefined ||
         (currentFilter.zones?.length ?? 0) > 0 ||
         (currentFilter.sub_labels?.length ?? 0) > 0 ||
         (hasCustomClassificationModels &&
@@ -210,9 +209,7 @@ export default function SearchFilterDialog({
           variant="select"
           aria-label={t("button.apply", { ns: "common" })}
           onClick={() => {
-            if (currentFilter != filter) {
-              onUpdateFilter(currentFilter);
-            }
+            onUpdateFilter(currentFilter);
 
             setOpen(false);
           }}
@@ -269,7 +266,7 @@ export default function SearchFilterDialog({
 
 type TimeRangeFilterContentProps = {
   config?: FrigateConfig;
-  timeRange?: string;
+  timeRange?: string | string[];
   updateTimeRange: (range: string | undefined) => void;
 };
 function TimeRangeFilterContent({
@@ -291,33 +288,19 @@ function TimeRangeFilterContent({
     return [DEFAULT_TIME_RANGE_AFTER, DEFAULT_TIME_RANGE_BEFORE];
   }, [timeRange]);
 
-  const [selectedAfterHour, setSelectedAfterHour] = useState(afterHour);
-  const [selectedBeforeHour, setSelectedBeforeHour] = useState(beforeHour);
+  const formattedSelectedAfter = useFormattedHour(config, afterHour);
+  const formattedSelectedBefore = useFormattedHour(config, beforeHour);
 
-  // format based on locale
-
-  const formattedSelectedAfter = useFormattedHour(config, selectedAfterHour);
-  const formattedSelectedBefore = useFormattedHour(config, selectedBeforeHour);
-
-  useEffect(() => {
-    setSelectedAfterHour(afterHour);
-    setSelectedBeforeHour(beforeHour);
-    // only refresh when state changes
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [timeRange]);
-
-  useEffect(() => {
-    if (
-      selectedAfterHour == DEFAULT_TIME_RANGE_AFTER &&
-      selectedBeforeHour == DEFAULT_TIME_RANGE_BEFORE
-    ) {
-      updateTimeRange(undefined);
-    } else {
-      updateTimeRange(`${selectedAfterHour},${selectedBeforeHour}`);
-    }
-    // only refresh when state changes
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedAfterHour, selectedBeforeHour]);
+  // The API uses an exclusive end. Midnight at the end of the day is 24:00.
+  function changeRange(start: string, end: string) {
+    if (!start || !end) return;
+    const until = end === "00:00" ? "24:00" : end;
+    updateTimeRange(
+      start === DEFAULT_TIME_RANGE_AFTER && until === DEFAULT_TIME_RANGE_BEFORE
+        ? undefined
+        : start + "," + until,
+    );
+  }
 
   return (
     <div className="overflow-x-hidden">
@@ -350,15 +333,13 @@ function TimeRangeFilterContent({
           <PopoverContent className="flex flex-row items-center justify-center">
             <input
               className="mx-4 w-full border border-input bg-background p-1 text-secondary-foreground hover:bg-accent hover:text-accent-foreground dark:[color-scheme:dark]"
-              id="startTime"
+              aria-label={t("export.time.start.label", {
+                ns: "components/dialog",
+              })}
               type="time"
-              value={selectedAfterHour}
+              value={afterHour}
               step="60"
-              onChange={(e) => {
-                const clock = e.target.value;
-                const [hour, minute, _] = clock.split(":");
-                setSelectedAfterHour(`${hour}:${minute}`);
-              }}
+              onChange={(e) => changeRange(e.target.value, beforeHour)}
             />
           </PopoverContent>
         </Popover>
@@ -390,17 +371,13 @@ function TimeRangeFilterContent({
           <PopoverContent className="flex flex-col items-center">
             <input
               className="mx-4 w-full border border-input bg-background p-1 text-secondary-foreground hover:bg-accent hover:text-accent-foreground dark:[color-scheme:dark]"
-              id="startTime"
+              aria-label={t("export.time.end.label", {
+                ns: "components/dialog",
+              })}
               type="time"
-              value={
-                selectedBeforeHour == "24:00" ? "23:59" : selectedBeforeHour
-              }
+              value={beforeHour === "24:00" ? "00:00" : beforeHour}
               step="60"
-              onChange={(e) => {
-                const clock = e.target.value;
-                const [hour, minute, _] = clock.split(":");
-                setSelectedBeforeHour(`${hour}:${minute}`);
-              }}
+              onChange={(e) => changeRange(afterHour, e.target.value)}
             />
           </PopoverContent>
         </Popover>
@@ -553,22 +530,20 @@ export function ScoreFilterContent({
   setScoreRange,
 }: Readonly<ScoreFilterContentProps>) {
   const { t } = useTranslation(["components/filter"]);
+  // Keep fractional percentages from typed tags without floating-point noise.
+  const lower = Number(((minScore ?? 0.5) * 100).toFixed(8));
+  const upper = Number(((maxScore ?? 1) * 100).toFixed(8));
   return (
     <div className="overflow-x-hidden">
       <DropdownMenuSeparator className="mb-3" />
       <div className="mb-3 text-lg">{t("score")}</div>
       <div className="flex items-center gap-1">
-        <Input
-          className="w-14 text-center"
-          inputMode="numeric"
-          value={Math.round((minScore ?? 0.5) * 100)}
-          onChange={(e) => {
-            const value = e.target.value;
-
-            if (value) {
-              setScoreRange(Number.parseInt(value) / 100.0, maxScore ?? 1.0);
-            }
-          }}
+        <FilterBoundInput
+          label={t("minimumScore")}
+          value={lower}
+          min={50}
+          max={upper}
+          onChange={(value) => setScoreRange(value / 100, maxScore ?? 1)}
         />
         <DualThumbSlider
           className="mx-2 w-full"
@@ -578,17 +553,12 @@ export function ScoreFilterContent({
           value={[minScore ?? 0.5, maxScore ?? 1.0]}
           onValueChange={([min, max]) => setScoreRange(min, max)}
         />
-        <Input
-          className="w-14 text-center"
-          inputMode="numeric"
-          value={Math.round((maxScore ?? 1.0) * 100)}
-          onChange={(e) => {
-            const value = e.target.value;
-
-            if (value) {
-              setScoreRange(minScore ?? 0.5, Number.parseInt(value) / 100.0);
-            }
-          }}
+        <FilterBoundInput
+          label={t("maximumScore")}
+          value={upper}
+          min={lower}
+          max={100}
+          onChange={(value) => setScoreRange(minScore ?? 0.5, value / 100)}
         />
       </div>
     </div>
@@ -621,17 +591,12 @@ export function SpeedFilterContent({
         })}
       </div>
       <div className="flex items-center gap-1">
-        <Input
-          className="w-14 text-center"
-          inputMode="numeric"
+        <FilterBoundInput
+          label={t("minimumSpeed")}
           value={minSpeed ?? 1}
-          onChange={(e) => {
-            const value = e.target.value;
-
-            if (value) {
-              setSpeedRange(Number.parseInt(value), maxSpeed ?? 150);
-            }
-          }}
+          min={1}
+          max={maxSpeed ?? 150}
+          onChange={(value) => setSpeedRange(value, maxSpeed ?? 150)}
         />
         <DualThumbSlider
           className="mx-2 w-full"
@@ -641,17 +606,12 @@ export function SpeedFilterContent({
           value={[minSpeed ?? 1, maxSpeed ?? 150]}
           onValueChange={([min, max]) => setSpeedRange(min, max)}
         />
-        <Input
-          className="w-14 text-center"
-          inputMode="numeric"
+        <FilterBoundInput
+          label={t("maximumSpeed")}
           value={maxSpeed ?? 150}
-          onChange={(e) => {
-            const value = e.target.value;
-
-            if (value) {
-              setSpeedRange(minSpeed ?? 1, Number.parseInt(value));
-            }
-          }}
+          min={minSpeed ?? 1}
+          max={150}
+          onChange={(value) => setSpeedRange(minSpeed ?? 1, value)}
         />
       </div>
     </div>
