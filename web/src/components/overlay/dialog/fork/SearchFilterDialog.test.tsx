@@ -761,7 +761,12 @@ describe("extra filter boundaries", () => {
   });
   it("clears the active indicator when the parent drops its filter", () => {
     const { rerender, props } = renderDialog({ filter: { max_speed: 50 } });
-    rerender(<SearchFilterDialog {...props} filter={undefined} />);
+    rerender(
+      <SearchFilterDialog
+        filterValues={props.filterValues}
+        onUpdateFilter={props.onUpdateFilter}
+      />,
+    );
     expect(
       screen.getByRole("button", { name: "more" }).querySelector("svg"),
     ).toHaveClass("text-secondary-foreground");
@@ -793,6 +798,19 @@ describe("extra filter boundaries", () => {
     expect(props.onUpdateFilter).toHaveBeenCalledWith({
       time_range: "17:00,24:00",
     });
+  });
+
+  it("removes the time restriction when the user restores a full day", () => {
+    const { props } = renderDialog({
+      filter: { time_range: "00:00,17:15", cameras: ["front"] },
+    });
+    open();
+    fireEvent.click(
+      screen.getByRole("button", { name: "export.time.end.label" }),
+    );
+    fireEvent.change(timeInput(), { target: { value: "00:00" } });
+    apply();
+    expect(props.onUpdateFilter).toHaveBeenCalledWith({ cameras: ["front"] });
   });
 
   it("keeps an explicit 23:59 cutoff on apply", () => {
