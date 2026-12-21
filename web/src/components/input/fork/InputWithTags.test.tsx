@@ -827,12 +827,94 @@ describe("InputWithTags saved searches", () => {
     expect(props.setFilters).not.toHaveBeenCalled();
     const dialog = screen.getByRole("alertdialog");
     expect(dialog).toHaveTextContent(
-      'This will permanently delete the saved search "night".',
+      'search.deleteSearch.description {"searchName":"night"}',
     );
-    fireEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "button.delete" }),
+    );
     expect(fixture.setHistory).toHaveBeenCalledWith([
       { name: "day", search: "", filter: {} },
     ]);
     expect(screen.queryByText("night")).toBeNull();
+  });
+});
+
+describe("typed search boundaries", () => {
+  it.each([
+    ["min_score:73", { min_score: 0.73 }],
+    ["min_speed:22", { min_speed: 22 }],
+    ["time_range:22:00-06:00", { time_range: "22:00,06:00" }],
+    ["time_range:12:00-24:00", { time_range: "12:00,24:00" }],
+  ])(
+    "applies %s with Enter without searching for the literal tag",
+    (token, filter) => {
+      const { input, props } = renderInput();
+      type(input, "truck " + token);
+      fireEvent.keyDown(input, { key: "Enter" });
+      expect(props.setSearch).not.toHaveBeenCalled();
+      expect(props.setFilters).toHaveBeenCalledExactlyOnceWith(filter);
+      expect(input).toHaveValue("truck");
+    },
+  );
+
+  it.each([
+    "after:02312024",
+    "before:13132024",
+    "min_score:6e1",
+    "max_speed:0x20",
+    "time_range:24:00-06:00",
+  ])("keeps invalid %s editable", (token) => {
+    const { input, props } = renderInput();
+    type(input, token + " ");
+    expect(props.setFilters).not.toHaveBeenCalled();
+    type(input, token);
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(props.setSearch).not.toHaveBeenCalled();
+    expect(props.setFilters).not.toHaveBeenCalled();
+    expect(input).toHaveValue(token);
+  });
+
+  it("keeps fractional scores and accepts equal bounds without rounding errors", () => {
+    const { input, props } = renderInput({ filters: { min_score: 0.55 } });
+    type(input, "max_score:55 ");
+    expect(props.setFilters).toHaveBeenCalledWith({
+      min_score: 0.55,
+      max_score: 0.55,
+    });
+    type(input, "max_score:70.5 ");
+    expect(props.setFilters).toHaveBeenCalledWith({
+      min_score: 0.55,
+      max_score: 0.705,
+    });
+  });
+
+  it("accepts an overnight AM/PM range with a space delimiter", () => {
+    fixture.is24Hour = false;
+    const { input, props } = renderInput();
+    type(input, "time_range:11:30PM-5:00AM ");
+    expect(props.setFilters).toHaveBeenCalledWith({
+      time_range: "23:30,05:00",
+    });
+  });
+
+  it("does not submit an unfinished composition", () => {
+    const { input, props } = renderInput();
+    type(input, "赤い車");
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    expect(props.setSearch).not.toHaveBeenCalled();
+  });
+
+  it("discards a canceled name before saving another search", () => {
+    const { container } = renderInput({ search: "dogs" });
+    fireEvent.click(tooltipIcon(container, 1));
+    type(
+      screen.getByPlaceholderText("search.saveSearch.placeholder"),
+      "old name",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "button.cancel" }));
+    fireEvent.click(tooltipIcon(container, 1));
+    expect(
+      screen.getByPlaceholderText("search.saveSearch.placeholder"),
+    ).toHaveValue("");
   });
 });

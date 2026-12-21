@@ -31,10 +31,14 @@ export function SaveSearchDialog({
 
   const [searchName, setSearchName] = useState("");
 
+  const handleClose = () => {
+    setSearchName("");
+    onClose();
+  };
+
   const handleSave = () => {
     if (searchName.trim()) {
       onSave(searchName.trim());
-      setSearchName("");
       toast.success(
         t("search.saveSearch.success", {
           searchName: searchName.trim(),
@@ -43,7 +47,7 @@ export function SaveSearchDialog({
           position: "top-center",
         },
       );
-      onClose();
+      handleClose();
     }
   };
 
@@ -53,7 +57,7 @@ export function SaveSearchDialog({
   );
 
   return (
-    <Dialog open={isOpen} onOpenChange={onClose}>
+    <Dialog open={isOpen} onOpenChange={handleClose}>
       <DialogContent
         onOpenAutoFocus={(e) => {
           if (isMobile) {
@@ -82,7 +86,7 @@ export function SaveSearchDialog({
         <DialogFooter>
           <Button
             aria-label={t("button.cancel", { ns: "common" })}
-            onClick={onClose}
+            onClick={handleClose}
           >
             {t("button.cancel", { ns: "common" })}
           </Button>

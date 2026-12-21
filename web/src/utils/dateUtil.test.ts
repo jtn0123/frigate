@@ -289,6 +289,15 @@ describe("convertLocalDateToTimestamp", () => {
     expect(convertLocalDateToTimestamp("05032024")).toBe(expected);
   });
 
+  it("rejects rollover dates and still accepts a leap day", () => {
+    mockDateOrder(["month", "day", "year"]);
+    expect(convertLocalDateToTimestamp("02292023")).toBe(0);
+    expect(convertLocalDateToTimestamp("02312024")).toBe(0);
+    expect(convertLocalDateToTimestamp("02292024")).toBe(
+      new Date(2024, 1, 29).getTime(),
+    );
+  });
+
   it("parses month-day-year locales", () => {
     mockDateOrder(["month", "day", "year"]);
     expect(convertLocalDateToTimestamp("03052024")).toBe(expected);
@@ -378,6 +387,7 @@ describe("convertTo12Hour", () => {
   it("maps midnight and noon correctly", () => {
     expect(convertTo12Hour("00:15")).toBe("12:15 AM");
     expect(convertTo12Hour("12:00")).toBe("12:00 PM");
+    expect(convertTo12Hour("24:00")).toBe("12:00 AM");
   });
 
   it("converts afternoon hours", () => {
