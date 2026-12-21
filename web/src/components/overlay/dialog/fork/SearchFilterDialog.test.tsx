@@ -211,6 +211,10 @@ describe("SearchFilterDialog trigger", () => {
     ["min score", { min_score: 0.7 }],
     ["max score", { max_score: 0.9 }],
     ["min speed", { min_speed: 5 }],
+    ["speed at its lower bound", { min_speed: 1 }],
+    ["explicit maximum speed", { max_speed: 150 }],
+    ["explicit score", { min_score: 0.5 }],
+    ["submission status", { is_submitted: 0 }],
     ["max speed", { max_speed: 20 }],
     ["snapshot", { has_snapshot: 1 }],
     ["clip", { has_clip: 1 }],
@@ -295,7 +299,7 @@ describe("SearchFilterDialog content", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "export.time.end.label" }),
     );
-    expect(timeInput()).toHaveValue("23:59");
+    expect(timeInput()).toHaveValue("00:00");
     fireEvent.change(timeInput(), { target: { value: "17:15" } });
     apply();
     expect(props.onUpdateFilter).toHaveBeenCalledWith({
@@ -303,7 +307,7 @@ describe("SearchFilterDialog content", () => {
     });
   });
 
-  it("shows an existing time range and caps 24:00 in the end picker", () => {
+  it("shows an existing time range and shows 24:00 as midnight in the end picker", () => {
     renderDialog({ filter: { time_range: "06:00,24:00" } });
     open();
     expect(
@@ -312,7 +316,7 @@ describe("SearchFilterDialog content", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "export.time.end.label" }),
     );
-    expect(timeInput()).toHaveValue("23:59");
+    expect(timeInput()).toHaveValue("00:00");
   });
 
   it("selects zones, keeps the last zone and resets to all zones", () => {
@@ -737,6 +741,102 @@ describe("SearchFilterDialog license plates", () => {
     apply();
     expect(props.onUpdateFilter).toHaveBeenLastCalledWith({
       recognized_license_plate: ["ABC123", "ABD000", "XYZ789"],
+    });
+  });
+});
+
+describe("extra filter boundaries", () => {
+  it("preserves fractional scores and allows matching limits", () => {
+    const { props } = renderDialog({ filter: { min_score: 0.705 } });
+    open();
+    expect(screen.getByLabelText("minimumScore")).toHaveValue("70.5");
+    fireEvent.change(screen.getByLabelText("maximumScore"), {
+      target: { value: "70.5" },
+    });
+    apply();
+    expect(props.onUpdateFilter).toHaveBeenCalledWith({
+      min_score: 0.705,
+      max_score: 0.705,
+    });
+  });
+  it("clears the active indicator when the parent drops its filter", () => {
+    const { rerender, props } = renderDialog({ filter: { max_speed: 50 } });
+    rerender(<SearchFilterDialog {...props} filter={undefined} />);
+    expect(
+      screen.getByRole("button", { name: "more" }).querySelector("svg"),
+    ).toHaveClass("text-secondary-foreground");
+  });
+  it.each(["start", "end"])(
+    "keeps the existing %s time if the picker is cleared",
+    (side) => {
+      const { props } = renderDialog({ filter: { time_range: "16:00,06:00" } });
+      open();
+      fireEvent.click(
+        screen.getByRole("button", { name: "export.time." + side + ".label" }),
+      );
+      fireEvent.change(timeInput(), { target: { value: "" } });
+      apply();
+      expect(props.onUpdateFilter).toHaveBeenCalledWith({
+        time_range: "16:00,06:00",
+      });
+    },
+  );
+
+  it("includes the final minute of the day when only the start changes", () => {
+    const { props } = renderDialog();
+    open();
+    fireEvent.click(
+      screen.getByRole("button", { name: "export.time.start.label" }),
+    );
+    fireEvent.change(timeInput(), { target: { value: "17:00" } });
+    apply();
+    expect(props.onUpdateFilter).toHaveBeenCalledWith({
+      time_range: "17:00,24:00",
+    });
+  });
+
+  it("keeps an explicit 23:59 cutoff on apply", () => {
+    const { props } = renderDialog({ filter: { time_range: "00:00,23:59" } });
+    open();
+    apply();
+    expect(props.onUpdateFilter).toHaveBeenCalledWith({
+      time_range: "00:00,23:59",
+    });
+  });
+
+  it.each([
+    ["50", "foo"],
+    ["100", "101"],
+    ["1", "0"],
+    ["150", "180"],
+    ["100", "49"],
+    ["150", "9x"],
+  ])("rejects invalid range changes from %s to %s", (value, invalid) => {
+    const { props } = renderDialog({ filter: { cameras: ["front"] } });
+    open();
+    const input = screen.getByDisplayValue(value);
+    fireEvent.change(input, { target: { value: invalid } });
+    fireEvent.blur(input);
+    expect(input).toHaveValue(value);
+    apply();
+    expect(props.onUpdateFilter).toHaveBeenCalledWith({ cameras: ["front"] });
+  });
+
+  it("keeps valid bounds during partial edits and rejects reversed ranges", () => {
+    const { props } = renderDialog({
+      filter: { min_speed: 20, max_speed: 50 },
+    });
+    open();
+    const input = screen.getByLabelText("maximumSpeed");
+    fireEvent.change(input, { target: { value: "" } });
+    expect(input).toHaveValue("");
+    fireEvent.change(input, { target: { value: "10" } });
+    fireEvent.blur(input);
+    expect(input).toHaveValue("50");
+    apply();
+    expect(props.onUpdateFilter).toHaveBeenCalledWith({
+      min_speed: 20,
+      max_speed: 50,
     });
   });
 });
