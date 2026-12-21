@@ -7,7 +7,7 @@
  * (admins, with confirmation) and Cancel.
  */
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import axios from "axios";
 import { useApi } from "@/api/fork/client";
@@ -57,20 +57,39 @@ export default function BulkActionBar({
   const { t } = useTranslation(["fork", "components/filter", "common"]);
   const { data: config } = useApi("/config");
   const isAdmin = useIsAdmin();
-  const [confirm, setConfirm] = useState<"delete" | "plus" | null>(null);
+  const [prompt, setPrompt] = useState<{
+    action: "delete" | "plus";
+    ids: string[];
+  } | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const count = bulk.selectedIds.length;
+  const count = bulk.selectedItems.length;
   const plusEligible = useMemo(
     () =>
-      config?.plus.enabled
+      isAdmin && config?.plus.enabled
         ? bulk.selectedItems.filter(
             (item) =>
-              item.has_snapshot && !item.plus_id && item.data.type === "object",
+              item.end_time != null &&
+              item.has_snapshot &&
+              !item.plus_id &&
+              item.data.type === "object",
           )
         : [],
-    [config, bulk.selectedItems],
+    [config, bulk.selectedItems, isAdmin],
   );
+
+  // A refresh or role change must not change the targets under an open prompt.
+  const targets = prompt?.action === "plus" ? plusEligible : bulk.selectedItems;
+  const confirm =
+    prompt &&
+    isAdmin &&
+    targets.length === prompt.ids.length &&
+    targets.every((item, index) => item.id === prompt.ids[index])
+      ? prompt.action
+      : null;
+  useEffect(() => {
+    if (!confirm) setPrompt(null);
+  }, [confirm]);
 
   const exit = useCallback(() => {
     bulk.clear();
@@ -78,10 +97,11 @@ export default function BulkActionBar({
   }, [bulk]);
 
   const onDelete = useCallback(async () => {
+    if (confirm !== "delete" || !prompt) return;
     setBusy(true);
     try {
       const resp = await axios.delete("events/", {
-        data: { event_ids: bulk.selectedIds },
+        data: { event_ids: prompt.ids },
       });
       if (resp.status === 200) {
         toast.success(
@@ -104,11 +124,12 @@ export default function BulkActionBar({
       );
     } finally {
       setBusy(false);
-      setConfirm(null);
+      setPrompt(null);
     }
-  }, [bulk.selectedIds, exit, onChanged, t]);
+  }, [confirm, prompt, exit, onChanged, t]);
 
   const onSubmitToPlus = useCallback(async () => {
+    if (confirm !== "plus") return;
     setBusy(true);
     const results = await Promise.allSettled(
       plusEligible.map((item) =>
@@ -134,10 +155,10 @@ export default function BulkActionBar({
       });
     }
     setBusy(false);
-    setConfirm(null);
+    setPrompt(null);
     exit();
     onChanged();
-  }, [plusEligible, exit, onChanged, t]);
+  }, [confirm, plusEligible, exit, onChanged, t]);
 
   if (!bulk.enabled || bulk.items.length === 0) {
     return null;
@@ -149,7 +170,7 @@ export default function BulkActionBar({
     <>
       <AlertDialog
         open={confirm !== null}
-        onOpenChange={(open) => !open && setConfirm(null)}
+        onOpenChange={(open) => !open && setPrompt(null)}
       >
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -229,7 +250,12 @@ export default function BulkActionBar({
                 variant="ghost"
                 aria-label={t("bulk.plus.action")}
                 data-testid="bulk-plus"
-                onClick={() => setConfirm("plus")}
+                onClick={() =>
+                  setPrompt({
+                    action: "plus",
+                    ids: plusEligible.map((item) => item.id),
+                  })
+                }
               >
                 <FrigatePlusIcon className="size-4" />
                 <span className="hidden md:inline">
@@ -244,7 +270,12 @@ export default function BulkActionBar({
                 className="text-danger"
                 aria-label={t("button.delete", { ns: "common" })}
                 data-testid="bulk-delete"
-                onClick={() => setConfirm("delete")}
+                onClick={() =>
+                  setPrompt({
+                    action: "delete",
+                    ids: bulk.selectedItems.map((item) => item.id),
+                  })
+                }
               >
                 <HiTrash className="size-4" />
                 <span className="hidden md:inline">

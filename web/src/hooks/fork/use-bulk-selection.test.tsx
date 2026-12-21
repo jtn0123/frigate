@@ -12,10 +12,10 @@ const items: Item[] = [itemA, itemB, itemC, itemD];
 
 const getId = (item: Item) => item.id;
 
-function useHarness() {
+function useHarness(visible = items) {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   return useBulkSelection({
-    items,
+    items: visible,
     getId,
     selectedIds,
     setSelectedIds,
@@ -72,6 +72,34 @@ describe("useBulkSelection", () => {
       "c",
       "d",
     ]);
+  });
+
+  it("drops items removed by a refresh and never reselects them on return", () => {
+    const { result, rerender } = renderHook(useHarness, {
+      initialProps: items,
+    });
+    act(() => result.current.selectAll());
+    rerender([itemB, itemC]);
+    expect(result.current.selectedIds).toEqual(["b", "c"]);
+    rerender(items);
+    expect(result.current.selectedIds).toEqual(["b", "c"]);
+    rerender([]);
+    expect(result.current.selectedIds).toEqual([]);
+  });
+
+  it("does not extend an old selection after a keyboard clear", () => {
+    const { result } = renderHook(useHarness);
+    act(() => result.current.setActive(true));
+    act(() => {
+      result.current.onItemClick(itemA, false);
+    });
+    act(() => result.current.setSelectedIds([]));
+    act(() => press("Shift", "keydown"));
+    act(() => {
+      result.current.onItemClick(itemD, false);
+    });
+    act(() => press("Shift", "keyup"));
+    expect(result.current.selectedIds).toEqual(["d"]);
   });
 
   it("selects all, clears and exits the mode on Escape", () => {
