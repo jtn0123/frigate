@@ -31,6 +31,7 @@ from frigate.const import (
     STREAM_TYPE_SUB,
     STREAM_TYPE_TO_ROLE,
 )
+from frigate.fork.record_recovery import reconnect_window
 from frigate.log import LogPipe
 from frigate.util.builtin import EventsPerSecond, get_record_segment_time
 from frigate.util.ffmpeg import start_or_restart_ffmpeg, stop_ffmpeg
@@ -144,16 +145,19 @@ def _check_record_staleness(
     Returns:
         True when the process was restarted for a stall
     """
+    # Fork (D103): recover a dedicated recorder left behind by a reconnect.
+    window = reconnect_window(watchdog, process, now_utc)
     reason = next(
         (
             reason
             for stream in streams
-            if (reason := watchdog._stream_staleness(stream, now_utc)) is not None
+            if (reason := watchdog._stream_staleness(stream, now_utc, window))
+            is not None
         ),
         None,
     )
     if reason is not None and can_restart:
-        watchdog._restart_stalled_record(process, now_utc, reason)
+        watchdog._restart_stalled_record(process, now_utc, reason, window)
         return True
     if reason is None:
         # B32 (upstream #24522): fresh segments from an exited recorder are
@@ -281,6 +285,7 @@ class CameraWatchdog(threading.Thread):
         self.latest_valid_segment_time: dict[str, float] = defaultdict(float)
         self.latest_invalid_segment_time: dict[str, float] = defaultdict(float)
         self.latest_cache_segment_time: dict[str, float] = defaultdict(float)
+        self.main_cache_reported = False
         self.record_enable_time: datetime | None = None
         self.stream_grace_until: dict[str, datetime] = {}
         self.stream_watch_start: dict[str, datetime] = {}
@@ -423,7 +428,9 @@ class CameraWatchdog(threading.Thread):
             )
             self.stream_watch_start.pop(stream_type, None)
 
-    def _stream_staleness(self, stream_type: str, now_utc: datetime) -> str | None:
+    def _stream_staleness(
+        self, stream_type: str, now_utc: datetime, window: int | None = None
+    ) -> str | None:
         """Return why the stream's segments are stale, or None if they're healthy."""
         # ffmpeg needs time to create a first segment after recording is
         # enabled and after a restart, per stream
@@ -448,7 +455,9 @@ class CameraWatchdog(threading.Thread):
             # No segment yet. Age from the first check after startup grace.
             return watch_start
 
-        stale_window = timedelta(seconds=self.record_stale_threshold[stream_type])
+        stale_window = timedelta(
+            seconds=window or self.record_stale_threshold[stream_type]
+        )
 
         if now_utc > (as_dt(latest_cache) + stale_window):
             return "No new recording segments were created"
@@ -556,6 +565,7 @@ class CameraWatchdog(threading.Thread):
 
     def _drain_segment_updates(self) -> None:
         """Consume pending recording timestamps for this camera."""
+        self.main_cache_reported = False
         while True:
             update = self.segment_subscriber.check_for_update(timeout=0)
 
@@ -582,6 +592,9 @@ class CameraWatchdog(threading.Thread):
                 )
                 self.latest_valid_segment_time[stream_type] = segment_time
             elif topic.endswith(RecordingsDataTypeEnum.latest.value):
+                # A silent maintainer cannot confirm a stalled recorder.
+                if stream_type == STREAM_TYPE_MAIN:
+                    self.main_cache_reported = True
                 # An empty cache must not erase the last known segment time.
                 if segment_time is not None:
                     self.latest_cache_segment_time[stream_type] = segment_time
@@ -641,14 +654,14 @@ class CameraWatchdog(threading.Thread):
         return self._stream_staleness(STREAM_TYPE_MAIN, now)
 
     def _restart_stalled_record(
-        self, process: dict, now: datetime, reason: str
+        self, process: dict, now: datetime, reason: str, window: int | None = None
     ) -> None:
         """Restart a stalled recorder once and begin its recovery grace period."""
         self.logger.error(
             "%s for %s in the last %ss; restarting the ffmpeg record process",
             reason,
             self.config.name,
-            self.record_stale_threshold[STREAM_TYPE_MAIN],
+            window or self.record_stale_threshold[STREAM_TYPE_MAIN],
         )
         self._grant_restart_grace(self._recorded_streams(process["roles"]), now)
         # Fork (D58): upstream now dumps ffmpeg's output on this restart too.
