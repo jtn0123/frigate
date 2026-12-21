@@ -15,6 +15,7 @@ from ollama import Client as ApiClient
 from ollama import ResponseError
 
 from frigate.config import GenAIProviderEnum
+from frigate.fork.serial_vision import ENABLE_FILE, DescriptionQueue, contact_sheet
 from frigate.genai import GenAIClient, register_genai_provider
 from frigate.genai.utils import (
     interleave_images,
@@ -132,6 +133,7 @@ class OllamaClient(GenAIClient):
 
     provider: ApiClient | None
     provider_options: dict[str, Any]
+    _serial: DescriptionQueue | None = None
     _capabilities_cache: list[str] | None = None
     _supports_thinking_cache: bool | None = None
 
@@ -173,6 +175,8 @@ class OllamaClient(GenAIClient):
 
     def _init_provider(self) -> ApiClient | None:
         """Initialize the client."""
+        if self.validate_model and ENABLE_FILE.is_file() and self._serial is None:
+            self._serial = DescriptionQueue()
         self.provider_options = {
             **self.LOCAL_OPTIMIZED_OPTIONS,
             **self.genai_config.provider_options,
@@ -181,7 +185,7 @@ class OllamaClient(GenAIClient):
         try:
             client = ApiClient(
                 host=self.genai_config.base_url,
-                timeout=self.timeout,
+                timeout=240 if self._serial and self.timeout == 120 else self.timeout,
                 headers=self._auth_headers(),
             )
             if not self.validate_model:
@@ -256,6 +260,37 @@ class OllamaClient(GenAIClient):
             )
             return None
 
+        if self._serial is None:
+            return self._describe(
+                prompt, images, response_format, enable_thinking, image_captions
+            )
+        with self._serial.slot(review=bool(response_format)) as acquired:
+            if not acquired:
+                logger.warning("Ollama description queue is full or the wait expired")
+                return None
+            try:
+                prompt, images, image_captions = contact_sheet(
+                    prompt, images, image_captions
+                )
+            except (OSError, ValueError) as exc:
+                logger.warning(
+                    "Could not compose Ollama frames: %s", type(exc).__name__
+                )
+                return None
+            return self._describe(
+                prompt, images, response_format, enable_thinking, image_captions
+            )
+
+    def _describe(
+        self,
+        prompt: str,
+        images: list[bytes],
+        response_format: dict | None,
+        enable_thinking: bool,
+        image_captions: list[str] | None,
+    ) -> str | None:
+        if self.provider is None:
+            return None
         content, message_images = _flatten_parts(
             interleave_images(prompt, images, image_captions)
         )
@@ -346,6 +381,12 @@ class OllamaClient(GenAIClient):
         return int(
             self.genai_config.provider_options.get("options", {}).get("num_ctx", 4096)
         )
+
+    def estimate_image_tokens(self, width: int, height: int) -> float:
+        """Avoid synthetic probe traffic competing with serialized descriptions."""
+        if self._serial is not None:
+            return max(1024, width * height / 1250)
+        return super().estimate_image_tokens(width, height)
 
     def _count_prompt_tokens(self, image: bytes | None) -> int | None:
         """Send a 1-token chat request and return Ollama's prompt_eval_count.
