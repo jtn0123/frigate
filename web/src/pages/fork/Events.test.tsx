@@ -156,11 +156,33 @@ it("updates only the selected rows after saving and refreshes a past day on undo
     true,
     false,
   ]);
-  expect(page.update).toHaveBeenLastCalledWith();
+  expect(page.update).toHaveBeenCalledTimes(1);
+  expect(page.update).not.toHaveBeenCalledWith();
   page.update.mockClear();
   act(() => page.save.mock.lastCall?.[2]());
   expect(page.update).toHaveBeenCalledWith();
   expect(page.summary).toHaveBeenCalledTimes(2);
+});
+
+it("shows newly reviewed cards on a fixed day until Undo or refresh", async () => {
+  page.showReviewed = false;
+  page.save.mockResolvedValue(true);
+  view.rerender(<Events />);
+  const original = page.rows;
+  await act(async () => page.mark(page.rows, page.rows.slice(0, 1)));
+  view.rerender(<Events />);
+  expect(page.visible?.map((row) => row.id)).toEqual([
+    "first",
+    "second",
+    "active",
+  ]);
+  expect(page.visible?.[0]?.has_been_reviewed).toBe(true);
+  expect(page.update).not.toHaveBeenCalledWith();
+  act(() => page.save.mock.lastCall?.[2]());
+  expect(page.update).toHaveBeenCalledWith();
+  page.rows = original;
+  view.rerender(<Events />);
+  expect(page.visible?.[0]?.has_been_reviewed).toBe(false);
 });
 
 it("leaves the cache intact when marking finished reviews fails", async () => {

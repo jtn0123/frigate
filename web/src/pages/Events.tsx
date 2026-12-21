@@ -581,9 +581,16 @@ export default function Events() {
         revalidate: false,
         populateCache: true,
       });
-      reloadData();
+      if (reviewSearchParams["after"] != undefined) {
+        // Keep the acknowledged cards in this fixed grid until Undo or refresh.
+        // Reading the day again immediately can replace the just-saved status.
+        setPreviewed((previous) => new Set([...(previous ?? []), ...ids]));
+        void updateSummary();
+      } else {
+        reloadData();
+      }
     },
-    [reloadData, updateSegments],
+    [reloadData, reviewSearchParams, updateSegments, updateSummary],
   );
 
   const pendingReviews = useRef(new Set<string>());
