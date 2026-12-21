@@ -312,3 +312,38 @@ A phase boundary does not make a cached Frigate statistic a fresh measurement.
 For camera faults, compare direct and restream capture, check recording segment
 freshness, and record network latency. Stream-copy timestamp warnings alone do
 not establish a decoder or network fault.
+
+## Passive camera network history
+
+The optional service runs inside the Frigate CT, outside Docker. It samples
+the local Frigate stream status and existing RTSP sockets every 10 seconds.
+It does not open camera connections. Root inside the CT needs Docker access,
+`nsenter` for the Frigate network namespace and `ss` for TCP statistics.
+The unit names the cameras to include. Edit that list for another installation.
+Each name also includes its `_sub` stream. Run from this folder in the CT.
+
+```sh
+install -D -m 644 camera_network.py /opt/frigate-monitoring/camera_network.py
+python3 /opt/frigate-monitoring/camera_network.py --once doorbell dining_room c120_2 c120_3 c120_4 backyard side_yard
+install -m 644 frigate-camera-network.service /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now frigate-camera-network.service
+```
+
+Read `/var/lib/frigate-camera-network/history.sqlite` in read-only mode and
+query `SELECT time, data FROM samples ORDER BY time DESC LIMIT 6`. Each row
+contains a Unix timestamp and JSON. The service retains 48 hours while running.
+Stop it with `systemctl disable --now frigate-camera-network.service`.
+
+- `streams` reports cumulative producer bytes and the change since the previous
+  sample. A changed producer ID set or a byte counter reset sets `reconnected`.
+  An unchanged counter gives a zero delta. Null means no usable measurement
+  or baseline. Local transcodes measure the encoder output.
+- `tcp` groups established port 554 connections by camera, combining main and
+  substream sockets. `segments` and `out_of_order` are interval counts only for
+  the `comparable` connections present in both samples without a counter reset.
+  Reordering alone does not establish packet loss. No addresses, producer IDs
+  or stream URLs are retained.
+- `unknown` counts sockets without an unambiguous peer match or usable counters.
+  For example, a locally rotated Side Yard stream can show encoder bytes with
+  unknown upstream TCP traffic. A null section indicates unavailable telemetry.
