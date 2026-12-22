@@ -158,6 +158,38 @@ class TestForkUpdates(unittest.TestCase):
         checker.state()
         self.assertEqual(fetch.calls, 3)
 
+    def test_minute_polls_share_a_daily_check_and_four_manual_checks_per_hour(
+        self,
+    ) -> None:
+        checker, fetch, clock = self.checker(f"0.18.0-{SHA_OLD[:9]}")
+        for _ in range(24 * 60):
+            checker.state()
+            clock.now += 60
+        self.assertEqual(fetch.calls, 1)
+
+        for _ in range(60):
+            checker.state(force=True)
+            clock.now += 60
+        self.assertEqual(fetch.calls, 5)
+
+    def test_force_cannot_bypass_the_hour_after_a_failed_check(self) -> None:
+        checker, fetch, clock = self.checker(f"0.18.0-{SHA_OLD[:9]}")
+        checker.state()
+        fetch.result = RequestsConnectionError("offline")
+        clock.now += MIN_REFRESH_SECONDS
+        checker.state(force=True)
+        for _ in range(59):
+            clock.now += 60
+            state = checker.state(force=True)
+            self.assertEqual(state["status"], "available")
+            self.assertEqual(state["error"], "unreachable")
+        self.assertEqual(fetch.calls, 2)
+
+        fetch.result = RELEASES
+        clock.now += 60
+        self.assertIsNone(checker.state(force=True)["error"])
+        self.assertEqual(fetch.calls, 3)
+
     def test_keeps_last_releases_when_a_refresh_fails(self) -> None:
         checker, fetch, clock = self.checker(f"0.18.0-{SHA_OLD[:9]}")
         checker.state()
