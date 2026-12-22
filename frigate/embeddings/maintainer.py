@@ -765,7 +765,15 @@ class EmbeddingMaintainer(threading.Thread):
                 self._published_devices[enrichment] = device
 
     def _process_event_metadata(self):
-        # Check for regenerate description requests
+        # Keep manual requests ordered on their dedicated subscriber without
+        # blocking frame, recording or review updates during inference (D106).
+        if any(
+            isinstance(processor, ObjectDescriptionProcessor)
+            and processor.regenerating()
+            for processor in self.post_processors
+        ):
+            return
+
         (topic, payload) = self.event_metadata_subscriber.check_for_update()
 
         if topic is None:
