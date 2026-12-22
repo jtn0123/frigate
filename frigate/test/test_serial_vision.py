@@ -64,12 +64,45 @@ class TestQueue(unittest.TestCase):
             t.join(2)
         self.assertEqual(observed, [(True, True), (False, True)])
 
+    def test_queued_byte_budget_and_release(self):
+        queue = DescriptionQueue(max_bytes=10)
+        results = []
+
+        def work():
+            with queue.slot(False, 9) as acquired:
+                results.append(acquired)
+
+        with queue.slot(False, 11) as acquired:
+            self.assertTrue(acquired)
+            thread = threading.Thread(target=work)
+            with queue._condition:
+                thread.start()
+                self.assertTrue(
+                    queue._condition.wait_for(lambda: queue._pending_bytes == 9, 2)
+                )
+            with self.assertLogs("frigate.fork.serial_vision", "WARNING") as logs:
+                with queue.slot(True, 2) as admitted:
+                    self.assertFalse(admitted)
+            self.assertIn("budget exhausted", logs.output[0])
+            self.assertEqual(queue._pending_bytes, 9)
+        thread.join(2)
+        self.assertEqual(results, [True])
+        self.assertEqual(queue._pending_bytes, 0)
+
+    def test_burst_keeps_review_priority_until_object_ages(self):
+        queue = DescriptionQueue()
+        first, review = object(), object()
+        queue._pending = [(False, 0, first), (True, 30, review)]
+        self.assertIs(queue._next(479), review)
+        self.assertIs(queue._next(480), first)
+
     def test_expiration_removes_ticket_and_aging_protects_objects(self):
         queue = DescriptionQueue(wait=0.01)
         with queue.slot(False):
-            with queue.slot(True) as ok:
+            with queue.slot(True, 9) as ok:
                 self.assertFalse(ok)
         self.assertFalse(queue._pending)
+        self.assertEqual(queue._pending_bytes, 0)
         ticket = object()
         queue._pending = [(False, 0, ticket), (True, 0.005, object())]
         self.assertIs(queue._next(0.006), ticket)

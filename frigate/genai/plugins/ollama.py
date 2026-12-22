@@ -264,9 +264,10 @@ class OllamaClient(GenAIClient):
             return self._describe(
                 prompt, images, response_format, enable_thinking, image_captions
             )
-        with self._serial.slot(review=bool(response_format)) as acquired:
+        with self._serial.slot(
+            review=bool(response_format), size=sum(map(len, images))
+        ) as acquired:
             if not acquired:
-                logger.warning("Ollama description queue is full or the wait expired")
                 return None
             try:
                 prompt, images, image_captions = contact_sheet(
