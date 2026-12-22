@@ -17,6 +17,7 @@ internal class UpdatePreferences(
 ) {
     private val lastCheckKey = longPreferencesKey("update_last_check_ms")
     private val retryIntervalKey = longPreferencesKey("update_retry_interval_ms")
+    private val failureKey = stringPreferencesKey("update_last_failure")
     private val availableKey = stringPreferencesKey("update_available_json")
 
     val record: Flow<UpdateRecord> = preferences.map { p ->
@@ -27,6 +28,7 @@ internal class UpdatePreferences(
             lastCheckMs = p[lastCheckKey] ?: 0L,
             available = available,
             retryIntervalMs = retryInterval,
+            failure = UpdateFailure.entries.firstOrNull { it.name == p[failureKey] },
         )
     }
 
@@ -34,6 +36,7 @@ internal class UpdatePreferences(
         dataStore.edit { p ->
             p[lastCheckKey] = checkedAtMs
             p[retryIntervalKey] = AppUpdater.CHECK_INTERVAL_MS
+            p.remove(failureKey)
             if (available == null) {
                 p.remove(availableKey)
             } else {
@@ -42,11 +45,16 @@ internal class UpdatePreferences(
         }
     }
 
-    /** Records an automatic check attempt timestamp and retry backoff without altering any stored update. */
-    suspend fun saveAttemptTime(checkedAtMs: Long, retryIntervalMs: Long = AppUpdater.CHECK_INTERVAL_MS) {
+    /** Records an attempt and retry backoff without altering any stored update. */
+    suspend fun saveAttemptTime(
+        checkedAtMs: Long,
+        retryIntervalMs: Long = AppUpdater.CHECK_INTERVAL_MS,
+        failure: UpdateFailure? = null,
+    ) {
         dataStore.edit { p ->
             p[lastCheckKey] = checkedAtMs
             p[retryIntervalKey] = retryIntervalMs
+            if (failure == null) p.remove(failureKey) else p[failureKey] = failure.name
         }
     }
 

@@ -115,6 +115,11 @@ class UpdateClient(
                 }
                 CandidateOutcome.NotApplicable -> Unit
                 is CandidateOutcome.Failed -> {
+                    // Stop the scan on a throttle, including when an earlier
+                    // manifest failed for another reason.
+                    if (outcome.reason == UpdateFailure.RATE_LIMITED) {
+                        return UpdateCheckResult.Failed(outcome.reason)
+                    }
                     if (firstFailure == null) firstFailure = outcome.reason
                 }
             }

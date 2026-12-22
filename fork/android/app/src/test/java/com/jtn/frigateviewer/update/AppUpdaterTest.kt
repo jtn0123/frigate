@@ -107,6 +107,7 @@ internal fun startTestReleaseServer(
     releasesCode: Int = 200,
     manifestCode: Int = 200,
     requestsCounter: AtomicInteger = AtomicInteger(0),
+    releaseGate: CompletableDeferred<Unit>? = null,
     downloadGate: CompletableDeferred<Unit>? = null,
     onDownloadRequest: (() -> Unit)? = null,
 ): MockWebServer {
@@ -117,6 +118,7 @@ internal fun startTestReleaseServer(
             return when (request.url.encodedPath) {
                 "/repos/jtn0123/frigate/releases" -> {
                     requestsCounter.incrementAndGet()
+                    if (releaseGate != null) runBlocking { releaseGate.await() }
                     if (releasesCode != 200) {
                         MockResponse.Builder().code(releasesCode).body("error").build()
                     } else {
@@ -205,7 +207,7 @@ class AppUpdaterTest {
     }
 
     @Test
-    fun dailyThrottleSkipsWithin24HoursAndManualCheckIgnoresLimit() = runTest {
+    fun dailyThrottleAllowsManualChecksAfterFifteenMinutes() = runTest {
         val hits = AtomicInteger(0)
         val now = AtomicLong(1_000_000_000L)
         startTestReleaseServer(requestsCounter = hits).use { server ->
@@ -231,12 +233,17 @@ class AppUpdaterTest {
             assertEquals(1_000_000_000L, saved.lastCheckMs)
             assertEquals(14, saved.available?.versionCode)
 
-            now.addAndGet(AppUpdater.CHECK_INTERVAL_MS - 1_000L)
+            now.addAndGet(15L * 60_000L - 1L)
+            repeat(10) { updater.checkNow()?.join() }
+            assertEquals(1, hits.get())
+            assertTrue(updater.recentlyChecked)
+            now.incrementAndGet()
             updater.checkIfDue()?.join()
             assertEquals(1, hits.get())
 
             updater.checkNow()?.join()
             assertEquals(2, hits.get())
+            assertFalse(updater.recentlyChecked)
 
             now.addAndGet(AppUpdater.CHECK_INTERVAL_MS)
             updater.checkIfDue()?.join()
@@ -245,7 +252,43 @@ class AppUpdaterTest {
     }
 
     @Test
-    fun failedAutomaticCheckIsThrottledFor24HoursWhileManualCheckIgnoresThrottle() = runTest {
+    fun lockingDuringARequestKeepsTheCooldownAfterUnlock() = runTest {
+        val hits = AtomicInteger(0)
+        val gate = CompletableDeferred<Unit>()
+        startTestReleaseServer(requestsCounter = hits, releaseGate = gate).use { server ->
+            val store = testSettingsStore(File(temp.root, "lock.preferences_pb"), storeScope)
+            val updater = AppUpdater(
+                scope = updaterScope,
+                preferences = store.updates,
+                client = UpdateClient(createUpdateHttpClient(), "jtn0123/frigate", server.url("/").toString()),
+                verifier = ApkVerifier(FakeUpdateInspector(null, null)),
+                installer = FakeUpdateInstaller(File(temp.root, "updates")),
+                enabled = true,
+                currentVersionCode = 13,
+                currentVersionName = "0.9.0",
+                deviceSdk = 34,
+                clock = { 4_000_000_000L },
+            )
+            val pending = requireNotNull(updater.checkIfDue())
+            try {
+                awaitUpdaterState { hits.get() == 1 }
+                assertNull(updater.checkNow())
+                assertEquals(4_000_000_000L, store.updates.record.first().lastCheckMs)
+                updater.onLockChanged(true)
+            } finally {
+                gate.complete(Unit)
+            }
+            pending.join()
+            updater.onLockChanged(false)
+            updater.checkIfDue()?.join()
+            updater.checkNow()?.join()
+            assertEquals(1, hits.get())
+            assertNull(updater.available)
+        }
+    }
+
+    @Test
+    fun manualRateLimitPersistsAcrossRestartsAndDelaysAutomaticRetry() = runTest {
         val hits = AtomicInteger(0)
         val now = AtomicLong(2_000_000_000L)
         startTestReleaseServer(releasesCode = 403, requestsCounter = hits).use { server ->
@@ -263,7 +306,7 @@ class AppUpdaterTest {
             )
             store.updates.saveCheck(checkedAtMs = 1L, available = existing)
 
-            val updater = AppUpdater(
+            fun newUpdater() = AppUpdater(
                 scope = updaterScope,
                 preferences = store.updates,
                 client = UpdateClient(createUpdateHttpClient(), "jtn0123/frigate", server.url("/").toString()),
@@ -276,6 +319,7 @@ class AppUpdaterTest {
                 clock = now::get,
             )
 
+            val updater = newUpdater()
             updater.checkIfDue()?.join()
             assertEquals(1, hits.get())
             assertNull(updater.checkError)
@@ -291,13 +335,23 @@ class AppUpdaterTest {
             assertEquals(uiText(R.string.update_error_rate_limited), updater.checkError)
 
             now.addAndGet(10_000L)
-            updater.checkIfDue()?.join()
+            val restarted = newUpdater()
+            restarted.checkIfDue()?.join()
+            repeat(10) { restarted.checkNow()?.join() }
+            assertEquals(2, hits.get())
+            assertEquals(uiText(R.string.update_error_rate_limited), restarted.checkError)
+            assertEquals(existing, restarted.available)
+            now.addAndGet(60L * 60_000L - 10_001L)
+            restarted.checkNow()?.join()
+            assertEquals(2, hits.get())
+            now.incrementAndGet()
+            restarted.checkNow()?.join()
             assertEquals(3, hits.get())
         }
     }
 
     @Test
-    fun networkFailureRetriesAfterOneHourAndPersistsBackoff() = runTest {
+    fun networkFailureRetriesAfterSixHoursAndPersistsBackoff() = runTest {
         val now = AtomicLong(3_000_000_000L)
         val deadServer = MockWebServer()
         deadServer.start()
@@ -356,7 +410,7 @@ class AppUpdaterTest {
     }
 
     @Test
-    fun transientServerErrorUsesOneHourRetryWhileHttp429Keeps24HourThrottle() = runTest {
+    fun transientServerErrorUsesSixHourRetryWhileHttp429Keeps24HourThrottle() = runTest {
         val transientHits = AtomicInteger(0)
         val now = AtomicLong(4_000_000_000L)
         startTestReleaseServer(releasesCode = 500, requestsCounter = transientHits).use { server ->

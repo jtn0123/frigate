@@ -29,10 +29,10 @@ FORK_REPO = "jtn0123/frigate"
 RELEASES_URL = f"https://api.github.com/repos/{FORK_REPO}/releases?per_page=30"
 LATEST_RELEASE_URL = f"https://api.github.com/repos/{FORK_REPO}/releases/latest"
 
-CHECK_INTERVAL_SECONDS = 6 * 60 * 60
-# "Check now" refetches at most this often, well under GitHub's limit of 60
-# unauthenticated requests per hour.
-MIN_REFRESH_SECONDS = 60
+CHECK_INTERVAL_SECONDS = 24 * 60 * 60
+# The anonymous GitHub API budget is shared across the whole network.
+MIN_REFRESH_SECONDS = 15 * 60
+FAILED_REFRESH_SECONDS = 60 * 60
 
 BUILD_MARKER = re.compile(r"<!--\s*fork-build:\s*([0-9a-f]{7,40})\s*-->")
 VERSION_SHA = re.compile(r"-([0-9a-f]{7,40})$")
@@ -136,7 +136,7 @@ def fetch_releases() -> list[dict[str, Any]]:
 
 
 class ForkUpdateChecker:
-    """Caches the fork's releases and refreshes them every few hours."""
+    """Caches the fork's releases and refreshes them daily."""
 
     def __init__(
         self,
@@ -164,10 +164,11 @@ class ForkUpdateChecker:
         with self._lock:
             now = self._clock()
             age = None if self._checked_at is None else now - self._checked_at
+            min_refresh = FAILED_REFRESH_SECONDS if self._error else MIN_REFRESH_SECONDS
             refresh = not self._refreshing and (
                 age is None
                 or age >= CHECK_INTERVAL_SECONDS
-                or (force and age >= MIN_REFRESH_SECONDS)
+                or (force and age >= min_refresh)
             )
             if refresh:
                 self._refreshing = True
@@ -223,11 +224,10 @@ class ForkUpdateChecker:
         return [r for r in parsed if r is not None]
 
 
-_checker: ForkUpdateChecker | None = None
+# All request threads in this process share the same lock and refresh budget.
+_checker = ForkUpdateChecker(VERSION)
 
 
 def get_checker() -> ForkUpdateChecker:
-    global _checker
-    if _checker is None:
-        _checker = ForkUpdateChecker(VERSION)
+    """Return the process-wide release checker."""
     return _checker
