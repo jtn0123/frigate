@@ -1,4 +1,11 @@
 {
   "_comment": "Advisories in the fork's own locks that do not apply to how the fork runs them (E8). Every entry needs a reason and a review date; fork/scripts/lock-audit.py fails when an entry stops matching, so stale exceptions cannot linger.",
-  "exceptions": []
+  "exceptions": [
+    {
+      "id": "CVE-2026-137940",
+      "package": "pillow",
+      "reviewed": "2026-12-21",
+      "reason": "Pillow 13.0.0 has no patched release. The affected operation is integer division or modulo in PIL.ImageMath. Frigate's image paths use Image and ImageDraw and do not evaluate ImageMath expressions. Remove this exception when a fixed version is available and recheck before adding ImageMath."
+    }
+  ]
 }

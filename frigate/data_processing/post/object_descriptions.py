@@ -51,6 +51,7 @@ class ObjectDescriptionProcessor(PostProcessorApi):
         self.metrics = metrics
         self.genai_manager = genai_manager
         self.semantic_trigger_processor = semantic_trigger_processor
+        self._regeneration: threading.Thread | None = None
         self.tracked_events: dict[str, list[Any]] = {}
         self.early_request_sent: dict[str, bool] = {}
         self.object_desc_speed = InferenceSpeed(self.metrics.object_desc_speed)
@@ -198,9 +199,19 @@ class ObjectDescriptionProcessor(PostProcessorApi):
             )
         )
 
-        self._genai_embed_description(
-            event, [img for img in embed_image if img is not None]
+        # Keep tracked frame access on the maintainer thread. Only the slow
+        # model call and description update move to the worker (fork D106).
+        self._regeneration = threading.Thread(
+            target=self._genai_embed_description,
+            name=f"regenerate_description_{event_id}",
+            daemon=True,
+            args=(event, [img for img in embed_image if img is not None]),
         )
+        self._regeneration.start()
+
+    def regenerating(self) -> bool:
+        """Return whether a manual object description is still in flight."""
+        return self._regeneration is not None and self._regeneration.is_alive()
 
     def process_data(self, frame_data: dict, data_type: PostProcessDataEnum) -> None:
         """Process a frame update."""

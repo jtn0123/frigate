@@ -157,6 +157,9 @@
   "overrides": {
     "@radix-ui/react-compose-refs": "1.1.2",
     "@radix-ui/react-slot": "1.5.0",
+    "jsdom": {
+      "parse5": "8.1.1"
+    },
     "nanoid": "3.3.19",
     "fast-uri": "3.1.9",
     "browserslist": "4.28.9",

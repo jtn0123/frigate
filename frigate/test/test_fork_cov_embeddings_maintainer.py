@@ -939,6 +939,52 @@ class TestProcessEventMetadata(MaintainerMixin):
         self.describer = MagicMock(spec=ObjectDescriptionProcessor)
         self.other = MagicMock(spec=SemanticTriggerProcessor)
         self.m.post_processors = [self.describer, self.other]
+        self.describer.regenerating.return_value = False
+
+    def test_regeneration_does_not_block_or_consume_next_request(self) -> None:
+        processor = ObjectDescriptionProcessor.__new__(ObjectDescriptionProcessor)
+        processor.config = make_config(cameras={CAMERA: make_camera(object_genai=True)})
+        processor._regeneration = None
+        processor.tracked_events = {}
+        processor.early_request_sent = {}
+        self.m.post_processors = [processor]
+        subscriber = self.m.event_metadata_subscriber.check_for_update
+        subscriber.side_effect = [
+            ("regenerate_description", ("ev1", "thumbnails", False)),
+            (None, None),
+        ]
+        entered, release = threading.Event(), threading.Event()
+        calls = []
+
+        def generate(event, images):
+            calls.append((event.id, images, threading.get_ident()))
+            entered.set()
+            release.wait(3)
+
+        processor._genai_embed_description = generate
+        processor.tracked_events["ev1"] = [{"thumbnail": b"frame"}]
+        module = sys.modules[ObjectDescriptionProcessor.__module__]
+        event = SimpleNamespace(id="ev1", camera=CAMERA, has_snapshot=False)
+        with (
+            patch.object(module.Event, "get", return_value=event),
+            patch.object(module, "get_event_thumbnail_bytes", return_value=b"original"),
+            patch.object(module, "ensure_jpeg_bytes", return_value=b"jpeg"),
+        ):
+            try:
+                self.m._process_event_metadata()
+                processor.cleanup_event("ev1")
+                self.assertTrue(entered.wait(2))
+                self.assertTrue(processor.regenerating())
+                self.assertNotEqual(calls[0][2], threading.get_ident())
+                self.assertEqual(calls[0][:2], ("ev1", [b"frame"]))
+                self.m._process_event_metadata()
+                subscriber.assert_called_once()
+            finally:
+                release.set()
+        processor._regeneration.join(2)
+        self.assertFalse(processor.regenerating())
+        self.m._process_event_metadata()
+        self.assertEqual(subscriber.call_count, 2)
 
     def test_no_update(self) -> None:
         self.m.event_metadata_subscriber.check_for_update.return_value = (None, None)

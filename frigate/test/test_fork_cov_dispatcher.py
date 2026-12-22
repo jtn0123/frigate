@@ -407,7 +407,8 @@ class TestDatabaseTopics(DispatcherTestCase):
         self.assertGreaterEqual(ReviewSegment.get_by_id("open").end_time, before)
         self.assertEqual(ReviewSegment.get_by_id("done").end_time, 150.0)
 
-    def test_update_review_description_upserts_and_broadcasts(self) -> None:
+    def test_update_review_description_preserves_existing_data(self) -> None:
+        ReviewSegment.insert(self._review("r2", 300.0)).execute()
         after = self._review("r2", 300.0)
         after["data"] = {"metadata": {"title": "Person at door"}}
         payload = {"type": "genai", "before": {}, "after": after}
@@ -417,7 +418,21 @@ class TestDatabaseTopics(DispatcherTestCase):
         self.assertEqual(
             ReviewSegment.get_by_id("r2").data["metadata"]["title"], "Person at door"
         )
+        self.assertEqual(ReviewSegment.get_by_id("r2").data["objects"], ["person"])
         self.assertEqual(json.loads(self.published("reviews")[0][0]), payload)
+
+    def test_late_description_does_not_recreate_a_deleted_review(self) -> None:
+        after = self._review("r2", 300.0)
+        ReviewSegment.insert(after).execute()
+        ReviewSegment.delete_by_id("r2")
+        after["data"]["metadata"] = {"title": "Person at door"}
+
+        self.dispatcher._receive(
+            UPDATE_REVIEW_DESCRIPTION, {"type": "genai", "before": {}, "after": after}
+        )
+
+        self.assertFalse(ReviewSegment.select().exists())
+        self.assertEqual(self.published("reviews"), [])
 
     def test_update_event_description_saves_and_broadcasts(self) -> None:
         Event.insert(

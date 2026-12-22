@@ -1,0 +1,17 @@
+[Unit]
+Description=Passive camera stream and TCP history
+After=docker.service
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/frigate-monitoring/camera_network.py doorbell dining_room c120_2 c120_3 c120_4 backyard side_yard
+Restart=on-failure
+RestartSec=30
+StateDirectory=frigate-camera-network
+StateDirectoryMode=0700
+UMask=0077
+Nice=15
+MemoryMax=96M
+CPUQuota=10%
+
+[Install]
+WantedBy=multi-user.target

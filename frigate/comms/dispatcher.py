@@ -349,11 +349,19 @@ class Dispatcher:
 
         def handle_update_review_description() -> None:
             final_data = payload["after"]
-            ReviewSegment.insert(final_data).on_conflict(
-                conflict_target=[ReviewSegment.id],
-                update=final_data,
-            ).execute()
-            self.publish("reviews", json.dumps(payload))
+            # A review can be edited or deleted during inference. Only attach
+            # metadata to the existing row, never restore a stale snapshot (D108).
+            updated = (
+                ReviewSegment.update(
+                    data=ReviewSegment.data["metadata"].set(
+                        final_data["data"]["metadata"]
+                    )
+                )
+                .where(ReviewSegment.id == final_data["id"])
+                .execute()
+            )
+            if updated:
+                self.publish("reviews", json.dumps(payload))
 
         def handle_update_model_state() -> None:
             if payload:
