@@ -49,10 +49,10 @@ def _sockets() -> str:
         str(pid),
         "-n",
         "ss",
-        "-tinH",
+        "-tinpH",
         "state",
         "established",
-        "( dport = :554 )",
+        "( dport = :554 or dport = :80 or dport = :8554 )",
     )
 
 
@@ -77,18 +77,49 @@ def _producer(rows: list[dict[str, Any]]) -> Producer | None:
 
 
 def _network(
-    raw: str, owners: dict[str, set[str]], previous: Baseline, current: Baseline
+    raw: str,
+    owners: dict[str, set[str]],
+    forwarded: dict[Socket, set[str]],
+    previous: Baseline,
+    current: Baseline,
 ) -> tuple[dict[str, Any], int]:
     # Main and sub often share a peer. Attribute only at the camera level.
     grouped: dict[str, list[Socket]] = defaultdict(list)
     unknown = 0
+    # A local FFmpeg publisher owns both the connection to go2rtc and
+    # the upstream camera socket. Require both endpoints and the same PID.
+    publishers: dict[str, set[str]] = defaultdict(set)
+    forwarded_peers = {peer for _, peer in forwarded}
+    upstream = []
     for block in re.split(r"\n(?=\S)", raw.strip()):
         header, _, info = block.partition("\n")
         fields = header.split()
         if len(fields) < 4:
             continue
-        local, peer = fields[-2:]
-        names = owners.get(peer, set())
+        local, peer = fields[2:4]
+        match = re.fullmatch(
+            r'users:\(\("ffmpeg",pid=(\d+),fd=\d+\)\)', "".join(fields[4:])
+        )
+        pid = match[1] if match else ""
+        if peer.endswith(":8554"):
+            if pid and peer == "127.0.0.1:8554":
+                publishers[pid].add(local)
+            continue
+        if peer.endswith(":554") or (pid and peer.endswith(":80")):
+            upstream.append((local, peer, pid, info))
+
+    for local, peer, pid, info in upstream:
+        names = owners.get(peer, set()).copy()
+        if peer in forwarded_peers:
+            endpoints = publishers.get(pid, set())
+            if len(endpoints) != 1:
+                unknown += 1
+                continue
+            matched = forwarded.get((next(iter(endpoints)), peer))
+            if not matched:
+                unknown += 1
+                continue
+            names.update(matched)
         segments = re.search(r"\bdata_segs_in:(\d+)", info)
         if len(names) != 1 or "" in names or not segments:
             unknown += 1
@@ -124,6 +155,7 @@ def sample(names: list[str], previous: Baseline) -> tuple[dict[str, Any], Baseli
         return {"streams": None, "tcp": None, "unknown": None}, current
 
     owners: dict[str, set[str]] = defaultdict(set)
+    forwarded: dict[Socket, set[str]] = defaultdict(set)
     sources = {}
     aliases = {name + "_sub": name for name in names}
     aliases.update({name: name for name in names})
@@ -136,7 +168,17 @@ def sample(names: list[str], previous: Baseline) -> tuple[dict[str, Any], Baseli
         name = aliases.get(alias)
         for producer in rows:
             addr = producer.get("remote_addr")
-            if isinstance(addr, str) and addr.endswith(":554"):
+            if not isinstance(addr, str):
+                continue
+            relay = re.fullmatch(
+                r"(127\.0\.0\.1:\d+) forwarded (\d+\.\d+\.\d+\.\d+)(:554|:80)?", addr
+            )
+            if relay:
+                # A portless HTTP source must match a real FFmpeg port 80 socket.
+                peer = relay[2] + (relay[3] or ":80")
+                forwarded[relay[1], peer].add(name or "")
+                owners[peer].add(name or "")
+            elif addr.endswith(":554"):
                 # Another stream on the same peer can make a match ambiguous.
                 owners[addr].add(name or "")
         if not name:
@@ -161,7 +203,7 @@ def sample(names: list[str], previous: Baseline) -> tuple[dict[str, Any], Baseli
         raw = _sockets()
     except (ValueError, OSError, subprocess.SubprocessError):
         return result, current
-    tcp, unknown = _network(raw, owners, previous, current)
+    tcp, unknown = _network(raw, owners, forwarded, previous, current)
     result["tcp"] = {name: tcp.get(name) for name in names}
     result["unknown"] = unknown
     return result, current

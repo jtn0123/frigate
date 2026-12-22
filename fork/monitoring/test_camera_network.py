@@ -73,6 +73,37 @@ class NetworkTest(unittest.TestCase):
         self.assertEqual(state["unknown"], 1)
         self.assertNotIn("unlisted", json.dumps(state))
 
+    def test_forwarded_sockets_need_matching_camera_and_local_ffmpeg(self):
+        publisher = (
+            '0 0 127.0.0.1:1423 127.0.0.1:8554 users:(("ffmpeg",pid=21,fd=4))\n'
+            "\tcubic data_segs_in:1\n"
+        )
+        for suffix, port in ((":554", 554), ("", 80), (":80", 80)):
+            stream = producer(peer=f"127.0.0.1:1423 forwarded 192.0.2.1{suffix}")
+            source = (
+                f'0 0 192.0.2.2:72 192.0.2.1:{port} users:(("ffmpeg",pid=21,fd=3))\n'
+                "\tcubic data_segs_in:120 rcv_ooopack:8\n"
+            )
+            state = self.read({"yard": stream}, source + publisher)
+            self.assertEqual(state["tcp"]["yard"]["connections"], 1)
+            self.assertEqual(state["unknown"], 0)
+            self.assertNotIn("1423", json.dumps(state))
+            for wrong in (
+                "",
+                publisher.replace("pid=21", "pid=22"),
+                publisher.replace("1423", "1424"),
+                publisher + publisher.replace("1423", "1424"),
+            ):
+                state = self.read({"yard": stream}, wrong + source)
+                self.assertIsNone(state["tcp"]["yard"])
+                self.assertEqual(state["unknown"], 1)
+            self.assertIsNone(
+                self.read({"yard": stream, "gate": stream}, source + publisher)["tcp"][
+                    "yard"
+                ]
+            )
+            self.assertIsNone(self.read({"yard": stream}, socket(1, 20))["tcp"]["yard"])
+
     def test_local_encoder_reconnects_and_no_negative_deltas(self):
         for ident, received in ((1, 50), (2, 90), (2, 20)):
             state = self.read(

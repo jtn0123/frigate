@@ -316,7 +316,7 @@ not establish a decoder or network fault.
 ## Passive camera network history
 
 The optional service runs inside the Frigate CT, outside Docker. It samples
-the local Frigate stream status and existing RTSP sockets every 10 seconds.
+the local Frigate stream status and existing RTSP and HTTP camera sockets every 10 seconds.
 It does not open camera connections. Root inside the CT needs Docker access,
 `nsenter` for the Frigate network namespace and `ss` for TCP statistics.
 The unit names the cameras to include. Edit that list for another installation.
@@ -339,10 +339,12 @@ Stop it with `systemctl disable --now frigate-camera-network.service`.
   sample. A changed producer ID set or a byte counter reset sets `reconnected`.
   An unchanged counter gives a zero delta. Null means no usable measurement
   or baseline. Local transcodes measure the encoder output.
-- `tcp` groups established port 554 connections by camera, combining main and
-  substream sockets. `segments` and `out_of_order` are interval counts only for
+- `tcp` groups established RTSP connections by camera, combining main and
+  substream sockets. For local FFmpeg relays, the camera address reported by
+  go2rtc must match the upstream socket on port 554 or 80. Its process must
+  also own the reported loopback connection to port 8554. `segments` and `out_of_order` are interval counts only for
   the `comparable` connections present in both samples without a counter reset.
-  Reordering alone does not establish packet loss. No addresses, producer IDs
+  Reordering alone does not establish packet loss. No addresses, process or producer IDs
   or stream URLs are retained.
 - `unknown` counts sockets without an unambiguous peer match or usable counters.
   For example, a locally rotated Side Yard stream can show encoder bytes with
