@@ -260,7 +260,9 @@ class OllamaClient(GenAIClient):
             )
             return None
 
-        if self._serial is None:
+        # Text summaries run on the embeddings loop. Do not add the image
+        # backlog to the time that loop spends waiting on Ollama (D107).
+        if self._serial is None or not images:
             return self._describe(
                 prompt, images, response_format, enable_thinking, image_captions
             )

@@ -109,6 +109,34 @@ class TestQueue(unittest.TestCase):
 
 
 class TestOllamaMode(unittest.TestCase):
+    def test_text_summary_does_not_wait_for_the_image_queue(self):
+        from frigate.config import GenAIConfig
+        from frigate.genai.plugins import ollama
+
+        with (
+            patch.object(ollama, "ENABLE_FILE") as flag,
+            patch.object(ollama, "ApiClient") as new,
+            patch.object(ollama, "generation_request"),
+            patch.object(ollama, "record_generation_metrics"),
+        ):
+            flag.is_file.return_value = True
+            new.return_value.show.return_value = {"capabilities": ["vision"]}
+            new.return_value.chat.return_value = {"message": {"content": "summary"}}
+            client = ollama.OllamaClient(
+                GenAIConfig(provider="ollama", model="offline")
+            )
+            with (
+                client._serial.slot(review=True) as acquired,
+                patch.object(
+                    client._serial, "slot", side_effect=AssertionError("queued")
+                ),
+            ):
+                self.assertTrue(acquired)
+                self.assertEqual(
+                    client.generate_review_summary(1, 2, [], None, False), "summary"
+                )
+            new.return_value.chat.assert_called_once()
+
     def test_live_client_composes_frames_and_releases_after_bad_image(self):
         from frigate.config import GenAIConfig
         from frigate.genai.plugins import ollama
