@@ -209,13 +209,16 @@ class UpdateHttpTest {
                   }
                 ]
             """.trimIndent()
-            server.enqueue(MockResponse.Builder().code(200).body(releasesJson).build())
+            val entry = releasesJson.removePrefix("[").removeSuffix("]")
+            val twoReleases = "[$entry,${entry.replace("0.10.0", "0.9.0")}]"
+            server.enqueue(MockResponse.Builder().code(200).body(twoReleases).build())
             server.enqueue(MockResponse.Builder().code(403).body("rate limited").build())
             server.enqueue(MockResponse.Builder().code(200).body(releasesJson).build())
             server.enqueue(MockResponse.Builder().code(500).body("server error").build())
 
             val client = UpdateClient(createUpdateHttpClient(), "jtn0123/frigate", server.url("/").toString())
             assertEquals(UpdateCheckResult.Failed(UpdateFailure.RATE_LIMITED), client.checkForUpdate(13, 34))
+            assertEquals(2, server.requestCount)
             assertEquals(UpdateCheckResult.Failed(UpdateFailure.INVALID_RESPONSE), client.checkForUpdate(13, 34))
         }
     }

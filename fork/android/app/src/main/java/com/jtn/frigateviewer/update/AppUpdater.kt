@@ -24,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
@@ -64,11 +65,12 @@ class AppUpdater internal constructor(
     var checkError by mutableStateOf<UiText?>(null)
         private set
 
+    var recentlyChecked by mutableStateOf(false)
+        private set
+
     @Volatile
     private var locked = false
-    private var lastCheckMs: Long = 0L
-    private var retryIntervalMs: Long = CHECK_INTERVAL_MS
-    private var loadedFromStore = preferences == null
+    private var lastAttempt = UpdateRecord()
     private var checkJob: Job? = null
     private var checkSequence = 0L
 
@@ -106,9 +108,6 @@ class AppUpdater internal constructor(
     }
 
     private suspend fun applyStoredRecord(record: UpdateRecord) {
-        lastCheckMs = record.lastCheckMs
-        retryIntervalMs = record.retryIntervalMs
-        loadedFromStore = true
         val stored = record.available
         val valid = stored != null && stored.versionCode > currentVersionCode && stored.minSdk <= deviceSdk
         available = if (valid) stored else null
@@ -125,34 +124,43 @@ class AppUpdater internal constructor(
         installs.abortIfActive(markLockedError = true)
     }
 
-    /**
-     * Runs a quiet update check once the current retry interval has elapsed
-     * (24 hours after success or rate limiting, 1 hour after transient failures).
-     */
-    fun checkIfDue(): Job? {
+    /** Check on foreground only when the automatic retry interval has elapsed. */
+    fun checkIfDue(): Job? = requestCheck(manual = false)
+
+    /** Manual checks can bypass the daily schedule, but respect recent attempts. */
+    fun checkNow(): Job? = requestCheck(manual = true)
+
+    private fun requestCheck(manual: Boolean): Job? {
         if (!enabled || locked || checkJob?.isActive == true) return null
         val seq = ++checkSequence
         return scope.launch {
-            if (!loadedFromStore && preferences != null) {
-                applyStoredRecord(preferences.record.first())
+            // Read the persisted deadline even on a cold-start tap, before the
+            // settings collector may have emitted its first value.
+            val record = preferences?.record?.first() ?: lastAttempt
+            val interval = when {
+                !manual -> record.retryIntervalMs
+                record.failure == UpdateFailure.RATE_LIMITED -> RATE_LIMIT_RETRY_MS
+                else -> MANUAL_INTERVAL_MS
             }
-            val elapsed = clock() - lastCheckMs
-            val due = lastCheckMs == 0L || elapsed !in 0L until retryIntervalMs
-            if (due) performCheck(manual = false, sequence = seq)
-        }.also { checkJob = it }
-    }
-
-    /** Runs a manual update check immediately, ignoring the 24-hour throttle. */
-    fun checkNow(): Job? {
-        if (!enabled || locked) return null
-        checkJob?.cancel()
-        val seq = ++checkSequence
-        return scope.launch {
-            performCheck(manual = true, sequence = seq)
+            val now = clock()
+            if (record.lastCheckMs != 0L && now - record.lastCheckMs in 0L until interval) {
+                if (manual) {
+                    checkError = record.failure?.toUiText()
+                    recentlyChecked = record.failure == null
+                }
+                return@launch
+            }
+            // Reserve before sending, so an app lock or process exit cannot
+            // turn repeated foreground transitions into a burst of requests.
+            lastAttempt = UpdateRecord(now, retryIntervalMs = FAILURE_RETRY_INTERVAL_MS)
+            preferences?.saveAttemptTime(now, FAILURE_RETRY_INTERVAL_MS)
+            currentCoroutineContext().ensureActive()
+            if (!locked && seq == checkSequence) performCheck(manual, seq)
         }.also { checkJob = it }
     }
 
     private suspend fun performCheck(manual: Boolean, sequence: Long) {
+        recentlyChecked = false
         checking = true
         if (manual) checkError = null
         try {
@@ -169,35 +177,28 @@ class AppUpdater internal constructor(
         when (result) {
             is UpdateCheckResult.Available -> {
                 val now = clock()
-                lastCheckMs = now
-                retryIntervalMs = CHECK_INTERVAL_MS
+                lastAttempt = UpdateRecord(now)
                 available = result.update
                 checkError = null
                 preferences?.saveCheck(now, result.update)
             }
             UpdateCheckResult.UpToDate -> {
                 val now = clock()
-                lastCheckMs = now
-                retryIntervalMs = CHECK_INTERVAL_MS
+                lastAttempt = UpdateRecord(now)
                 available = null
                 checkError = null
                 preferences?.saveCheck(now, null)
             }
             is UpdateCheckResult.Failed -> {
-                if (manual) {
-                    checkError = result.reason.toUiText()
+                if (manual) checkError = result.reason.toUiText()
+                val now = clock()
+                val interval = if (result.reason == UpdateFailure.RATE_LIMITED) {
+                    CHECK_INTERVAL_MS
                 } else {
-                    // Keep 24 h backoff when rate limited, but retry transient failures after 1 h.
-                    val now = clock()
-                    val interval = if (result.reason == UpdateFailure.RATE_LIMITED) {
-                        CHECK_INTERVAL_MS
-                    } else {
-                        FAILURE_RETRY_INTERVAL_MS
-                    }
-                    lastCheckMs = now
-                    retryIntervalMs = interval
-                    preferences?.saveAttemptTime(now, interval)
+                    FAILURE_RETRY_INTERVAL_MS
                 }
+                lastAttempt = UpdateRecord(now, retryIntervalMs = interval, failure = result.reason)
+                preferences?.saveAttemptTime(now, interval, result.reason)
             }
         }
     }
@@ -213,7 +214,9 @@ class AppUpdater internal constructor(
 
     companion object {
         const val CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
-        const val FAILURE_RETRY_INTERVAL_MS = 60L * 60L * 1000L
+        const val MANUAL_INTERVAL_MS = 15L * 60L * 1000L
+        const val RATE_LIMIT_RETRY_MS = 60L * 60L * 1000L
+        const val FAILURE_RETRY_INTERVAL_MS = 6L * RATE_LIMIT_RETRY_MS
         private const val DEFAULT_PACKAGE_NAME = "com.jtn.frigateviewer"
         private const val LOG_TAG = "FrigateUpdate"
 

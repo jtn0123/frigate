@@ -153,6 +153,17 @@ internal fun UpdateSettings(updater: AppUpdater) {
         Text(stringResource(R.string.update_check_now))
     }
 
+    if (updater.recentlyChecked) {
+        Text(
+            stringResource(R.string.update_recent_check),
+            style = MaterialTheme.typography.bodySmall,
+            color = Palette.TextSecondary,
+            modifier = Modifier
+                .padding(horizontal = HORIZONTAL_PADDING_DP.dp, vertical = ERROR_VERTICAL_PADDING_DP.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite },
+        )
+    }
+
     updater.checkError?.let { error ->
         Text(
             error.resolve(),

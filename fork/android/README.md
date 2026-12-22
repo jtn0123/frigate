@@ -45,11 +45,15 @@ Release builds (`com.jtn.frigateviewer`) check public GitHub releases on
 - **Quiet daily check**: at most once every 24 hours when the app comes to the
   foreground, using a separate system-trust HTTP client with no Frigate cookies, auth
   headers, custom certificates, or WireGuard tunnel routing. Automatic check errors fail
-  quietly, and no notifications are sent.
+  quietly, and no notifications are sent. After a transient failure or an interrupted
+  check, the next automatic attempt can run after six hours. A GitHub rate limit
+  keeps the daily schedule.
 - **Settings UI**: when a newer compatible release (`versionCode` higher than installed
   and `minSdk` supported by the device) is found, a small dot appears on the **Settings**
   tab and **Settings > About > Updates** shows **Update available** with plain-text
-  release notes and a manual **Check now** button.
+  release notes and a manual **Check now** button. Manual checks reuse the last
+  result for 15 minutes, or an hour after GitHub limits requests. Locking the
+  app or restarting it preserves the cooldown.
 - **Verification before install**: tapping the update downloads the APK to app-private
   cache (`cacheDir/updates/`), verifies its SHA-256 digest against `release.json`, and
   checks with Android's `PackageManager` that the package name matches, `versionCode` is
