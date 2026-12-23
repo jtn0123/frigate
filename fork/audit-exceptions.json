@@ -6,6 +6,12 @@
       "package": "pillow",
       "reviewed": "2026-12-21",
       "reason": "Pillow 13.0.0 has no patched release. The affected operation is integer division or modulo in PIL.ImageMath. Frigate's image paths use Image and ImageDraw and do not evaluate ImageMath expressions. Remove this exception when a fixed version is available and recheck before adding ImageMath."
+    },
+    {
+      "id": "CVE-2026-150361",
+      "package": "zeep",
+      "reviewed": "2026-12-22",
+      "reason": "Fixed in zeep 5.0.0, but onvif-zeep-async requires zeep below 5 up to its newest release (4.3.0). The flaw is in verifying WS-Security signatures (zeep.wsse.signature), which needs the xmlsec extra. Neither Frigate nor onvif-zeep-async uses it: ONVIF logins use UsernameToken, and xmlsec is not in the runtime locks. Remove this exception when onvif-zeep-async allows zeep 5, and recheck before adding xmlsec."
     }
   ]
 }
