@@ -398,6 +398,8 @@ Messages are JSON objects with `topic` and `payload` fields (`data/EventFeed.kt`
   `ClipNotifications`/`ClipPermission`; `WidgetWorker` refreshes placed widgets in batches).
 - `widget/`: home-screen camera widgets (`CameraWidget`, `WidgetSetupActivity`,
   `WidgetUpdates`, `WidgetPictures`, `WidgetChoices`, and `WidgetViews`).
+- `hub/`: `HubStatusProvider` gives the owner's separate Hub app one line, such as
+  "2 alerts to review · Person 4:12 PM", for its home screen.
 - `ui/`: Compose screens, `AppViewModel` for session and navigation, and `ReviewStore`
   for the review list. `data/` has no Compose dependencies, and `ReviewStore` and the
   core `data/` classes are tested on the JVM against MockWebServer. Compose components
@@ -435,6 +437,9 @@ sessions, `/ws` feeds, live video, and widgets reconnect on the active route.
   HTTP consent recognizes network settings. A different network using the same router
   defaults can match and receive your credentials. HTTPS authenticates the recorder.
   The built-in tunnel encrypts traffic and authenticates its WireGuard peer.
+- The status provider (`hub/`) is exported but answers only the Hub app, checked by its
+  package name and signing certificate. It is read-only, never starts the tunnel, and
+  with **Require unlock** on it tells nothing about alerts and does not contact the server.
 - Release builds are signed with a release key when one is set up (see "Release
   signing" below), and otherwise with this machine's debug key. With the debug key,
   updates install over the existing app only from the same machine: keep a copy of

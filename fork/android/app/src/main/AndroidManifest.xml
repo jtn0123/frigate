@@ -86,6 +86,14 @@
             android:foregroundServiceType="dataSync"
             tools:node="merge" />
 
+        <!-- Exported for one reader, the owner's Hub app, which HubStatusProvider recognizes by its
+             signing certificate. It returns one line about new alerts. -->
+        <provider
+            android:name=".hub.HubStatusProvider"
+            android:authorities="${applicationId}.hubstatus"
+            android:exported="true"
+            tools:ignore="ExportedContentProvider" />
+
         <!-- Lets the share sheet read a snapshot from the app's cache. -->
         <provider
             android:name="androidx.core.content.FileProvider"
