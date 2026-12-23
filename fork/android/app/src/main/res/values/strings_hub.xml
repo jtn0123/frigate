@@ -1,0 +1,15 @@
+<resources>
+    <plurals name="hub_alerts_to_review">
+        <item quantity="one">%1$s alert to review</item>
+        <item quantity="other">%1$s alerts to review</item>
+    </plurals>
+    <plurals name="hub_alerts_in_a_day">
+        <item quantity="one">%1$s alert in 24 hours</item>
+        <item quantity="other">%1$s alerts in 24 hours</item>
+    </plurals>
+    <string name="hub_no_alerts_to_review">No alerts to review</string>
+    <string name="hub_no_alerts_in_a_day">No alerts in 24 hours</string>
+    <string name="hub_alerts_newest">%1$s · %2$s %3$s</string>
+    <string name="hub_locked">Hidden while Require unlock is on</string>
+    <string name="hub_open_to_connect">Can\'t reach Frigate. Open it to connect.</string>
+</resources>
