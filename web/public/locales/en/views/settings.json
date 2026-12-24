@@ -1280,7 +1280,12 @@
       "validated": "Frigate+ API key is detected and validated",
       "notValidated": "Frigate+ API key is not detected or not validated",
       "desc": "The Frigate+ API key enables integration with the Frigate+ service.",
-      "plusLink": "Read more about Frigate+"
+      "plusLink": "Read more about Frigate+",
+      "validate": "Validate with Frigate+",
+      "validating": "Validating…",
+      "serverValid": "Frigate+ accepted this API key",
+      "serverInvalid": "Frigate+ rejected this API key",
+      "serverUnreachable": "Unable to reach Frigate+ to validate this API key"
     },
     "snapshotConfig": {
       "title": "Snapshot Configuration",
