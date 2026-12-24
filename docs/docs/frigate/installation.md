@@ -605,7 +605,7 @@ Generate a Frigate Docker Compose configuration based on your hardware and requi
 services:
   frigate:
     container_name: frigate
-    privileged: true # this may not be necessary for all setups
+    # privileged: true # ONLY enable if your hardware requires it (see hardware-specific docs); prefer the device mappings below
     restart: unless-stopped
     stop_grace_period: 30s # allow enough time to shut down the various services
     image: ghcr.io/blakeblackshear/frigate:stable
@@ -634,6 +634,37 @@ services:
 ```
   </TabItem>
 </Tabs>
+
+### Recommended security options
+
+Frigate does not need elevated container privileges for most setups. The
+following hardens the container; add the `devices`/`group_add` entries your
+hardware requires (see the hardware acceleration docs):
+
+```yaml
+services:
+  frigate:
+    ...
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+```
+
+:::note
+
+The standard amd64 image runs as UID 65534, so `privileged: true` does not give it
+access to a device. Add the group that owns the device on the host with `group_add`
+instead.
+
+`telemetry.stats.network_bandwidth` uses nethogs, which requires root, so the stat is
+turned off with one warning in the log in images that do not run as root. In an image
+that does run as root, omit `cap_drop: [ALL]` or add `cap_add: [NET_ADMIN, NET_RAW]`.
+
+Platforms that genuinely require `privileged: true` (MemryX, some QNAP setups)
+are called out in their own sections and are unaffected by this guidance.
+
+:::
 
 **Docker CLI**
 

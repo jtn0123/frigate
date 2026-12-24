@@ -197,8 +197,23 @@ def get_physical_interfaces(interfaces) -> list:
     return physical_interfaces
 
 
+_bandwidth_warning_logged = False
+
+
 def get_bandwidth_stats(config) -> dict[str, dict]:
     """Get bandwidth usages for each ffmpeg process id"""
+    global _bandwidth_warning_logged
+
+    if os.geteuid() != 0:
+        # nethogs needs root, so it would only log an error every interval
+        if not _bandwidth_warning_logged:
+            logger.warning(
+                "Network bandwidth stats need a container that runs as root and are "
+                "off; disable telemetry.stats.network_bandwidth to hide this warning"
+            )
+            _bandwidth_warning_logged = True
+        return {}
+
     usages = {}
     top_command = ["nethogs", "-t", "-v0", "-c5", "-d1"] + get_physical_interfaces(
         config.telemetry.network_interfaces

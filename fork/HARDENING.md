@@ -41,8 +41,8 @@ fork does not do it (see the recommendations below).
 | `X-Content-Type-Options`, `Referrer-Policy` | 1 | has, plus HSTS, CSP and `Permissions-Policy` (E1, E6) |
 | No `X-Frame-Options` (Home Assistant iframe cards) | 1 | differs: the fork sends `SAMEORIGIN`, left for the owner to decide |
 | `go2rtc.yaml` not world-readable | 1 | equivalent: written `600` by `write_private_file` |
-| Failed login warning with the client address | 1 | lacks: the fork raises a per-burst notice instead, with no log line |
-| Docs: no `privileged: true`, add `no-new-privileges` and `cap_drop: ALL` | 1 | lacks in `installation.md`; the image supports both |
+| Failed login warning with the client address | 1 | E67, with the username cut and escaped, next to the per-burst notice |
+| Docs: no `privileged: true`, add `no-new-privileges` and `cap_drop: ALL` | 1 | E67, including the Compose generator |
 | Log services that work without root | 2 | equivalent: `frigate-log-run` runs `s6-log` directly when not root |
 | `frigate` and `go2rtc` users, `init-usermod` (`PUID`/`PGID`) | 2, 3 | not applicable: one fixed uid, choose it with Docker's `--user` |
 | `fix-ownership` sweep of `/config` and `/media` | 2, 3 | deliberately not: mounted data is never chowned |
@@ -50,7 +50,7 @@ fork does not do it (see the recommendations below).
 | go2rtc as a separate user | 3 | not applicable: one uid for every service |
 | nginx without root, temp and pid paths writable | 3 | equivalent: `user root;` removed, temp directories owned by 65534 |
 | JWT secret ownership migration | 3 | not applicable: `/config/.jwt_secret` is created `600` by the runtime user |
-| nethogs bandwidth stat turned off when not root | 3 | lacks: the stat logs an error every interval if enabled |
+| nethogs bandwidth stat turned off when not root | 3 | E67 |
 | `S6_READ_ONLY_ROOT=1` | 4 | has |
 | Read-only root filesystem (certificates in `/config/tls`, nginx config copied to `/tmp/nginx`, `compileall`) | 4 | lacks: not supported or tested |
 | Network isolation guidance | #24148 | E36: summarized below |
@@ -145,16 +145,6 @@ and `/media` and decodes with Intel iHD VAAPI through `/dev/dri`.
 
 Smaller, safe follow-ups outside the files E36 owns:
 
-- Log failed logins with the client address for fail2ban, in
-  `frigate/api/auth.py`. Use lazy `%s` formatting and the truncated username:
-  upstream's f-string writes an attacker-chosen username into the log as is.
-- Skip the nethogs stat with one warning when not root, as upstream does, in
-  `frigate/util/services.py`.
-- Update `docs/docs/frigate/installation.md`: the main Compose example still has
-  `privileged: true`, and there is no `security_opt`/`cap_drop` example.
-- `docs/docs/configuration/hardware_acceleration_video.md` says root is the
-  default and non-root may need `CAP_SYS_PTRACE` for GPU stats; neither is true
-  of the fork's main image.
 - Pin the builder sources listed in the table. Each edit to those build scripts
   invalidates their cached stage, and the nginx stage cannot be rebuilt right
   now (next item), so this belongs in its own change.

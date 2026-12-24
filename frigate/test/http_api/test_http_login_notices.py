@@ -49,6 +49,23 @@ class TestFailedLoginNotices(BaseTestHttp):
         self.assertEqual(self._login("admin", "wrong"), 401)
         self.failed_logins.record.assert_called_once_with("admin", ANY, known=True)
 
+    def test_failures_log_the_client_address(self):
+        with self.assertLogs("frigate.api.auth", "WARNING") as logs:
+            self._login("ghost\nLogin failed for user 'x'", "irrelevant")
+            self._login("admin", "wrong-secret")
+
+        unknown, wrong = logs.records
+        self.assertIn("(unknown user) from ", unknown.getMessage())
+        self.assertNotIn("\n", unknown.getMessage())
+        self.assertIn("'admin' (invalid password) from ", wrong.getMessage())
+        self.assertNotIn("wrong-secret", wrong.getMessage())
+
+    def test_long_username_is_cut_in_the_log(self):
+        with self.assertLogs("frigate.api.auth", "WARNING") as logs:
+            self._login("a" * 500, "irrelevant")
+
+        self.assertNotIn("a" * (MAX_NOTICE_USERNAME + 1), logs.output[0])
+
     def test_success_is_not_recorded(self):
         self.assertEqual(self._login("admin", "correct-horse-battery"), 200)
         self.failed_logins.record.assert_not_called()
