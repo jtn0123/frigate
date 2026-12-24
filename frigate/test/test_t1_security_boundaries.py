@@ -221,9 +221,23 @@ class TestPtzSentinel(unittest.TestCase):
 class TestBandwidthProcessNames(unittest.TestCase):
     """Only the supported nethogs process forms should contribute usage."""
 
+    @patch("frigate.util.services.sp.run")
+    def test_skipped_with_one_warning_without_root(self, run):
+        with (
+            patch("frigate.util.services._bandwidth_warning_logged", False),
+            patch("frigate.util.services.os.geteuid", return_value=65534),
+            self.assertLogs("frigate.util.services", "WARNING") as logs,
+        ):
+            self.assertEqual(get_bandwidth_stats(SimpleNamespace()), {})
+            self.assertEqual(get_bandwidth_stats(SimpleNamespace()), {})
+
+        self.assertEqual(len(logs.output), 1)
+        run.assert_not_called()
+
+    @patch("frigate.util.services.os.geteuid", return_value=0)
     @patch("frigate.util.services.get_physical_interfaces", return_value=[])
     @patch("frigate.util.services.sp.run")
-    def test_process_alternatives(self, run, _interfaces):
+    def test_process_alternatives(self, run, _interfaces, _geteuid):
         run.return_value = Mock(
             returncode=0,
             stdout="\n".join(

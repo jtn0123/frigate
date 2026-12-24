@@ -1,34 +1,3 @@
-diff --git a/pkg/h265/rtp.go b/pkg/h265/rtp.go
-index 9c571ec..05ce384 100644
---- a/pkg/h265/rtp.go
-+++ b/pkg/h265/rtp.go
-@@ -45,7 +45,25 @@ func RTPDepay(codec *core.Codec, handler core.HandlerFunc) core.HandlerFunc {
- 
- 		seqNum = packet.SequenceNumber
- 
--		if nuType == NALUTypeFU {
-+		if nuType == 48 { // RFC 7798 aggregation packet, without DONL
-+			// AP framing belongs to RTP, not to the encoded access unit.
-+			// FFmpeg bundles VPS/SPS/PPS this way before keyframes.
-+			for payload := data[2:]; len(payload) > 0; {
-+				if len(payload) < 2 {
-+					buf = buf[:0]
-+					return
-+				}
-+				size := int(binary.BigEndian.Uint16(payload))
-+				payload = payload[2:]
-+				if size < 2 || size > len(payload) || (payload[0]>>1)&0x3F >= 48 {
-+					buf = buf[:0]
-+					return
-+				}
-+				buf = binary.BigEndian.AppendUint32(buf, uint32(size))
-+				buf = append(buf, payload[:size]...)
-+				payload = payload[size:]
-+			}
-+		} else if nuType == NALUTypeFU {
- 			switch data[2] >> 6 {
- 			case 0b10: // begin
- 				nuType = data[2] & 0x3F
 diff --git a/pkg/h265/rtp_aggregation_test.go b/pkg/h265/rtp_aggregation_test.go
 new file mode 100644
 index 0000000..f011297

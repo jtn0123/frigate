@@ -14,11 +14,11 @@
 
 set -euo pipefail
 
-driver_version="v2.6.0"
+driver_version="v2.7.1"
 # the commit the tag resolves to, since DEEPX signs neither tags nor releases
 # and this is compiled and installed as root. Update both together
-driver_commit="7074748e7104f470b02f517583abba652b3f05fa"
-firmware_version="v2.7.4"
+driver_commit="815a0383a823e92592a2c0e5016d954ac59f5627"
+firmware_version="v2.8.1"
 
 sudo apt-get update
 sudo apt-get install -y git build-essential "linux-headers-$(uname -r)" pciutils wget
@@ -69,10 +69,10 @@ if ! compgen -G "/dev/dxrt*" > /dev/null; then
     exit 1
 fi
 
-runtime_version="v3.4.0"
+runtime_version="v3.5.1"
 declare -A runtime_sha256=(
-    [amd64]="736cfef009ce9e974ab1ab610d867239d19d72a426a53e367ddcbd53297b6e20"
-    [arm64]="eb6107f5f02f2ad76ae89f414e8b5f346f34fbc6f0888236136853a26be6f6a0"
+    [amd64]="d24fdd47d6791159c57bf6e93a625033acb7715e15f2c5aeedb49b747b24c0c5"
+    [arm64]="9ba6c9af7da6d06391172401eb6a8d0ec5204e4c76d16a45a09e27ba570a3644"
 )
 
 runtime_release="${runtime_version#v}"
@@ -127,5 +127,5 @@ echo "Runtime version:  ${runtime_release}"
 echo "Device node(s):   $(echo /dev/dxrt*)"
 echo
 echo "This driver expects NPU firmware ${firmware_version}. Check it with:"
-echo "  dxrt-cli --status"
+echo "  dxcli -s"
 echo "Update the module if it does not match before starting Frigate."

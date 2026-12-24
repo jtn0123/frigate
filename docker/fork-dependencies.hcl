@@ -8,12 +8,6 @@ variable "WEB_ASSETS_TAG" { default = "" }
 target "_cache" {
   cache-from = [for ref in split(",", DEPENDENCY_CACHE_FROM) : "type=registry,ref=${ref}"]
 }
-target "wget" {
-  inherits = ["_cache"]
-  dockerfile = "docker/main/Dockerfile"
-  target = "wget"
-  platforms = ["linux/amd64"]
-}
 target "deps" {
   inherits = ["_cache"]
   dockerfile = "docker/main/Dockerfile"
@@ -34,8 +28,8 @@ target "rocm" {
   dockerfile = "docker/rocm/Dockerfile"
   target = "rocm-runtime"
   platforms = ["linux/amd64"]
-  contexts = { deps = "target:deps", wget = "target:wget" }
-  args = { ROCM = "7.2.3", HSA_OVERRIDE = "0", HSA_OVERRIDE_GFX_VERSION = "" }
+  contexts = { deps = "target:deps" }
+  args = { HSA_OVERRIDE = "0", HSA_OVERRIDE_GFX_VERSION = "" }
   tags = [DEPENDENCY_ROCM_TAG]
   cache-to = ["type=registry,ref=${CACHE}-deps-rocm,mode=max,compression=zstd,compression-level=3"]
 }

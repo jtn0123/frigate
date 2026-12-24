@@ -397,6 +397,20 @@ class FailedLoginTracker:
 failed_logins = FailedLoginTracker()
 
 
+def log_failed_login(user: str, remote_addr: str, reason: str) -> None:
+    """Log a failed login with the client address, for tools like fail2ban.
+
+    The username comes from the request, so it is cut and escaped to keep it on
+    one log line.
+    """
+    logger.warning(
+        "Login failed for user %r (%s) from %s",
+        user[:MAX_NOTICE_USERNAME],
+        reason,
+        remote_addr,
+    )
+
+
 def get_remote_addr(request: Request):
     # fall back to the direct TCP peer when no proxy chain is present
     direct_addr = request.client.host if request.client else None
@@ -1099,6 +1113,7 @@ def login(request: Request, body: AppPostLoginBody):
             password, unknown_user_hash(request.app.frigate_config.auth.hash_iterations)
         )
         failed_logins.record(user, time.time())
+        log_failed_login(user, client, "unknown user")
         return failed_response()
 
     password_hash = db_user.password_hash
@@ -1134,6 +1149,7 @@ def login(request: Request, body: AppPostLoginBody):
         return response
 
     failed_logins.record(user, time.time(), known=True)
+    log_failed_login(user, client, "invalid password")
     return failed_response()
 
 

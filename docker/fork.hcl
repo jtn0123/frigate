@@ -12,7 +12,6 @@ target "_fork-cache" {
     "type=registry,ref=${CACHE}-rocm",
   ]
 }
-target "wget" { inherits = ["_fork-cache"] }
 target "deps" { inherits = ["_fork-cache"] }
 target "rootfs" { inherits = ["_fork-cache"] }
 target "amd64" {

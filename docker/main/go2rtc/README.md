@@ -1,7 +1,9 @@
 # H.265 aggregation packet fix
 
-Frigate builds go2rtc v1.9.14 from its checksum-pinned source archive and applies
-`hevc-aggregation.patch` before compiling either target architecture.
+Frigate builds go2rtc v1.10.0 from its checksum-pinned source archive. Upstream
+unpacks H.265 aggregation packets itself since v1.10.0, so the fork no longer
+patches the depayloader. `hevc-aggregation.patch` now only adds the fork's
+regression tests, which run in the Docker build.
 
 FFmpeg sends H.265 parameter sets (VPS, SPS, PPS) together in RFC 7798 RTP
 aggregation packets, NAL type 48. The v1.9.14 depayloader treated this RTP wrapper
@@ -9,9 +11,8 @@ as an encoded NAL unit. Its MP4 output therefore contained aggregation framing
 instead of usable in-band decoder parameters. Apple VideoToolbox rejected the
 rotated VAAPI stream with `PIPELINE_ERROR_DECODE` / OSStatus -12909.
 
-The patch unpacks aggregation packets into length-prefixed NAL units, retains
-the access-unit marker behavior, and rejects truncated, undersized, and nested
-aggregation payloads. Regression tests run in the Docker build. Captured camera
+The fix unpacks aggregation packets into length-prefixed NAL units and rejects
+truncated and undersized aggregation payloads. Captured camera
 streams decoded without errors in FFmpeg and Apple VideoToolbox after the fix;
 the original camera codec and resolution were retained.
 

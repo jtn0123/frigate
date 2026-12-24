@@ -60,13 +60,13 @@ ARG DEBIAN_FRONTEND
 RUN --mount=type=bind,source=docker/main/build_intel_media_driver.sh,target=/deps/build_intel_media_driver.sh \
     /deps/build_intel_media_driver.sh
 
-# Build the pinned go2rtc release with H.265 RTP aggregation support.
-# The patch and regression tests stay local until included in an upstream release.
+# Build the pinned go2rtc release with the fork's keyframe request patch, and
+# check H.265 RTP aggregation support with a regression test.
 FROM --platform=${BUILDPLATFORM} golang:1.27.1-bookworm@sha256:8d48e12ec56735e9358640898b9d9b9fcca110612ed8a5567438c0a1baa24e66 AS go2rtc
 ARG TARGETARCH
 WORKDIR /src
-ADD --checksum=sha256:e3d59e553dfd0085889a2956281cfc0fd78bb7b4d6269d1c90c217d2ffcf2c7b \
-    "https://codeload.github.com/AlexxIT/go2rtc/tar.gz/refs/tags/v1.9.14" /tmp/go2rtc.tar.gz
+ADD --checksum=sha256:b4b3dad1c46df3e470e12a73d02a0bfab1b7e90a6000081c17960faa4fdf8fb0 \
+    "https://codeload.github.com/AlexxIT/go2rtc/tar.gz/refs/tags/v1.10.0" /tmp/go2rtc.tar.gz
 COPY docker/main/go2rtc/hevc-aggregation.patch /tmp/hevc-aggregation.patch
 COPY docker/main/go2rtc/onvif-keyframe-startup.patch /tmp/onvif-keyframe-startup.patch
 RUN tar -xzf /tmp/go2rtc.tar.gz --strip-components=1 \
@@ -346,11 +346,11 @@ COPY docker/main/fake_frigate_run /etc/s6-overlay/s6-rc.d/frigate/run
 RUN mkdir -p /opt/frigate \
     && ln -svf /workspace/frigate/frigate /opt/frigate/frigate
 
-# Install Node 20
+# Install Node 22
 ADD --chmod=644 --checksum=sha256:2af36fc425b3aeffeef0d5cf83960ddf98a7e612f507198f6710bead450db9cf \
     https://deb.nodesource.com/nsolid_setup_deb.sh nsolid_setup_deb.sh
 RUN chmod 500 nsolid_setup_deb.sh && \
-    ./nsolid_setup_deb.sh 20 && \
+    ./nsolid_setup_deb.sh 22 && \
     apt-get install nodejs -y \
     && rm -rf /var/lib/apt/lists/* \
     && npm install -g --ignore-scripts npm@10.9.9
@@ -359,6 +359,15 @@ WORKDIR /workspace/frigate
 
 RUN apt-get update \
     && apt-get install make -y \
+    && rm -rf /var/lib/apt/lists/*
+
+# Shared libraries the Playwright Chromium used by the web E2E tests needs.
+# `playwright install-deps` can't be used here because it picks package names
+# from /etc/os-release, which doesn't match the bookworm apt sources.
+RUN apt-get update \
+    && apt-get install -y \
+    libnspr4 libnss3 libatk1.0-0 libatk-bridge2.0-0 libatspi2.0-0 \
+    libxcomposite1 libxdamage1 libxrandr2 libgbm1 libxkbcommon0 libasound2 \
     && rm -rf /var/lib/apt/lists/*
 
 RUN --mount=type=bind,source=./fork/requirements-dev.lock,target=/workspace/frigate/requirements-dev.lock \

@@ -37,7 +37,7 @@ target "rocm" {
   target = "image"
   platforms = ["linux/amd64"]
   contexts = { runtime = "docker-image://${DEPENDENCY_ROCM_IMAGE}", rootfs = "target:rootfs" }
-  args = { ROCM = "7.2.3", HSA_OVERRIDE = "0", HSA_OVERRIDE_GFX_VERSION = "" }
+  args = { ROCM = "1", HSA_OVERRIDE = "0", HSA_OVERRIDE_GFX_VERSION = "" }
   tags = split(",", ROCM_TAGS)
   cache-to = ["type=registry,ref=${CACHE}-app-rocm,mode=max,compression=zstd,compression-level=3"]
 }

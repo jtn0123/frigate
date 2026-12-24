@@ -4,11 +4,12 @@ flatbuffers==25.12.19 \
     --hash=sha256:7634f50c427838bb021c2d66a3d1168e9d199b0607e6329399f04846d42e20b4
     # via
     #   -c docker/main/constraints-runtime-addons.txt
-    #   onnxruntime-migraphx
-mpmath==1.3.0 \
-    --hash=sha256:7a28eb2a9774d00c7bc92411c19a89209d5da7c4c9a9e227be8330a23a25b91f \
-    --hash=sha256:a0b2b9fe80bbcd81a6647ff13108738cfb482d481d826cc0e02f5b35e5c88d2c
-    # via sympy
+    #   onnxruntime
+migraphx-libs @ https://stable.repo.amd.com/rocm/migraphx/whl-next/migraphx-libs/migraphx_libs-2.18.0%2Brocm10.1.0-py3-none-manylinux_2_28_x86_64.whl \
+    --hash=sha256:0a625d0fc835db4727af8b6199a0a85bcaa0578cc2a873f6fbbe36b70d84713b
+    # via
+    #   -r docker/rocm/requirements-wheels-rocm.txt
+    #   onnxruntime-ep-migraphx
 numpy==1.26.4 \
     --hash=sha256:03a8c78d01d9781b28a6989f6fa1bb2c4f2d51201cf99d3dd875df6fbd96b23b \
     --hash=sha256:08beddf13648eb95f8d867350f6a018a4be2e5ad54c8d8caed89ebca558b2818 \
@@ -48,16 +49,44 @@ numpy==1.26.4 \
     --hash=sha256:ffa75af20b44f8dba823498024771d5ac50620e6915abac414251bd971b4529f
     # via
     #   -c docker/main/constraints-runtime-addons.txt
-    #   onnxruntime-migraphx
-onnxruntime-migraphx @ https://github.com/NickM-27/frigate-onnxruntime-rocm/releases/download/v7.2.3-1/onnxruntime_migraphx-1.24.4-cp311-cp311-linux_x86_64.whl \
-    --hash=sha256:adfb69b945d602e9eb69637119ba74a8defe9eb9d721e0821ffb456288369ca5
+    #   onnxruntime
+onnxruntime==1.29.0 \
+    --hash=sha256:07c5907474dec4a2792fd7626b753dc66707808385a6d9eecf993db0066a9d0f \
+    --hash=sha256:0d4f427afac434b0070fe992b540ddf20a7aff2265f760f314d91331935b6b98 \
+    --hash=sha256:11264bb58f7b7cf6af835ab10d36838d73680580820fd6f51d90124a1ca8f449 \
+    --hash=sha256:16925ef8497e2c07e4b5ae15b504079b3ab3f65e22c58efd10dde0f3caea969a \
+    --hash=sha256:1ea91cef3b971506e51ae9c37c16d027774ec64994a524ec1bdfb027d68a9832 \
+    --hash=sha256:2945e1f82f81f27e88decea88c7861f45baea23818950d467bf3909aa303119e \
+    --hash=sha256:2b80d8c7ec2cc7438e4da3760b88c24568cba72c9ace96d668800a6c79419acb \
+    --hash=sha256:3a3814c041251d6a77fdf513fb282056538ee826d2f1178a0df3c549d3fff6ba \
+    --hash=sha256:4a3129ae56e70d2618ff773920166916310370a7e3cacb60b9e0e8910092725f \
+    --hash=sha256:4acf2b4948b7ede87221ca6332344b8facdc8059d6ac751a7d367d04532b02dd \
+    --hash=sha256:4b940b0d777590c7e20bf298f5c16af1ea6ad1b400a1c822a6be192f64f4d954 \
+    --hash=sha256:4eae472cf7dc3107dec1bb53cd6d142d1964616d08aae48654cd4254b2363c4b \
+    --hash=sha256:533f8370ce124304e5cb08ab961836cf755631e3dd77adc5f3bbdab70c2b7d99 \
+    --hash=sha256:6c0c37b92f67ed68dd36221ce0403e1d9bd4f7efce724439978a2597848530e5 \
+    --hash=sha256:85f8e8406c52658735fe5c7fbfd3ebaa1ed340768324f6252e4274e374580a23 \
+    --hash=sha256:939e5d65f332e6d399774b2bd0d3559fd8fa629c1e77833db29d968d2384f23d \
+    --hash=sha256:be0f8ed688cfb1d4d5765a137193b7bfab0c8ea214eed99260b380bb525a3a7f \
+    --hash=sha256:c1ad3f437153fe77f9d01a08fbaac0beb030e09b8a80ace1603bcf69b6c95481 \
+    --hash=sha256:d2fb19e848f7c33ed8d3182b52504aaa11c5e8da438bbb47296f85b133cbcf6b \
+    --hash=sha256:d67673c5367727860922c5262d724472f1b5539fb7ccf4c81a638f9b71719803 \
+    --hash=sha256:dc61a79cb39afd66ab3f01fd2c23591a7f01de89c1668e1fb6315067fc279164 \
+    --hash=sha256:e2128f31f449e922c62dbe5d8b6b7b079f0bcaf2d56a102fa203cb6e5bb5ab19 \
+    --hash=sha256:e417ef8628dcce310d2d53023e750ea298ec14d4341ae6dc3a572bfd9bc7fa97 \
+    --hash=sha256:e74b278af1d949876f5d91d1268fd6c680e79f2bac194967394eaba9fdf69e7e
+    # via
+    #   -r docker/rocm/requirements-wheels-rocm.txt
+    #   onnxruntime-ep-migraphx
+onnxruntime-ep-migraphx @ https://stable.repo.amd.com/rocm/onnxruntime/whl-next/onnxruntime-ep-migraphx/onnxruntime_ep_migraphx-1.0.0%2Brocm10.1.0-cp311-cp311-manylinux_2_28_x86_64.whl \
+    --hash=sha256:cf5d9c1d96e1bdc62501c129a07a8ced69a9fa1ec16f4740f2e2f02bbc57a076
     # via -r docker/rocm/requirements-wheels-rocm.txt
 packaging==26.3 \
     --hash=sha256:94edc256424af38762eb31306eed28beb9f0efc50a8837492c9d6fd6004aed79 \
     --hash=sha256:d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c
     # via
     #   -c docker/main/constraints-runtime-addons.txt
-    #   onnxruntime-migraphx
+    #   onnxruntime
 protobuf==5.29.6 \
     --hash=sha256:36ade6ff88212e91aef4e687a971a11d7d24d6948a66751abc1b3238648f5d05 \
     --hash=sha256:62e8a3114992c7c647bce37dcc93647575fc52d50e48de30c6fcb28a6a291eb1 \
@@ -72,10 +101,55 @@ protobuf==5.29.6 \
     --hash=sha256:e3387f44798ac1106af0233c04fb8abf543772ff241169946f698b3a9a3d3ab9
     # via
     #   -c docker/main/constraints-runtime-addons.txt
-    #   onnxruntime-migraphx
-sympy==1.14.0 \
-    --hash=sha256:d3d3fe8df1e5a0b42f0e7bdf50541697dbe7d23746e894990c030e2b05e72517 \
-    --hash=sha256:e091cc3e99d2141a0ba2847328f5479b05d94a6635cb96148ccb3f34671bd8f5
+    #   onnxruntime
+rocm-sdk-core @ https://stable.repo.amd.com/rocm/whl-next/rocm-sdk-core/rocm_sdk_core-10.1.0-py3-none-linux_x86_64.whl \
+    --hash=sha256:a1a2433334ac61a526c6bae2f58f6bbc9b525f5a9e008e76a1a48d07f64f0703
+    # via -r docker/rocm/requirements-wheels-rocm.txt
+rocm-sdk-device-gfx1030 @ https://stable.repo.amd.com/rocm/whl-next/rocm-sdk-device-gfx1030/rocm_sdk_device_gfx1030-10.1.0-py3-none-linux_x86_64.whl \
+    --hash=sha256:fd369f1965395be4775758edd48a45032af35b8c15a01f14e5983918bdca60a4
+    # via -r docker/rocm/requirements-wheels-rocm.txt
+rocm-sdk-device-gfx1100 @ https://stable.repo.amd.com/rocm/whl-next/rocm-sdk-device-gfx1100/rocm_sdk_device_gfx1100-10.1.0-py3-none-linux_x86_64.whl \
+    --hash=sha256:55fc9d7505c78178060d11bc8dc44b52b3e715f319bd61dd7e7f37c5bec2a94d
+    # via -r docker/rocm/requirements-wheels-rocm.txt
+rocm-sdk-device-gfx1101 @ https://stable.repo.amd.com/rocm/whl-next/rocm-sdk-device-gfx1101/rocm_sdk_device_gfx1101-10.1.0-py3-none-linux_x86_64.whl \
+    --hash=sha256:518834a7706da3f448a780d6ec0f96c2d3b4246b6e2b7cc503a5ee219c786b13
+    # via -r docker/rocm/requirements-wheels-rocm.txt
+rocm-sdk-device-gfx1102 @ https://stable.repo.amd.com/rocm/whl-next/rocm-sdk-device-gfx1102/rocm_sdk_device_gfx1102-10.1.0-py3-none-linux_x86_64.whl \
+    --hash=sha256:c621497b31bba1551f725e9ae0d39406355163852a56add2e5c73ce9ea295abe
+    # via -r docker/rocm/requirements-wheels-rocm.txt
+rocm-sdk-device-gfx1103 @ https://stable.repo.amd.com/rocm/whl-next/rocm-sdk-device-gfx1103/rocm_sdk_device_gfx1103-10.1.0-py3-none-linux_x86_64.whl \
+    --hash=sha256:5e16f96cba40ec56cf2f6080e2e94f70c93f6875594acf5c5a536b8206e31001
+    # via -r docker/rocm/requirements-wheels-rocm.txt
+rocm-sdk-device-gfx1150 @ https://stable.repo.amd.com/rocm/whl-next/rocm-sdk-device-gfx1150/rocm_sdk_device_gfx1150-10.1.0-py3-none-linux_x86_64.whl \
+    --hash=sha256:aee780f79922bc2cc21803ef6fe528b1882523fcc4a27bde5d389df09b9b7529
+    # via -r docker/rocm/requirements-wheels-rocm.txt
+rocm-sdk-device-gfx1151 @ https://stable.repo.amd.com/rocm/whl-next/rocm-sdk-device-gfx1151/rocm_sdk_device_gfx1151-10.1.0-py3-none-linux_x86_64.whl \
+    --hash=sha256:e4e4d9b9a5020d0b971aec956f024514ced3ba80857aad7c42ef57bee9ebba5f
+    # via -r docker/rocm/requirements-wheels-rocm.txt
+rocm-sdk-device-gfx1152 @ https://stable.repo.amd.com/rocm/whl-next/rocm-sdk-device-gfx1152/rocm_sdk_device_gfx1152-10.1.0-py3-none-linux_x86_64.whl \
+    --hash=sha256:e070fe1682572d32f60afca8220329636929a6c1d3c2638266a06be449fd20fb
+    # via -r docker/rocm/requirements-wheels-rocm.txt
+rocm-sdk-device-gfx1153 @ https://stable.repo.amd.com/rocm/whl-next/rocm-sdk-device-gfx1153/rocm_sdk_device_gfx1153-10.1.0-py3-none-linux_x86_64.whl \
+    --hash=sha256:5ee81c972a4314a8c8ba0e492dfe0f4a7bd760dc20515d535b7bd7df5a696b1c
+    # via -r docker/rocm/requirements-wheels-rocm.txt
+rocm-sdk-device-gfx1200 @ https://stable.repo.amd.com/rocm/whl-next/rocm-sdk-device-gfx1200/rocm_sdk_device_gfx1200-10.1.0-py3-none-linux_x86_64.whl \
+    --hash=sha256:60433865c41a1a0cf25f1ecf850b8109c11385d8fdb16b229efbc314f77906b1
+    # via -r docker/rocm/requirements-wheels-rocm.txt
+rocm-sdk-device-gfx1201 @ https://stable.repo.amd.com/rocm/whl-next/rocm-sdk-device-gfx1201/rocm_sdk_device_gfx1201-10.1.0-py3-none-linux_x86_64.whl \
+    --hash=sha256:78e4360ff25872598563acf4bccaab2360e9f837601c74cf273640ad395cbe01
+    # via -r docker/rocm/requirements-wheels-rocm.txt
+rocm-sdk-libraries @ https://stable.repo.amd.com/rocm/whl-next/rocm-sdk-libraries/rocm_sdk_libraries-10.1.0-py3-none-linux_x86_64.whl \
+    --hash=sha256:ffb36d5e1d97e96c191052a10c39a1a7a4ddb4da4a88d3166ab4bf7bfdb94cf6
     # via
-    #   -c docker/main/constraints-runtime-addons.txt
-    #   onnxruntime-migraphx
+    #   -r docker/rocm/requirements-wheels-rocm.txt
+    #   rocm-sdk-device-gfx1030
+    #   rocm-sdk-device-gfx1100
+    #   rocm-sdk-device-gfx1101
+    #   rocm-sdk-device-gfx1102
+    #   rocm-sdk-device-gfx1103
+    #   rocm-sdk-device-gfx1150
+    #   rocm-sdk-device-gfx1151
+    #   rocm-sdk-device-gfx1152
+    #   rocm-sdk-device-gfx1153
+    #   rocm-sdk-device-gfx1200
+    #   rocm-sdk-device-gfx1201
