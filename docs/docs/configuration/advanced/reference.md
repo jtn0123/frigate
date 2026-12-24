@@ -895,7 +895,7 @@ classification:
         interval: None
 
 # Optional: Restream configuration
-# Uses https://github.com/AlexxIT/go2rtc (v1.9.14)
+# Uses https://github.com/AlexxIT/go2rtc (v1.10.0)
 # NOTE: The default go2rtc API port (1984) must be used,
 #       changing this port for the integrated go2rtc instance is not supported.
 go2rtc:
@@ -1235,7 +1235,8 @@ telemetry:
     # Optional: Treat GPU as SR-IOV to fix GPU stats (default: shown below)
     intel_gpu_device: None
     # Optional: Enable network bandwidth stats monitoring for camera ffmpeg processes, go2rtc, and object detectors. (default: shown below)
-    # NOTE: The container must either be privileged or have cap_net_admin, cap_net_raw capabilities enabled.
+    # NOTE: This needs an image that runs as root, and a container that is either privileged or has the
+    # cap_net_admin, cap_net_raw capabilities. It is turned off with a warning when not running as root.
     network_bandwidth: False
     # Optional: Fork (D54): system metrics stored for the System page's longer
     # time ranges. Without it that page can only graph the last 20 minutes,

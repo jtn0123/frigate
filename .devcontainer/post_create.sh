@@ -28,4 +28,7 @@ cd web
 npm ci --ignore-scripts
 npm run postinstall
 
+# Browser for the web E2E tests (system libraries come from the image)
+npx playwright install chromium
+
 npm run build
