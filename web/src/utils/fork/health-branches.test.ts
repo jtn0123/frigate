@@ -28,12 +28,13 @@ import {
 
 // Interpolated values are appended so tests can assert what reached t().
 const INTERPOLATED = ["devices", "speed", "family", "device", "usage"];
-const t = ((key: string, options?: Record<string, unknown>) => {
+const asT = (fn: unknown) => fn as TFunction;
+const t = asT((key: string, options?: Record<string, unknown>) => {
   const values = INTERPOLATED.filter((name) => options?.[name] !== undefined)
     .map((name) => String(options?.[name]))
     .join(",");
   return values ? `${key}(${values})` : key;
-}) as TFunction;
+});
 
 function hardware(key: string, units: string[] = [key]): DetectionHardware {
   return {

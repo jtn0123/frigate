@@ -6,10 +6,11 @@ import type { FrigateConfig } from "@/types/frigateConfig";
 import { streamHealth } from "../streamHealth";
 
 // echoes the key and its interpolation values so assertions can read them
-const t = ((key: string, options?: Record<string, unknown>) => {
+const asT = (fn: unknown) => fn as TFunction;
+const t = asT((key: string, options?: Record<string, unknown>) => {
   const { ns: _ns, ...values } = options ?? {};
   return `${key} ${JSON.stringify(values)}`;
-}) as TFunction;
+});
 
 const cfg = (value: unknown) => value as FrigateConfig;
 
