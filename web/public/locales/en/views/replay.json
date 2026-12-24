@@ -24,6 +24,11 @@
       "noRecordings": "No recordings found in the selected time range",
       "stopError": "Failed to stop debug replay: {{error}}",
       "goToReplay": "Go to Replay"
+    },
+    "activeSession": {
+      "description": "A debug replay session is already running for {{camera}}. Stop it to start a new one.",
+      "stop": "Stop Replay",
+      "stopping": "Stopping..."
     }
   },
   "page": {
