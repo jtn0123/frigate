@@ -519,7 +519,7 @@ class TestProcessRequests(MaintainerMixin):
 
     def request(self, topic: str, data: Any) -> Any:
         results = []
-        self.m.embeddings_responder.check_for_request.side_effect = lambda handler: (
+        self.m.embeddings_responder.check_for_request.side_effect = lambda handler, _: (
             results.append(handler(topic, data))
         )
         self.m._process_requests()
