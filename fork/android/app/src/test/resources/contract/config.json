@@ -1014,6 +1014,7 @@
     "timestamp": false
   },
   "telemetry": {
+    "analytics": false,
     "network_interfaces": [],
     "stats": {
       "amd_gpu_stats": true,
