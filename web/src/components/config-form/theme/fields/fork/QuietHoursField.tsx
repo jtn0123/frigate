@@ -48,6 +48,7 @@ import {
 } from "@/lib/fork/notification-schedule";
 import { cn } from "@/lib/utils";
 import type { ConfigFormContext } from "@/types/configForm";
+import { getRuntimeOverride } from "@/utils/runtimeOverrides";
 
 export function QuietHoursField(props: Readonly<FieldProps>) {
   const isAdmin = useIsAdmin();
@@ -135,11 +136,22 @@ function QuietHoursFieldBody(props: Readonly<FieldProps>) {
   const saved = useMemo(() => baseline.filter(isValidWindow), [baseline]);
   const savedEnabled = formContext?.baselineFormData?.["enabled"] !== false;
   const savedStatus = quietStatus(clock, saved);
-  const state = quietState(savedEnabled, savedStatus.quiet);
+  // A camera switched on or off from the live view, MQTT or Home Assistant
+  // runs with that value, whatever the saved config says
+  const liveEnabled = isProfile
+    ? undefined
+    : getRuntimeOverride(
+        formContext?.fullCameraConfig,
+        "notifications",
+        "enabled",
+      )?.runtime;
+  const activeEnabled =
+    liveEnabled === undefined ? savedEnabled : !!liveEnabled;
+  const state = quietState(activeEnabled, savedStatus.quiet);
   const modified = !sameWindows(windows, baseline);
   const draftDiffers = modified || draftEnabled !== savedEnabled;
   // With no windows saved or drafted the editor already says there are none
-  const showStatus = savedEnabled && (saved.length > 0 || windows.length > 0);
+  const showStatus = activeEnabled && (saved.length > 0 || windows.length > 0);
 
   const fieldPath = props.fieldPathId.path;
   const handleChange = useCallback(

@@ -180,6 +180,14 @@ test.describe("Navigation — mobile @critical @mobile", () => {
       frigateApp.page.locator('a[href="/review"]').first(),
     ).toBeVisible();
   });
+});
+
+test.describe("Navigation — installed iOS app @critical @mobile", () => {
+  // The mobile project is an Android phone; the strip is only for iOS
+  test.use({
+    userAgent:
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+  });
 
   // iOS 26+ blurs the top of a Home Screen web app unless WebKit finds an
   // opaque, fixed box at least 90% wide, 4px below the top centre
