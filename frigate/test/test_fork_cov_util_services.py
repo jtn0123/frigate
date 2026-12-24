@@ -222,6 +222,7 @@ class TestNetwork(unittest.TestCase):
 
     def test_bandwidth_error(self):
         with (
+            patch(f"{MOD}.os.geteuid", return_value=0),
             patch(f"{MOD}.get_physical_interfaces", return_value=["eth0"]),
             patch(f"{MOD}.sp.run", return_value=completed(1, stderr="boom")) as run,
         ):
@@ -241,6 +242,7 @@ class TestNetwork(unittest.TestCase):
             ]
         )
         with (
+            patch(f"{MOD}.os.geteuid", return_value=0),
             patch(f"{MOD}.get_physical_interfaces", return_value=[]),
             patch(f"{MOD}.sp.run", return_value=completed(0, stdout=out)),
         ):
