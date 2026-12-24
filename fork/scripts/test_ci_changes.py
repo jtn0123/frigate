@@ -118,6 +118,13 @@ class TestCiChanges(unittest.TestCase):
             outputs(web=False, python=True, backend=True, coverage=True),
         )
 
+    def test_a_generated_document_runs_the_check_that_compares_it(self):
+        path = "docs/static/frigate-analytics-schema.json"
+        self.assertEqual(
+            jobs_for(path),
+            outputs(web=False, python=True, backend=True, coverage=True),
+        )
+
     def test_docs_only_skips_every_suite_and_sonar(self):
         for path in (
             "CONTRIBUTING.md",

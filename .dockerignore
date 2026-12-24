@@ -15,5 +15,7 @@ web/dist/
 web/node_modules/
 web/.npm
 
-# fork: the thin test image needs the committed API spec for the drift check
+# fork: the thin test image needs the committed API spec and usage report schema
+# for the drift checks
 !docs/static/frigate-api.yaml
+!docs/static/frigate-analytics-schema.json
