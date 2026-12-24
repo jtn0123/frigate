@@ -10,6 +10,7 @@ import {
 import Wrapper from "@/components/Wrapper";
 import Sidebar from "@/components/navigation/Sidebar";
 
+import { isIOS } from "react-device-detect";
 import { useIsMobile } from "@/hooks/fork/use-viewport";
 import Statusbar from "./components/Statusbar";
 import Bottombar from "./components/navigation/Bottombar";
@@ -142,6 +143,11 @@ function DefaultAppView({
       <RouteErrorBoundary variant="chrome">
         <CommandPaletteGate />
       </RouteErrorBoundary>
+      {isIOS && isPWA && (
+        // iOS 26+ blurs the top of a Home Screen web app unless an opaque,
+        // fixed, full-width box sits under the status bar
+        <div className="pointer-events-none fixed inset-x-0 top-0 z-50 h-2 bg-background landscape:hidden" />
+      )}
       <div
         id="pageRoot"
         className={cn(

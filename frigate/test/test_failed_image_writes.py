@@ -237,6 +237,7 @@ class TestFailedImageWrites(unittest.TestCase):
                             "api",
                             {},
                             None,
+                            None,
                         ),
                     )
                 )

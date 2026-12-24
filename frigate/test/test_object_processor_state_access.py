@@ -113,7 +113,20 @@ class TestManualEvents(unittest.TestCase):
         processor = _processor(front=state)
 
         processor.create_manual_event(
-            (100.0, "front", "doorbell", "evt1", True, 1.0, None, 30, "api", {}, None)
+            (
+                100.0,
+                "front",
+                "doorbell",
+                "evt1",
+                True,
+                1.0,
+                None,
+                30,
+                "api",
+                {},
+                None,
+                None,
+            )
         )
 
         event = processor.event_sender.publish.call_args.args[0][4]
@@ -130,7 +143,20 @@ class TestManualEvents(unittest.TestCase):
         processor = _processor(front=state)
 
         processor.create_manual_event(
-            (100.0, "front", "doorbell", "evt1", True, 1.0, None, None, "ui", {}, 2)
+            (
+                100.0,
+                "front",
+                "doorbell",
+                "evt1",
+                True,
+                1.0,
+                None,
+                None,
+                "ui",
+                {},
+                2,
+                None,
+            )
         )
 
         event = processor.event_sender.publish.call_args.args[0][4]
@@ -142,7 +168,20 @@ class TestManualEvents(unittest.TestCase):
         processor = _processor()
 
         processor.create_manual_event(
-            (100.0, "gone", "doorbell", "evt1", True, 1.0, None, 30, "api", {}, None)
+            (
+                100.0,
+                "gone",
+                "doorbell",
+                "evt1",
+                True,
+                1.0,
+                None,
+                30,
+                "api",
+                {},
+                None,
+                None,
+            )
         )
 
         processor.event_sender.publish.assert_not_called()

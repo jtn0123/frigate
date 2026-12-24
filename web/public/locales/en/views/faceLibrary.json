@@ -61,11 +61,13 @@
   },
   "imageEntry": {
     "validation": {
-      "selectImage": "Please select an image file."
+      "selectImage": "Please select an image file.",
+      "heicConversionFailed": "Unable to convert this HEIC image. Try exporting it as a JPEG instead."
     },
     "dropActive": "Drop the image here…",
     "dropInstructions": "Drag and drop or paste an image here, or click to select",
-    "maxSize": "Max size: {{size}}MB"
+    "maxSize": "Max size: {{size}}MB",
+    "converting": "Converting image…"
   },
   "nofaces": "No faces available",
   "trainFaceAs": "Train Face as:",

@@ -63,7 +63,7 @@ from frigate.jobs.media_sync import (
     start_media_sync_job,
 )
 from frigate.models import Event, Timeline
-from frigate.plus import PlusRateLimitError, load_plus_model_info
+from frigate.plus import PlusKeyStatus, PlusRateLimitError, load_plus_model_info
 from frigate.stats.model_prometheus import model_metrics
 from frigate.stats.prometheus import get_metrics, update_metrics
 from frigate.types import JobStatusTypesEnum
@@ -1737,6 +1737,16 @@ def plusModels(request: Request, filterByCurrentModelDetector: bool = False):
         validModels.append(model)
 
     return JSONResponse(content=validModels)
+
+
+@router.post("/plus/validate", dependencies=[Depends(require_role(["admin"]))])
+async def validate_plus_key(request: Request):
+    """Validate the configured Frigate+ API key with the Frigate+ server."""
+    status = await request.app.frigate_config.plus_api.validate_key()
+
+    return JSONResponse(
+        content={"success": status == PlusKeyStatus.valid, "status": status.value}
+    )
 
 
 @router.get(

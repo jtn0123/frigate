@@ -940,8 +940,8 @@ function DetectionReview({
       {/* fork: 10 px wider on a phone, for the 10 px timeline labels */}
       <div
         className={cn(
-          "flex w-[65px] flex-row md:w-[110px]",
-          phoneTouch && "w-[75px]",
+          "flex w-[73px] flex-row md:w-[110px]",
+          phoneTouch && "w-[83px]",
         )}
       >
         <div
@@ -976,7 +976,7 @@ function DetectionReview({
             />
           )}
         </div>
-        <div className="w-[10px]">
+        <div className="w-[18px] md:w-[10px]">
           {loading ? (
             <Skeleton className="w-full" />
           ) : (
@@ -1038,6 +1038,7 @@ function MotionReview({
   const segmentDuration = 30;
   const { data: config } = useSWR<FrigateConfig>("config");
   const allowedCameras = useAllowedCameras();
+  const motionTimelineRef = useRef<HTMLDivElement>(null);
 
   const reviewCameras = useMemo(() => {
     if (!config) {
@@ -1733,6 +1734,7 @@ function MotionReview({
         >
           {motionData ? (
             <MotionReviewTimeline
+              timelineRef={motionTimelineRef}
               segmentDuration={segmentDuration}
               timestampSpread={15}
               timelineStart={timeRangeSegments.end}
@@ -1759,6 +1761,18 @@ function MotionReview({
           ) : (
             <Skeleton className="size-full" />
           )}
+        </div>
+      )}
+      {!selectedMotionPreviewCamera && !motionOnly && motionData && (
+        <div className="w-[18px] flex-shrink-0 md:w-[10px]">
+          <SummaryTimeline
+            reviewTimelineRef={motionTimelineRef}
+            timelineStart={timeRangeSegments.end}
+            timelineEnd={timeRangeSegments.start}
+            segmentDuration={segmentDuration}
+            motionData={motionData}
+            motionScale={segmentDuration / 2}
+          />
         </div>
       )}
 

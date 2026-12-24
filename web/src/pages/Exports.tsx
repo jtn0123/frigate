@@ -196,6 +196,17 @@ function Exports() {
     });
   }, [activeExportJobs, exportFilter?.cameras]);
 
+  // Download readiness ignores the camera filter because the zip includes every camera
+  const pendingCaseIds = useMemo(
+    () =>
+      new Set(
+        activeExportJobs.flatMap((job) =>
+          job.export_case_id ? [job.export_case_id] : [],
+        ),
+      ),
+    [activeExportJobs],
+  );
+
   const activeJobsByCase = useMemo<{ [caseId: string]: ExportJob[] }>(() => {
     const grouped: { [caseId: string]: ExportJob[] } = {};
 
@@ -478,17 +489,11 @@ function Exports() {
       exportCaseId?: string,
     ) => {
       try {
-        let savedCaseId = exportCaseId;
-
         if (exportCaseId) {
           await axios.patch(`cases/${exportCaseId}`, payload);
         } else {
           const response = await axios.post("cases", payload);
-          savedCaseId = response.data.id;
-        }
-
-        if (savedCaseId) {
-          setSelectedCaseId(savedCaseId);
+          setSelectedCaseId(response.data.id);
         }
 
         mutate();
@@ -909,11 +914,17 @@ function Exports() {
           exports={exports}
           exportsByCase={exportsByCase}
           activeJobs={activeJobsByCase["none"] || []}
+          pendingCaseIds={pendingCaseIds}
+          jobsLoaded={hasWsState || pollExportJobs !== undefined}
           selectedExports={selectedExports}
           selectionMode={selectionMode}
           isLoading={cases === undefined || rawExports === undefined}
           onSelectExport={onSelectExport}
           setSelectedCaseId={setSelectedCaseId}
+          onEditCase={(exportCase) =>
+            setCaseDialog({ mode: "edit", exportCase })
+          }
+          onDeleteCase={setCaseToDelete}
           setSelected={setSelected}
           renameClip={onHandleRename}
           setDeleteClip={setDeleteClip}
@@ -931,11 +942,15 @@ type AllExportsViewProps = {
   exports: Export[];
   exportsByCase: { [caseId: string]: Export[] };
   activeJobs: ExportJob[];
+  pendingCaseIds: Set<string>;
+  jobsLoaded: boolean;
   selectedExports: Export[];
   selectionMode: boolean;
   isLoading: boolean;
   onSelectExport: (e: Export) => void;
   setSelectedCaseId: (id: string) => void;
+  onEditCase: (exportCase: ExportCase) => void;
+  onDeleteCase: (exportCase: ExportCase) => void;
   setSelected: (e: Export) => void;
   renameClip: (id: string, update: string) => Promise<void>;
   setDeleteClip: (d: DeleteClipType | undefined) => void;
@@ -948,11 +963,15 @@ function AllExportsView({
   exports,
   exportsByCase,
   activeJobs,
+  pendingCaseIds,
+  jobsLoaded,
   selectedExports,
   selectionMode,
   isLoading,
   onSelectExport,
   setSelectedCaseId,
+  onEditCase,
+  onDeleteCase,
   setSelected,
   renameClip,
   setDeleteClip,
@@ -1020,9 +1039,12 @@ function AllExportsView({
                     className=""
                     exportCase={item}
                     exports={exportsByCase[item.id] || []}
+                    hasPendingJobs={!jobsLoaded || pendingCaseIds.has(item.id)}
                     onSelect={() => {
                       setSelectedCaseId(item.id);
                     }}
+                    onEdit={onEditCase}
+                    onDelete={onDeleteCase}
                   />
                 ))}
               </div>

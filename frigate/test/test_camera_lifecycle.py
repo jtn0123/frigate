@@ -74,6 +74,7 @@ class TestObjectProcessorUnknownCamera(unittest.TestCase):
             "api",
             False,
             None,
+            None,
         )
 
         processor.create_manual_event(payload)
@@ -127,6 +128,7 @@ class TestObjectProcessorUnknownCamera(unittest.TestCase):
             None,
             "api",
             False,
+            None,
             None,
         )
 

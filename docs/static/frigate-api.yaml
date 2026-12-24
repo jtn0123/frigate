@@ -2127,6 +2127,12 @@ paths:
           schema:
             type: number
             title: After
+        - name: sort
+          in: query
+          required: false
+          schema:
+            type: string
+            title: Sort
       responses:
         '200':
           description: Successful Response
@@ -3262,6 +3268,25 @@ paths:
         - frigateUserAuth: []
       x-required-role: any
       description: '**Access:** Any authenticated user.'
+  /plus/validate:
+    post:
+      tags:
+        - App
+      summary: Validate Plus Key
+      description: |-
+        **Access:** Admin role required.
+
+        Validate the configured Frigate+ API key with the Frigate+ server.
+      operationId: validate_plus_key_plus_validate_post
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+      security:
+        - frigateAdminAuth: []
+      x-required-role: admin
   /recognized_license_plates:
     get:
       tags:
@@ -10874,6 +10899,39 @@ components:
             - type: integer
             - type: 'null'
           title: Pre Capture
+        path_data:
+          anyOf:
+            - items:
+                prefixItems:
+                  - prefixItems:
+                      - type: number
+                        maximum: 1.0
+                        minimum: 0.0
+                      - type: number
+                        maximum: 1.0
+                        minimum: 0.0
+                    type: array
+                    maxItems: 2
+                    minItems: 2
+                  - type: number
+                    minimum: 0.0
+                type: array
+                maxItems: 2
+                minItems: 2
+              type: array
+              maxItems: 1000
+              examples:
+                -   -   -   - 0.42
+                            - 0.1
+                        - 1797946943.0
+                    -   -   - 0.43
+                            - 0.55
+                        - 1797946943.4
+            - type: 'null'
+          title: Object path
+          description: Points the object passed through, in chronological order.
+            Each point is [[x, y], timestamp], with x and y normalized to the 
+            frame (0 to 1) and timestamp in Unix seconds.
       type: object
       title: EventsCreateBody
     EventsDeleteBody:

@@ -12,18 +12,24 @@ import React, {
 import { SummarySegment } from "./SummarySegment";
 import {
   ConsolidatedSegmentData,
+  MotionData,
   ReviewSegment,
   ReviewSeverity,
 } from "@/types/review";
 import { useTimelineUtils } from "@/hooks/use-timeline-utils";
+import MotionSummaryStrip from "./fork/MotionSummaryStrip";
+
+const NO_EVENTS: ReviewSegment[] = [];
 
 export type SummaryTimelineProps = {
   reviewTimelineRef: React.RefObject<HTMLDivElement | null>;
   timelineStart: number;
   timelineEnd: number;
   segmentDuration: number;
-  events: ReviewSegment[];
-  severityType: ReviewSeverity;
+  events?: ReviewSegment[];
+  severityType?: ReviewSeverity;
+  motionData?: MotionData[];
+  motionScale?: number;
 };
 
 export function SummaryTimeline({
@@ -31,8 +37,10 @@ export function SummaryTimeline({
   timelineStart,
   timelineEnd,
   segmentDuration,
-  events,
+  events = NO_EVENTS,
   severityType,
+  motionData,
+  motionScale,
 }: Readonly<SummaryTimelineProps>) {
   const { t } = useTranslation("fork");
   const generatedTimelineId = useId();
@@ -430,6 +438,14 @@ export function SummaryTimeline({
           handleMouseDown(event);
       }}
     >
+      {motionData && motionScale && (
+        <MotionSummaryStrip
+          timelineStart={timelineStart}
+          timelineEnd={timelineEnd}
+          motionData={motionData}
+          motionScale={motionScale}
+        />
+      )}
       <div
         ref={summaryTimelineRef}
         className="relative z-10 flex h-full flex-col-reverse"
@@ -444,7 +460,7 @@ export function SummaryTimeline({
       </div>
       <div
         ref={visibleSectionRef}
-        className={`absolute z-20 w-full touch-none bg-primary/30 ${
+        className={`absolute z-20 w-full touch-none border-y border-primary/60 bg-primary/30 ${
           isDragging ? "cursor-grabbing" : "cursor-grab"
         }`}
       ></div>

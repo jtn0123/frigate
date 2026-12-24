@@ -16,6 +16,7 @@ import { CameraNameLabel } from "@/components/camera/FriendlyNameLabel";
 import { FrigateConfig } from "@/types/frigateConfig";
 import { isReplayCamera } from "@/utils/cameraUtil";
 import type { SettingsPageProps } from "@/views/settings/SingleSectionPage";
+import PlusKeyCheck from "@/components/fork/settings/PlusKeyCheck";
 import PlusKeyStatus from "@/components/fork/settings/PlusKeyStatus";
 import StatusPill from "@/components/fork/settings/StatusPill";
 import { getPrimaryModel } from "@/utils/modelUtil";
@@ -72,7 +73,10 @@ export default function FrigatePlusSettingsView(
               }
               content={
                 // fork: a neutral status and how to connect (UI113)
-                <PlusKeyStatus configured={Boolean(config?.plus?.enabled)} />
+                <>
+                  <PlusKeyStatus configured={Boolean(config?.plus?.enabled)} />
+                  {config?.plus?.enabled && <PlusKeyCheck />}
+                </>
               }
             />
           </SettingsGroupCard>
