@@ -8,8 +8,8 @@ import json
 import unittest
 from datetime import datetime
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
-import pytz
 from peewee import SqliteDatabase
 
 from frigate.api.defs.query.recordings_query_parameters import (
@@ -18,11 +18,11 @@ from frigate.api.defs.query.recordings_query_parameters import (
 from frigate.api.record import all_recordings_summary
 from frigate.models import Recordings
 
-TZ = pytz.timezone("America/New_York")
+TZ = ZoneInfo("America/New_York")
 
 
 def _ts(*args) -> float:
-    return TZ.localize(datetime(*args)).timestamp()
+    return datetime(*args, tzinfo=TZ).timestamp()
 
 
 class TestRecordingsSummaryTransitionDay(unittest.TestCase):

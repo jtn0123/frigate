@@ -406,7 +406,7 @@ class TestGetDatetimeFromTimestamp(unittest.TestCase):
         exporter = _make_exporter()
         exporter.config.ui.timezone = None
         # No assertion on the exact wall-clock value — just confirm no
-        # exception and that pytz isn't required when the field is unset.
+        # exception and that no timezone is required when the field is unset.
         assert isinstance(exporter.get_datetime_from_timestamp(1736942400), str)
 
     def test_invalid_timezone_falls_back_to_local(self) -> None:
