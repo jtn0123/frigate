@@ -251,7 +251,7 @@ describe("Step2StateArea", () => {
     const image = screen.getByRole("img", { name: "Front Door" });
     expect(image).toHaveAttribute(
       "src",
-      `${baseUrl}api/front_door/latest.jpg?h=500`,
+      `${baseUrl}api/front_door/latest.jpg?height=500`,
     );
     expect(screen.getByTestId("stage")).toHaveAttribute("data-width", "1600");
     expect(screen.getByTestId("stage")).toHaveAttribute("data-height", "900");
