@@ -43,7 +43,7 @@ export function motionRows(
     );
 
     if (row >= 0 && row < rows) {
-      sums[row] += item.motion ?? 0;
+      sums[row] = (sums[row] ?? 0) + (item.motion ?? 0);
     }
   });
 

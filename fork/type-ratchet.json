@@ -8,12 +8,12 @@
   "rules": {
     "@typescript-eslint/no-floating-promises": 0,
     "@typescript-eslint/no-misused-promises": 0,
-    "@typescript-eslint/no-unnecessary-condition": 1444,
-    "@typescript-eslint/no-unsafe-member-access": 377,
-    "@typescript-eslint/no-unsafe-assignment": 345,
-    "@typescript-eslint/no-unsafe-return": 48,
-    "@typescript-eslint/no-unsafe-argument": 36,
-    "@typescript-eslint/no-unsafe-call": 21,
+    "@typescript-eslint/no-unnecessary-condition": 1437,
+    "@typescript-eslint/no-unsafe-member-access": 375,
+    "@typescript-eslint/no-unsafe-assignment": 337,
+    "@typescript-eslint/no-unsafe-return": 46,
+    "@typescript-eslint/no-unsafe-argument": 34,
+    "@typescript-eslint/no-unsafe-call": 20,
     "@typescript-eslint/switch-exhaustiveness-check": 18
   }
 }
