@@ -16,6 +16,7 @@ from frigate.stats.hardware import (
     _hwaccel_hardware,
     get_hardware_temperatures,
 )
+from frigate.util import services
 
 
 def found(key: str) -> DetectionHardware:
@@ -445,5 +446,59 @@ class TestHardwareTemperatures(unittest.TestCase):
     def test_hailo_sorted_by_name(self, temps):
         self.assertEqual(get_hardware_temperatures("hailo"), [51.0, 52.0])
 
+    def test_axelera_reads_the_board_controller(self):
+        with patch("frigate.stats.hardware.get_axelera_board_temp", return_value=45.4):
+            self.assertEqual(get_hardware_temperatures("axelera"), [45.4])
+
+        with patch("frigate.stats.hardware.get_axelera_board_temp", return_value=None):
+            self.assertEqual(get_hardware_temperatures("axelera"), [None])
+
     def test_unsupported_type(self):
         self.assertEqual(get_hardware_temperatures("rknn"), [])
+
+
+class TestAxeleraBoardTemperature(unittest.TestCase):
+    """A failed board read backs off instead of delaying every stats update."""
+
+    def setUp(self):
+        for name, value in (
+            ("_axelera_board_temp_cache", None),
+            ("_axelera_board_temp_error_until", 0.0),
+        ):
+            state = patch.object(services, name, value)
+            state.start()
+            self.addCleanup(state.stop)
+
+        tool = patch("frigate.util.runtime_deps.find_tool", return_value="/bin/true")
+        tool.start()
+        self.addCleanup(tool.stop)
+
+    def test_reads_and_caches_the_board_sensor(self):
+        result = SimpleNamespace(
+            returncode=0, stdout="fw = 1.8\n0: temp_sensor0@48 = 45.38\n"
+        )
+
+        with patch.object(services.sp, "run", return_value=result) as run:
+            self.assertEqual(services.get_axelera_board_temp(), 45.4)
+            self.assertEqual(services.get_axelera_board_temp(), 45.4)
+
+        run.assert_called_once()
+
+    def test_failed_reads_start_a_cooldown(self):
+        failures = {
+            "timeout": {
+                "side_effect": services.sp.TimeoutExpired(cmd="axcmd", timeout=5)
+            },
+            "exit code": {"return_value": SimpleNamespace(returncode=1, stdout="")},
+            "no sensor": {"return_value": SimpleNamespace(returncode=0, stdout="x")},
+        }
+
+        for name, outcome in failures.items():
+            with (
+                self.subTest(name),
+                patch.object(services, "_axelera_board_temp_error_until", 0.0),
+                patch.object(services.sp, "run", **outcome) as run,
+            ):
+                self.assertIsNone(services.get_axelera_board_temp())
+                self.assertIsNone(services.get_axelera_board_temp())
+                run.assert_called_once()
