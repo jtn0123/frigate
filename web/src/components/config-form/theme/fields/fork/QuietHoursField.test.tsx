@@ -515,6 +515,27 @@ describe("QuietHoursField", () => {
     expect(screen.queryByTestId("quiet-status-text")).not.toBeInTheDocument();
   });
 
+  it("shows the live state of a camera switched on outside the config", () => {
+    render(
+      <Harness
+        saved={NIGHTLY}
+        context={{
+          level: "camera",
+          cameraName: "garage",
+          formData: { enabled: false },
+          baselineFormData: { enabled: false, quiet_hours: NIGHTLY },
+          fullCameraConfig: {
+            notifications: { enabled: true, enabled_in_config: false },
+          },
+        }}
+      />,
+    );
+    expect(screen.getByTestId("quiet-status-scope")).toHaveAttribute(
+      "data-state",
+      "quiet",
+    );
+  });
+
   it("names the UI timezone and reads the windows on it", () => {
     server.schedule = undefined;
     const fullConfig = {
