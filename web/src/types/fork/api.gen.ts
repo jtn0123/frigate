@@ -5424,12 +5424,18 @@ export interface components {
         };
         /** Body_recognize_face_faces_recognize_post */
         Body_recognize_face_faces_recognize_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /** Body_register_face_faces__name__register_post */
         Body_register_face_faces__name__register_post: {
-            /** File */
+            /**
+             * File
+             * Format: binary
+             */
             file: string;
         };
         /**

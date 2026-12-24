@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from playhouse.sqlite_ext import SqliteExtDatabase
+from peewee import SqliteDatabase
 from pydantic import ValidationError
 
 from frigate.comms.dispatcher import Dispatcher
@@ -63,7 +63,7 @@ class TestTranscriptionTempWav(unittest.TestCase):
 
 class TestDescriptionForDeletedEvent(unittest.TestCase):
     def setUp(self):
-        self.database = SqliteExtDatabase(":memory:")
+        self.database = SqliteDatabase(":memory:")
         bind = self.database.bind_ctx([Event])
         bind.__enter__()
         self.addCleanup(bind.__exit__, None, None, None)

@@ -13,7 +13,7 @@ import unittest
 from typing import Any
 from unittest.mock import MagicMock, patch
 
-from playhouse.sqlite_ext import SqliteExtDatabase
+from peewee import SqliteDatabase
 
 from frigate.comms import webpush as webpush_module
 from frigate.comms.webpush import PushNotification, WebPushClient
@@ -102,7 +102,7 @@ class _FrozenTime:
 
 class WebPushTestBase(unittest.TestCase):
     def setUp(self) -> None:
-        self.db = SqliteExtDatabase(":memory:")
+        self.db = SqliteDatabase(":memory:")
         self.db.bind([User])
         self.db.connect()
         self.db.create_tables([User])

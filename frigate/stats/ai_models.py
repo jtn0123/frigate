@@ -237,7 +237,7 @@ def collect_local_models(config: FrigateConfig, stats: dict) -> tuple[list[dict]
 
 async def collect_ollama_model(name: str, provider: GenAIConfig) -> dict:
     """Read one configured provider without loading its models."""
-    row = {
+    row: dict[str, Any] = {
         "id": "genai:" + name,
         "name": provider.model,
         "role": "generative_ai",

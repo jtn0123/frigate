@@ -10,7 +10,7 @@ from datetime import datetime
 from types import SimpleNamespace
 
 import pytz
-from playhouse.sqlite_ext import SqliteExtDatabase
+from peewee import SqliteDatabase
 
 from frigate.api.defs.query.recordings_query_parameters import (
     MediaRecordingsSummaryQueryParams,
@@ -27,7 +27,7 @@ def _ts(*args) -> float:
 
 class TestRecordingsSummaryTransitionDay(unittest.TestCase):
     def setUp(self):
-        self.db = SqliteExtDatabase(":memory:")
+        self.db = SqliteDatabase(":memory:")
         Recordings.bind(self.db, bind_refs=False, bind_backrefs=False)
         self.db.connect()
         self.db.create_tables([Recordings])

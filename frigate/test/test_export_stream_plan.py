@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
-from playhouse.sqlite_ext import SqliteExtDatabase
+from peewee import SqliteDatabase
 
 from frigate.api.media import _vod_response
 from frigate.config.camera.record import ChaptersEnum
@@ -45,7 +45,7 @@ def _exporter(start: float, end: float) -> RecordingExporter:
 
 class ExportPlanDbTestCase(unittest.TestCase):
     def setUp(self) -> None:
-        self.db = SqliteExtDatabase(":memory:")
+        self.db = SqliteDatabase(":memory:")
         self.db.bind([Recordings])
         self.db.create_tables([Recordings])
 

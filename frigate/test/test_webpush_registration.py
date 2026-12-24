@@ -2,6 +2,7 @@
 
 import unittest
 from base64 import urlsafe_b64encode
+from unittest.mock import patch
 
 from frigate.api.notification import _validate_subscription
 from frigate.comms.webpush import (
@@ -188,7 +189,18 @@ class TestBuildWebPushers(unittest.TestCase):
         self.assertNotIn("secret-token", "".join(logs.output))
         self.assertEqual(len(pushers), 1)
         self.assertEqual(pushers[0].subscription_info["endpoint"], VALID_ENDPOINTS[0])
-        self.assertIsInstance(pushers[0].requests_method, _NoRedirectSession)
+        self.assertIsInstance(pushers[0].mod_or_session, _NoRedirectSession)
+
+    def test_sending_never_follows_redirects(self):
+        rows = [self._valid_keys_subscription(VALID_ENDPOINTS[0])]
+        pusher = _build_web_pushers("viewer", rows)[0]
+
+        with patch("frigate.comms.webpush.requests.Session.request") as request:
+            request.return_value.status_code = 201
+            pusher.send(ttl=60)
+
+        request.assert_called_once()
+        self.assertIs(request.call_args.kwargs["allow_redirects"], False)
 
     def test_keeps_stored_self_hosted_endpoints(self):
         rows = [

@@ -127,6 +127,9 @@ class GeminiClient(GenAIClient):
 
         # Merge provider_options into HttpOptions
         http_options_dict: dict[str, Any] = {
+            # google-genai 3 defaults to v1, which does not serve the "-latest"
+            # aliases or some preview models. provider_options can override it.
+            "api_version": "v1beta",
             "timeout": int(self.timeout * 1000),  # requires milliseconds
             "retry_options": types.HttpRetryOptions(
                 attempts=3,

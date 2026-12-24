@@ -11,8 +11,8 @@ from pathlib import Path
 
 import psutil
 import uvicorn
+from peewee import SqliteDatabase
 from peewee_migrate import Router
-from playhouse.sqlite_ext import SqliteExtDatabase
 
 from frigate.analytics.reporter import AnalyticsReporter
 from frigate.api.auth import hash_password
@@ -189,7 +189,7 @@ class FrigateApp:
         self.timeline_queue: Queue = mp.Queue()
 
     def init_database(self) -> None:
-        def vacuum_db(db: SqliteExtDatabase) -> None:
+        def vacuum_db(db: SqliteDatabase) -> None:
             logger.info("Running database vacuum")
             db.execute_sql("VACUUM;")
 
@@ -214,7 +214,7 @@ class FrigateApp:
             raise SystemExit(1)
 
         # Migrate DB schema
-        migrate_db = SqliteExtDatabase(db_path)
+        migrate_db = SqliteDatabase(db_path)
 
         # Run migrations
         del logging.getLogger("peewee_migrate").handlers[:]

@@ -1,7 +1,9 @@
 # Preserve shared versions from the validated Python 3.11 runtime when locking
-# accelerator addons. In particular, TensorFlow requires NumPy 1.x and protobuf <6.
+# accelerator addons. TensorFlow requires NumPy 1.x. TensorFlow 2.19 (arm64)
+# needs protobuf below 6, while 2.21 (amd64) needs at least 6.31.
 numpy==1.26.4
-protobuf==5.29.6
+protobuf==5.29.6 ; platform_machine == 'aarch64'
+protobuf==7.36.* ; platform_machine == 'x86_64'
 sympy==1.14.0
 flatbuffers==25.12.19
 packaging==26.3

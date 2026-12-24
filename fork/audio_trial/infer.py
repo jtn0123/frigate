@@ -191,7 +191,7 @@ def analyze(
     with Stage("vad"):
         spans = get_speech_timestamps(audio, VadOptions())
     speech_seconds = sum(span["end"] - span["start"] for span in spans) / 16000
-    result = {
+    result: dict[str, Any] = {
         "model": size,
         "speech_seconds": speech_seconds,
         "transcript": "",

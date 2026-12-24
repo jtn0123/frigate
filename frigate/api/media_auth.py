@@ -332,15 +332,12 @@ def deny_response_for_media_uri(
     if resolution == MediaAuthResolution.LISTING_NEUTRAL:
         return None
 
-    if resolution in (
-        MediaAuthResolution.LISTING_MULTI_CAMERA,
-        MediaAuthResolution.UNRESOLVED_MEDIA,
+    if (
+        resolution == MediaAuthResolution.CAMERA
+        and camera
+        and check_camera_access(role, camera, frigate_config)
     ):
-        return 403
+        return None
 
-    if resolution == MediaAuthResolution.CAMERA:
-        if camera and check_camera_access(role, camera, frigate_config):
-            return None
-        return 403
-
+    # Listings that span cameras, unresolved media and any new resolution
     return 403

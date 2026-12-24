@@ -376,7 +376,7 @@ class ObjectDetectProcess:
                 # recovered and may be waiting on the shared queue again. A
                 # reset writes exactly 0.0 and a busy value is a positive
                 # timestamp, so compare by order rather than float equality.
-                if self.detection_start.value <= 0.0:  # type: ignore[attr-defined]
+                if self.detection_start.value <= 0.0:
                     logging.info("Detection process recovered before restart")
                     return
 
@@ -385,7 +385,7 @@ class ObjectDetectProcess:
                 self.detect_process.join()
             logging.info("Detection process has exited...")
 
-        self.detection_start.value = 0.0  # type: ignore[attr-defined]
+        self.detection_start.value = 0.0
 
         # Async path for MemryX and Axelera (send/receive contract)
         if self.detector_config.type in ("memryx", "axelera"):

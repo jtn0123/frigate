@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from playhouse.sqlite_ext import SqliteExtDatabase
+from peewee import SqliteDatabase
 from zmq import ENOTSOCK, ZMQError
 
 from frigate.fork.recording_integrity import MAX_VIDEO_SECONDS, RecordingIntegrity
@@ -88,7 +88,7 @@ class TestFinalRecordingIntegrity(unittest.IsolatedAsyncioTestCase):
         self.probe = media_probe()
         self.probe_exit = 0
         self.spawned = []
-        self.database = SqliteExtDatabase(":memory:")
+        self.database = SqliteDatabase(":memory:")
         self.bind = self.database.bind_ctx([Recordings])
         self.bind.__enter__()
         self.database.create_tables([Recordings])

@@ -12,7 +12,7 @@ import unittest
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from playhouse.sqlite_ext import SqliteExtDatabase
+from peewee import SqliteDatabase
 
 from frigate.config import FrigateConfig
 from frigate.config.camera.record import ChaptersEnum
@@ -87,7 +87,7 @@ class ExportTestCase(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-        self.db = SqliteExtDatabase(":memory:")
+        self.db = SqliteDatabase(":memory:")
         self.db.bind(MODELS)
         self.db.create_tables(MODELS)
         self.addCleanup(self.db.close)
