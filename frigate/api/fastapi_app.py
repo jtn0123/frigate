@@ -16,6 +16,7 @@ from starlette_context.plugins import Plugin
 
 from frigate.api import (
     ai_models,
+    analytics,
     auth,
     camera,
     chat,
@@ -212,6 +213,7 @@ def create_fastapi_app(
 
     # Routes
     # Order of include_router matters: https://fastapi.tiangolo.com/tutorial/path-params/#order-matters
+    app.include_router(analytics.router)
     app.include_router(auth.router)
     app.include_router(camera.router)
     app.include_router(ai_models.router)

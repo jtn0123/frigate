@@ -47,6 +47,7 @@ ENV MIOPEN_CUSTOM_CACHE_DIR=/config/model_cache/migraphx
 ENV MIOPEN_USER_DB_PATH=/config/model_cache/migraphx
 ENV AMD_COMGR_CACHE=1
 ENV AMD_COMGR_CACHE_DIR=/config/model_cache/migraphx
+ENV FRIGATE_IMAGE_VARIANT=rocm
 
 #######################################################################
 FROM rocm-prelim-hsa-override0 as rocm-prelim-hsa-override1

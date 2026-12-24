@@ -3382,6 +3382,12 @@
     "TelemetryConfig": {
       "additionalProperties": false,
       "properties": {
+        "analytics": {
+          "default": false,
+          "description": "Send one anonymous usage report a day to help the Frigate maintainers decide what to support. Nothing is sent until this is on.",
+          "title": "Share anonymous analytics",
+          "type": "boolean"
+        },
         "network_interfaces": {
           "default": [],
           "description": "List of network interface name prefixes to monitor for bandwidth statistics.",

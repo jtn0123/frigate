@@ -49,6 +49,7 @@ from ruamel.yaml.scalarstring import LiteralScalarString
 
 from frigate.api import (
     ai_models,
+    analytics,
     auth,
     camera,
     chat,
@@ -161,6 +162,7 @@ def build_app() -> FastAPI:
     app = FastAPI()
     routers = [
         ai_models.router,
+        analytics.router,
         auth.router,
         camera.router,
         chat.router,

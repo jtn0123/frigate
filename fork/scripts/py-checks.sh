@@ -111,6 +111,7 @@ python3 -m coverage xml -o /tmp/combined/coverage.xml" >/dev/null
 
 start mypy docker run --rm --entrypoint python3 "$image" -u -m mypy --config-file frigate/mypy.ini frigate
 start api-spec docker run --rm --entrypoint python3 "$image" generate_api_auth_spec.py --check
+start analytics-schema docker run --rm --entrypoint python3 "$image" generate_analytics_schema.py --check
 if [[ -n "${COVERAGE_XML:-}" ]]; then
   shards="${PY_TEST_SHARDS:-$(docker info --format '{{.NCPU}}' 2>/dev/null)}"
   [[ "$shards" =~ ^[1-9][0-9]*$ ]] || shards=1
@@ -121,7 +122,7 @@ fi
 wait
 
 failed=0
-for name in mypy api-spec unittest; do
+for name in mypy api-spec analytics-schema unittest; do
   rc="$(cat "$logs/$name.rc")"
   if [[ -n "${GITHUB_ACTIONS:-}" ]]; then echo "::group::$name (exit $rc)"; else echo "== $name (exit $rc)"; fi
   cat "$logs/$name.log"
