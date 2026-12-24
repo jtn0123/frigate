@@ -3,7 +3,7 @@ import CreateUserDialog from "@/components/overlay/CreateUserDialog";
 import SetPasswordDialog from "@/components/overlay/SetPasswordDialog";
 import { Button } from "@/components/ui/button";
 import { AuthContext } from "@/context/auth-state";
-import axios from "axios";
+import axios, { type AxiosError } from "axios";
 import { useCallback, useContext, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { FaCircleCheck } from "react-icons/fa6";
@@ -14,6 +14,8 @@ type User = {
   username: string;
   role: string;
 };
+
+type ApiError = { message?: string; detail?: string };
 
 type SetupAccountProps = {
   onNext: () => void;
@@ -34,7 +36,7 @@ export default function SetupAccount({
     isLoading,
     error: usersError,
     mutate: mutateUsers,
-  } = useSWR<User[]>("users", { revalidateOnFocus: false });
+  } = useSWR<User[], Error>("users", { revalidateOnFocus: false });
 
   // the internal port has no signed in user, so the built-in admin is the
   // account being secured
@@ -58,10 +60,10 @@ export default function SetupAccount({
           setPasswordError(null);
           setPasswordSet(true);
         })
-        .catch((error) => {
+        .catch((error: AxiosError<ApiError>) => {
           setPasswordError(
-            error.response?.data?.message ||
-              error.response?.data?.detail ||
+            error.response?.data.message ||
+              error.response?.data.detail ||
               t("setupWizard.errors.saveFailed"),
           );
         })
@@ -78,10 +80,10 @@ export default function SetupAccount({
           setShowCreate(false);
           void mutateUsers();
         })
-        .catch((error) => {
+        .catch((error: AxiosError<ApiError>) => {
           toast.error(
-            error.response?.data?.message ||
-              error.response?.data?.detail ||
+            error.response?.data.message ||
+              error.response?.data.detail ||
               t("setupWizard.account.userFailed"),
           );
         }),

@@ -57,14 +57,14 @@ export default function SetupDetector({
     data: hardware,
     isLoading,
     error: probeError,
-  } = useSWR<DetectionHardware[]>("hardware/probe", {
+  } = useSWR<DetectionHardware[], Error>("hardware/probe", {
     revalidateOnFocus: false,
   });
 
   const { data: config } = useSWR<FrigateConfig>("config", {
     revalidateOnFocus: false,
   });
-  const plusEnabled = Boolean(config?.plus?.enabled);
+  const plusEnabled = Boolean(config?.plus.enabled);
 
   // the cpu is always probed, so an empty list means the probe failed
   const options = useMemo(
@@ -83,10 +83,13 @@ export default function SetupDetector({
 
   const { getRateLimitMessage } = usePlusRateLimit();
   const { data: plusModels, error: plusModelsError } = useSWR<
-    FrigatePlusModel[]
+    FrigatePlusModel[],
+    Error
   >(plusEnabled && needsModel ? "/plus/models" : null, {
-    fetcher: async (url) => {
-      const res = await axios.get(url, { withCredentials: true });
+    fetcher: async (url: string) => {
+      const res = await axios.get<FrigatePlusModel[]>(url, {
+        withCredentials: true,
+      });
       return res.data;
     },
   });

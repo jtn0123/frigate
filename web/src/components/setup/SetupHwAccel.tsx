@@ -70,7 +70,7 @@ export default function SetupHwAccel({
     data: recommendation,
     isLoading,
     error: recommendError,
-  } = useSWR<HwaccelRecommendation>(
+  } = useSWR<HwaccelRecommendation, Error>(
     query ? `hardware/hwaccel?${query}` : "hardware/hwaccel",
     { revalidateOnFocus: false },
   );

@@ -101,7 +101,7 @@ function DefaultAppView({
     if (config && !auth.isLoading && showWizard === undefined) {
       setShowWizard(
         isAdmin &&
-          Object.keys(config.cameras ?? {}).length === 0 &&
+          Object.keys(config.cameras).length === 0 &&
           !isSetupDismissed(),
       );
     }

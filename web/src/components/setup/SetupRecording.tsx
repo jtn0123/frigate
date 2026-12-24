@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { wrapAsync } from "@/utils/promise";
 import axios from "axios";
 import useSWR from "swr";
+import type { FrigateStats } from "@/types/stats";
 import {
   MAX_RETENTION_DAYS,
   clampRetentionDays,
@@ -39,9 +40,11 @@ export default function SetupRecording({
   const [retentionDays, setRetentionDays] = useState(10);
   const [saving, setSaving] = useState(false);
 
-  const { data: stats } = useSWR("stats", { revalidateOnFocus: false });
+  const { data: stats } = useSWR<FrigateStats>("stats", {
+    revalidateOnFocus: false,
+  });
 
-  const storageInfo = stats?.service?.storage?.["/tmp/frigate/recordings"];
+  const storageInfo = stats?.service.storage["/tmp/frigate/recordings"];
   const freeGb = storageInfo ? Math.round(storageInfo.free / 1024) : null;
   const cameraCount = cameraNames.length;
   const estimatedDays =

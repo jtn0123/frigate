@@ -137,7 +137,7 @@ export default function SetupWizard() {
   // with native auth off there are no users to manage, so the step would lie
   const steps = useMemo(
     () =>
-      config?.auth?.enabled === false
+      config?.auth.enabled === false
         ? STEP_KEYS.filter((key) => key !== "account")
         : STEP_KEYS,
     [config],
