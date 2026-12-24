@@ -289,6 +289,7 @@ class AudioActivityManager:
                         "audio",
                         {},
                         None,
+                        None,
                     ),
                     EventMetadataTypeEnum.manual_event_create.value,
                 )

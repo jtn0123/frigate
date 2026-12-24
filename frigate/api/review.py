@@ -166,15 +166,14 @@ def review(
         review_query = review_query.where(UserReviewStatus.has_been_reviewed == True)
 
     # Apply ordering and limit. One order_by call: a chained second call
-    # replaces the first, which let the limit cut alerts off
-    review_query = (
-        review_query.order_by(
-            ReviewSegment.severity.asc(), ReviewSegment.start_time.desc()
-        )
-        .limit(limit)
-        .dicts()
-        .iterator()
-    )
+    # replaces the first, which let the limit cut alerts off. Paging oldest
+    # first needs time order alone, or the limit would skip detections
+    if params.sort == "date_asc":
+        order_by = [ReviewSegment.start_time.asc()]
+    else:
+        order_by = [ReviewSegment.severity.asc(), ReviewSegment.start_time.desc()]
+
+    review_query = review_query.order_by(*order_by).limit(limit).dicts().iterator()
 
     return list(review_query)
 

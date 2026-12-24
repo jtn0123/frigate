@@ -6413,6 +6413,17 @@ export interface components {
             } | null;
             /** Pre Capture */
             pre_capture?: number | null;
+            /**
+             * Object path
+             * @description Points the object passed through, in chronological order. Each point is [[x, y], timestamp], with x and y normalized to the frame (0 to 1) and timestamp in Unix seconds.
+             */
+            path_data?: [
+                [
+                    number,
+                    number
+                ],
+                number
+            ][] | null;
         };
         /** EventsDeleteBody */
         EventsDeleteBody: {
@@ -10558,6 +10569,7 @@ export interface operations {
                 severity?: components["schemas"]["SeverityEnum"];
                 before?: number;
                 after?: number;
+                sort?: string;
             };
             header?: never;
             path?: never;
