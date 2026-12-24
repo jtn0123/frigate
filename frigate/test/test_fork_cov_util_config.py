@@ -201,7 +201,7 @@ class TestRedactCredential(unittest.TestCase):
 
 
 class TestFindConfigFile(unittest.TestCase):
-    """The config file path honors CONFIG_FILE and falls back to .yaml."""
+    """The config file path honors CONFIG_FILE and accepts both extensions."""
 
     def test_existing_file_is_returned(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -210,9 +210,21 @@ class TestFindConfigFile(unittest.TestCase):
             with patch.dict(os.environ, {"CONFIG_FILE": path}):
                 self.assertEqual(find_config_file(), path)
 
-    def test_missing_yml_falls_back_to_yaml(self) -> None:
+    def test_missing_file_falls_back_to_the_other_extension(self) -> None:
+        for configured, existing in ((".yml", ".yaml"), (".yaml", ".yml")):
+            with (
+                self.subTest(configured=configured),
+                tempfile.TemporaryDirectory() as temp_dir,
+            ):
+                path = os.path.join(temp_dir, f"frigate{existing}")
+                open(path, "w").close()
+                config_file = os.path.join(temp_dir, f"frigate{configured}")
+                with patch.dict(os.environ, {"CONFIG_FILE": config_file}):
+                    self.assertEqual(find_config_file(), path)
+
+    def test_configured_path_is_kept_when_neither_exists(self) -> None:
         with patch.dict(os.environ, {"CONFIG_FILE": "/nowhere/frigate.yml"}):
-            self.assertEqual(find_config_file(), "/nowhere/frigate.yaml")
+            self.assertEqual(find_config_file(), "/nowhere/frigate.yml")
 
     def test_default_path_is_used_without_env(self) -> None:
         with (
@@ -220,7 +232,7 @@ class TestFindConfigFile(unittest.TestCase):
             patch.object(config_util, "DEFAULT_CONFIG_FILE", "/nowhere/config.yml"),
         ):
             os.environ.pop("CONFIG_FILE", None)
-            self.assertEqual(find_config_file(), "/nowhere/config.yaml")
+            self.assertEqual(find_config_file(), "/nowhere/config.yml")
 
 
 class TestMigrate014(unittest.TestCase):
