@@ -4,6 +4,7 @@ import type {
   FieldConditionalMessage,
   MessageConditionContext,
 } from "@/components/config-form/section-configs/types";
+import { resolveMessageKey } from "@/utils/runtimeOverrides";
 
 export function useConfigMessages(
   messages: ConditionalMessage[] | undefined,
@@ -19,15 +20,19 @@ export function useConfigMessages(
       messages
         .filter((msg) => msg.condition(context))
         // fork (UI117): an action needs the context the condition ran against
-        .map((msg) =>
-          msg.action ? { ...msg, resolvedAction: msg.action(context) } : msg,
-        )
+        .map((msg) => ({
+          ...msg,
+          messageKey: resolveMessageKey(msg, context),
+          resolvedAction: msg.action?.(context),
+        }))
     );
   }, [messages, context]);
 
   const activeFieldMessages = useMemo(() => {
     if (!fieldMessages || !context) return [];
-    return fieldMessages.filter((msg) => msg.condition(context));
+    return fieldMessages
+      .filter((msg) => msg.condition(context))
+      .map((msg) => ({ ...msg, messageKey: resolveMessageKey(msg, context) }));
   }, [fieldMessages, context]);
 
   return { activeMessages, activeFieldMessages };

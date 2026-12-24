@@ -30,6 +30,17 @@ export type ConditionalMessage = {
   /** Optional documentation path (e.g. "/configuration/object_detectors#model"). */
   docLink?: string;
   /**
+   * Alternate wording for when the section this message depends on is enabled
+   * in the config but turned off on the running camera. Without it the message
+   * reads as a contradiction, since the form shows the saved config value.
+   */
+  runtimeOverride?: {
+    /** Camera section whose runtime state explains the message, e.g. "audio". */
+    section: string;
+    /** Translation key used in place of `messageKey`. */
+    messageKey: string;
+  };
+  /**
    * fork (UI117): an in-app link that fixes what the message reports, built
    * from the same context the condition reads.
    */
