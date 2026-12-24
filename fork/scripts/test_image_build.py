@@ -57,7 +57,6 @@ class TestImageBuild(unittest.TestCase):
             {
                 "deps": "target:deps",
                 "rootfs": "target:rootfs",
-                "wget": "target:wget",
             },
         )
         for name in ("amd64", "rocm"):
@@ -224,8 +223,7 @@ class TestImageBuild(unittest.TestCase):
         application = application_copy.start()
         for dependency in (
             "pip3 install --only-binary",
-            "COPY --from=rocm-dist",
-            "RUN ldconfig",
+            "/deps/prune_rocm.sh",
         ):
             self.assertLess(instructions.index(dependency), application)
 

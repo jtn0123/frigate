@@ -34,7 +34,7 @@ fork does not do it (see the recommendations below).
 | sha256 pins for ffmpeg tarballs | 1 | has |
 | go2rtc pin | 1 | equivalent: built from a source tarball with `ADD --checksum` |
 | s6-overlay, tempio, HailoRT (tarball and wheel), libedgetpu, Intel debs | 1 | E36 |
-| Pins for downloads upstream does not make or pin: yq, MemryX accelerator zip, ROCm `amdgpu-install` deb, the ov-converter stage's get-pip and SSDLite model | none | E36 |
+| Pins for downloads upstream does not make or pin: yq, MemryX accelerator zip, ROCm (wheels hash-pinned since I201), the ov-converter stage's get-pip and SSDLite model | none | E36 |
 | Builder sources (nginx and its modules, gmmlib, intel-media-driver, sqlite-vec, SQLite amalgamation, pysqlite3) | none | lacks, upstream does not pin them either |
 | Generated TLS key `600`, certificate `644` | 1 | E36 (OpenSSL 3 already wrote the key `600`; the mode is now pinned) |
 | `server_tokens off` | 1 | E36 |

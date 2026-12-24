@@ -488,6 +488,8 @@ class TestDependencyImages(unittest.TestCase):
             text=True,
             check=True,
         )
+        # The application image also takes ROCM, which keeps that variant root.
+        self.assertEqual(targets["rocm"]["args"].pop("ROCM"), "1")
         self.assertEqual(
             targets["rocm"]["args"],
             json.loads(original.stdout)["target"]["rocm"]["args"],
@@ -677,9 +679,9 @@ class TestDependencyImages(unittest.TestCase):
         reached, external = self.assert_inputs_cover(
             root, "docker/rocm/Dockerfile", ["rocm-runtime"], "rocm"
         )
-        self.assertIn("rocm", reached)
+        self.assertIn("deps-prelim", reached)
         # The ROCm stages build on these regular stages, already covered above.
-        self.assertEqual(external - {"scratch"}, {"deps", "wget"})
+        self.assertEqual(external - {"scratch"}, {"deps"})
 
     def test_missing_input_fails_instead_of_reusing_incomplete_key(self):
         with tempfile.TemporaryDirectory() as directory:

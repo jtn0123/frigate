@@ -31,8 +31,7 @@ def bake_override(
         for arch in ("amd64", "rocm")
     ] + [f"type=registry,ref={ref}" for ref in seed_caches]
     targets: dict[str, dict[str, Any]] = {
-        name: {"cache-from": imports}
-        for name in ("wget", "deps", "rootfs", "rocm", "amd64")
+        name: {"cache-from": imports} for name in ("deps", "rootfs", "rocm", "amd64")
     }
     targets["amd64"].update(
         dockerfile="docker/main/Dockerfile", target="frigate", platforms=["linux/amd64"]
