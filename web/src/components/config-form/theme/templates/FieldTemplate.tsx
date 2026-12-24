@@ -220,10 +220,10 @@ export function FieldTemplate(props: FieldTemplateProps) {
   // currently disagrees with. Profile editing shows that profile's overrides
   // instead, where the comparison does not apply.
   const runtimeOverride =
-    isCameraLevel && !formContext?.isProfile
+    isCameraLevel && !formContext.isProfile
       ? getRuntimeOverride(
-          formContext?.fullCameraConfig,
-          formContext?.sectionPath,
+          formContext.fullCameraConfig,
+          formContext.sectionPath,
           pathSegments.join("."),
         )
       : undefined;

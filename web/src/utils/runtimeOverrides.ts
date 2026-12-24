@@ -17,7 +17,7 @@ import type {
  *
  * Paths are relative to the section.
  */
-export const RUNTIME_TOGGLEABLE_FIELDS: Record<string, string[]> = {
+export const RUNTIME_TOGGLEABLE_FIELDS: Partial<Record<string, string[]>> = {
   audio: ["enabled"],
   birdseye: ["enabled", "modes"],
   detect: ["enabled"],
@@ -46,7 +46,10 @@ export function getConfiguredFieldValue(
 ): unknown {
   if (!cameraConfig) return undefined;
 
-  const inConfig = get(cameraConfig, `${sectionPath}.${fieldPath}_in_config`);
+  const inConfig: unknown = get(
+    cameraConfig,
+    `${sectionPath}.${fieldPath}_in_config`,
+  );
   if (inConfig !== undefined && inConfig !== null) {
     return inConfig;
   }
@@ -83,7 +86,7 @@ export function getRuntimeOverride(
   );
   if (configured === undefined) return undefined;
 
-  const runtime = get(cameraConfig, `${sectionPath}.${fieldPath}`);
+  const runtime: unknown = get(cameraConfig, `${sectionPath}.${fieldPath}`);
   if (runtime === undefined || isEqual(configured, runtime)) return undefined;
 
   return { configured, runtime };
