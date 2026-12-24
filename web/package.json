@@ -57,7 +57,7 @@
     "@rjsf/utils": "^6.10.1",
     "@rjsf/validator-ajv8": "^6.10.1",
     "apexcharts": "^8.7.0",
-    "axios": "^1.21.0",
+    "axios": "^1.22.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "cmdk": "^1.0.0",
