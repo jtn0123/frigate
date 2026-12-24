@@ -1,4 +1,5 @@
 import os
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 from fastapi import HTTPException, Request
@@ -219,6 +220,32 @@ class TestCameraAccessEventReview(BaseTestHttp):
             resp = client.get("/events/summary")
             summary_list = resp.json()
             assert len(summary_list) == 2
+
+    def test_event_summary_counts_events_with_different_data(self):
+        # upstream #25225: every event's data is unique, so grouping on it
+        # returned one row per event, each carrying the event's full data
+        now = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
+        noon = now.timestamp()
+        for index in range(3):
+            super().insert_mock_event(
+                f"today-{index}",
+                start_time=noon + index,
+                data={"score": index / 10, "path_data": [[[0.1, 0.2], index]]},
+            )
+        super().insert_mock_event(
+            "yesterday", start_time=noon - 86400, data={"score": 0.9}
+        )
+
+        with AuthTestClient(self.app) as client:
+            resp = client.get("/events/summary", params={"timezone": "utc"})
+
+        assert resp.status_code == 200
+        summary = resp.json()
+        assert [(row["day"], row["count"]) for row in summary] == [
+            ((now - timedelta(days=1)).strftime("%Y-%m-%d"), 1),
+            (now.strftime("%Y-%m-%d"), 3),
+        ]
+        assert all("data" not in row for row in summary)
 
 
 class TestGo2rtcStreamAccess(BaseTestHttp):
