@@ -16,9 +16,8 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import numpy as np
-from peewee import DatabaseError, IntegrityError
+from peewee import DatabaseError, IntegrityError, SqliteDatabase
 from PIL import Image
-from playhouse.sqlite_ext import SqliteExtDatabase
 
 # Mock TFLite before importing the embeddings package
 for _mod in (
@@ -353,7 +352,7 @@ class DatabaseMixin(ModelPatchMixin):
 
     def setUp(self) -> None:
         super().setUp()
-        self.sqlite = SqliteExtDatabase(":memory:")
+        self.sqlite = SqliteDatabase(":memory:")
         self.enterContext(self.sqlite.bind_ctx([Event, Trigger]))
         self.sqlite.connect()
         self.addCleanup(self.sqlite.close)

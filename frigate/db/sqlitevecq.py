@@ -12,7 +12,8 @@ logger = logging.getLogger(__name__)
 REGEXP_TIMEOUT_SECONDS = 1.0
 
 
-class SqliteVecQueueDatabase(SqliteQueueDatabase):
+# playhouse.sqliteq ships without types, unlike peewee itself
+class SqliteVecQueueDatabase(SqliteQueueDatabase):  # type: ignore[misc]
     def __init__(
         self, *args: Any, load_vec_extension: bool = False, **kwargs: Any
     ) -> None:
@@ -23,7 +24,7 @@ class SqliteVecQueueDatabase(SqliteQueueDatabase):
         super().__init__(*args, **kwargs)
 
     def _connect(self, *args: Any, **kwargs: Any) -> sqlite3.Connection:
-        conn: sqlite3.Connection = super()._connect(*args, **kwargs)  # type: ignore[misc]
+        conn: sqlite3.Connection = super()._connect(*args, **kwargs)
         if self.load_vec_extension:
             self._load_vec_extension(conn)
 

@@ -56,7 +56,7 @@ class LiveTranscodeConfig(FrigateBaseModel):
 
 class CameraLiveConfig(FrigateBaseModel):
     streams: dict[str, str] = Field(
-        default_factory=list,
+        default_factory=dict,
         title="Live stream names",
         description="Mapping of configured stream names to restream/go2rtc names used for live playback.",
     )

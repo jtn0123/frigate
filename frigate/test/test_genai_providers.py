@@ -429,6 +429,25 @@ class TestGeminiProvider(unittest.TestCase):
     def _client(self):
         return _make_client("gemini", model="gemini-2.5-flash", api_key="k")
 
+    def test_keeps_the_beta_api_unless_configured(self):
+        """The v1 API lacks the "-latest" aliases and some preview models."""
+        from google import genai
+
+        for options, expected in (
+            ({}, "v1beta"),
+            ({"api_version": "v1"}, "v1"),
+        ):
+            with self.subTest(options=options):
+                with patch.object(genai, "Client") as client:
+                    _make_client(
+                        "gemini",
+                        model="gemini-flash-latest",
+                        api_key="k",
+                        provider_options=options,
+                    )
+                http_options = client.call_args.kwargs["http_options"]
+                self.assertEqual(http_options.api_version, expected)
+
     def _patch_stream(self, client, chunks):
         client.provider = MagicMock()
         client.provider.aio.models.generate_content_stream = AsyncMock(

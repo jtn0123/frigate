@@ -73,7 +73,7 @@ def benchmark(rows: int, days: int, repeats: int) -> list[dict]:
     """Measure the actual handler, including serialization, with migrated indexes."""
     with tempfile.TemporaryDirectory(prefix="review-summary-") as directory:
         db = SqliteDatabase(
-            Path(directory) / "benchmark.db", pragmas={"journal_mode": "wal"}
+            str(Path(directory) / "benchmark.db"), pragmas={"journal_mode": "wal"}
         )
         try:
             return run_cases(db, rows, days, repeats)

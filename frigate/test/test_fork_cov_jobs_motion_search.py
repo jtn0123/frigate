@@ -9,7 +9,7 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import numpy as np
-from playhouse.sqlite_ext import SqliteExtDatabase
+from peewee import SqliteDatabase
 
 from frigate.jobs import manager as job_manager
 from frigate.jobs import motion_search as ms
@@ -163,7 +163,7 @@ class RunnerTestCase(unittest.TestCase):
     """Runner tests against an in-memory Recordings table with mocked ffmpeg."""
 
     def setUp(self):
-        self.db = SqliteExtDatabase(":memory:")
+        self.db = SqliteDatabase(":memory:")
         self.db.bind([Recordings])
         self.db.create_tables([Recordings])
 

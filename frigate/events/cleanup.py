@@ -80,7 +80,7 @@ class EventCleanup(threading.Thread):
                 datetime.datetime.now() - datetime.timedelta(days=expire_days)
             ).timestamp()
             # grab all events after specific time
-            expired_events: list[Event] = (
+            expired_events: list[Event] = list(
                 Event.select(
                     Event.id,
                     Event.camera,
@@ -95,7 +95,6 @@ class EventCleanup(threading.Thread):
                 .namedtuples()
                 .iterator()
             )
-            expired_events = list(expired_events)
             logger.debug(f"{len(expired_events)} events can be expired")
 
             # delete the media from disk
@@ -157,7 +156,7 @@ class EventCleanup(threading.Thread):
                     datetime.datetime.now() - datetime.timedelta(days=expire_days)
                 ).timestamp()
                 # grab all events after specific time
-                expired_events = (
+                camera_events = (
                     Event.select(
                         Event.id,
                         Event.camera,
@@ -176,7 +175,7 @@ class EventCleanup(threading.Thread):
                 # delete the grabbed clips from disk
                 # only snapshots are stored in /clips
                 # so no need to delete mp4 files
-                for expired_event in expired_events:
+                for expired_event in camera_events:
                     events_to_update.append(str(expired_event.id))
                     deleted = delete_event_snapshot(expired_event)
 

@@ -8,9 +8,9 @@ import json
 import unittest
 from datetime import datetime
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
-import pytz
-from playhouse.sqlite_ext import SqliteExtDatabase
+from peewee import SqliteDatabase
 
 from frigate.api.defs.query.recordings_query_parameters import (
     MediaRecordingsSummaryQueryParams,
@@ -18,16 +18,16 @@ from frigate.api.defs.query.recordings_query_parameters import (
 from frigate.api.record import all_recordings_summary
 from frigate.models import Recordings
 
-TZ = pytz.timezone("America/New_York")
+TZ = ZoneInfo("America/New_York")
 
 
 def _ts(*args) -> float:
-    return TZ.localize(datetime(*args)).timestamp()
+    return datetime(*args, tzinfo=TZ).timestamp()
 
 
 class TestRecordingsSummaryTransitionDay(unittest.TestCase):
     def setUp(self):
-        self.db = SqliteExtDatabase(":memory:")
+        self.db = SqliteDatabase(":memory:")
         Recordings.bind(self.db, bind_refs=False, bind_backrefs=False)
         self.db.connect()
         self.db.create_tables([Recordings])

@@ -9,8 +9,8 @@ from unittest.mock import patch
 
 from fastapi import Request
 from fastapi.testclient import TestClient
+from peewee import SqliteDatabase
 from peewee_migrate import Router
-from playhouse.sqlite_ext import SqliteExtDatabase
 from playhouse.sqliteq import SqliteQueueDatabase
 from pydantic import Json
 
@@ -71,7 +71,7 @@ class BaseTestHttp(unittest.TestCase):
         limiter.reset()
         self.addCleanup(limiter.reset)
         # setup clean database for each test run
-        migrate_db = SqliteExtDatabase(TEST_DB, pragmas=TEST_DB_PRAGMAS)
+        migrate_db = SqliteDatabase(TEST_DB, pragmas=TEST_DB_PRAGMAS)
         del logging.getLogger("peewee_migrate").handlers[:]
         router = Router(migrate_db)
         router.run()

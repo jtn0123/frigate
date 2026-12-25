@@ -155,10 +155,10 @@ def get_detector_stats(
         current_index = type_devices.setdefault(_runner_device(name), len(type_devices))
 
         detector_stat = {
-            "inference_speed": round(detector.avg_inference_speed.value * 1000, 2),  # type: ignore[attr-defined]
+            "inference_speed": round(detector.avg_inference_speed.value * 1000, 2),
             # issue https://github.com/python/typeshed/issues/8799
             # from mypy 0.981 onwards
-            "detection_start": _monotonic_to_wall(detector.detection_start.value),  # type: ignore[attr-defined]
+            "detection_start": _monotonic_to_wall(detector.detection_start.value),
             # issue https://github.com/python/typeshed/issues/8799
             # from mypy 0.981 onwards
             "pid": pid,

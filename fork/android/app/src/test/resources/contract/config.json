@@ -504,7 +504,7 @@
   "live": {
     "height": 720,
     "quality": 8,
-    "streams": [],
+    "streams": {},
     "transcode": {
       "enabled": false,
       "qualities": [

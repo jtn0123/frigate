@@ -10,7 +10,10 @@ from frigate.detectors.detector_types import DetectorConfig, config_types
 
 logger = logging.getLogger(__name__)
 
-_detector_adapter: TypeAdapter[BaseDetectorConfig] = TypeAdapter(DetectorConfig)
+# DetectorConfig is a discriminated union built at import, not a plain type
+_detector_adapter: TypeAdapter[BaseDetectorConfig] = TypeAdapter(
+    DetectorConfig  # type: ignore[arg-type]
+)
 
 
 @dataclass(frozen=True)

@@ -9,8 +9,8 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
+from peewee import SqliteDatabase
 from peewee_migrate import Router
-from playhouse.sqlite_ext import SqliteExtDatabase
 
 from frigate.comms.base_communicator import Communicator
 from frigate.comms.dispatcher import Dispatcher
@@ -353,11 +353,11 @@ class TestDatabaseTopics(DispatcherTestCase):
         # the migrations, not the models, make end_time and score nullable
         self.tmp_dir = tempfile.mkdtemp()
         db_path = os.path.join(self.tmp_dir, "frigate.db")
-        migrate_db = SqliteExtDatabase(db_path)
+        migrate_db = SqliteDatabase(db_path)
         del logging.getLogger("peewee_migrate").handlers[:]
         Router(migrate_db).run()
         migrate_db.close()
-        self.db = SqliteExtDatabase(db_path)
+        self.db = SqliteDatabase(db_path)
         self.db.bind([Event, Previews, ReviewSegment])
 
     def tearDown(self) -> None:

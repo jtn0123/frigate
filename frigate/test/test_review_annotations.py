@@ -3,7 +3,7 @@
 import unittest
 from unittest.mock import patch
 
-from playhouse.sqlite_ext import SqliteExtDatabase
+from peewee import SqliteDatabase
 
 from frigate.data_processing.post import review_annotations as module
 from frigate.data_processing.post.review_annotations import (
@@ -376,7 +376,7 @@ class TestFrameBucketing(unittest.TestCase):
 
 class TestStoredFrameCaptions(unittest.TestCase):
     def setUp(self):
-        self.db = SqliteExtDatabase(":memory:")
+        self.db = SqliteDatabase(":memory:")
         self.bind = self.db.bind_ctx([Event, Timeline])
         self.bind.__enter__()
         self.addCleanup(self.bind.__exit__, None, None, None)

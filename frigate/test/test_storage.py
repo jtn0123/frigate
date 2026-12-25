@@ -6,9 +6,8 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
-from peewee import DoesNotExist
+from peewee import DoesNotExist, SqliteDatabase
 from peewee_migrate import Router
-from playhouse.sqlite_ext import SqliteExtDatabase
 from playhouse.sqliteq import SqliteQueueDatabase
 
 from frigate.config import FrigateConfig
@@ -26,7 +25,7 @@ class TestHttp(unittest.TestCase):
         subscriber.start()
         self.addCleanup(subscriber.stop)
         # setup clean database for each test run
-        migrate_db = SqliteExtDatabase(TEST_DB, pragmas=TEST_DB_PRAGMAS)
+        migrate_db = SqliteDatabase(TEST_DB, pragmas=TEST_DB_PRAGMAS)
         del logging.getLogger("peewee_migrate").handlers[:]
         router = Router(migrate_db)
         router.run()
