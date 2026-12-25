@@ -14,7 +14,7 @@ import { isIOS } from "react-device-detect";
 import { useIsMobile } from "@/hooks/fork/use-viewport";
 import Statusbar from "./components/Statusbar";
 import Bottombar from "./components/navigation/Bottombar";
-import { lazy } from "react";
+import { lazy, useContext, useEffect, useState } from "react";
 import { Redirect } from "./components/navigation/Redirect";
 import { cn } from "./lib/utils";
 import { isPWA } from "./utils/isPWA";
@@ -31,6 +31,9 @@ import { isPublicSharePath } from "@/lib/fork/share-path";
 import { isKioskPath } from "@/lib/fork/kiosk";
 import { isForkEnabled } from "@/fork/flags";
 import { mobilePageRootClass, phoneShell } from "@/lib/fork/phone-shell";
+import { AuthContext } from "@/context/auth-state";
+import { useIsAdmin } from "@/hooks/use-is-admin";
+import { isSetupDismissed } from "@/utils/setupWizard";
 import { allowAndroidPageZoom } from "@/lib/fork/viewport-zoom";
 
 allowAndroidPageZoom();
@@ -57,6 +60,7 @@ const SuggestionReportPage = lazy(
 );
 const KioskPage = lazy(() => import("@/pages/fork/KioskPage"));
 const SpotlightsPage = lazy(() => import("@/pages/fork/SpotlightsPage"));
+const SetupWizard = lazy(() => import("@/pages/SetupWizard"));
 
 function App() {
   return (
@@ -84,6 +88,24 @@ function DefaultAppView({
   const isDesktop = !isMobile;
   const location = useLocation();
   const publicShare = isPublicSharePath(location.pathname);
+
+  // decided once per load: adding the first camera part way through the
+  // wizard must not pull the wizard out from under the user
+  const [showWizard, setShowWizard] = useState<boolean>();
+  const { auth } = useContext(AuthContext);
+  const isAdmin = useIsAdmin();
+
+  useEffect(() => {
+    // every step writes through admin only endpoints, and the role isn't
+    // known until the profile resolves
+    if (config && !auth.isLoading && showWizard === undefined) {
+      setShowWizard(
+        isAdmin &&
+          Object.keys(config.cameras).length === 0 &&
+          !isSetupDismissed(),
+      );
+    }
+  }, [config, auth.isLoading, isAdmin, showWizard]);
 
   if (publicShare) {
     return (
@@ -123,6 +145,18 @@ function DefaultAppView({
               <Route path="/kiosk" element={<KioskPage />} />
             </Route>
           </Routes>
+        </RouteSuspense>
+      </div>
+    );
+  }
+
+  // Show setup wizard for first-time users
+  if (showWizard) {
+    return (
+      // scrolls: a step can be taller than a phone screen
+      <div className="size-full overflow-y-auto">
+        <RouteSuspense fallback={<PageLoading />}>
+          <SetupWizard />
         </RouteSuspense>
       </div>
     );

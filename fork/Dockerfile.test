@@ -51,7 +51,8 @@ RUN rm -rf /opt/frigate/frigate /opt/frigate/migrations
 COPY frigate /opt/frigate/frigate
 COPY migrations /opt/frigate/migrations
 COPY generate_api_auth_spec.py /opt/frigate/generate_api_auth_spec.py
-COPY docs/static/frigate-api.yaml /opt/frigate/docs/static/frigate-api.yaml
+COPY generate_analytics_schema.py /opt/frigate/generate_analytics_schema.py
+COPY docs/static/frigate-api.yaml docs/static/frigate-analytics-schema.json /opt/frigate/docs/static/
 # The benchmark guard test checks the BuildKit pin against these workflows
 COPY .github/workflows/fork-build-benchmark.yml .github/workflows/fork-concurrency-benchmark.yml /opt/frigate/.github/workflows/
 RUN mkdir -p /config /media/frigate \

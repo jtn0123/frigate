@@ -416,6 +416,7 @@ RUN --mount=type=bind,source=docker/main/prepare_rootless.sh,target=/tmp/prepare
 
 ENV HOME=/home/frigate
 ENV S6_READ_ONLY_ROOT=1
+ENV FRIGATE_IMAGE_VARIANT=standard
 USER 65534:65534
 
 # Frigate final container. The application destination is a real directory.

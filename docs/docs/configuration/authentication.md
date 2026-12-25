@@ -28,7 +28,7 @@ On first startup, Frigate creates the `admin` user and saves its generated passw
 docker exec frigate cat /config/admin_password
 ```
 
-Set a new password under Settings > Users. Frigate then automatically deletes the generated credential file. Restrict access to the config directory and its backups, since this file contains a plaintext credential.
+On a new install the [setup wizard](../guides/getting_started.md#configuring-frigate) offers to set a new password as its first step, along with creating accounts for anyone else who needs access. You can also do both at any time under <NavPath path="Settings > Users" />. Once the password changes, Frigate automatically deletes the generated credential file. Restrict access to the config directory and its backups, since this file contains a plaintext credential.
 
 ## Resetting admin password
 
