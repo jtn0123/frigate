@@ -32,10 +32,10 @@ vi.mock("@/utils/configUtil", () => ({
 
 import { evaluateConfigHealth } from "../configHealth";
 
-const t = ((key: string, options?: Record<string, unknown>) =>
-  options?.["value"] === undefined
-    ? key
-    : `${key}:${String(options["value"])}`) as TFunction;
+const asT = (fn: unknown) => fn as TFunction;
+const t = asT((key: string, options?: Record<string, unknown>) =>
+  options?.["value"] === undefined ? key : `${key}:${String(options["value"])}`,
+);
 
 function message(
   key: string,

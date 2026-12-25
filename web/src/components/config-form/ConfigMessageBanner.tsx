@@ -48,7 +48,7 @@ export function ConfigMessageBanner({
         >
           <SeverityIcon severity={msg.severity} />
           <AlertDescription className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span>{t(msg.messageKey, msg.values)}</span>
+            <span>{t(msg.messageKey, msg.values ?? {})}</span>
             {/* fork (UI117): a message can offer the settings that fix it */}
             {msg.resolvedAction && (
               <Link

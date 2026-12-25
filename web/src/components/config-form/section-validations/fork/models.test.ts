@@ -3,10 +3,10 @@ import type { TFunction } from "i18next";
 import { describe, expect, it, vi } from "vitest";
 import { validateModelScenes } from "../models";
 
-const t = ((key: string, options?: { scene?: string; other?: string }) =>
-  options?.scene
-    ? `${key}:${options.scene}:${options.other}`
-    : key) as TFunction;
+const asT = (fn: unknown) => fn as TFunction;
+const t = asT((key: string, options?: { scene?: string; other?: string }) =>
+  options?.scene ? `${key}:${options.scene}:${options.other}` : key,
+);
 
 const errors = (value: unknown) => value as FormValidation;
 
